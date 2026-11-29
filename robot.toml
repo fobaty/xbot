@@ -35,9 +35,10 @@ wheel_radius_m = 0.0825
 radio_baud = 420000
 mission_baud = 460800
 imu_i2c_hz = 400000
-# mainboard_uart_baud is intentionally absent: it is UNVERIFIED until read from
-# the pinned STM32F103 firmware. jbot contained conflicting 115200/230400
-# values, so no guess is recorded here.
+# Read from the pinned STM32F103 build tree (firmware/stm32f103/xbot-fork/Inc/config.h,
+# USART2_BAUD). The physical left-cable rate is still on the bench checklist in
+# docs/wiring.md; the conflicting jbot value 115200 was not copied.
+mainboard_uart_baud = 230400
 
 [control]
 # Gains are intentionally absent until measured on the bench. An empty table

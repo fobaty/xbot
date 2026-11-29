@@ -122,7 +122,9 @@ No item may be skipped before a powered run.
 1. Identify the 12/15 V conductor in each 4-pin cable by multimeter; insulate it.
 2. Confirm PA2/PA3 ↔ GP17/GP16 direction and that the left cable signals are 3.3 V.
 3. Confirm PB10/PB11 5 V tolerance on the right cable and its actual function.
-4. Read the mainboard UART baud rate from the pinned C firmware source; record it in `robot.toml`.
+4. Read the mainboard UART baud rate from the pinned C firmware source and
+   record it in `robot.toml` — done (230400). Still confirm the rate on the
+   wire with a logic analyser before a powered run.
 5. Identify XR1 TX/RX pads on the receiver; do not assume the label order.
 6. Read the BNO055 I2C address on the bus; do not assume 0x28 or 0x29.
 7. Trace PA12 charge-detect routing to GP11 presence and polarity.

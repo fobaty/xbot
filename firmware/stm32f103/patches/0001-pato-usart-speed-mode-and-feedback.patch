@@ -1,0 +1,3274 @@
+diff --git a/Inc/config.h b/Inc/config.h
+index 12bd564..ea219b5 100644
+--- a/Inc/config.h
++++ b/Inc/config.h
+@@ -10,16 +10,10 @@
+ // Ubuntu: define the desired build variant here if you want to use make in console
+ // or use VARIANT environment variable for example like "make -e VARIANT=VARIANT_NUNCHUK". Select only one at a time.
+ #if !defined(PLATFORMIO)
+-  //#define VARIANT_ADC         // Variant for control via ADC input
+-  //#define VARIANT_USART       // Variant for Serial control via USART3 input
+-  //#define VARIANT_NUNCHUK     // Variant for Nunchuk controlled vehicle build
+-  //#define VARIANT_PPM         // Variant for RC-Remote with PPM-Sum Signal
+-  //#define VARIANT_PWM         // Variant for RC-Remote with PWM Signal
++  #define VARIANT_USART       // Variant for Serial control via USART3 input
++  // #define VARIANT_PWM         // Variant for RC-Remote with PWM Signal
+   //#define VARIANT_IBUS        // Variant for RC-Remotes with FLYSKY IBUS
+-  //#define VARIANT_HOVERCAR    // Variant for HOVERCAR build
+   //#define VARIANT_HOVERBOARD  // Variant for HOVERBOARD build
+-  //#define VARIANT_TRANSPOTTER // Variant for TRANSPOTTER build https://github.com/NiklasFauth/hoverboard-firmware-hack/wiki/Build-Instruction:-TranspOtter https://hackaday.io/project/161891-transpotter-ng
+-  //#define VARIANT_SKATEBOARD  // Variant for SKATEBOARD build
+ #endif
+ // ########################### END OF VARIANT SELECTION ############################
+ 
+@@ -27,11 +21,7 @@
+ // ############################### DO-NOT-TOUCH SETTINGS ###############################
+ #define PWM_FREQ            16000     // PWM frequency in Hz / is also used for buzzer
+ #define DEAD_TIME              48     // PWM deadtime
+-#ifdef VARIANT_TRANSPOTTER
+-  #define DELAY_IN_MAIN_LOOP    2
+-#else
+-  #define DELAY_IN_MAIN_LOOP    5     // in ms. default 5. it is independent of all the timing critical stuff. do not touch if you do not know what you are doing.
+-#endif
++#define DELAY_IN_MAIN_LOOP     5     // in ms. default 5. it is independent of all the timing critical stuff. do not touch if you do not know what you are doing.
+ #define TIMEOUT                20     // number of wrong / missing input commands before emergency off
+ #define A2BIT_CONV             50     // A to bit for current conversion on ADC. Example: 1 A = 50, 2 A = 100, etc
+ // #define PRINTF_FLOAT_SUPPORT          // [-] Uncomment this for printf to support float on Serial Debug. It will increase code size! Better to avoid it!
+@@ -148,7 +138,7 @@
+ 
+ // Control selections
+ #define CTRL_TYP_SEL    FOC_CTRL        // [-] Control type selection: COM_CTRL, SIN_CTRL, FOC_CTRL (default)
+-#define CTRL_MOD_REQ    VLT_MODE        // [-] Control mode request: OPEN_MODE, VLT_MODE (default), SPD_MODE, TRQ_MODE. Note: SPD_MODE and TRQ_MODE are only available for CTRL_FOC!
++#define CTRL_MOD_REQ    SPD_MODE        //VLT_MODE// [-] Control mode request: OPEN_MODE, VLT_MODE (default), SPD_MODE, TRQ_MODE. Note: SPD_MODE and TRQ_MODE are only available for CTRL_FOC!
+ #define DIAG_ENA        1               // [-] Motor Diagnostics enable flag: 0 = Disabled, 1 = Enabled (default)
+ 
+ // Limitation settings
+@@ -175,7 +165,7 @@
+ // ############################## DEFAULT SETTINGS ############################
+ // Default settings will be applied at the end of this config file if not set before
+ #define INACTIVITY_TIMEOUT        8       // Minutes of not driving until poweroff. it is not very precise.
+-#define BEEPS_BACKWARD            1       // 0 or 1
++#define BEEPS_BACKWARD            0       // 0 or 1
+ #define ADC_MARGIN                100     // ADC input margin applied on the raw ADC min and max to make sure the MIN and MAX values are reached even in the presence of noise
+ #define ADC_PROTECT_TIMEOUT       100     // ADC Protection: number of wrong / missing input commands before safety state is taken
+ #define ADC_PROTECT_THRESH        200     // ADC Protection threshold below/above the MIN/MAX ADC values
+@@ -187,8 +177,8 @@
+  * If VAL_floatingPoint < 0,  VAL_fixedPoint = 2^16 + floor(VAL_floatingPoint * 2^14).
+ */
+ // Value of RATE is in fixdt(1,16,4): VAL_fixedPoint = VAL_floatingPoint * 2^4. In this case 480 = 30 * 2^4
+-#define DEFAULT_RATE                480   // 30.0f [-] lower value == slower rate [0, 32767] = [0.0, 2047.9375]. Do NOT make rate negative (>32767)
+-#define DEFAULT_FILTER              6553  // Default for FILTER 0.1f [-] lower value == softer filter [0, 65535] = [0.0 - 1.0].
++#define DEFAULT_RATE                32767//480   // 30.0f [-] lower value == slower rate [0, 32767] = [0.0, 2047.9375]. Do NOT make rate negative (>32767)
++#define DEFAULT_FILTER              65535//6553  // Default for FILTER 0.1f [-] lower value == softer filter [0, 65535] = [0.0 - 1.0].
+ #define DEFAULT_SPEED_COEFFICIENT   16384 // Default for SPEED_COEFFICIENT 1.0f [-] higher value == stronger. [0, 65535] = [-2.0 - 2.0]. In this case 16384 = 1.0 * 2^14
+ #define DEFAULT_STEER_COEFFICIENT   8192  // Defualt for STEER_COEFFICIENT 0.5f [-] higher value == stronger. [0, 65535] = [-2.0 - 2.0]. In this case  8192 = 0.5 * 2^14. If you do not want any steering, set it to 0.
+ // ######################### END OF DEFAULT SETTINGS ##########################
+@@ -212,26 +202,9 @@
+  // ############################## END OF INPUT FORMAT ############################
+ 
+ 
+-
+-// ############################## CRUISE CONTROL SETTINGS ############################
+-/* Cruise Control info:
+- * enable CRUISE_CONTROL_SUPPORT and (SUPPORT_BUTTONS_LEFT or SUPPORT_BUTTONS_RIGHT depending on which cable is the button installed)
+- * can be activated/deactivated by pressing button1 (Blue cable) to GND
+- * when activated, it maintains the current speed by switching to SPD_MODE. Acceleration is still possible via the input request, but when released it resumes to previous set speed.
+- * when deactivated, it returns to previous control MODE and follows the input request.
+-*/
+-// #define CRUISE_CONTROL_SUPPORT
+-// #define SUPPORT_BUTTONS_LEFT              // Use button1 (Blue Left cable)  to activate/deactivate Cruise Control
+-// #define SUPPORT_BUTTONS_RIGHT             // Use button1 (Blue Right cable) to activate/deactivate Cruise Control
+-
+-// ######################### END OF CRUISE CONTROL SETTINGS ##########################
+-
+-
+-
+ // ############################### DEBUG SERIAL ###############################
+ /* Connect GND and RX of a 3.3v uart-usb adapter to the left (USART2) or right sensor board cable (USART3)
+  * Be careful not to use the red wire of the cable. 15v will destroy everything.
+- * If you are using VARIANT_NUNCHUK, disable it temporarily.
+  * enable DEBUG_SERIAL_USART3 or DEBUG_SERIAL_USART2
+  *
+  *
+@@ -250,65 +223,10 @@
+ */
+ 
+ // #define DEBUG_SERIAL_USART2          // left sensor board cable, disable if ADC or PPM is used!
+-// #define DEBUG_SERIAL_USART3          // right sensor board cable, disable if I2C (nunchuk or lcd) is used!
++// #define DEBUG_SERIAL_USART3          // right sensor board cable
+ // #define DEBUG_SERIAL_PROTOCOL        // uncomment this to send user commands to the board, change parameters and print specific signals (see comms.c for the user commands)
+ // ########################### END OF DEBUG SERIAL ############################
+ 
+-
+-
+-// ############################### DEBUG LCD ###############################
+-// #define DEBUG_I2C_LCD                // standard 16x2 or larger text-lcd via i2c-converter on right sensor board cable
+-// ########################### END OF DEBUG LCD ############################
+-
+-
+-
+-// ################################# VARIANT_ADC SETTINGS ############################
+-#ifdef VARIANT_ADC
+-/* CONTROL VIA TWO POTENTIOMETERS
+- * Connect potis to left sensor board cable (0 to 3.3V) (do NOT use the red 15V wire!)
+- *
+- * Auto-calibration of the ADC Limit to finds the Minimum, Maximum, and Middle for the ADC input
+- * Procedure:
+- * - press the power button for more than 5 sec and release after the beep sound
+- * - move the potentiometers freely to the min and max limits repeatedly
+- * - release potentiometers to the resting postion
+- * - press the power button to confirm or wait for the 20 sec timeout
+- * The Values will be saved to flash. Values are persistent if you flash with platformio. To erase them, make a full chip erase.
+- *
+- * After calibration you can optionally write the values to the following defines
+- * Procedure:
+- * - connect gnd, rx and tx of a usb-uart converter in 3.3V mode to the right sensor board cable (do NOT use the red 15V wire!)
+- * - readout values using a serial terminal in 115200 baud rate
+- * - turn the potis to minimum position, write value in1 to PRI_INPUT1 MIN and value in2 to PRI_INPUT2 MIN
+- * - turn the potis to maximum position, write value in1 to PRI_INPUT1 MAX and value in2 to PRI_INPUT2 MAX
+- * - for middle resting potis: Let the potis in the middle resting position, write value in1 to PRI_INPUT1 MID and value in2 to PRI_INPUT2 MID
+-*/
+-  #define CONTROL_ADC           0         // use ADC as input. Number indicates priority for dual-input. Disable CONTROL_SERIAL_USART2, FEEDBACK_SERIAL_USART2, DEBUG_SERIAL_USART2!
+-
+-  // #define DUAL_INPUTS                     //  ADC*(Primary) + UART(Auxiliary). Uncomment this to use Dual-inputs
+-  #define PRI_INPUT1            3, 0, 0, 4095, 0      // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #define PRI_INPUT2            3, 0, 0, 4095, 0      // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #ifdef DUAL_INPUTS
+-    #define FLASH_WRITE_KEY     0x1101    // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+-    // #define SIDEBOARD_SERIAL_USART3 1
+-    #define CONTROL_SERIAL_USART3 1       // right sensor board cable. Number indicates priority for dual-input. Disable if I2C (nunchuk or lcd) is used! For Arduino control check the hoverSerial.ino
+-    #define FEEDBACK_SERIAL_USART3        // right sensor board cable, disable if I2C (nunchuk or lcd) is used!
+-    #define AUX_INPUT1          3, -1000, 0, 1000, 0  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-    #define AUX_INPUT2          3, -1000, 0, 1000, 0  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #else
+-    #define FLASH_WRITE_KEY     0x1001    // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+-    #define DEBUG_SERIAL_USART3           // right sensor board cable, disable if I2C (nunchuk or lcd) is used!
+-  #endif
+-
+-  // #define TANK_STEERING                   // use for tank steering, each input controls each wheel 
+-  // #define ADC_ALTERNATE_CONNECT           // use to swap ADC inputs
+-  // #define SUPPORT_BUTTONS_LEFT            // use left sensor board cable for button inputs.  Disable DEBUG_SERIAL_USART2!
+-  // #define SUPPORT_BUTTONS_RIGHT           // use right sensor board cable for button inputs. Disable DEBUG_SERIAL_USART3!
+-#endif
+-// ############################# END OF VARIANT_ADC SETTINGS #########################
+-
+-
+-
+ // ############################ VARIANT_USART SETTINGS ############################
+ #ifdef VARIANT_USART
+   // #define SIDEBOARD_SERIAL_USART2 0
+@@ -316,8 +234,8 @@
+   #define FEEDBACK_SERIAL_USART2      // left sensor board cable, disable if ADC or PPM is used!
+ 
+   // #define SIDEBOARD_SERIAL_USART3 0
+-  // #define CONTROL_SERIAL_USART3  0    // right sensor board cable. Number indicates priority for dual-input. Disable if I2C (nunchuk or lcd) is used! For Arduino control check the hoverSerial.ino
+-  // #define FEEDBACK_SERIAL_USART3      // right sensor board cable, disable if I2C (nunchuk or lcd) is used!
++  // #define CONTROL_SERIAL_USART3  0    // right sensor board cable. Number indicates priority for dual-input. For Arduino control check the hoverSerial.ino
++  // #define FEEDBACK_SERIAL_USART3      // right sensor board cable
+  
+   // #define DUAL_INPUTS                 //  UART*(Primary) + SIDEBOARD(Auxiliary). Uncomment this to use Dual-inputs
+   #define PRI_INPUT1             3, -1000, 0, 1000, 0     // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+@@ -332,87 +250,10 @@
+     #define FLASH_WRITE_KEY      0x1002  // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+   #endif
+ 
+-  // #define TANK_STEERING              // use for tank steering, each input controls each wheel 
+-  // #define SUPPORT_BUTTONS_LEFT       // use left sensor board cable for button inputs.  Disable DEBUG_SERIAL_USART2!
+-  // #define SUPPORT_BUTTONS_RIGHT      // use right sensor board cable for button inputs. Disable DEBUG_SERIAL_USART3!
++  #define TANK_STEERING              // use for tank steering, each input controls each wheel 
+ #endif
+ // ######################## END OF VARIANT_USART SETTINGS #########################
+ 
+-
+-
+-// ################################# VARIANT_NUNCHUK SETTINGS ############################
+-#ifdef VARIANT_NUNCHUK
+-  /* on Right sensor cable
+-   * keep cable short, use shielded cable, use ferrits, stabalize voltage in nunchuk,
+-   * use the right one of the 2 types of nunchuks, add i2c pullups.
+-   * use original nunchuk. most clones does not work very well.
+-   * Recommendation: Nunchuk Breakout Board https://github.com/Jan--Henrik/hoverboard-breakout
+-  */
+-  #define CONTROL_NUNCHUK         0       // use nunchuk as input. Number indicates priority for dual-input. Disable FEEDBACK_SERIAL_USART3, DEBUG_SERIAL_USART3!
+-
+-  // #define DUAL_INPUTS                     // Nunchuk*(Primary) + UART(Auxiliary). Uncomment this to use Dual-inputs
+-  #define PRI_INPUT1              2, -1024, 0, 1024, 0     // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #define PRI_INPUT2              2, -1024, 0, 1024, 0     // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #ifdef DUAL_INPUTS
+-    #define FLASH_WRITE_KEY       0x1103  // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+-    // #define SIDEBOARD_SERIAL_USART2 1
+-    #define CONTROL_SERIAL_USART2 1       // left sensor board cable, disable if ADC or PPM is used! For Arduino control check the hoverSerial.ino
+-    #define FEEDBACK_SERIAL_USART2        // left sensor board cable, disable if ADC or PPM is used!
+-    #define AUX_INPUT1            3, -1000, 0, 1000, 0     // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-    #define AUX_INPUT2            3, -1000, 0, 1000, 0     // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #else
+-    #define FLASH_WRITE_KEY       0x1003  // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+-    #define DEBUG_SERIAL_USART2           // left sensor cable debug
+-  #endif
+-
+-  // # maybe good for ARMCHAIR #
+-  #define FILTER                  3276    //  0.05f
+-  #define SPEED_COEFFICIENT       8192    //  0.5f
+-  #define STEER_COEFFICIENT       62259   // -0.2f
+-  // #define SUPPORT_BUTTONS                 // Define for Nunchuk buttons support
+-#endif
+-// ############################# END OF VARIANT_NUNCHUK SETTINGS #########################
+-
+-
+-
+-// ################################# VARIANT_PPM SETTINGS ##############################
+-#ifdef VARIANT_PPM
+-/* ###### CONTROL VIA RC REMOTE ######
+- * Right sensor board cable. Channel 1: steering, Channel 2: speed.
+- * https://gist.github.com/peterpoetzi/1b63a4a844162196613871767189bd05
+-*/
+-  // #define DUAL_INPUTS                     // ADC*(Primary) + PPM(Auxiliary). Uncomment this to use Dual-inputs
+-  #ifdef DUAL_INPUTS
+-    #define FLASH_WRITE_KEY       0x1104  // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+-    #define CONTROL_ADC           0       // use ADC as input. Number indicates priority for dual-input. Disable CONTROL_SERIAL_USART2, FEEDBACK_SERIAL_USART2, DEBUG_SERIAL_USART2!
+-    #define CONTROL_PPM_RIGHT     1       // use PPM-Sum as input on the RIGHT cable. Number indicates priority for dual-input. Disable CONTROL_SERIAL_USART3!
+-    #define PRI_INPUT1            3,     0, 0, 4095,   0  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-    #define PRI_INPUT2            3,     0, 0, 4095,   0  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-    #define AUX_INPUT1            3, -1000, 0, 1000, 100  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-    #define AUX_INPUT2            3, -1000, 0, 1000, 100  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #else
+-    #define FLASH_WRITE_KEY       0x1004  // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+-    // #define CONTROL_PPM_LEFT      0       // use PPM-Sum as input on the LEFT cable. Number indicates priority for dual-input. Disable CONTROL_SERIAL_USART2!
+-    #define CONTROL_PPM_RIGHT     0       // use PPM-Sum as input on the RIGHT cable. Number indicates priority for dual-input. Disable CONTROL_SERIAL_USART3!
+-    #define PRI_INPUT1            3, -1000, 0, 1000, 100  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-    #define PRI_INPUT2            3, -1000, 0, 1000, 100  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #endif
+-  #define PPM_NUM_CHANNELS        6       // total number of PPM channels to receive, even if they are not used.
+-
+-  // #define TANK_STEERING                   // use for tank steering, each input controls each wheel 
+-  // #define SUPPORT_BUTTONS                 // Define for PPM buttons support
+-  // #define SUPPORT_BUTTONS_LEFT            // use left sensor board cable for button inputs.  Disable DEBUG_SERIAL_USART2!
+-  // #define SUPPORT_BUTTONS_RIGHT           // use right sensor board cable for button inputs. Disable DEBUG_SERIAL_USART3!
+-
+-  #if defined(CONTROL_PPM_RIGHT) && !defined(DUAL_INPUTS)
+-    #define DEBUG_SERIAL_USART2           // left sensor cable debug
+-  #elif defined(CONTROL_PPM_LEFT) && !defined(DUAL_INPUTS)
+-    #define DEBUG_SERIAL_USART3           // right sensor cable debug
+-  #endif
+-#endif
+-// ############################# END OF VARIANT_PPM SETTINGS ############################
+-
+-
+ // ################################# VARIANT_PWM SETTINGS ##############################
+ #ifdef VARIANT_PWM
+ /* ###### CONTROL VIA RC REMOTE ######
+@@ -432,19 +273,16 @@
+     #define FLASH_WRITE_KEY       0x1005  // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+     // #define CONTROL_PWM_LEFT      0       // use RC PWM as input on the LEFT cable. Number indicates priority for dual-input. Disable DEBUG_SERIAL_USART2!
+     #define CONTROL_PWM_RIGHT     0       // use RC PWM as input on the RIGHT cable. Number indicates priority for dual-input. Disable DEBUG_SERIAL_USART3!
+-    #define PRI_INPUT1            3, -1000, 0, 1000, 100  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-    #define PRI_INPUT2            3, -1000, 0, 1000, 100  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
++    #define PRI_INPUT1            3, -1000, 0, 1000, 0  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
++    #define PRI_INPUT2            3, -1000, 0, 1000, 0  // TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+   #endif
+ 
+   #define FILTER                  6553    // 0.1f [-] fixdt(0,16,16) lower value == softer filter [0, 65535] = [0.0 - 1.0].
+   #define SPEED_COEFFICIENT       16384   // 1.0f [-] fixdt(1,16,14) higher value == stronger. [0, 65535] = [-2.0 - 2.0]. In this case 16384 = 1.0 * 2^14
+   #define STEER_COEFFICIENT       16384   // 1.0f [-] fixdt(1,16,14) higher value == stronger. [0, 65535] = [-2.0 - 2.0]. In this case 16384 = 1.0 * 2^14. If you do not want any steering, set it to 0.
+-  // #define TANK_STEERING                   // use for tank steering, each input controls each wheel 
++  #define TANK_STEERING                   // use for tank steering, each input controls each wheel 
+   // #define INVERT_R_DIRECTION
+   // #define INVERT_L_DIRECTION
+-  // #define SUPPORT_BUTTONS_LEFT            // use left sensor board cable for button inputs.  Disable DEBUG_SERIAL_USART2!
+-  // #define SUPPORT_BUTTONS_RIGHT           // use right sensor board cable for button inputs. Disable DEBUG_SERIAL_USART3!
+-
+   #if defined(CONTROL_PWM_RIGHT) && !defined(DUAL_INPUTS)
+     #define DEBUG_SERIAL_USART2           // left sensor cable debug
+   #elif defined(CONTROL_PWM_LEFT) && !defined(DUAL_INPUTS)
+@@ -494,69 +332,6 @@
+ #endif
+ // ############################# END OF VARIANT_IBUS SETTINGS ############################
+ 
+-
+-
+-// ############################ VARIANT_HOVERCAR SETTINGS ############################
+-#ifdef VARIANT_HOVERCAR
+-  #define FLASH_WRITE_KEY         0x1107  // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+-  #undef  CTRL_MOD_REQ
+-  #define CTRL_MOD_REQ            VLT_MODE  // HOVERCAR works best in TORQUE Mode. VOLTAGE mode is preffered when freewheeling is not desired when throttle is released.
+-  #define CONTROL_ADC             0         // use ADC as input. Number indicates priority for dual-input. Disable CONTROL_SERIAL_USART2, FEEDBACK_SERIAL_USART2, DEBUG_SERIAL_USART2!
+-  #define SIDEBOARD_SERIAL_USART3 1         // Rx from right sensor board: to use photosensors as buttons. Number indicates priority for dual-input. Comment-out if sideboard is not used!
+-  #define FEEDBACK_SERIAL_USART3            // Tx to   right sensor board: for LED battery indication. Comment-out if sideboard is not used!
+-
+-  #define DUAL_INPUTS                       // ADC*(Primary) + Sideboard_R(Auxiliary). Uncomment this to use Dual-inputs
+-  #define PRI_INPUT1              1,  1000, 0, 2500, 0  // Pedal Brake        TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #define PRI_INPUT2              1,   500, 0, 2200, 0  // Pedal Accel        TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #define AUX_INPUT1              2, -1000, 0, 1000, 0  // Sideboard Steer    TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #define AUX_INPUT2              2, -1000, 0, 1000, 0  // Sideboard Speed    TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-
+-  #define SPEED_COEFFICIENT       16384     // 1.0f
+-  #define STEER_COEFFICIENT       8192      // 0.5f Only active in Sideboard input
+-  // #define ADC_ALTERNATE_CONNECT             // use to swap ADC inputs
+-  // #define INVERT_R_DIRECTION                // Invert rotation of right motor
+-  // #define INVERT_L_DIRECTION                // Invert rotation of left motor
+-  // #define DEBUG_SERIAL_USART3               // right sensor board cable, disable if I2C (nunchuk or lcd) is used!
+-
+-  // Extra functionality
+-  // #define CRUISE_CONTROL_SUPPORT            // [-] Flag to enable Cruise Control support. Activation/Deactivation is done by sideboard button or Brake pedal press.
+-  // #define STANDSTILL_HOLD_ENABLE            // [-] Flag to hold the position when standtill is reached. Only available and makes sense for VOLTAGE or TORQUE mode.
+-  // #define ELECTRIC_BRAKE_ENABLE             // [-] Flag to enable electric brake and replace the motor "freewheel" with a constant braking when the input torque request is 0. Only available and makes sense for TORQUE mode.
+-  // #define ELECTRIC_BRAKE_MAX    100         // (0, 500) Maximum electric brake to be applied when input torque request is 0 (pedal fully released).
+-  // #define ELECTRIC_BRAKE_THRES  120         // (0, 500) Threshold below at which the electric brake starts engaging.
+-
+-  #define MULTI_MODE_DRIVE                  // This option enables the selection of 3 driving modes at start-up using combinations of Brake and Throttle pedals (see below)
+-  #ifdef MULTI_MODE_DRIVE
+-      // BEGINNER MODE:     Power ON + Brake [released] + Throttle [released or pressed]
+-      #define MULTI_MODE_DRIVE_M1_MAX   175
+-      #define MULTI_MODE_DRIVE_M1_RATE  250
+-      #define MULTI_MODE_M1_I_MOT_MAX   4
+-      #define MULTI_MODE_M1_N_MOT_MAX   30
+-
+-      // INTERMEDIATE MODE: Power ON + Brake [pressed] + Throttle [released]
+-      #define MULTI_MODE_DRIVE_M2_MAX   500
+-      #define MULTI_MODE_DRIVE_M2_RATE  300
+-      #define MULTI_MODE_M2_I_MOT_MAX   8
+-      #define MULTI_MODE_M2_N_MOT_MAX   80
+-
+-      // ADVANCED MODE:    Power ON + Brake [pressed] + Throttle [pressed]
+-      #define MULTI_MODE_DRIVE_M3_MAX   1000
+-      #define MULTI_MODE_DRIVE_M3_RATE  450
+-      #define MULTI_MODE_M3_I_MOT_MAX   I_MOT_MAX
+-      #define MULTI_MODE_M3_N_MOT_MAX   N_MOT_MAX
+-  #endif
+-
+-#endif
+-
+-// Multiple tap detection: default DOUBLE Tap on Brake pedal (4 pulses)
+-#define MULTIPLE_TAP_NR           2 * 2       // [-] Define tap number: MULTIPLE_TAP_NR = number_of_taps * 2, number_of_taps = 1 (for single taping), 2 (for double tapping), 3 (for triple tapping), etc...
+-#define MULTIPLE_TAP_HI           600         // [-] Multiple tap detection High hysteresis threshold
+-#define MULTIPLE_TAP_LO           200         // [-] Multiple tap detection Low hysteresis threshold
+-#define MULTIPLE_TAP_TIMEOUT      2000        // [ms] Multiple tap detection Timeout period. The taps need to happen within this time window to be accepted.
+-// ######################## END OF VARIANT_HOVERCAR SETTINGS #########################
+-
+-
+-
+ // ############################ VARIANT_HOVERBOARD SETTINGS ############################
+ // Communication:         [DONE]
+ // Balancing controller:  [TODO]
+@@ -564,7 +339,7 @@
+   #define FLASH_WRITE_KEY     0x1008          // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+   #define SIDEBOARD_SERIAL_USART2 1           // left sensor board cable. Number indicates priority for dual-input. Disable if ADC or PPM is used! 
+   #define FEEDBACK_SERIAL_USART2
+-  #define SIDEBOARD_SERIAL_USART3 0           // right sensor board cable. Number indicates priority for dual-input. Disable if I2C (nunchuk or lcd) is used!
++  #define SIDEBOARD_SERIAL_USART3 0           // right sensor board cable. Number indicates priority for dual-input.
+   #define FEEDBACK_SERIAL_USART3
+ 
+   // If an iBUS RC receiver is connected to either Left Sideboard (AUX_INPUT) or Right Sideboard (PRI_INPUT)
+@@ -577,79 +352,22 @@
+ // ######################## END OF VARIANT_HOVERBOARD SETTINGS #########################
+ 
+ 
+-
+-// ################################# VARIANT_TRANSPOTTER SETTINGS ############################
+-//TODO ADD VALIDATION
+-#ifdef VARIANT_TRANSPOTTER
+-  #define FLASH_WRITE_KEY     0x1009    // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+-  #define CONTROL_GAMETRAK
+-  #define SUPPORT_LCD
+-  // #define SUPPORT_NUNCHUK
+-  #define GAMETRAK_CONNECTION_NORMAL    // for normal wiring according to the wiki instructions
+-  // #define GAMETRAK_CONNECTION_ALTERNATE // use this define instead if you messed up the gametrak ADC wiring (steering is speed, and length of the wire is steering)
+-  #define ROT_P               1.2       // P coefficient for the direction controller. Positive / Negative values to invert gametrak steering direction.
+-  // during nunchuk control (only relevant when activated)
+-  #define SPEED_COEFFICIENT   14746     // 0.9f - higher value == stronger. 0.0 to ~2.0?
+-  #define STEER_COEFFICIENT   8192      // 0.5f - higher value == stronger. if you do not want any steering, set it to 0.0; 0.0 to 1.0
+-  #define INVERT_R_DIRECTION            // Invert right motor
+-  #define INVERT_L_DIRECTION            // Invert left motor
+-  #define PRI_INPUT1          2, -1000, 0, 1000, 0  // dummy input, TRANSPOTTER does not use input limitations
+-  #define PRI_INPUT2          2, -1000, 0, 1000, 0  // dummy input, TRANSPOTTER does not use input limitations
+-#endif
+-// ############################# END OF VARIANT_TRANSPOTTER SETTINGS ########################
+-
+-
+-// ################################# VARIANT_SKATEBOARD SETTINGS ##############################
+-#ifdef VARIANT_SKATEBOARD
+-/* ###### CONTROL VIA RC REMOTE ######
+- * right sensor board cable. Connect PB10 to channel 1 and PB11 to channel 2 on receiver.
+- * Channel 1: steering, Channel 2: speed.
+-*/
+-  #define FLASH_WRITE_KEY     0x1010    // Flash memory writing key. Change this key to ignore the input calibrations from the flash memory and use the ones in config.h
+-  #undef  CTRL_MOD_REQ
+-  #define CTRL_MOD_REQ        TRQ_MODE  // SKATEBOARD works best in TORQUE Mode
+-  // #define CONTROL_PWM_LEFT    0         // use RC PWM as input on the LEFT cable. Number indicates priority for dual-input. Disable DEBUG_SERIAL_USART2!
+-  #define CONTROL_PWM_RIGHT   0         // use RC PWM as input on the RIGHT cable.  Number indicates priority for dual-input. Disable DEBUG_SERIAL_USART3!
+-
+-  #define PRI_INPUT1          0, -1000, 0, 1000,   0    // Disabled. TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #define PRI_INPUT2          2,  -800, 0,  700, 100    // Active.   TYPE, MIN, MID, MAX, DEADBAND. See INPUT FORMAT section
+-  #define INPUT_BRK           -400      // (-1000 - 0) Change this value to adjust the braking amount
+-
+-  #define FILTER              6553      // 0.1f [-] fixdt(0,16,16) lower value == softer filter [0, 65535] = [0.0 - 1.0].
+-  #define SPEED_COEFFICIENT   16384     // 1.0f [-] fixdt(1,16,14) higher value == stronger. [0, 65535] = [-2.0 - 2.0]. In this case 16384 = 1.0 * 2^14
+-  #define STEER_COEFFICIENT   0         // 1.0f [-] fixdt(1,16,14) higher value == stronger. [0, 65535] = [-2.0 - 2.0]. In this case 16384 = 1.0 * 2^14. If you do not want any steering, set it to 0.
+-  #define INVERT_R_DIRECTION
+-  #define INVERT_L_DIRECTION
+-  // #define SUPPORT_BUTTONS_LEFT       // use left sensor board cable for button inputs.  Disable DEBUG_SERIAL_USART2!
+-  // #define SUPPORT_BUTTONS_RIGHT      // use right sensor board cable for button inputs. Disable DEBUG_SERIAL_USART3!
+-  // #define STANDSTILL_HOLD_ENABLE     // [-] Flag to hold the position when standtill is reached. Only available and makes sense for VOLTAGE or TORQUE mode.
+-
+-  #ifdef CONTROL_PWM_RIGHT
+-    #define DEBUG_SERIAL_USART2         // left sensor cable debug
+-  #else
+-    #define DEBUG_SERIAL_USART3         // right sensor cable debug
+-  #endif
+-#endif
+-// ############################# END OF VARIANT_SKATEBOARD SETTINGS ############################
+-
+-
+-
+ // ########################### UART SETIINGS ############################
+ #if defined(FEEDBACK_SERIAL_USART2) || defined(CONTROL_SERIAL_USART2) || defined(DEBUG_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2) || \
+     defined(FEEDBACK_SERIAL_USART3) || defined(CONTROL_SERIAL_USART3) || defined(DEBUG_SERIAL_USART3) || defined(SIDEBOARD_SERIAL_USART3)
+   #define SERIAL_START_FRAME      0xABCD                  // [-] Start frame definition for serial commands
+   #define SERIAL_BUFFER_SIZE      64                      // [bytes] Size of Serial Rx buffer. Make sure it is always larger than the structure size
+-  #define SERIAL_TIMEOUT          160                     // [-] Serial timeout duration for the received data. 160 ~= 0.8 sec. Calculation: 0.8 sec / 0.005 sec
++  #define SERIAL_TIMEOUT          100                     // [-] Serial timeout duration for the received data. 160 ~= 0.8 sec. Calculation: 0.8 sec / 0.005 sec
+ #endif
+ #if defined(FEEDBACK_SERIAL_USART2) || defined(CONTROL_SERIAL_USART2) || defined(DEBUG_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2)
+   #ifndef USART2_BAUD
+-    #define USART2_BAUD           115200                  // UART2 baud rate (long wired cable)
++    #define USART2_BAUD           230400                  // UART2 baud rate (long wired cable)
+   #endif
+   #define USART2_WORDLENGTH       UART_WORDLENGTH_8B      // UART_WORDLENGTH_8B or UART_WORDLENGTH_9B
+ #endif
+ #if defined(FEEDBACK_SERIAL_USART3) || defined(CONTROL_SERIAL_USART3) || defined(DEBUG_SERIAL_USART3) || defined(SIDEBOARD_SERIAL_USART3)
+   #ifndef USART3_BAUD
+-    #define USART3_BAUD           115200                  // UART3 baud rate (short wired cable)
++    #define USART3_BAUD           230400                  // UART3 baud rate (short wired cable)
+   #endif
+   #define USART3_WORDLENGTH       UART_WORDLENGTH_8B      // UART_WORDLENGTH_8B or UART_WORDLENGTH_9B
+ #endif
+@@ -677,11 +395,9 @@
+ #endif
+ // ########################### END OF APPLY DEFAULT SETTING ############################
+ 
+-
+-
+ // ############################### VALIDATE SETTINGS ###############################
+-#if !defined(VARIANT_ADC) && !defined(VARIANT_USART) && !defined(VARIANT_NUNCHUK) && !defined(VARIANT_PPM) && !defined(VARIANT_PWM) && \
+-    !defined(VARIANT_IBUS) && !defined(VARIANT_HOVERCAR) && !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER) && !defined(VARIANT_SKATEBOARD)
++#if !defined(VARIANT_USART) && !defined(VARIANT_PWM) && \
++    !defined(VARIANT_IBUS) && !defined(VARIANT_HOVERBOARD)
+   #error Variant not defined! Please check platformio.ini or Inc/config.h for available variants.
+ #endif
+ 
+@@ -707,91 +423,30 @@
+   #error DEBUG_SERIAL_USART2 and DEBUG_SERIAL_USART3 not allowed, choose one.
+ #endif
+ 
+-#if defined(CONTROL_PPM_LEFT) && defined(CONTROL_PPM_RIGHT)
+-  #error CONTROL_PPM_LEFT and CONTROL_PPM_RIGHT not allowed, choose one.
+-#endif
+-
+ #if defined(CONTROL_PWM_LEFT) && defined(CONTROL_PWM_RIGHT)
+   #error CONTROL_PWM_LEFT and CONTROL_PWM_RIGHT not allowed, choose one.
+ #endif
+ 
+-#if defined(SUPPORT_BUTTONS_LEFT) && defined(SUPPORT_BUTTONS_RIGHT)
+-  #error SUPPORT_BUTTONS_LEFT and SUPPORT_BUTTONS_RIGHT not allowed, choose one.
+-#endif
+-
+-
+ // LEFT cable checks
+ #if defined(CONTROL_ADC) && (defined(CONTROL_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART2) || defined(DEBUG_SERIAL_USART2))
+   #error CONTROL_ADC and SERIAL_USART2 not allowed. It is on the same cable.
+ #endif
+ 
+-#if defined(CONTROL_PPM_LEFT) && (defined(CONTROL_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART2) || defined(DEBUG_SERIAL_USART2))
+-  #error CONTROL_PPM_LEFT and SERIAL_USART2 not allowed. It is on the same cable.
+-#endif
+-
+ #if defined(CONTROL_PWM_LEFT) && (defined(CONTROL_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART2) || defined(DEBUG_SERIAL_USART2))
+   #error CONTROL_PWM_LEFT and SERIAL_USART2 not allowed. It is on the same cable.
+ #endif
+ 
+-#if defined(SUPPORT_BUTTONS_LEFT) && (defined(CONTROL_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART2) || defined(DEBUG_SERIAL_USART2))
+-  #error SUPPORT_BUTTONS_LEFT and SERIAL_USART2 not allowed. It is on the same cable.
+-#endif
+-
+-#if defined(SUPPORT_BUTTONS_LEFT) && (defined(CONTROL_ADC) || defined(CONTROL_PPM_LEFT) || defined(CONTROL_PWM_LEFT))
+-  #error SUPPORT_BUTTONS_LEFT and (CONTROL_ADC or CONTROL_PPM_LEFT or CONTROL_PWM_LEFT) not allowed. It is on the same cable.
+-#endif
+-
+-#if defined(CONTROL_ADC) && (defined(CONTROL_PPM_LEFT) || defined(CONTROL_PWM_LEFT))
+-  #error CONTROL_ADC and (CONTROL_PPM_LEFT or CONTROL_PWM_LEFT) not allowed. It is on the same cable.
+-#endif
+-
+-#if defined(CONTROL_PPM_LEFT) && defined(CONTROL_PWM_LEFT)
+-  #error CONTROL_PPM_LEFT and CONTROL_PWM_LEFT not allowed. It is on the same cable.
+-#endif
+-
+-
+-// RIGHT cable checks
+-#if defined(CONTROL_NUNCHUK) && (defined(CONTROL_SERIAL_USART3) || defined(SIDEBOARD_SERIAL_USART3) || defined(FEEDBACK_SERIAL_USART3) || defined(DEBUG_SERIAL_USART3))
+-  #error CONTROL_NUNCHUK and SERIAL_USART3 not allowed. It is on the same cable.
+-#endif
+-
+-#if defined(CONTROL_PPM_RIGHT) && (defined(CONTROL_SERIAL_USART3) || defined(SIDEBOARD_SERIAL_USART3) || defined(FEEDBACK_SERIAL_USART3) || defined(DEBUG_SERIAL_USART3))
+-  #error CONTROL_PPM_RIGHT and SERIAL_USART3 not allowed. It is on the same cable.
++#if defined(CONTROL_ADC) || defined(CONTROL_PWM_LEFT)
++  #error CONTROL_ADC and CONTROL_PWM_LEFT not allowed. It is on the same cable.
+ #endif
+ 
+ #if defined(CONTROL_PWM_RIGHT) && (defined(CONTROL_SERIAL_USART3) || defined(SIDEBOARD_SERIAL_USART3) || defined(FEEDBACK_SERIAL_USART3) || defined(DEBUG_SERIAL_USART3))
+   #error CONTROL_PWM_RIGHT and SERIAL_USART3 not allowed. It is on the same cable.
+ #endif
+ 
+-#if defined(DEBUG_I2C_LCD) && (defined(CONTROL_SERIAL_USART3) || defined(SIDEBOARD_SERIAL_USART3) || defined(FEEDBACK_SERIAL_USART3) || defined(DEBUG_SERIAL_USART3))
+-  #error DEBUG_I2C_LCD and SERIAL_USART3 not allowed. It is on the same cable.
+-#endif
+-
+-#if defined(SUPPORT_BUTTONS_RIGHT) && (defined(CONTROL_SERIAL_USART3) || defined(SIDEBOARD_SERIAL_USART3) || defined(FEEDBACK_SERIAL_USART3) || defined(DEBUG_SERIAL_USART3))
+-  #error SUPPORT_BUTTONS_RIGHT and SERIAL_USART3 not allowed. It is on the same cable.
+-#endif
+-
+-#if defined(SUPPORT_BUTTONS_RIGHT) && (defined(CONTROL_NUNCHUK) || defined(CONTROL_PPM_RIGHT) || defined(CONTROL_PWM_RIGHT) || defined(DEBUG_I2C_LCD))
+-  #error SUPPORT_BUTTONS_RIGHT and (CONTROL_NUNCHUK or CONTROL_PPM_RIGHT or CONTROL_PWM_RIGHT or DEBUG_I2C_LCD) not allowed. It is on the same cable.
+-#endif
+-
+-#if defined(CONTROL_NUNCHUK) && (defined(CONTROL_PPM_RIGHT) || defined(CONTROL_PWM_RIGHT) || defined(DEBUG_I2C_LCD))
+-  #error CONTROL_NUNCHUK and (CONTROL_PPM_RIGHT or CONTROL_PWM_RIGHT or DEBUG_I2C_LCD) not allowed. It is on the same cable.
+-#endif
+-
+-#if defined(DEBUG_I2C_LCD) && (defined(CONTROL_PPM_RIGHT) || defined(CONTROL_PWM_RIGHT))
+-  #error DEBUG_I2C_LCD and (CONTROL_PPM_RIGHT or CONTROL_PWM_RIGHT) not allowed. It is on the same cable.
+-#endif
+-
+ #if defined(CONTROL_PPM_RIGHT) && defined(CONTROL_PWM_RIGHT)
+   #error CONTROL_PPM_RIGHT and CONTROL_PWM_RIGHT not allowed. It is on the same cable.
+ #endif
+-
+-
+-// Functional checks
+-#if (defined(CONTROL_PPM_LEFT) || defined(CONTROL_PPM_RIGHT)) && !defined(PPM_NUM_CHANNELS)
+-  #error Total number of PPM channels needs to be set
+-#endif
+ // ############################# END OF VALIDATE SETTINGS ############################
+ 
+ #endif
+diff --git a/Inc/defines.h b/Inc/defines.h
+index ecc10dc..c0a9bbf 100644
+--- a/Inc/defines.h
++++ b/Inc/defines.h
+@@ -173,18 +173,6 @@
+ #define PWM_PORT_CH2        GPIOB
+ #endif
+ 
+-#if defined(SUPPORT_BUTTONS_LEFT)
+-#define BUTTON1_PIN         GPIO_PIN_2
+-#define BUTTON1_PORT        GPIOA
+-#define BUTTON2_PIN         GPIO_PIN_3
+-#define BUTTON2_PORT        GPIOA
+-#elif defined(SUPPORT_BUTTONS_RIGHT)
+-#define BUTTON1_PIN         GPIO_PIN_10
+-#define BUTTON1_PORT        GPIOB
+-#define BUTTON2_PIN         GPIO_PIN_11
+-#define BUTTON2_PORT        GPIOB
+-#endif
+-
+ #define DELAY_TIM_FREQUENCY_US 1000000
+ 
+ #define MILLI_R (R * 1000)
+@@ -229,18 +217,8 @@ typedef struct {
+   uint16_t l_rx2;
+ } adc_buf_t;
+ 
+-typedef enum {
+-  NUNCHUK_CONNECTING,
+-  NUNCHUK_DISCONNECTED,
+-  NUNCHUK_RECONNECTING,
+-  NUNCHUK_CONNECTED
+-} nunchuk_state;
+-
+-// Define I2C, Nunchuk, PPM, PWM functions
+-void I2C_Init(void);
+-nunchuk_state Nunchuk_Read(void);
+-void PPM_Init(void);
+-void PPM_ISR_Callback(void);
++
++// Define PWM functions
+ void PWM_Init(void);
+ void PWM_ISR_CH1_Callback(void);
+ void PWM_ISR_CH2_Callback(void);
+diff --git a/Inc/hd44780.h b/Inc/hd44780.h
+deleted file mode 100644
+index 71e051c..0000000
+--- a/Inc/hd44780.h
++++ /dev/null
+@@ -1,294 +0,0 @@
+-/*
+- * hd44780.h
+- *
+- *  Created on: Feb 20, 2014
+- *      Author: Peter
+- */
+-
+-#ifndef HD44780_H_
+-#define HD44780_H_
+-
+-#include <stdio.h>
+-#include <stdint.h>
+-#include "stm32f1xx_hal.h"
+-#include "pcf8574.h"
+-
+-/**
+- * @file	hd44780.h
+- * @brief	Header file for communication with the HD44780 LCD driver.
+- * To use it you will have to create a variable of type LCD_PCF8574_HandleTypeDef (e.g. "lcd") and then
+- * set the I2C address based on the address pins on your PCF8574 (0-7) (lcd.pcf8574.PCF_I2C_ADDRESS),
+- * set the I2C timeout (in milliseconds) (lcd.pcf8574.PCF_I2C_TIMEOUT),
+- * set the I2C instance (e.g. I2C1 or I2C2) (lcd.pcf8574.i2c.Instance),
+- * set the I2C clock speed (in Hertz) (lcd.pcf8574.i2c.Init.ClockSpeed),
+- * set the number of lines (has to be type of LCD_NUMBER_OF_LINES) (lcd.NUMBER_OF_LINES),
+- * set the interface type (has to be type of LCD_TYPE) (lcd.type).
+- *
+- * Example:
+- * example.c
+- * example_msp.c
+- */
+-
+-/** LCD Interface possibilities
+- */
+-typedef enum{
+-	PCF8574,	/*!< Use PCF8574 I2C IO expander as the interface */
+-	GPIO		/*!< Use GPIO pins directly */
+-} LCD_INTERFACE;
+-
+-/** Possible return values for the functions
+- */
+-typedef enum{
+-	LCD_OK,		/*!< Everything went OK */
+-	LCD_ERROR	/*!< An error occured */
+-} LCD_RESULT;
+-
+-/** Type of hardware to use
+- */
+-typedef enum{
+-	TYPE0,
+-	TYPE1,
+-	TYPE2
+-} LCD_TYPE;
+-
+-
+-/** Number of lines on your LCD
+- */
+-typedef enum{
+-	NUMBER_OF_LINES_1=0,
+-	NUMBER_OF_LINES_4=3,
+-	NUMBER_OF_LINES_2=1
+-} LCD_NUMBER_OF_LINES;
+-
+-/**
+- * Structure that hold all the required variables in
+- * order to simplify the communication process
+- */
+-typedef struct{
+-	LCD_NUMBER_OF_LINES		NUMBER_OF_LINES;	/**< Number of lines on your LCD */
+-	uint8_t 				D;
+-	uint8_t 				C;
+-	uint8_t 				B;
+-	char 					lcdbuf[2][16];		/**< Buffer for the LCD */
+-	int 					x, oldx, y, oldy;
+-	uint8_t 				state;				/**< Holds current state of the PCF8574 expander */
+-	uint32_t*				pins;				/**< Array of pins based on your hardware (wiring) */
+-	LCD_TYPE				type;				/**< Type of hardware you want to use */
+-	PCF8574_HandleTypeDef 	pcf8574;			/**< PCF8574_HandleTypeDef for communication with PCF8574 */
+-	void					(*errorCallback)(LCD_RESULT);
+-} LCD_PCF8574_HandleTypeDef;
+-
+-/** @def INTERFACE - Selector for the type of interface you want to use (has to be a type of LCD_INTERFACE) */
+-#define LCD_INTERFACE_SELECTOR			PCF8574
+-
+-/** Enumeration of the LCD pins */
+-typedef enum{
+-	LCD_PIN_D4=0,
+-	LCD_PIN_D5=1,
+-	LCD_PIN_D6=2,
+-	LCD_PIN_D7=3,
+-	LCD_PIN_RS=4,
+-	LCD_PIN_RW=5,
+-	LCD_PIN_E=6,
+-	LCD_PIN_LED=7
+-} LCD_PIN;
+-
+-/** Used to specify the direction in certain LCD operations */
+-typedef enum{
+-	DIRECTION_LEFT=0,
+-	DIRECTION_RIGHT=1
+-} LCD_DIRECTION;
+-
+-/**  */
+-typedef enum{
+-	DIRECTION_INCREMENT=1,
+-	DIRECTION_DECREMENT=2
+-} LCD_DIRECTION_INC_DEC;
+-
+-/**  */
+-typedef enum{
+-	SHIFT_YES=1,
+-	SHIFT_NO=0
+-} LCD_SHIFT;
+-
+-#if LCD_INTERFACE_SELECTOR==PCF8574
+-
+-/**
+- *	LCD initialization function
+- *	@param	handle - a pointer to the LCD handle
+- *	@return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_Init(LCD_PCF8574_HandleTypeDef* handle);
+-
+-/**
+- * LCD deinitialization function
+- * @param	handle - a pointer to the LCD handle
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_DeInit(LCD_PCF8574_HandleTypeDef* handle);
+-
+-/**
+- * Sends a command to the HD44780 controller
+- * @param	handle - a pointer to the LCD handle
+- * @param	cmd - a command you want to send
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_WriteCMD(LCD_PCF8574_HandleTypeDef* handle, uint8_t cmd);
+-
+-/**
+- * Sends data to the HD44780 controller
+- * @param	handle - a pointer to the LCD handle
+- * @param	data - data you want to send
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_WriteDATA(LCD_PCF8574_HandleTypeDef* handle, uint8_t data);
+-
+-/**
+- * Gets the state of the busy flag
+- * @param	handle - a pointer to the LCD handle
+- * @param	flag - a pointer to a variable that will contain the state of the flag
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_GetBusyFlag(LCD_PCF8574_HandleTypeDef* handle,uint8_t* flag);
+-
+-/**
+- * Writes lower 4bits of data to the data bus of the controller
+- * @param	handle - a pointer to the LCD handle
+- * @param	data - data you want to put on the data bus (lower 4bits)
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_WriteToDataBus(LCD_PCF8574_HandleTypeDef* handle, uint8_t data);
+-
+-/**
+- * Clears the LCD
+- * @param	handle - a pointer to the LCD handle
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_ClearDisplay(LCD_PCF8574_HandleTypeDef* handle);
+-
+-/**
+- * Writes a string to the LCD
+- * @param	handle - a pointer to the LCD handle
+- * @param	s - string you want to write to the LCD
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_WriteString(LCD_PCF8574_HandleTypeDef* handle, char *s);
+-
+-/**
+- * Sets the location of the memory pointer in the controller (used to control other operations (for example where to write a string))
+- * @param	handle - a pointer to the LCD handle
+- * @param	x - x-coordinate of the location
+- * @param	y - y-coordinate of the location
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_SetLocation(LCD_PCF8574_HandleTypeDef* handle, uint8_t x, uint8_t y);
+-
+-/**
+- * Turns ON the display
+- * @param	handle - a pointer to the LCD handle
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_DisplayON(LCD_PCF8574_HandleTypeDef* handle);
+-
+-/**
+- * Turns OFF the display
+- * @param	handle - a pointer to the LCD handle
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_DisplayOFF(LCD_PCF8574_HandleTypeDef* handle);
+-
+-/**
+- * Turns ON the cursor
+- * @param	handle - a pointer to the LCD handle
+- * @param	blink - if you want the cursor to blink set this to 1, else 0
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_CursorON(LCD_PCF8574_HandleTypeDef* handle, uint8_t blink);
+-
+-/**
+- * Turns OFF the cursor
+- * @param	handle - a pointer to the LCD handle
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_CursorOFF(LCD_PCF8574_HandleTypeDef* handle);
+-
+-/**
+- * Shifts the cursor in the specified direction certain number of steps
+- * @param	handle - a pointer to the LCD handle
+- * @param	direction - specifies the direction
+- * @param	steps - specifies how many positions to shift the cursor by
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_ShiftCursor(LCD_PCF8574_HandleTypeDef* handle, LCD_DIRECTION direction,uint8_t steps);
+-
+-/**
+- * Shifts the contents of the LCD
+- * @param	handle - a pointer to the LCD handle
+- * @param	direction - directions of the shift
+- * @param	steps - how many positions to shift the contents by
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_ShiftDisplay(LCD_PCF8574_HandleTypeDef* handle, uint8_t direction, uint8_t steps);
+-
+-/**
+- * Writes a number to the LCD
+- * @param	handle - a pointer to the LCD handle
+- * @param	n - a number you want to write to the LCD
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_WriteNumber(LCD_PCF8574_HandleTypeDef* handle, unsigned long n, uint8_t base);
+-
+-
+-LCD_RESULT LCD_WriteFloat(LCD_PCF8574_HandleTypeDef* handle, double number, uint8_t digits);
+-
+-/**
+- * Sets the mode by which data is written to the LCD
+- * @param	handle - a pointer to the LCD handle
+- * @param	direction
+- * @param	shift
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_EntryModeSet(LCD_PCF8574_HandleTypeDef* handle, LCD_DIRECTION_INC_DEC direction,LCD_SHIFT shift);
+-
+-/**
+- * Creates a custom character at the given address
+- * @param	handle - a pointer to the LCD handle
+- * @param	pattern - pointer to the bit pattern of the character
+- * @param	address - an address to which the character will be written
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_CustomChar(LCD_PCF8574_HandleTypeDef* handle, uint8_t *pattern,uint8_t address);
+-
+-/**
+- * Writes the current state to the PCF8574 expander
+- * @param	handle - a pointer to the LCD handle
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_I2C_WriteOut(LCD_PCF8574_HandleTypeDef* handle);
+-
+-/**
+- * Controls the state of the LCD backlight
+- * @param	handle - a pointer to the LCD handle
+- * @param	on - set it to 1 if you want to turn the backlight on, else 0
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_StateLEDControl(LCD_PCF8574_HandleTypeDef* handle, uint8_t on);
+-
+-/**
+- * Rewrites a bit in the state variable with the value specified
+- * @param	handle - a pointer to the LCD handle
+- * @param	value - value of the bit (0 or 1)
+- * @param	pin - pin which you want to write to
+- * @return	whether the function was successful or not
+- */
+-LCD_RESULT LCD_StateWriteBit(LCD_PCF8574_HandleTypeDef* handle, uint8_t value, LCD_PIN pin);
+-
+-/**
+- * Waits until the busy flag is reset
+- * @param	handle - a pointer to the LCD handle
+- */
+-void LCD_WaitForBusyFlag(LCD_PCF8574_HandleTypeDef* handle);
+-
+-#endif
+-
+-#endif /* HD44780_H_ */
+diff --git a/Inc/pcf8574.h b/Inc/pcf8574.h
+deleted file mode 100644
+index 397f26f..0000000
+--- a/Inc/pcf8574.h
++++ /dev/null
+@@ -1,82 +0,0 @@
+-/*
+- * pcf8574.h
+- *
+- *  Created on: Dec 30, 2014
+- *      Author: peter
+- */
+-
+-#ifndef INC_PCF8574_H_
+-#define INC_PCF8574_H_
+-
+-#include "stm32f1xx_hal.h"
+-
+-/** @file	pcf8574.h
+- * @brief	In order to use this you have to create a PCF8574_HandleTypeDef variable (e.g. "pcf").
+- * Then you will set the the address based on the configuration of your chip (pins A0, A1, A2) ( pcf.PCF_I2C_ADDRESS ) (0 to 7),
+- * timeout ( pcf.PCF_I2C_TIMEOUT ) (e.g. 1000 (=1 sec)),
+- * I2C instance to use ( pcf.i2c.Instance ) (e.g. I2C1 or I2C2 ...),
+- * speed of the communication ( pcf.i2c.Init.ClockSpeed ) (e.g. 100 000 (=100kHz)).
+- *
+- * Example:
+- * example.c
+- * example_msp.c
+- */
+-
+-/**
+- * Provides possible return values for the functions
+- */
+-typedef enum{
+-	PCF8574_OK,		/**< Everything went OK */
+-	PCF8574_ERROR	/**< An error occured */
+-} PCF8574_RESULT;
+-
+-/** @def PCF8574_I2C_ADDRESS_MASK - Pulled from the datasheet
+- */
+-#define PCF8574_I2C_ADDRESS_MASK	0x40
+-
+-/**
+- * PCF8574 handle structure which wraps all the necessary variables together in
+- * order to simplify the communication with the chip
+- */
+-typedef struct{
+-	uint8_t				PCF_I2C_ADDRESS;	/**< address of the chip you want to communicate with */
+-	uint32_t			PCF_I2C_TIMEOUT;	/**< timeout value for the communication in milliseconds */
+-	I2C_HandleTypeDef 	i2c;				/**< I2C_HandleTypeDef structure */
+-	void				(*errorCallback)(PCF8574_RESULT);
+-} PCF8574_HandleTypeDef;
+-
+-/** @var PCF8574_Type0Pins[8] - characterization of pins for hardware of type 0
+- */
+-extern uint32_t PCF8574_Type0Pins[];
+-
+-/**
+- * Initializes the I2C for communication
+- * @param	handle - a pointer to the PCF8574 handle
+- * @return	whether the function was successful or not
+- */
+-PCF8574_RESULT PCF8574_Init(PCF8574_HandleTypeDef* handle);
+-
+-/**
+- * Deinitializes the I2C
+- * @param	handle - a pointer to the PCF8574 handle
+- * @return	whether the function was successful or not
+- */
+-PCF8574_RESULT PCF8574_DeInit(PCF8574_HandleTypeDef* handle);
+-
+-/**
+- * Writes a given value to the port of PCF8574
+- * @param	handle - a pointer to the PCF8574 handle
+- * @param	val - a value to be written to the port
+- * @return	whether the function was successful or not
+- */
+-PCF8574_RESULT PCF8574_Write(PCF8574_HandleTypeDef* handle, uint8_t val);
+-
+-/**
+- * Reads the current state of the port of PCF8574
+- * @param	handle - a pointer to the PCF8574 handle
+- * @param	val - a pointer to the variable that will be assigned a value from the chip
+- * @return	whether the function was successful or not
+- */
+-PCF8574_RESULT PCF8574_Read(PCF8574_HandleTypeDef* handle, uint8_t* val);
+-
+-#endif /* INC_PCF8574_H_ */
+diff --git a/Inc/util.h b/Inc/util.h
+index 714ef86..a327263 100644
+--- a/Inc/util.h
++++ b/Inc/util.h
+@@ -23,7 +23,6 @@
+ 
+ #include <stdint.h>
+ 
+-
+ // Rx Structures USART
+ #if defined(CONTROL_SERIAL_USART2) || defined(CONTROL_SERIAL_USART3)
+   #ifdef CONTROL_IBUS
+@@ -35,10 +34,11 @@
+       uint8_t  checksumh;
+     } SerialCommand;
+   #else
+-    typedef struct{
++    typedef struct __attribute__((packed)){
+       uint16_t  start;
+       int16_t   steer;
+       int16_t   speed;
++      uint8_t   enable;
+       uint16_t  checksum;
+     } SerialCommand;
+   #endif
+@@ -55,6 +55,38 @@
+     } SerialSideboard;
+ #endif
+ 
++/**
++ * @brief struct enviado desde la MCB al robot
++ */
++#if defined(FEEDBACK_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART3)
++
++  typedef enum {
++    NO_ERROR_MCB,
++    ERROR_MCB_BATTERY,
++    ERROR_MCB_TEMP,
++    ERROR_MCB_HALL_L,
++    ERROR_MCB_HALL_R,
++    ERROR_MCB_INACTIVITY,
++  } status_code_mcb_t;
++
++  typedef struct __attribute__((packed)) {
++    uint16_t            start;
++    int16_t             cmd1;
++    int16_t             cmd2;
++    int16_t             speedR_meas;
++    int16_t             speedL_meas;
++    int32_t             posR;
++    int32_t             posL;
++    int16_t             currentR;
++    int16_t             currentL;
++    int16_t             batVoltage;
++    int16_t             boardTemp;
++    uint8_t             statusCode;     // es de tipo status_code_mcb_t, pero no coincide la alineacion con el ESP32
++    uint8_t             isCharging;
++    uint16_t            checksum;
++  } SerialFeedback;
++#endif
++
+ // Input Structure
+ typedef struct {
+   int16_t   raw;    // raw input
+@@ -84,7 +116,6 @@ void adcCalibLim(void);
+ void updateCurSpdLim(void);
+ void standstillHold(void);
+ void electricBrake(uint16_t speedBlend, uint8_t reverseDir);
+-void cruiseControl(uint8_t button);
+ int  checkInputType(int16_t min, int16_t mid, int16_t max);
+ 
+ // Input Functions
+@@ -118,14 +149,5 @@ void filtLowPass32(int32_t u, uint16_t coef, int32_t *y);
+ void rateLimiter16(int16_t u, int16_t rate, int16_t *y);
+ void mixerFcn(int16_t rtu_speed, int16_t rtu_steer, int16_t *rty_speedR, int16_t *rty_speedL);
+ 
+-// Multiple Tap Function
+-typedef struct {
+-  uint32_t  t_timePrev;
+-  uint8_t   z_pulseCntPrev;
+-  uint8_t   b_hysteresis;
+-  uint8_t   b_multipleTap;
+-} MultipleTap;
+-void multipleTapDet(int16_t u, uint32_t timeNow, MultipleTap *x);
+-
+ #endif
+ 
+diff --git a/Src/bldc.c b/Src/bldc.c
+index d5fb4c9..d14b35e 100644
+--- a/Src/bldc.c
++++ b/Src/bldc.c
+@@ -81,6 +81,24 @@ static int16_t offsetdcr    = 2000;
+ int16_t        batVoltage       = (400 * BAT_CELLS * BAT_CALIB_ADC) / BAT_CALIB_REAL_VOLTAGE;
+ static int32_t batVoltageFixdt  = (400 * BAT_CELLS * BAT_CALIB_ADC) / BAT_CALIB_REAL_VOLTAGE << 16;  // Fixed-point filter output initialized at 400 V*100/cell = 4 V/cell converted to fixed-point
+ 
++// calculate motors position, take it from https://github.com/hoverboard-robotics/hoverboard-firmware-hack-FOC/blob/master/Src/bldc.c
++int32_t odom_l = 0;
++int32_t odom_r = 0;
++
++static uint16_t wp_l_vorher = 0;
++static uint16_t wp_r_vorher = 0;
++
++int16_t modulo(int16_t m, int16_t rest_classes){
++  return (((m % rest_classes) + rest_classes) %rest_classes);
++}
++
++int16_t up_or_down(int16_t vorher, int16_t nachher){
++  uint16_t up_down[6] = {0,-1,-2,0,2,1};
++  //uint16_t mod_diff =  (((vorher - nachher) % 6) + 6) % 6;
++  
++  return up_down[modulo(vorher-nachher, 6)];
++}
++
+ // =================================
+ // DMA interrupt frequency =~ 16 kHz
+ // =================================
+@@ -204,6 +222,13 @@ void DMA1_Channel1_IRQHandler(void) {
+     LEFT_TIM->LEFT_TIM_U    = (uint16_t)CLAMP(ul + pwm_res / 2, pwm_margin, pwm_res-pwm_margin);
+     LEFT_TIM->LEFT_TIM_V    = (uint16_t)CLAMP(vl + pwm_res / 2, pwm_margin, pwm_res-pwm_margin);
+     LEFT_TIM->LEFT_TIM_W    = (uint16_t)CLAMP(wl + pwm_res / 2, pwm_margin, pwm_res-pwm_margin);
++
++  // ====== position control left =======
++    uint8_t encoding = (uint8_t)((hall_ul<<2) + (hall_vl<<1) + hall_wl);
++    int wheel_pos = rtConstP.vec_hallToPos_Value[encoding];
++
++    odom_l += up_or_down(wp_l_vorher, wheel_pos);
++    wp_l_vorher = wheel_pos;
+   // =================================================================
+   
+ 
+@@ -242,6 +267,13 @@ void DMA1_Channel1_IRQHandler(void) {
+     RIGHT_TIM->RIGHT_TIM_U  = (uint16_t)CLAMP(ur + pwm_res / 2, pwm_margin, pwm_res-pwm_margin);
+     RIGHT_TIM->RIGHT_TIM_V  = (uint16_t)CLAMP(vr + pwm_res / 2, pwm_margin, pwm_res-pwm_margin);
+     RIGHT_TIM->RIGHT_TIM_W  = (uint16_t)CLAMP(wr + pwm_res / 2, pwm_margin, pwm_res-pwm_margin);
++
++  // ====== position control right =======
++    encoding = (uint8_t)((hall_ur<<2) + (hall_vr<<1) + hall_wr);
++    wheel_pos = rtConstP.vec_hallToPos_Value[encoding];
++
++    odom_r +=  up_or_down(wp_r_vorher, wheel_pos);
++    wp_r_vorher = wheel_pos;
+   // =================================================================
+ 
+   /* Indicate task complete */
+diff --git a/Src/control.c b/Src/control.c
+index dd73094..6033cf1 100644
+--- a/Src/control.c
++++ b/Src/control.c
+@@ -6,98 +6,11 @@
+ #include "setup.h"
+ #include "config.h"
+ 
+-#define NUNCHUK_I2C_ADDRESS 0xA4
+-
+ TIM_HandleTypeDef TimHandle;
+ TIM_HandleTypeDef TimHandle2;
+-uint8_t  ppm_count = 0;
+-uint8_t  pwm_count = 0;
++
+ uint32_t timeoutCntGen = TIMEOUT;
+ uint8_t  timeoutFlgGen = 0;
+-uint8_t  nunchuk_data[6] = {0};
+-
+-uint8_t i2cBuffer[2];
+-nunchuk_state nunchukState = NUNCHUK_CONNECTING;
+-
+-extern I2C_HandleTypeDef hi2c2;
+-extern DMA_HandleTypeDef hdma_i2c2_rx;
+-extern DMA_HandleTypeDef hdma_i2c2_tx;
+-
+-#if defined(CONTROL_PPM_LEFT) || defined(CONTROL_PPM_RIGHT)
+-uint16_t ppm_captured_value[PPM_NUM_CHANNELS + 1] = {500, 500};
+-uint16_t ppm_captured_value_buffer[PPM_NUM_CHANNELS+1] = {500, 500};
+-uint32_t ppm_timeout = 0;
+-
+-bool ppm_valid = true;
+-
+-void PPM_ISR_Callback(void) {
+-  // Dummy loop with 16 bit count wrap around
+-  uint16_t rc_delay = TIM2->CNT;
+-  TIM2->CNT = 0;
+-
+-  if (rc_delay > 3000) {
+-    if (ppm_valid && ppm_count == PPM_NUM_CHANNELS) {
+-      ppm_timeout = 0;
+-      timeoutCntGen = 0;
+-      timeoutFlgGen = 0;
+-      memcpy(ppm_captured_value, ppm_captured_value_buffer, sizeof(ppm_captured_value));
+-    }
+-    ppm_valid = true;
+-    ppm_count = 0;
+-  }
+-  else if (ppm_count < PPM_NUM_CHANNELS && IN_RANGE(rc_delay, 900, 2100)){
+-    ppm_captured_value_buffer[ppm_count++] = CLAMP(rc_delay, 1000, 2000) - 1000;
+-  } else {
+-    ppm_valid = false;
+-  }
+-}
+-
+-// SysTick executes once each ms
+-void PPM_SysTick_Callback(void) {
+-  ppm_timeout++;
+-  // Stop after 500 ms without PPM signal
+-  if(ppm_timeout > 500) {
+-    int i;
+-    for(i = 0; i < PPM_NUM_CHANNELS; i++) {
+-      ppm_captured_value[i] = 500;
+-    }
+-    ppm_timeout = 0;
+-  }
+-}
+-
+-void PPM_Init(void) {
+-  GPIO_InitTypeDef GPIO_InitStruct = {0};
+-  /*Configure GPIO pin : PA3 */
+-  GPIO_InitStruct.Pin = PPM_PIN;
+-  GPIO_InitStruct.Mode = GPIO_MODE_IT_FALLING;
+-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+-  GPIO_InitStruct.Pull = GPIO_PULLDOWN;
+-  HAL_GPIO_Init(PPM_PORT, &GPIO_InitStruct);
+-
+-  __HAL_RCC_TIM2_CLK_ENABLE();
+-  TimHandle.Instance = TIM2;
+-  TimHandle.Init.Period = UINT16_MAX;
+-  TimHandle.Init.Prescaler = (SystemCoreClock/DELAY_TIM_FREQUENCY_US)-1;;
+-  TimHandle.Init.ClockDivision = 0;
+-  TimHandle.Init.CounterMode = TIM_COUNTERMODE_UP;
+-  HAL_TIM_Base_Init(&TimHandle);
+-
+-  #if defined(CONTROL_PPM_LEFT)  
+-  /* EXTI interrupt init*/
+-  HAL_NVIC_SetPriority(EXTI3_IRQn, 0, 0);
+-  HAL_NVIC_EnableIRQ(EXTI3_IRQn);
+-  #endif
+-
+-  #if defined(CONTROL_PPM_RIGHT)  
+-  /* EXTI interrupt init*/
+-  HAL_NVIC_SetPriority(EXTI15_10_IRQn, 0, 0);
+-  HAL_NVIC_EnableIRQ(EXTI15_10_IRQn);
+-  #endif
+-
+-  HAL_TIM_Base_Start(&TimHandle);
+-}
+-#endif
+-
+ 
+ #if defined(CONTROL_PWM_LEFT) || defined(CONTROL_PWM_RIGHT)
+  /*
+@@ -215,131 +128,4 @@ void PWM_Init(void) {
+   // Start timer
+   HAL_TIM_Base_Start(&TimHandle);
+ }
+-#endif
+-
+-uint8_t Nunchuk_tx(uint8_t i2cBuffer[], uint8_t i2cBufferLength) {
+-  if(HAL_I2C_Master_Transmit(&hi2c2,NUNCHUK_I2C_ADDRESS,(uint8_t*)i2cBuffer, i2cBufferLength, 100) == HAL_OK) {
+-    return true;
+-  }
+-  return false;
+-}
+-
+-uint8_t Nunchuk_rx(uint8_t i2cBuffer[], uint8_t i2cBufferLength) {
+-  if(HAL_I2C_Master_Receive(&hi2c2,NUNCHUK_I2C_ADDRESS,(uint8_t*)i2cBuffer, i2cBufferLength, 100) == HAL_OK) {
+-    return true;
+-  }
+-  return false;
+-}
+-
+-uint8_t Nunchuk_Init(void) {
+-  //-- START -- init WiiNunchuk
+-  i2cBuffer[0] = 0xF0;
+-  i2cBuffer[1] = 0x55;
+-
+-  if(Nunchuk_tx(i2cBuffer, 2) == false) {
+-    return false;
+-  }
+-  HAL_Delay(10);
+-
+-  i2cBuffer[0] = 0xFB;
+-  i2cBuffer[1] = 0x00;
+-
+-  if(Nunchuk_tx(i2cBuffer, 2) == false) {
+-    return false;
+-  }
+-  HAL_Delay(10);
+-
+-  return true;
+-}
+-
+-uint8_t Nunchuk_Connect() {
+-  /* Initialise / re-initialise I2C peripheral */
+-  I2C_Init();
+-  
+-  /* Initialise / re-initialise nunchuk */
+-  if(Nunchuk_Init() == true) {
+-    nunchukState = NUNCHUK_CONNECTED;
+-    return true;
+-  } else {
+-    return false;
+-  }
+-}
+-
+-nunchuk_state Nunchuk_Read(void) {
+-  static uint8_t delay_counter = 0;
+-  uint16_t checksum = 0;
+-  uint8_t success = true;
+-  uint8_t i = 0;
+-
+-  switch(nunchukState) {
+-    case NUNCHUK_DISCONNECTED:
+-      success = false;
+-      /* Delay a bit before reconnecting */
+-      if(delay_counter++ > 100) {
+-        success = Nunchuk_Connect();
+-        delay_counter = 0;
+-      }
+-      break;
+-      
+-    case NUNCHUK_CONNECTING:
+-    case NUNCHUK_RECONNECTING:
+-        /* Try to reconnect once, if fails again fall back to disconnected state */
+-        success = Nunchuk_Connect();
+-        if(!success) {
+-          nunchukState = NUNCHUK_DISCONNECTED;
+-        }
+-      break;
+-
+-    case NUNCHUK_CONNECTED:
+-      /* Send read address of 0x00 to the Nunchuk */
+-      i2cBuffer[0] = 0x00;
+-      if(!Nunchuk_tx(i2cBuffer, 1)) {
+-        success = false;
+-      }
+-      HAL_Delay(3);
+-
+-      /* Clear the receive data buffer */
+-      for(i = 0; i<6; i++) {
+-        nunchuk_data[i] = 0;
+-      }
+-
+-      /* Read back 6 bytes from the Nunchuk */
+-      if(!Nunchuk_rx(nunchuk_data, 6)) {
+-        success = false;
+-      }
+-      HAL_Delay(3);
+-
+-      /* Checksum the receive buffer to ensure it is not in an error condition, i.e. all 0x00 or 0xFF */
+-      for(i = 0; i<6; i++) {
+-        checksum += nunchuk_data[i];
+-      }
+-      if(checksum == 0 || checksum == 0x5FA) {
+-        success = false;
+-      }
+-
+-      /* Comms failure or timeout counter reached timeout limit */
+-      if(success == false || timeoutCntGen > 3) {
+-        /* Clear the receive data buffer */
+-        for(i = 0; i<6; i++) {
+-          nunchuk_data[i] = 0;
+-        }
+-        /* Brings motors to safe stop */
+-        /* Expected values from nunchuk for stopped (mid) position */
+-        nunchuk_data[0] = 127;
+-        nunchuk_data[1] = 128;
+-        timeoutFlgGen = 1;
+-        nunchukState = NUNCHUK_RECONNECTING;
+-      }
+-      break;
+-  }
+-  /* Reset the timeout flag and counter if successful communication */
+-  if(success == true) {
+-    timeoutCntGen = 0;
+-    timeoutFlgGen = 0;
+-  }
+-  return nunchukState;
+-  //setScopeChannel(0, (int)nunchuk_data[0]);
+-  //setScopeChannel(1, (int)nunchuk_data[1]);
+-  //setScopeChannel(2, (int)nunchuk_data[5] & 1);
+-  //setScopeChannel(3, ((int)nunchuk_data[5] >> 1) & 1);
+-}
++#endif
+\ No newline at end of file
+diff --git a/Src/hd44780.c b/Src/hd44780.c
+deleted file mode 100644
+index f23f042..0000000
+--- a/Src/hd44780.c
++++ /dev/null
+@@ -1,402 +0,0 @@
+-/*
+- *  * hd44780.c
+- *
+- *  Created on: Feb 20, 2014
+- *      Author: Peter
+- */
+-
+-#include "hd44780.h"
+-
+-uint32_t PCF8574_Type0Pins[8] = { 4, 5, 6, 7, 0, 1, 2, 3 };
+-uint8_t LCDerrorFlag = 0;
+-
+-void LCD_WaitForBusyFlag(LCD_PCF8574_HandleTypeDef* handle) {
+-	uint8_t flag;
+-	LCD_GetBusyFlag(handle, &flag);
+-	//uint32_t startTick=HAL_GetTick();
+-	//while (flag == 1 && HAL_GetTick()-startTick<handle->pcf8574.PCF_I2C_TIMEOUT) {
+-	//	LCD_GetBusyFlag(handle, &flag);
+-	//}
+-	return;
+-}
+-
+-LCD_RESULT LCD_I2C_WriteOut(LCD_PCF8574_HandleTypeDef* handle) {
+-	if (!LCDerrorFlag) {
+-		if (PCF8574_Write(&handle->pcf8574, handle->state) != PCF8574_OK) {
+-			//handle->errorCallback(LCD_ERROR);
+-			LCDerrorFlag = 1;
+-			return LCD_ERROR;
+-		}
+-		return LCD_OK;
+-	}
+-	return LCD_ERROR;
+-}
+-
+-LCD_RESULT LCD_StateLEDControl(LCD_PCF8574_HandleTypeDef* handle, uint8_t on) {
+-	return LCD_StateWriteBit(handle, on & 1, LCD_PIN_LED);
+-}
+-
+-LCD_RESULT LCD_StateWriteBit(LCD_PCF8574_HandleTypeDef* handle, uint8_t value,
+-		LCD_PIN pin) {
+-
+-	if (value) {
+-		handle->state |= 1 << handle->pins[pin];
+-	} else {
+-		handle->state &= ~(1 << handle->pins[pin]);
+-	}
+-	return LCD_I2C_WriteOut(handle);
+-}
+-
+-LCD_RESULT LCD_Init(LCD_PCF8574_HandleTypeDef* handle) {
+-	handle->D = 1;
+-	handle->B = 0;
+-	handle->C = 0;
+-	if (handle->type == TYPE0) {
+-		handle->pins = PCF8574_Type0Pins;
+-	} else {
+-		//handle->errorCallback(LCD_ERROR);
+-		return LCD_ERROR;	// no type of subinterface was specified
+-	}
+-	if (PCF8574_Init(&handle->pcf8574) != PCF8574_OK) {
+-		//handle->errorCallback(LCD_ERROR);
+-		return LCD_ERROR;
+-	}
+-
+-	//HAL_Delay(50);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_RS);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_RW);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-
+-	LCD_WriteToDataBus(handle, 3);
+-
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-	HAL_Delay(1);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-	HAL_Delay(5);
+-
+-	LCD_WriteToDataBus(handle, 3);
+-
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-	HAL_Delay(1);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-	HAL_Delay(1);
+-
+-	LCD_WriteToDataBus(handle, 3);
+-
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-	HAL_Delay(1);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-	HAL_Delay(1);
+-
+-	LCD_WriteToDataBus(handle, 2);
+-
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-	HAL_Delay(1);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-	HAL_Delay(1);
+-
+-	uint8_t cmd = 0;
+-	cmd = cmd | (handle->NUMBER_OF_LINES << 3);
+-	cmd = cmd | (1 << 5);
+-
+-	LCD_WriteCMD(handle, cmd);	// setting interface
+-
+-	cmd = 0;
+-	cmd = cmd | (1 << 3);
+-	cmd = cmd | (handle->C << 1);
+-	cmd = cmd | handle->B;
+-
+-	LCD_WriteCMD(handle, cmd);	// setting display/cursor
+-
+-	LCD_ClearDisplay(handle);
+-
+-	LCD_EntryModeSet(handle, DIRECTION_INCREMENT, SHIFT_NO);
+-
+-	LCD_DisplayON(handle);
+-
+-	LCD_StateLEDControl(handle, 1);	// LED power on
+-
+-	return LCD_OK;
+-
+-}
+-
+-LCD_RESULT LCD_WriteToDataBus(LCD_PCF8574_HandleTypeDef* handle, uint8_t data) {
+-	if ((data & 1) == 1) {
+-		handle->state |= 1 << handle->pins[LCD_PIN_D4];
+-	} else {
+-		handle->state &= ~(1 << handle->pins[LCD_PIN_D4]);
+-	}
+-
+-	if ((data & 2) == 2) {
+-		handle->state |= 1 << handle->pins[LCD_PIN_D5];
+-	} else {
+-		handle->state &= ~(1 << handle->pins[LCD_PIN_D5]);
+-	}
+-
+-	if ((data & 4) == 4) {
+-		handle->state |= 1 << handle->pins[LCD_PIN_D6];
+-	} else {
+-		handle->state &= ~(1 << handle->pins[LCD_PIN_D6]);
+-	}
+-
+-	if ((data & 8) == 8) {
+-		handle->state |= 1 << handle->pins[LCD_PIN_D7];
+-	} else {
+-		handle->state &= ~(1 << handle->pins[LCD_PIN_D7]);
+-	}
+-
+-	return LCD_I2C_WriteOut(handle);
+-}
+-
+-LCD_RESULT LCD_GetBusyFlag(LCD_PCF8574_HandleTypeDef* handle, uint8_t* flag) {
+-
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_RS);
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_RW);
+-
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-
+-	//PCF8574_Read(&handle->pcf8574, flag);
+-
+-	//*flag &= 1 << handle->pins[LCD_PIN_D7];
+-	//*flag >>= handle->pins[LCD_PIN_D7];
+-
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-
+-	//uint8_t flag2;
+-	//PCF8574_Read(&handle->pcf8574, &flag2);
+-
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_RW);
+-
+-	return LCD_OK;
+-
+-}
+-
+-LCD_RESULT LCD_WriteCMD(LCD_PCF8574_HandleTypeDef* handle, uint8_t cmd) {
+-	if (!LCDerrorFlag) {
+-		LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-		LCD_StateWriteBit(handle, 0, LCD_PIN_RS);
+-
+-		LCD_WriteToDataBus(handle, cmd >> 4);
+-		LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-		LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-
+-		LCD_WriteToDataBus(handle, cmd);
+-		LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-		LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-
+-		LCD_WaitForBusyFlag(handle);
+-
+-		return LCD_OK;
+-	} return LCD_ERROR;
+-
+-}
+-
+-LCD_RESULT LCD_WriteDATA(LCD_PCF8574_HandleTypeDef* handle, uint8_t data) {
+-
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_RS);
+-
+-	LCD_WriteToDataBus(handle, data >> 4);
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-
+-	LCD_WriteToDataBus(handle, data);
+-	LCD_StateWriteBit(handle, 1, LCD_PIN_E);
+-	LCD_StateWriteBit(handle, 0, LCD_PIN_E);
+-
+-	LCD_WaitForBusyFlag(handle);
+-
+-	return LCD_OK;
+-
+-}
+-
+-LCD_RESULT LCD_SetLocation(LCD_PCF8574_HandleTypeDef* handle, uint8_t x,
+-		uint8_t y) {
+-
+-	uint8_t add = 0x40 * y + x;
+-	uint8_t cmd = 1 << 7;
+-	cmd = cmd | add;
+-	return LCD_WriteCMD(handle, cmd);
+-
+-}
+-
+-LCD_RESULT LCD_WriteString(LCD_PCF8574_HandleTypeDef* handle, char *s) {
+-	int i = 0;
+-
+-	if (s != 0) {
+-
+-		while (i < 80 && s[i] != 0) {
+-			LCD_WaitForBusyFlag(handle);
+-			LCD_WriteDATA(handle, s[i]);
+-			i++;
+-		}
+-	}
+-	return LCD_OK;
+-}
+-
+-LCD_RESULT LCD_ClearDisplay(LCD_PCF8574_HandleTypeDef* handle) {
+-	return LCD_WriteCMD(handle, 1);
+-}
+-
+-LCD_RESULT LCD_DisplayON(LCD_PCF8574_HandleTypeDef* handle) {
+-	handle->D = 1;
+-	uint8_t cmd = 0;
+-	cmd = cmd | (1 << 3);
+-	cmd = cmd | (handle->D << 2);
+-	cmd = cmd | (handle->C << 1);
+-	cmd = cmd | handle->B;
+-	return LCD_WriteCMD(handle, cmd);
+-}
+-
+-LCD_RESULT LCD_DisplayOFF(LCD_PCF8574_HandleTypeDef* handle) {
+-	handle->D = 0;
+-	uint8_t cmd = 0;
+-	cmd = cmd | (1 << 3);
+-	cmd = cmd | (handle->D << 2);
+-	cmd = cmd | (handle->C << 1);
+-	cmd = cmd | handle->B;
+-	return LCD_WriteCMD(handle, cmd);
+-}
+-
+-LCD_RESULT LCD_CursorON(LCD_PCF8574_HandleTypeDef* handle, uint8_t blink) {
+-	handle->C = 1;
+-	blink &= 1;
+-	handle->B = blink;
+-	uint8_t cmd = 0;
+-	cmd = cmd | (1 << 3);
+-	cmd = cmd | (handle->D << 2);
+-	cmd = cmd | (handle->C << 1);
+-	cmd = cmd | handle->B;
+-	return LCD_WriteCMD(handle, cmd);
+-}
+-
+-LCD_RESULT LCD_CursorOFF(LCD_PCF8574_HandleTypeDef* handle) {
+-	handle->C = 0;
+-	uint8_t cmd = 0;
+-	cmd = cmd | (1 << 3);
+-	cmd = cmd | (handle->D << 2);
+-	cmd = cmd | (handle->C << 1);
+-	cmd = cmd | handle->B;
+-	return LCD_WriteCMD(handle, cmd);
+-}
+-
+-LCD_RESULT LCD_ShiftCursor(LCD_PCF8574_HandleTypeDef* handle, uint8_t direction,
+-		uint8_t steps) {
+-	direction &= 1;
+-
+-	uint8_t cmd = 0;
+-	cmd |= 1 << 4;
+-	cmd |= direction << 2;
+-
+-	int i = 0;
+-	for (i = 0; i < steps; i++) {
+-		if (LCD_WriteCMD(handle, cmd) != LCD_OK) {
+-			//handle->errorCallback(LCD_ERROR);
+-			return LCD_ERROR;
+-		}
+-	}
+-	return LCD_OK;
+-}
+-
+-LCD_RESULT LCD_ShiftDisplay(LCD_PCF8574_HandleTypeDef* handle,
+-		uint8_t direction, uint8_t steps) {
+-	direction &= 1;
+-
+-	uint8_t cmd = 0;
+-	cmd |= 1 << 4;
+-	cmd |= 1 << 3;
+-	cmd |= direction << 2;
+-
+-	int i = 0;
+-	for (i = 0; i < steps; i++) {
+-		if (LCD_WriteCMD(handle, cmd) != LCD_OK) {
+-			//handle->errorCallback(LCD_ERROR);
+-			return LCD_ERROR;
+-		}
+-	}
+-	return LCD_OK;
+-}
+-
+-LCD_RESULT LCD_WriteNumber(LCD_PCF8574_HandleTypeDef* handle, unsigned long n,
+-		uint8_t base) {
+-
+-	char buf[8 * sizeof(long) + 1]; // Assumes 8-bit chars plus zero byte.
+-	char *str = &buf[sizeof(buf) - 1];
+-
+-	*str = '\0';
+-
+-	// prevent crash if called with base == 1
+-	if (base < 2)
+-		base = 10;
+-
+-	do {
+-		unsigned long m = n;
+-		n /= base;
+-		char c = m - base * n;
+-		*--str = c < 10 ? c + '0' : c + 'A' - 10;
+-	} while (n);
+-	return LCD_WriteString(handle, str);
+-}
+-
+-LCD_RESULT LCD_WriteFloat(LCD_PCF8574_HandleTypeDef* handle, double number,
+-		uint8_t digits) {
+-	// Handle negative numbers
+-	if (number < 0.0) {
+-		LCD_WriteString(handle,"-");
+-		number = -number;
+-	}
+-
+-	// Round correctly so that print(1.999, 2) prints as "2.00"
+-	double rounding = 0.5;
+-	for (uint8_t i = 0; i < digits; ++i)
+-		rounding /= 10.0;
+-
+-	number += rounding;
+-
+-	// Extract the integer part of the number and print it
+-	unsigned long int_part = (unsigned long) number;
+-	double remainder = number - (double) int_part;
+-	LCD_WriteNumber(handle,int_part,10);
+-
+-	// Print the decimal point, but only if there are digits beyond
+-	if (digits > 0) {
+-		LCD_WriteString(handle,".");
+-	}
+-
+-	// Extract digits from the remainder one at a time
+-	while (digits-- > 0) {
+-		remainder *= 10.0;
+-		int toPrint = (int)(remainder);
+-		LCD_WriteNumber(handle,toPrint,10);
+-		remainder -= toPrint;
+-	}
+-	return LCD_OK;
+-}
+-
+-LCD_RESULT LCD_EntryModeSet(LCD_PCF8574_HandleTypeDef* handle,
+-		LCD_DIRECTION_INC_DEC direction, LCD_SHIFT shift) {
+-
+-	uint8_t cmd = 0;
+-	cmd |= 1 << 2;
+-	cmd |= direction << 1;
+-	cmd |= shift;
+-
+-	return LCD_WriteCMD(handle, cmd);
+-
+-}
+-
+-LCD_RESULT LCD_CustomChar(LCD_PCF8574_HandleTypeDef* handle, uint8_t *pattern,
+-		uint8_t address) {
+-	uint8_t a = 0;
+-	int i = 0;
+-	a = 8 * address;
+-	LCD_WriteCMD(handle, a | 0x40);
+-	for (i = 0; i < 8; i++) {
+-		LCD_WriteDATA(handle, pattern[i]);
+-	}
+-	return LCD_OK;
+-}
+diff --git a/Src/main.c b/Src/main.c
+index 5946b11..dcf8151 100644
+--- a/Src/main.c
++++ b/Src/main.c
+@@ -31,10 +31,6 @@
+ #include "rtwtypes.h"
+ #include "comms.h"
+ 
+-#if defined(DEBUG_I2C_LCD) || defined(SUPPORT_LCD)
+-#include "hd44780.h"
+-#endif
+-
+ void SystemClock_Config(void);
+ 
+ //------------------------------------------------------------------------
+@@ -45,10 +41,6 @@ extern TIM_HandleTypeDef htim_right;
+ extern ADC_HandleTypeDef hadc1;
+ extern ADC_HandleTypeDef hadc2;
+ extern volatile adc_buf_t adc_buffer;
+-#if defined(DEBUG_I2C_LCD) || defined(SUPPORT_LCD)
+-  extern LCD_PCF8574_HandleTypeDef lcd;
+-  extern uint8_t LCDerrorFlag;
+-#endif
+ 
+ extern UART_HandleTypeDef huart2;
+ extern UART_HandleTypeDef huart3;
+@@ -72,8 +64,8 @@ extern InputStruct input2[];            // input structure
+ 
+ extern int16_t speedAvg;                // Average measured speed
+ extern int16_t speedAvgAbs;             // Average measured speed in absolute
+-extern volatile uint32_t timeoutCntGen; // Timeout counter for the General timeout (PPM, PWM, Nunchuk)
+-extern volatile uint8_t  timeoutFlgGen; // Timeout Flag for the General timeout (PPM, PWM, Nunchuk)
++extern volatile uint32_t timeoutCntGen; // Timeout counter for the General timeout (PWM)
++extern volatile uint8_t  timeoutFlgGen; // Timeout Flag for the General timeout (PWM)
+ extern uint8_t timeoutFlgADC;           // Timeout Flag for for ADC Protection: 0 = OK, 1 = Problem detected (line disconnected or wrong ADC data)
+ extern uint8_t timeoutFlgSerial;        // Timeout Flag for Rx Serial command: 0 = OK, 1 = Problem detected (line disconnected or wrong Rx data)
+ 
+@@ -84,6 +76,12 @@ extern uint8_t enable;                  // global variable for motor enable
+ 
+ extern int16_t batVoltage;              // global variable for battery voltage
+ 
++// from bldc.c to calculate motor positions:
++extern int16_t odom_l;
++extern int16_t odom_r;
++
++extern uint8_t inputEnable;
++
+ #if defined(SIDEBOARD_SERIAL_USART2)
+ extern SerialSideboard Sideboard_L;
+ #endif
+@@ -102,7 +100,6 @@ extern volatile uint16_t pwm_captured_ch2_value;
+ //------------------------------------------------------------------------
+ // Global variables set here in main.c
+ //------------------------------------------------------------------------
+-uint8_t backwardDrive;
+ extern volatile uint32_t buzzerTimer;
+ volatile uint32_t main_loop_counter;
+ int16_t batVoltageCalib;         // global variable for calibrated battery voltage
+@@ -116,20 +113,11 @@ int16_t cmdR;                    // global variable for Right Command
+ //------------------------------------------------------------------------
+ // Local variables
+ //------------------------------------------------------------------------
++
+ #if defined(FEEDBACK_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART3)
+-typedef struct{
+-  uint16_t  start;
+-  int16_t   cmd1;
+-  int16_t   cmd2;
+-  int16_t   speedR_meas;
+-  int16_t   speedL_meas;
+-  int16_t   batVoltage;
+-  int16_t   boardTemp;
+-  uint16_t  cmdLed;
+-  uint16_t  checksum;
+-} SerialFeedback;
+-static SerialFeedback Feedback;
++  static SerialFeedback Feedback;
+ #endif
++
+ #if defined(FEEDBACK_SERIAL_USART2)
+ static uint8_t sideboard_leds_L;
+ #endif
+@@ -137,38 +125,18 @@ static uint8_t sideboard_leds_L;
+ static uint8_t sideboard_leds_R;
+ #endif
+ 
+-#ifdef VARIANT_TRANSPOTTER
+-  uint8_t  nunchuk_connected;
+-  extern float    setDistance;  
+-
+-  static uint8_t  checkRemote = 0;
+-  static uint16_t distance;
+-  static float    steering;
+-  static int      distanceErr;  
+-  static int      lastDistance = 0;
+-  static uint16_t transpotter_counter = 0;
+-#endif
+-
+-static int16_t    speed;                // local variable for speed. -1000 to 1000
+-#ifndef VARIANT_TRANSPOTTER
+-  static int16_t  steer;                // local variable for steering. -1000 to 1000
+-  static int16_t  steerRateFixdt;       // local fixed-point variable for steering rate limiter
+-  static int16_t  speedRateFixdt;       // local fixed-point variable for speed rate limiter
+-  static int32_t  steerFixdt;           // local fixed-point variable for steering low-pass filter
+-  static int32_t  speedFixdt;           // local fixed-point variable for speed low-pass filter
+-#endif
++static int16_t    speed;              // local variable for speed. -1000 to 1000
++static int16_t    steer;                // local variable for steering. -1000 to 1000
++static int16_t    steerRateFixdt;       // local fixed-point variable for steering rate limiter
++static int16_t    speedRateFixdt;       // local fixed-point variable for speed rate limiter
++static int32_t    steerFixdt;           // local fixed-point variable for steering low-pass filter
++static int32_t    speedFixdt;           // local fixed-point variable for speed low-pass filter
+ 
+ static uint32_t    buzzerTimer_prev = 0;
+ static uint32_t    inactivity_timeout_counter;
+-static MultipleTap MultipleTapBrake;    // define multiple tap functionality for the Brake pedal
+ 
+ static uint16_t rate = RATE; // Adjustable rate to support multiple drive modes on startup
+ 
+-#ifdef MULTI_MODE_DRIVE
+-  static uint8_t drive_mode;
+-  static uint16_t max_speed;
+-#endif
+-
+ 
+ int main(void) {
+ 
+@@ -213,250 +181,72 @@ int main(void) {
+   int32_t board_temp_adcFixdt = adc_buffer.temp << 16;  // Fixed-point filter output initialized with current ADC converted to fixed-point
+   int16_t board_temp_adcFilt  = adc_buffer.temp;
+ 
+-  #ifdef MULTI_MODE_DRIVE
+-    if (adc_buffer.l_tx2 > input1[0].min + 50 && adc_buffer.l_rx2 > input2[0].min + 50) {
+-      drive_mode = 2;
+-      max_speed = MULTI_MODE_DRIVE_M3_MAX;
+-      rate = MULTI_MODE_DRIVE_M3_RATE;
+-      rtP_Left.n_max = rtP_Right.n_max = MULTI_MODE_M3_N_MOT_MAX << 4;
+-      rtP_Left.i_max = rtP_Right.i_max = (MULTI_MODE_M3_I_MOT_MAX * A2BIT_CONV) << 4;
+-    } else if (adc_buffer.l_tx2 > input1[0].min + 50) {
+-      drive_mode = 1;
+-      max_speed = MULTI_MODE_DRIVE_M2_MAX;
+-      rate = MULTI_MODE_DRIVE_M2_RATE;
+-      rtP_Left.n_max = rtP_Right.n_max = MULTI_MODE_M2_N_MOT_MAX << 4;
+-      rtP_Left.i_max = rtP_Right.i_max = (MULTI_MODE_M2_I_MOT_MAX * A2BIT_CONV) << 4;
+-    } else {
+-      drive_mode = 0;
+-      max_speed = MULTI_MODE_DRIVE_M1_MAX;
+-      rate = MULTI_MODE_DRIVE_M1_RATE;
+-      rtP_Left.n_max = rtP_Right.n_max = MULTI_MODE_M1_N_MOT_MAX << 4;
+-      rtP_Left.i_max = rtP_Right.i_max = (MULTI_MODE_M1_I_MOT_MAX * A2BIT_CONV) << 4;
+-    }
+-
+-    printf("Drive mode %i selected: max_speed:%i acc_rate:%i \r\n", drive_mode, max_speed, rate);
+-  #endif
+-
+   // Loop until button is released
+   while(HAL_GPIO_ReadPin(BUTTON_PORT, BUTTON_PIN)) { HAL_Delay(10); }
+ 
+-  #ifdef MULTI_MODE_DRIVE
+-    // Wait until triggers are released. Exit if timeout elapses (to unblock if the inputs are not calibrated)
+-    int iTimeout = 0;
+-    while((adc_buffer.l_rx2 + adc_buffer.l_tx2) >= (input1[0].min + input2[0].min) && iTimeout++ < 300) {
+-      HAL_Delay(10);
+-    }
+-  #endif
+-
+   while(1) {
+     if (buzzerTimer - buzzerTimer_prev > 16*DELAY_IN_MAIN_LOOP) {   // 1 ms = 16 ticks buzzerTimer
+ 
+     readCommand();                        // Read Command: input1[inIdx].cmd, input2[inIdx].cmd
+     calcAvgSpeed();                       // Calculate average measured speed: speedAvg, speedAvgAbs
+ 
+-    #ifndef VARIANT_TRANSPOTTER
+-      // ####### MOTOR ENABLING: Only if the initial input is very small (for SAFETY) #######
+-      if (enable == 0 && !rtY_Left.z_errCode && !rtY_Right.z_errCode && 
+-          ABS(input1[inIdx].cmd) < 50 && ABS(input2[inIdx].cmd) < 50){
+-        beepShort(6);                     // make 2 beeps indicating the motor enable
+-        beepShort(4); HAL_Delay(100);
+-        steerFixdt = speedFixdt = 0;      // reset filters
+-        enable = 1;                       // enable motors
+-        #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
+-        printf("-- Motors enabled --\r\n");
+-        #endif
+-      }
+-
+-      // ####### VARIANT_HOVERCAR #######
+-      #if defined(VARIANT_HOVERCAR) || defined(VARIANT_SKATEBOARD) || defined(ELECTRIC_BRAKE_ENABLE)
+-        uint16_t speedBlend;                                        // Calculate speed Blend, a number between [0, 1] in fixdt(0,16,15)
+-        speedBlend = (uint16_t)(((CLAMP(speedAvgAbs,10,60) - 10) << 15) / 50); // speedBlend [0,1] is within [10 rpm, 60rpm]
+-      #endif
+-
+-      #ifdef STANDSTILL_HOLD_ENABLE
+-        standstillHold();                                           // Apply Standstill Hold functionality. Only available and makes sense for VOLTAGE or TORQUE Mode
+-      #endif
+-
+-      #ifdef VARIANT_HOVERCAR
+-      if (inIdx == CONTROL_ADC) {                                   // Only use use implementation below if pedals are in use (ADC input)
+-        if (speedAvgAbs < 60) {                                     // Check if Hovercar is physically close to standstill to enable Double tap detection on Brake pedal for Reverse functionality
+-          multipleTapDet(input1[inIdx].cmd, HAL_GetTick(), &MultipleTapBrake); // Brake pedal in this case is "input1" variable
+-        }
+-
+-        if (input1[inIdx].cmd > 30) {                               // If Brake pedal (input1) is pressed, bring to 0 also the Throttle pedal (input2) to avoid "Double pedal" driving
+-          input2[inIdx].cmd = (int16_t)((input2[inIdx].cmd * speedBlend) >> 15);
+-          cruiseControl((uint8_t)rtP_Left.b_cruiseCtrlEna);         // Cruise control deactivated by Brake pedal if it was active
+-        }
+-      }
+-      #endif
+-
+-      #ifdef ELECTRIC_BRAKE_ENABLE
+-        electricBrake(speedBlend, MultipleTapBrake.b_multipleTap);  // Apply Electric Brake. Only available and makes sense for TORQUE Mode
+-      #endif
+-
+-      #ifdef VARIANT_HOVERCAR
+-      if (inIdx == CONTROL_ADC) {                                   // Only use use implementation below if pedals are in use (ADC input)
+-        if (speedAvg > 0) {                                         // Make sure the Brake pedal is opposite to the direction of motion AND it goes to 0 as we reach standstill (to avoid Reverse driving by Brake pedal) 
+-          input1[inIdx].cmd = (int16_t)((-input1[inIdx].cmd * speedBlend) >> 15);
+-        } else {
+-          input1[inIdx].cmd = (int16_t)(( input1[inIdx].cmd * speedBlend) >> 15);
+-        }
+-      }
+-      #endif
+-
+-      #ifdef VARIANT_SKATEBOARD
+-        if (input2[inIdx].cmd < 0) {                                // When Throttle is negative, it acts as brake. This condition is to make sure it goes to 0 as we reach standstill (to avoid Reverse driving) 
+-          if (speedAvg > 0) {                                       // Make sure the braking is opposite to the direction of motion
+-            input2[inIdx].cmd  = (int16_t)(( input2[inIdx].cmd * speedBlend) >> 15);
+-          } else {
+-            input2[inIdx].cmd  = (int16_t)((-input2[inIdx].cmd * speedBlend) >> 15);
+-          }
+-        }
+-      #endif
+-
+-      // ####### LOW-PASS FILTER #######
+-      rateLimiter16(input1[inIdx].cmd, rate, &steerRateFixdt);
+-      rateLimiter16(input2[inIdx].cmd, rate, &speedRateFixdt);
+-      filtLowPass32(steerRateFixdt >> 4, FILTER, &steerFixdt);
+-      filtLowPass32(speedRateFixdt >> 4, FILTER, &speedFixdt);
+-      steer = (int16_t)(steerFixdt >> 16);  // convert fixed-point to integer
+-      speed = (int16_t)(speedFixdt >> 16);  // convert fixed-point to integer
+-
+-      // ####### VARIANT_HOVERCAR #######
+-      #ifdef VARIANT_HOVERCAR
+-      if (inIdx == CONTROL_ADC) {               // Only use use implementation below if pedals are in use (ADC input)
+-
+-        #ifdef MULTI_MODE_DRIVE
+-        if (speed >= max_speed) {
+-          speed = max_speed;
+-        }
+-        #endif
+-
+-        if (!MultipleTapBrake.b_multipleTap) {  // Check driving direction
+-          speed = steer + speed;                // Forward driving: in this case steer = Brake, speed = Throttle
+-        } else {
+-          speed = steer - speed;                // Reverse driving: in this case steer = Brake, speed = Throttle
+-        }
+-        steer = 0;                              // Do not apply steering to avoid side effects if STEER_COEFFICIENT is NOT 0
+-      }
+-      #endif
+-
+-      #if defined(TANK_STEERING) && !defined(VARIANT_HOVERCAR) && !defined(VARIANT_SKATEBOARD) 
+-        // Tank steering (no mixing)
+-        cmdL = steer; 
+-        cmdR = speed;
+-      #else 
+-        // ####### MIXER #######
+-        mixerFcn(speed << 4, steer << 4, &cmdR, &cmdL);   // This function implements the equations above
++    // ####### MOTOR ENABLING: Only if the initial input is very small (for SAFETY) #######
++    if (enable == 0 && !rtY_Left.z_errCode && !rtY_Right.z_errCode && 
++        ABS(input1[inIdx].cmd) < 50 && ABS(input2[inIdx].cmd) < 50 && inputEnable){
++      beepShort(6);                     // make 2 beeps indicating the motor enable
++      beepShort(4); HAL_Delay(100);
++      steerFixdt = speedFixdt = 0;      // reset filters
++      enable = 1;                       // enable motors
++      #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
++      printf("-- Motors enabled --\r\n");
+       #endif
++    }
+ 
++    if (!inputEnable) {
++      enable = 0;
++    }
+ 
+-      // ####### SET OUTPUTS (if the target change is less than +/- 100) #######
+-      #ifdef INVERT_R_DIRECTION
+-        pwmr = cmdR;
+-      #else
+-        pwmr = -cmdR;
+-      #endif
+-      #ifdef INVERT_L_DIRECTION
+-        pwml = -cmdL;
+-      #else
+-        pwml = cmdL;
+-      #endif
++    #if defined(ELECTRIC_BRAKE_ENABLE)
++      uint16_t speedBlend;                                        // Calculate speed Blend, a number between [0, 1] in fixdt(0,16,15)
++      speedBlend = (uint16_t)(((CLAMP(speedAvgAbs,10,60) - 10) << 15) / 50); // speedBlend [0,1] is within [10 rpm, 60rpm]
+     #endif
+ 
+-    #ifdef VARIANT_TRANSPOTTER
+-      distance    = CLAMP(input1[inIdx].cmd - 180, 0, 4095);
+-      steering    = (input2[inIdx].cmd - 2048) / 2048.0;
+-      distanceErr = distance - (int)(setDistance * 1345);
+-
+-      if (nunchuk_connected == 0) {
+-        cmdL = cmdL * 0.8f + (CLAMP(distanceErr + (steering*((float)MAX(ABS(distanceErr), 50)) * ROT_P), -850, 850) * -0.2f);
+-        cmdR = cmdR * 0.8f + (CLAMP(distanceErr - (steering*((float)MAX(ABS(distanceErr), 50)) * ROT_P), -850, 850) * -0.2f);
+-        if (distanceErr > 0) {
+-          enable = 1;
+-        }
+-        if (distanceErr > -300) {
+-          #ifdef INVERT_R_DIRECTION
+-            pwmr = cmdR;
+-          #else
+-            pwmr = -cmdR;
+-          #endif
+-          #ifdef INVERT_L_DIRECTION
+-            pwml = -cmdL;
+-          #else
+-            pwml = cmdL;
+-          #endif
+-
+-          if (checkRemote) {
+-            if (!HAL_GPIO_ReadPin(LED_PORT, LED_PIN)) {
+-              //enable = 1;
+-            } else {
+-              enable = 0;
+-            }
+-          }
+-        } else {
+-          enable = 0;
+-        }
+-        timeoutCntGen = 0;
+-        timeoutFlgGen = 0;
+-      }
++    #ifdef STANDSTILL_HOLD_ENABLE
++      standstillHold();                                           // Apply Standstill Hold functionality. Only available and makes sense for VOLTAGE or TORQUE Mode
++    #endif
+ 
+-      if (timeoutFlgGen) {
+-        pwml = 0;
+-        pwmr = 0;
+-        enable = 0;
+-        #ifdef SUPPORT_LCD
+-          LCD_SetLocation(&lcd,  0, 0); LCD_WriteString(&lcd, "Len:");
+-          LCD_SetLocation(&lcd,  8, 0); LCD_WriteString(&lcd, "m(");
+-          LCD_SetLocation(&lcd, 14, 0); LCD_WriteString(&lcd, "m)");
+-        #endif
+-        HAL_Delay(1000);
+-        nunchuk_connected = 0;
+-      }
++    #ifdef ELECTRIC_BRAKE_ENABLE
++      electricBrake(speedBlend, 0);  // Apply Electric Brake. Only available and makes sense for TORQUE Mode
++    #endif
+ 
+-      if ((distance / 1345.0) - setDistance > 0.5 && (lastDistance / 1345.0) - setDistance > 0.5) { // Error, robot too far away!
+-        enable = 0;
+-        beepLong(5);
+-        #ifdef SUPPORT_LCD
+-          LCD_ClearDisplay(&lcd);
+-          HAL_Delay(5);
+-          LCD_SetLocation(&lcd, 0, 0); LCD_WriteString(&lcd, "Emergency Off!");
+-          LCD_SetLocation(&lcd, 0, 1); LCD_WriteString(&lcd, "Keeper too fast.");
+-        #endif
+-        poweroff();
+-      }
++    // ####### LOW-PASS FILTER #######
++    rateLimiter16(input1[inIdx].cmd, rate, &steerRateFixdt);
++    rateLimiter16(input2[inIdx].cmd, rate, &speedRateFixdt);
++    filtLowPass32(steerRateFixdt >> 4, FILTER, &steerFixdt);
++    filtLowPass32(speedRateFixdt >> 4, FILTER, &speedFixdt);
++    steer = (int16_t)(steerFixdt >> 16);  // convert fixed-point to integer
++    speed = (int16_t)(speedFixdt >> 16);  // convert fixed-point to integer
++
++    #if defined(TANK_STEERING) && !defined(VARIANT_SKATEBOARD) 
++      // Tank steering (no mixing)
++      cmdL = steer; 
++      cmdR = speed;
++    #else 
++      // ####### MIXER #######
++      mixerFcn(speed << 4, steer << 4, &cmdR, &cmdL);   // This function implements the equations above
++    #endif
+ 
+-      #ifdef SUPPORT_NUNCHUK
+-        if (transpotter_counter % 500 == 0) {
+-          if (nunchuk_connected == 0 && enable == 0) {
+-              if(Nunchuk_Read() == NUNCHUK_CONNECTED) {
+-                #ifdef SUPPORT_LCD
+-                  LCD_SetLocation(&lcd, 0, 0); LCD_WriteString(&lcd, "Nunchuk Control");
+-                #endif
+-                nunchuk_connected = 1;
+-	      }
+-	    } else {
+-              nunchuk_connected = 0;
+-	    }
+-          }
+-        }   
+-      #endif
+ 
+-      #ifdef SUPPORT_LCD
+-        if (transpotter_counter % 100 == 0) {
+-          if (LCDerrorFlag == 1 && enable == 0) {
+-
+-          } else {
+-            if (nunchuk_connected == 0) {
+-              LCD_SetLocation(&lcd,  4, 0); LCD_WriteFloat(&lcd,distance/1345.0,2);
+-              LCD_SetLocation(&lcd, 10, 0); LCD_WriteFloat(&lcd,setDistance,2);
+-            }
+-            LCD_SetLocation(&lcd,  4, 1); LCD_WriteFloat(&lcd,batVoltage, 1);
+-            // LCD_SetLocation(&lcd, 11, 1); LCD_WriteFloat(&lcd,MAX(ABS(currentR), ABS(currentL)),2);
+-          }
+-        }
+-      #endif
+-      transpotter_counter++;
++    // ####### SET OUTPUTS (if the target change is less than +/- 100) #######
++    #ifdef INVERT_R_DIRECTION
++      pwmr = cmdR;
++    #else
++      pwmr = -cmdR;
++    #endif
++    #ifdef INVERT_L_DIRECTION
++      pwml = -cmdL;
++    #else
++      pwml = cmdL;
+     #endif
+ 
+     // ####### SIDEBOARDS HANDLING #######
+@@ -472,7 +262,7 @@ int main(void) {
+     #if defined(FEEDBACK_SERIAL_USART3)
+       sideboardLeds(&sideboard_leds_R);
+     #endif
+-    
++  
+ 
+     // ####### CALC BOARD TEMPERATURE #######
+     filtLowPass32(adc_buffer.temp, TEMP_FILT_COEF, &board_temp_adcFixdt);
+@@ -508,20 +298,24 @@ int main(void) {
+ 
+     // ####### FEEDBACK SERIAL OUT #######
+     #if defined(FEEDBACK_SERIAL_USART2) || defined(FEEDBACK_SERIAL_USART3)
+-      if (main_loop_counter % 2 == 0) {    // Send data periodically every 10 ms
++      if (main_loop_counter % 2 == 0) {    // Send data periodically every 2 = 10 ms, 10 = 50
+         Feedback.start	        = (uint16_t)SERIAL_START_FRAME;
+         Feedback.cmd1           = (int16_t)input1[inIdx].cmd;
+         Feedback.cmd2           = (int16_t)input2[inIdx].cmd;
+         Feedback.speedR_meas	  = (int16_t)rtY_Right.n_mot;
+         Feedback.speedL_meas	  = (int16_t)rtY_Left.n_mot;
++        Feedback.posR           = (int16_t)odom_r;
++        Feedback.posL           = (int16_t)odom_l;
++        Feedback.currentR          = (int16_t)left_dc_curr;    // Left DC Link Current * 100 
++        Feedback.currentL          = (int16_t)right_dc_curr;    // Left DC Link Current * 100 
+         Feedback.batVoltage	    = (int16_t)batVoltageCalib;
+         Feedback.boardTemp	    = (int16_t)board_temp_deg_c;
++        Feedback.isCharging     = (uint8_t)!HAL_GPIO_ReadPin(CHARGER_PORT,CHARGER_PIN);
+ 
+         #if defined(FEEDBACK_SERIAL_USART2)
+           if(__HAL_DMA_GET_COUNTER(huart2.hdmatx) == 0) {
+-            Feedback.cmdLed     = (uint16_t)sideboard_leds_L;
+             Feedback.checksum   = (uint16_t)(Feedback.start ^ Feedback.cmd1 ^ Feedback.cmd2 ^ Feedback.speedR_meas ^ Feedback.speedL_meas 
+-                                           ^ Feedback.batVoltage ^ Feedback.boardTemp ^ Feedback.cmdLed);
++                                           ^ Feedback.batVoltage ^ Feedback.boardTemp ^ Feedback.statusCode ^ Feedback.isCharging ^ Feedback.currentR ^ Feedback.currentL);
+ 
+             HAL_UART_Transmit_DMA(&huart2, (uint8_t *)&Feedback, sizeof(Feedback));
+           }
+@@ -546,20 +340,27 @@ int main(void) {
+       #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
+         printf("Powering off, temperature is too high\r\n");
+       #endif
++      Feedback.statusCode = ERROR_MCB_TEMP;
+       poweroff();
+     } else if ( BAT_DEAD_ENABLE && batVoltage < BAT_DEAD && speedAvgAbs < 20){
+       #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
+         printf("Powering off, battery voltage is too low\r\n");
+       #endif
++      Feedback.statusCode = ERROR_MCB_BATTERY;
+       poweroff();
+     } else if (rtY_Left.z_errCode || rtY_Right.z_errCode) {                                           // 1 beep (low pitch): Motor error, disable motors
+       enable = 0;
++      if (rtY_Left.z_errCode) {
++        Feedback.statusCode = ERROR_MCB_HALL_L;
++      } else {
++        Feedback.statusCode = ERROR_MCB_HALL_R;
++      }
+       beepCount(1, 24, 1);
+     } else if (timeoutFlgADC) {                                                                       // 2 beeps (low pitch): ADC timeout
+       beepCount(2, 24, 1);
+     } else if (timeoutFlgSerial) {                                                                    // 3 beeps (low pitch): Serial timeout
+       beepCount(3, 24, 1);
+-    } else if (timeoutFlgGen) {                                                                       // 4 beeps (low pitch): General timeout (PPM, PWM, Nunchuk)
++    } else if (timeoutFlgGen) {                                                                       // 4 beeps (low pitch): General timeout (PWM)
+       beepCount(4, 24, 1);
+     } else if (TEMP_WARNING_ENABLE && board_temp_deg_c >= TEMP_WARNING) {                             // 5 beeps (low pitch): Mainboard temperature warning
+       beepCount(5, 24, 1);
+@@ -567,15 +368,13 @@ int main(void) {
+       beepCount(0, 10, 6);
+     } else if (BAT_LVL2_ENABLE && batVoltage < BAT_LVL2) {                                            // 1 beep slow (medium pitch): Low bat 2
+       beepCount(0, 10, 30);
+-    } else if (BEEPS_BACKWARD && (((cmdR < -50 || cmdL < -50) && speedAvg < 0) || MultipleTapBrake.b_multipleTap)) { // 1 beep fast (high pitch): Backward spinning motors
++    } else if (BEEPS_BACKWARD && (((cmdR < -50 || cmdL < -50) && speedAvg < 0))) { // 1 beep fast (high pitch): Backward spinning motors
+       beepCount(0, 5, 1);
+-      backwardDrive = 1;
+     } else {  // do not beep
+       beepCount(0, 0, 0);
+-      backwardDrive = 0;
++      Feedback.statusCode = NO_ERROR_MCB;
+     }
+ 
+-
+     inactivity_timeout_counter++;
+ 
+     // ####### INACTIVITY TIMEOUT #######
+@@ -583,7 +382,7 @@ int main(void) {
+       inactivity_timeout_counter = 0;
+     }
+ 
+-    #if defined(CRUISE_CONTROL_SUPPORT) || defined(STANDSTILL_HOLD_ENABLE)
++    #if defined(STANDSTILL_HOLD_ENABLE)
+       if ((abs(rtP_Left.n_cruiseMotTgt)  > 50 && rtP_Left.b_cruiseCtrlEna) || 
+           (abs(rtP_Right.n_cruiseMotTgt) > 50 && rtP_Right.b_cruiseCtrlEna)) {
+         inactivity_timeout_counter = 0;
+@@ -594,6 +393,7 @@ int main(void) {
+       #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
+         printf("Powering off, wheels were inactive for too long\r\n");
+       #endif
++      Feedback.statusCode = ERROR_MCB_INACTIVITY;
+       poweroff();
+     }
+ 
+diff --git a/Src/pcf8574.c b/Src/pcf8574.c
+deleted file mode 100644
+index d4afd8f..0000000
+--- a/Src/pcf8574.c
++++ /dev/null
+@@ -1,58 +0,0 @@
+-/*
+- * pcf8574.c
+- *
+- *  Created on: Dec 30, 2014
+- *      Author: peter
+- */
+-
+-#include "pcf8574.h"
+-
+-PCF8574_RESULT PCF8574_Init(PCF8574_HandleTypeDef* handle) {
+-
+-	handle->PCF_I2C_ADDRESS &= 0x07;
+-
+-	/*if (handle->i2c.State == HAL_I2C_STATE_RESET) {
+-		handle->i2c.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+-		handle->i2c.Init.DualAddressMode = I2C_DUALADDRESS_DISABLED;
+-		handle->i2c.Init.DutyCycle = I2C_DUTYCYCLE_2;
+-		handle->i2c.Init.NoStretchMode = I2C_NOSTRETCH_DISABLED;
+-		handle->i2c.Init.OwnAddress1 = 0xFE;
+-		if (HAL_I2C_Init(&handle->i2c) != HAL_OK) {
+-			handle->errorCallback(PCF8574_ERROR);
+-			return PCF8574_ERROR;
+-		}
+-	}*/
+-	return PCF8574_OK;
+-}
+-
+-PCF8574_RESULT PCF8574_DeInit(PCF8574_HandleTypeDef* handle) {
+-	HAL_I2C_DeInit(&handle->i2c);
+-	return PCF8574_OK;
+-}
+-
+-PCF8574_RESULT PCF8574_Write(PCF8574_HandleTypeDef* handle, uint8_t val) {
+-	if (HAL_I2C_Master_Transmit(&handle->i2c,
+-			(handle->PCF_I2C_ADDRESS << 1) | PCF8574_I2C_ADDRESS_MASK, &val, 1,
+-			handle->PCF_I2C_TIMEOUT) != HAL_OK) {
+-		//handle->errorCallback(PCF8574_ERROR);
+-		return PCF8574_ERROR;
+-	}
+-
+-	/*if (HAL_I2C_Master_Transmit_DMA(&handle->i2c,
+-			(handle->PCF_I2C_ADDRESS << 1) | PCF8574_I2C_ADDRESS_MASK, &val, 1) != HAL_OK) {
+-		handle->errorCallback(PCF8574_ERROR);
+-		//<return PCF8574_ERROR;
+-	}*/
+-
+-	//HAL_I2C_Master_Transmit_DMA(&hi2c2, 0xA4, (uint8_t*)ai2cBuffer, 2);
+-	return PCF8574_OK;
+-}
+-
+-PCF8574_RESULT PCF8574_Read(PCF8574_HandleTypeDef* handle, uint8_t* val) {
+-	if (HAL_I2C_Master_Receive(&handle->i2c,
+-			(handle->PCF_I2C_ADDRESS << 1) | PCF8574_I2C_ADDRESS_MASK, val, 1,
+-			handle->PCF_I2C_TIMEOUT) != HAL_OK) {
+-		return PCF8574_ERROR;
+-	}
+-	return PCF8574_OK;
+-}
+diff --git a/Src/setup.c b/Src/setup.c
+index 3a8829f..b70b99d 100644
+--- a/Src/setup.c
++++ b/Src/setup.c
+@@ -278,84 +278,6 @@ void HAL_UART_MspDeInit(UART_HandleTypeDef* uartHandle)
+ } 
+ #endif
+ 
+-DMA_HandleTypeDef hdma_i2c2_rx;
+-DMA_HandleTypeDef hdma_i2c2_tx;
+-
+-void I2C_Init(void)
+-{
+-  /* Initialise I2C2 GPIO pins
+-  *  I2C2 GPIO Configuration
+-  *  PB10     ------> I2C2_SCL
+-  *  PB11     ------> I2C2_SDA
+-  */
+-  GPIO_InitTypeDef GPIO_InitStruct;
+-  __HAL_RCC_GPIOB_CLK_ENABLE();
+-  GPIO_InitStruct.Pin = GPIO_PIN_10|GPIO_PIN_11;
+-  GPIO_InitStruct.Mode = GPIO_MODE_AF_OD;
+-  GPIO_InitStruct.Pull = GPIO_NOPULL;
+-  GPIO_InitStruct.Speed = GPIO_SPEED_FREQ_HIGH;
+-  HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
+-
+-  /* Initialise I2C peripheral */
+-  __HAL_RCC_I2C2_CLK_ENABLE();
+-  hi2c2.Instance = I2C2;
+-  hi2c2.Init.ClockSpeed = 200000;
+-  hi2c2.Init.DutyCycle = I2C_DUTYCYCLE_2;
+-  hi2c2.Init.OwnAddress1 = 0;
+-  hi2c2.Init.AddressingMode = I2C_ADDRESSINGMODE_7BIT;
+-  hi2c2.Init.DualAddressMode = I2C_DUALADDRESS_DISABLE;
+-  hi2c2.Init.OwnAddress2 = 0;
+-  hi2c2.Init.GeneralCallMode = I2C_GENERALCALL_DISABLE;
+-  hi2c2.Init.NoStretchMode = I2C_NOSTRETCH_DISABLE;
+-  __HAL_RCC_I2C2_FORCE_RESET();
+-  __HAL_RCC_I2C2_RELEASE_RESET();
+-  HAL_I2C_Init(&hi2c2);
+-
+-  /* Peripheral DMA init*/
+-/*  __HAL_RCC_DMA1_CLK_ENABLE();
+-*/  
+-  /* DMA1_Channel4_IRQn interrupt configuration */
+-/*  HAL_NVIC_SetPriority(DMA1_Channel4_IRQn, 1, 4);
+-  HAL_NVIC_EnableIRQ(DMA1_Channel4_IRQn);
+-*/
+-  /* DMA1_Channel5_IRQn interrupt configuration */
+-/*  HAL_NVIC_SetPriority(DMA1_Channel5_IRQn, 1, 3);
+-  HAL_NVIC_EnableIRQ(DMA1_Channel5_IRQn);
+-*/
+-
+-/*  hdma_i2c2_rx.Instance = DMA1_Channel5;
+-  hdma_i2c2_rx.Init.Direction = DMA_PERIPH_TO_MEMORY;
+-  hdma_i2c2_rx.Init.PeriphInc = DMA_PINC_DISABLE;
+-  hdma_i2c2_rx.Init.MemInc = DMA_MINC_ENABLE;
+-  hdma_i2c2_rx.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+-  hdma_i2c2_rx.Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+-  hdma_i2c2_rx.Init.Mode = DMA_NORMAL;
+-  hdma_i2c2_rx.Init.Priority = DMA_PRIORITY_MEDIUM;
+-  HAL_DMA_Init(&hdma_i2c2_rx);
+-
+-  __HAL_LINKDMA(&hi2c2,hdmarx,hdma_i2c2_rx);
+-*/
+-
+-/*  hdma_i2c2_tx.Instance = DMA1_Channel4;
+-  hdma_i2c2_tx.Init.Direction = DMA_MEMORY_TO_PERIPH;
+-  hdma_i2c2_tx.Init.PeriphInc = DMA_PINC_DISABLE;
+-  hdma_i2c2_tx.Init.MemInc = DMA_MINC_ENABLE;
+-  hdma_i2c2_tx.Init.PeriphDataAlignment = DMA_PDATAALIGN_BYTE;
+-  hdma_i2c2_tx.Init.MemDataAlignment = DMA_MDATAALIGN_BYTE;
+-  hdma_i2c2_tx.Init.Mode = DMA_NORMAL;
+-  hdma_i2c2_tx.Init.Priority = DMA_PRIORITY_MEDIUM;
+-  HAL_DMA_Init(&hdma_i2c2_tx);
+-
+-  __HAL_LINKDMA(&hi2c2,hdmatx,hdma_i2c2_tx);
+-*/
+-  /* Peripheral interrupt init */
+-/*  HAL_NVIC_SetPriority(I2C2_EV_IRQn, 0, 0);
+-  HAL_NVIC_EnableIRQ(I2C2_EV_IRQn);
+-  HAL_NVIC_SetPriority(I2C2_ER_IRQn, 0, 0);
+-  HAL_NVIC_EnableIRQ(I2C2_ER_IRQn);
+-*/
+-}
+-
+ void MX_GPIO_Init(void) {
+   GPIO_InitTypeDef GPIO_InitStruct;
+ 
+@@ -390,14 +312,6 @@ void MX_GPIO_Init(void) {
+   GPIO_InitStruct.Pin = CHARGER_PIN;
+   HAL_GPIO_Init(CHARGER_PORT, &GPIO_InitStruct);
+ 
+-  #if defined(SUPPORT_BUTTONS_LEFT) || defined(SUPPORT_BUTTONS_RIGHT)
+-  GPIO_InitStruct.Pin = BUTTON1_PIN;
+-  HAL_GPIO_Init(BUTTON1_PORT, &GPIO_InitStruct);
+-  GPIO_InitStruct.Pin = BUTTON2_PIN;
+-  HAL_GPIO_Init(BUTTON2_PORT, &GPIO_InitStruct);
+-  #endif
+-  
+-
+   GPIO_InitStruct.Pull = GPIO_NOPULL;
+ 
+   GPIO_InitStruct.Pin = BUTTON_PIN;
+@@ -440,12 +354,10 @@ void MX_GPIO_Init(void) {
+   HAL_GPIO_Init(DCLINK_PORT, &GPIO_InitStruct);
+ 
+   //Analog in
+-  #if !defined(SUPPORT_BUTTONS_LEFT)
+   GPIO_InitStruct.Pin = GPIO_PIN_3;
+   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+   GPIO_InitStruct.Pin = GPIO_PIN_2;
+   HAL_GPIO_Init(GPIOA, &GPIO_InitStruct);
+-  #endif
+ 
+   GPIO_InitStruct.Mode = GPIO_MODE_AF_PP;
+ 
+diff --git a/Src/stm32f1xx_it.c b/Src/stm32f1xx_it.c
+index 278fcca..2d6bf24 100644
+--- a/Src/stm32f1xx_it.c
++++ b/Src/stm32f1xx_it.c
+@@ -38,10 +38,6 @@
+ #include "config.h"
+ #include "util.h"
+ 
+-extern DMA_HandleTypeDef hdma_i2c2_rx;
+-extern DMA_HandleTypeDef hdma_i2c2_tx;
+-extern I2C_HandleTypeDef hi2c2;
+-
+ extern DMA_HandleTypeDef hdma_usart2_rx;
+ extern DMA_HandleTypeDef hdma_usart2_tx;
+ extern DMA_HandleTypeDef hdma_usart3_rx;
+@@ -191,64 +187,6 @@ void SysTick_Handler(void) {
+   /* USER CODE END SysTick_IRQn 1 */
+ }
+ 
+-#ifdef CONTROL_NUNCHUK
+-extern I2C_HandleTypeDef hi2c2;
+-void I2C1_EV_IRQHandler(void)
+-{
+-  HAL_I2C_EV_IRQHandler(&hi2c2);
+-}
+-
+-void I2C1_ER_IRQHandler(void)
+-{
+-  HAL_I2C_ER_IRQHandler(&hi2c2);
+-}
+-
+-/**
+-* @brief This function handles DMA1 channel4 global interrupt.
+-*/
+-void DMA1_Channel4_IRQHandler(void)
+-{
+-  /* USER CODE BEGIN DMA1_Channel4_IRQn 0 */
+-
+-  /* USER CODE END DMA1_Channel4_IRQn 0 */
+-  HAL_DMA_IRQHandler(&hdma_i2c2_tx);
+-  /* USER CODE BEGIN DMA1_Channel4_IRQn 1 */
+-
+-  /* USER CODE END DMA1_Channel4_IRQn 1 */
+-}
+-
+-/**
+-* @brief This function handles DMA1 channel5 global interrupt.
+-*/
+-void DMA1_Channel5_IRQHandler(void)
+-{
+-  /* USER CODE BEGIN DMA1_Channel5_IRQn 0 */
+-
+-  /* USER CODE END DMA1_Channel5_IRQn 0 */
+-  HAL_DMA_IRQHandler(&hdma_i2c2_rx);
+-  /* USER CODE BEGIN DMA1_Channel5_IRQn 1 */
+-
+-  /* USER CODE END DMA1_Channel5_IRQn 1 */
+-}
+-#endif
+-
+-#ifdef CONTROL_PPM_LEFT
+-void EXTI3_IRQHandler(void)
+-{
+-  __HAL_GPIO_EXTI_CLEAR_IT(PPM_PIN);
+-  PPM_ISR_Callback();    
+-}
+-#endif
+-#ifdef CONTROL_PPM_RIGHT
+-void EXTI15_10_IRQHandler(void)
+-{
+-  if(__HAL_GPIO_EXTI_GET_IT(PPM_PIN) != RESET) {
+-    __HAL_GPIO_EXTI_CLEAR_IT(PPM_PIN);
+-    PPM_ISR_Callback();
+-  }
+-}
+-#endif
+-
+ #ifdef CONTROL_PWM_LEFT
+ void EXTI2_IRQHandler(void)
+ {    
+diff --git a/Src/util.c b/Src/util.c
+index cf46bff..e077b5a 100644
+--- a/Src/util.c
++++ b/Src/util.c
+@@ -31,10 +31,6 @@
+ #include "rtwtypes.h"
+ #include "comms.h"
+ 
+-#if defined(DEBUG_I2C_LCD) || defined(SUPPORT_LCD)
+-#include "hd44780.h"
+-#endif
+-
+ /* =========================== Variable Definitions =========================== */
+ 
+ //------------------------------------------------------------------------
+@@ -53,15 +49,10 @@ extern uint8_t buzzerPattern;           // global variable for the buzzer patter
+ 
+ extern uint8_t enable;                  // global variable for motor enable
+ 
+-extern uint8_t nunchuk_data[6];
+ extern volatile uint32_t timeoutCntGen; // global counter for general timeout counter
+ extern volatile uint8_t  timeoutFlgGen; // global flag for general timeout counter
+ extern volatile uint32_t main_loop_counter;
+ 
+-#if defined(CONTROL_PPM_LEFT) || defined(CONTROL_PPM_RIGHT)
+-extern volatile uint16_t ppm_captured_value[PPM_NUM_CHANNELS+1];
+-#endif
+-
+ #if defined(CONTROL_PWM_LEFT) || defined(CONTROL_PWM_RIGHT)
+ extern volatile uint16_t pwm_captured_ch1_value;
+ extern volatile uint16_t pwm_captured_ch2_value;
+@@ -99,6 +90,8 @@ InputStruct input1[INPUTS_NR] = { {0, 0, 0, PRI_INPUT1} };
+ InputStruct input2[INPUTS_NR] = { {0, 0, 0, PRI_INPUT2} };
+ #endif
+ 
++uint8_t inputEnable = false;
++
+ int16_t  speedAvg;                      // average measured speed
+ int16_t  speedAvgAbs;                   // average measured speed in absolute
+ uint8_t  timeoutFlgADC    = 0;          // Timeout Flag for ADC Protection:    0 = OK, 1 = Problem detected (line disconnected or wrong ADC data)
+@@ -107,16 +100,7 @@ uint8_t  timeoutFlgSerial = 0;          // Timeout Flag for Rx Serial command: 0
+ uint8_t  ctrlModReqRaw = CTRL_MOD_REQ;
+ uint8_t  ctrlModReq    = CTRL_MOD_REQ;  // Final control mode request 
+ 
+-#if defined(DEBUG_I2C_LCD) || defined(SUPPORT_LCD)
+-LCD_PCF8574_HandleTypeDef lcd;
+-#endif
+-
+-#ifdef VARIANT_TRANSPOTTER
+-float    setDistance;
+-uint16_t VirtAddVarTab[NB_OF_VAR] = {1337};       // Virtual address defined by the user: 0xFFFF value is prohibited
+-static   uint16_t saveValue       = 0;
+-static   uint8_t  saveValue_valid = 0;
+-#elif !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
++#if !defined(VARIANT_HOVERBOARD)
+ uint16_t VirtAddVarTab[NB_OF_VAR] = {1000, 1001, 1002, 1003, 1004, 1005, 1006, 1007, 1008, 1009,
+                                      1010, 1011, 1012, 1013, 1014, 1015, 1016, 1017, 1018};
+ #else
+@@ -131,7 +115,7 @@ static int16_t INPUT_MAX;             // [-] Input target maximum limitation
+ static int16_t INPUT_MIN;             // [-] Input target minimum limitation
+ 
+ 
+-#if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
++#if !defined(VARIANT_HOVERBOARD)
+   static uint8_t  cur_spd_valid  = 0;
+   static uint8_t  inp_cal_valid  = 0;
+ #endif
+@@ -186,16 +170,7 @@ static uint32_t commandR_len = sizeof(commandR);
+   #endif
+ #endif
+ 
+-#if defined(SUPPORT_BUTTONS) || defined(SUPPORT_BUTTONS_LEFT) || defined(SUPPORT_BUTTONS_RIGHT)
+-static uint8_t button1;                 // Blue
+-static uint8_t button2;                 // Green
+-#endif
+-
+-#ifdef VARIANT_HOVERCAR
+-static uint8_t brakePressed;
+-#endif
+-
+-#if defined(CRUISE_CONTROL_SUPPORT) || (defined(STANDSTILL_HOLD_ENABLE) && (CTRL_TYP_SEL == FOC_CTRL) && (CTRL_MOD_REQ != SPD_MODE))
++#if (defined(STANDSTILL_HOLD_ENABLE) && (CTRL_TYP_SEL == FOC_CTRL) && (CTRL_MOD_REQ != SPD_MODE))
+ static uint8_t cruiseCtrlAcv = 0;
+ static uint8_t standstillAcv = 0;
+ #endif
+@@ -297,7 +272,7 @@ void Input_Init(void) {
+     UART_DisableRxErrors(&huart3);
+   #endif
+ 
+-  #if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
++  #if !defined(VARIANT_HOVERBOARD)
+     uint16_t writeCheck, readVal;
+     HAL_FLASH_Unlock();
+     EE_Init();            /* EEPROM Init */
+@@ -347,55 +322,19 @@ void Input_Init(void) {
+     HAL_FLASH_Lock();
+   #endif
+ 
+-  #ifdef VARIANT_TRANSPOTTER
+-    enable = 1;
+-
+-    HAL_FLASH_Unlock();
+-    EE_Init();            /* EEPROM Init */
+-    EE_ReadVariable(VirtAddVarTab[0], &saveValue);
+-    HAL_FLASH_Lock();
+-
+-    setDistance = saveValue / 1000.0;
+-    if (setDistance < 0.2) {
+-      setDistance = 1.0;
+-    }
+-  #endif
+-
+-  #if defined(DEBUG_I2C_LCD) || defined(SUPPORT_LCD)
+-    I2C_Init();
+-    HAL_Delay(50);
+-    lcd.pcf8574.PCF_I2C_ADDRESS = 0x27;
+-    lcd.pcf8574.PCF_I2C_TIMEOUT = 5;
+-    lcd.pcf8574.i2c             = hi2c2;
+-    lcd.NUMBER_OF_LINES         = NUMBER_OF_LINES_2;
+-    lcd.type                    = TYPE0;
+-
+-    if(LCD_Init(&lcd)!=LCD_OK) {
+-        // error occured
+-        //TODO while(1);
+-    }
++  // #ifdef VARIANT_TRANSPOTTER
++  //   enable = 1;
+ 
+-    LCD_ClearDisplay(&lcd);
+-    HAL_Delay(5);
+-    LCD_SetLocation(&lcd, 0, 0);
+-    #ifdef VARIANT_TRANSPOTTER
+-      LCD_WriteString(&lcd, "TranspOtter V2.1");
+-    #else
+-      LCD_WriteString(&lcd, "Hover V2.0");
+-    #endif
+-    LCD_SetLocation(&lcd,  0, 1); LCD_WriteString(&lcd, "Initializing...");
+-  #endif
++  //   HAL_FLASH_Unlock();
++  //   EE_Init();            /* EEPROM Init */
++  //   EE_ReadVariable(VirtAddVarTab[0], &saveValue);
++  //   HAL_FLASH_Lock();
+ 
+-  #if defined(VARIANT_TRANSPOTTER) && defined(SUPPORT_LCD)
+-    LCD_ClearDisplay(&lcd);
+-    HAL_Delay(5);
+-    LCD_SetLocation(&lcd,  0, 1); LCD_WriteString(&lcd, "Bat:");
+-    LCD_SetLocation(&lcd,  8, 1); LCD_WriteString(&lcd, "V");
+-    LCD_SetLocation(&lcd, 15, 1); LCD_WriteString(&lcd, "A");
+-    LCD_SetLocation(&lcd,  0, 0); LCD_WriteString(&lcd, "Len:");
+-    LCD_SetLocation(&lcd,  8, 0); LCD_WriteString(&lcd, "m(");
+-    LCD_SetLocation(&lcd, 14, 0); LCD_WriteString(&lcd, "m)");
+-  #endif
++  //   setDistance = saveValue / 1000.0;
++  //   if (setDistance < 0.2) {
++  //     setDistance = 1.0;
++  //   }
++  // #endif
+ }
+ 
+ /**
+@@ -504,7 +443,7 @@ void adcCalibLim(void) {
+     return;
+   }
+ 
+-#if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
++#if !defined(VARIANT_HOVERBOARD)
+ 
+   #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
+   printf("Input calibration started...\r\n");
+@@ -615,7 +554,7 @@ void updateCurSpdLim(void) {
+     return;
+   }
+ 
+-#if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
++#if !defined(VARIANT_HOVERBOARD)
+ 
+   #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
+   printf("Torque and Speed limits update started...\r\n");
+@@ -727,31 +666,6 @@ void electricBrake(uint16_t speedBlend, uint8_t reverseDir) {
+   #endif
+ }
+ 
+- /*
+- * Cruise Control Function
+- * This function activates/deactivates cruise control.
+- * 
+- * Input: button (as a pulse)
+- * Output: cruiseCtrlAcv
+- */
+-void cruiseControl(uint8_t button) {
+-  #ifdef CRUISE_CONTROL_SUPPORT
+-    if (button && !rtP_Left.b_cruiseCtrlEna) {                          // Cruise control activated
+-      rtP_Left.n_cruiseMotTgt   = rtY_Left.n_mot;
+-      rtP_Right.n_cruiseMotTgt  = rtY_Right.n_mot;
+-      rtP_Left.b_cruiseCtrlEna  = 1;
+-      rtP_Right.b_cruiseCtrlEna = 1;
+-      cruiseCtrlAcv = 1;
+-      beepShortMany(2, 1);                                              // 200 ms beep delay. Acts as a debounce also.
+-    } else if (button && rtP_Left.b_cruiseCtrlEna && !standstillAcv) {  // Cruise control deactivated if no Standstill Hold is active
+-      rtP_Left.b_cruiseCtrlEna  = 0;
+-      rtP_Right.b_cruiseCtrlEna = 0;
+-      cruiseCtrlAcv = 0;
+-      beepShortMany(2, -1);
+-    }
+-  #endif
+-}
+-
+  /*
+  * Check Input Type
+  * This function identifies the input type: 0: Disabled, 1: Normal Pot, 2: Middle Resting Pot
+@@ -840,19 +754,6 @@ void readInputRaw(void) {
+     }
+     #endif
+ 
+-    #if defined(CONTROL_NUNCHUK) || defined(SUPPORT_NUNCHUK)
+-    if (Nunchuk_Read() == NUNCHUK_CONNECTED) {
+-      if (inIdx == CONTROL_NUNCHUK) {
+-        input1[inIdx].raw = (nunchuk_data[0] - 127) * 8; // X axis 0-255
+-        input2[inIdx].raw = (nunchuk_data[1] - 128) * 8; // Y axis 0-255
+-      }
+-      #ifdef SUPPORT_BUTTONS
+-        button1 = (uint8_t)nunchuk_data[5] & 1;
+-        button2 = (uint8_t)(nunchuk_data[5] >> 1) & 1;
+-      #endif
+-    }
+-    #endif
+-
+     #if defined(CONTROL_SERIAL_USART2)
+     if (inIdx == CONTROL_SERIAL_USART2) {
+       #ifdef CONTROL_IBUS
+@@ -864,6 +765,7 @@ void readInputRaw(void) {
+       #else
+         input1[inIdx].raw = commandL.steer;
+         input2[inIdx].raw = commandL.speed;
++        inputEnable = commandL.enable;
+       #endif
+     }
+     #endif
+@@ -907,10 +809,6 @@ void readInputRaw(void) {
+       input2[inIdx].raw = (ppm_captured_value[1] - 500) * 2;
+     }
+     #endif
+-    #if (defined(CONTROL_PPM_LEFT) || defined(CONTROL_PPM_RIGHT)) && defined(SUPPORT_BUTTONS)
+-      button1 = ppm_captured_value[5] > 500;
+-      button2 = 0;
+-    #endif
+ 
+     #if defined(CONTROL_PWM_LEFT)
+     if (inIdx == CONTROL_PWM_LEFT) {
+@@ -924,21 +822,10 @@ void readInputRaw(void) {
+       input2[inIdx].raw = (pwm_captured_ch2_value - 500) * 2;
+     }
+     #endif
+-
+-    #ifdef VARIANT_TRANSPOTTER
+-      #ifdef GAMETRAK_CONNECTION_NORMAL
+-        input1[inIdx].cmd = adc_buffer.l_rx2;
+-        input2[inIdx].cmd = adc_buffer.l_tx2;
+-      #endif
+-      #ifdef GAMETRAK_CONNECTION_ALTERNATE
+-        input1[inIdx].cmd = adc_buffer.l_tx2;
+-        input2[inIdx].cmd = adc_buffer.l_rx2;
+-      #endif
+-    #endif
+ }
+ 
+  /*
+- * Function to handle the ADC, UART and General timeout (Nunchuk, PPM, PWM)
++ * Function to handle the ADC, UART and General timeout (PWM)
+  */
+ void handleTimeout(void) {
+     #ifdef CONTROL_ADC
+@@ -1007,12 +894,9 @@ void handleTimeout(void) {
+       timeoutFlgSerial = timeoutFlgSerial_L || timeoutFlgSerial_R;
+     #endif
+ 
+-    #if defined(CONTROL_NUNCHUK) || defined(SUPPORT_NUNCHUK) || defined(VARIANT_TRANSPOTTER) || \
+-        defined(CONTROL_PPM_LEFT) || defined(CONTROL_PPM_RIGHT) || defined(CONTROL_PWM_LEFT) || defined(CONTROL_PWM_RIGHT)
++    #if defined(CONTROL_PWM_LEFT) || defined(CONTROL_PWM_RIGHT)
+       if (timeoutCntGen++ >= TIMEOUT) {                 // Timeout qualification
+-        #if defined(CONTROL_NUNCHUK) || defined(SUPPORT_NUNCHUK) || defined(VARIANT_TRANSPOTTER) || \
+-            (defined(CONTROL_PPM_LEFT) && CONTROL_PPM_LEFT == 0) || (defined(CONTROL_PPM_RIGHT) && CONTROL_PPM_RIGHT == 0) || \
+-            (defined(CONTROL_PWM_LEFT) && CONTROL_PWM_LEFT == 0) || (defined(CONTROL_PWM_RIGHT) && CONTROL_PWM_RIGHT == 0)
++        #if (defined(CONTROL_PWM_LEFT) && CONTROL_PWM_LEFT == 0) || (defined(CONTROL_PWM_RIGHT) && CONTROL_PWM_RIGHT == 0)
+           timeoutFlgGen = 1;                            // Report Timeout only on the Primary Input
+           timeoutCntGen = TIMEOUT;
+         #endif
+@@ -1053,34 +937,12 @@ void handleTimeout(void) {
+ void readCommand(void) {
+     readInputRaw();
+ 
+-    #if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
++    #if !defined(VARIANT_HOVERBOARD)
+       calcInputCmd(&input1[inIdx], INPUT_MIN, INPUT_MAX);
+-      #if !defined(VARIANT_SKATEBOARD)
+-        calcInputCmd(&input2[inIdx], INPUT_MIN, INPUT_MAX);
+-      #else
+-        calcInputCmd(&input2[inIdx], INPUT_BRK, INPUT_MAX);
+-      #endif
++      calcInputCmd(&input2[inIdx], INPUT_MIN, INPUT_MAX);
+     #endif
+ 
+     handleTimeout();
+-
+-    #ifdef VARIANT_HOVERCAR
+-    if (inIdx == CONTROL_ADC) {
+-      brakePressed = (uint8_t)(input1[inIdx].cmd > 50);
+-    }
+-    else {
+-      brakePressed = (uint8_t)(input2[inIdx].cmd < -50);
+-    }
+-    #endif
+-
+-    #if defined(SUPPORT_BUTTONS_LEFT) || defined(SUPPORT_BUTTONS_RIGHT)
+-      button1 = !HAL_GPIO_ReadPin(BUTTON1_PORT, BUTTON1_PIN);
+-      button2 = !HAL_GPIO_ReadPin(BUTTON2_PORT, BUTTON2_PIN);
+-    #endif
+-
+-    #if defined(CRUISE_CONTROL_SUPPORT) && (defined(SUPPORT_BUTTONS) || defined(SUPPORT_BUTTONS_LEFT) || defined(SUPPORT_BUTTONS_RIGHT))
+-        cruiseControl(button1);                                           // Cruise control activation/deactivation
+-    #endif
+ }
+ 
+ 
+@@ -1273,7 +1135,7 @@ void usart_process_command(SerialCommand *command_in, SerialCommand *command_out
+   #else
+   uint16_t checksum;
+   if (command_in->start == SERIAL_START_FRAME) {
+-    checksum = (uint16_t)(command_in->start ^ command_in->steer ^ command_in->speed);
++    checksum = (uint16_t)(command_in->start ^ command_in->steer ^ command_in->speed ^ command_in->enable);
+     if (command_in->checksum == checksum) {
+       *command_out = *command_in;
+       if (usart_idx == 2) {             // Sideboard USART2
+@@ -1293,35 +1155,6 @@ void usart_process_command(SerialCommand *command_in, SerialCommand *command_out
+ }
+ #endif
+ 
+-/*
+- * Process Sideboard Rx data
+- * - if the Sideboard_in data is valid (correct START_FRAME and checksum) copy the Sideboard_in to Sideboard_out
+- */
+-#if defined(SIDEBOARD_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART3)
+-void usart_process_sideboard(SerialSideboard *Sideboard_in, SerialSideboard *Sideboard_out, uint8_t usart_idx)
+-{
+-  uint16_t checksum;
+-  if (Sideboard_in->start == SERIAL_START_FRAME) {
+-    checksum = (uint16_t)(Sideboard_in->start ^ Sideboard_in->pitch ^ Sideboard_in->dPitch ^ Sideboard_in->cmd1 ^ Sideboard_in->cmd2 ^ Sideboard_in->sensors);
+-    if (Sideboard_in->checksum == checksum) {
+-      *Sideboard_out = *Sideboard_in;
+-      if (usart_idx == 2) {             // Sideboard USART2
+-        #ifdef SIDEBOARD_SERIAL_USART2
+-        timeoutCntSerial_L  = 0;        // Reset timeout counter
+-        timeoutFlgSerial_L = 0;         // Clear timeout flag
+-        #endif
+-      } else if (usart_idx == 3) {      // Sideboard USART3
+-        #ifdef SIDEBOARD_SERIAL_USART3
+-        timeoutCntSerial_R = 0;         // Reset timeout counter
+-        timeoutFlgSerial_R = 0;         // Clear timeout flag
+-        #endif
+-      }
+-    }
+-  }
+-}
+-#endif
+-
+-
+ /* =========================== Sideboard Functions =========================== */
+ 
+ /*
+@@ -1346,17 +1179,6 @@ void sideboardLeds(uint8_t *leds) {
+       *leds ^= LED5_SET;
+     }
+ 
+-    // Brake: use LED5 (upper Blue)
+-    // brakePressed == 1, turn on led
+-    // brakePressed == 0, turn off led
+-    #ifdef VARIANT_HOVERCAR
+-      if (brakePressed) {
+-        *leds |= LED5_SET;
+-      } else if (!brakePressed && !backwardDrive) {
+-        *leds &= ~LED5_SET;
+-      }
+-    #endif
+-
+     // Battery Level Indicator: use LED1, LED2, LED3
+     if (main_loop_counter % BAT_BLINK_INTERVAL == 0) {              //  | RED (LED1) | YELLOW (LED3) | GREEN (LED2) |
+       if (batVoltage < BAT_DEAD) {                                  //  |     0      |       0       |      0       |
+@@ -1471,28 +1293,22 @@ void sideboardSensors(uint8_t sensors) {
+         sensor2_prev  =  sensors & SENSOR2_SET;
+       }
+ 
+-      #ifdef CRUISE_CONTROL_SUPPORT                                 // Cruise Control Activation/Deactivation
+-        if (sensor2_trig) {
+-          cruiseControl(sensor2_trig);
+-        }
+-      #else
+-        if (sensor2_trig) {
+-          switch (sensor2_index) {
+-            case 0:     // FW Disabled
+-              rtP_Left.b_fieldWeakEna  = 0; 
+-              rtP_Right.b_fieldWeakEna = 0;
+-              Input_Lim_Init();
+-              break;
+-            case 1:     // FW Enabled
+-              rtP_Left.b_fieldWeakEna  = 1; 
+-              rtP_Right.b_fieldWeakEna = 1;
+-              Input_Lim_Init();
+-              break; 
+-          }
+-          if (inIdx == inIdx_prev) { beepShortMany(sensor2_index + 1, 1); }
+-          if (++sensor2_index > 1) { sensor2_index = 0; }
++      if (sensor2_trig) {
++        switch (sensor2_index) {
++          case 0:     // FW Disabled
++            rtP_Left.b_fieldWeakEna  = 0; 
++            rtP_Right.b_fieldWeakEna = 0;
++            Input_Lim_Init();
++            break;
++          case 1:     // FW Enabled
++            rtP_Left.b_fieldWeakEna  = 1; 
++            rtP_Right.b_fieldWeakEna = 1;
++            Input_Lim_Init();
++            break; 
+         }
+-      #endif  // CRUISE_CONTROL_SUPPORT
++        if (inIdx == inIdx_prev) { beepShortMany(sensor2_index + 1, 1); }
++        if (++sensor2_index > 1) { sensor2_index = 0; }
++      }
+   #endif
+ }
+ 
+@@ -1505,14 +1321,7 @@ void sideboardSensors(uint8_t sensors) {
+  * This function makes sure data is not lost after power-off
+  */
+ void saveConfig() {
+-  #ifdef VARIANT_TRANSPOTTER
+-    if (saveValue_valid) {
+-      HAL_FLASH_Unlock();
+-      EE_WriteVariable(VirtAddVarTab[0], saveValue);
+-      HAL_FLASH_Lock();
+-    }
+-  #endif
+-  #if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
++  #if !defined(VARIANT_HOVERBOARD)
+     if (inp_cal_valid || cur_spd_valid) {
+       #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
+         printf("Saving configuration to EEprom\r\n");
+@@ -1556,7 +1365,7 @@ void poweroff(void) {
+ 
+ 
+ void poweroffPressCheck(void) {
+-  #if !defined(VARIANT_HOVERBOARD) && !defined(VARIANT_TRANSPOTTER)
++  #if !defined(VARIANT_HOVERBOARD)
+     if(HAL_GPIO_ReadPin(BUTTON_PORT, BUTTON_PIN)) {
+       uint16_t cnt_press = 0;
+       while(HAL_GPIO_ReadPin(BUTTON_PORT, BUTTON_PIN)) {
+@@ -1587,27 +1396,6 @@ void poweroffPressCheck(void) {
+       poweroff();
+       }
+     }
+-  #elif defined(VARIANT_TRANSPOTTER)
+-    if(HAL_GPIO_ReadPin(BUTTON_PORT, BUTTON_PIN)) {
+-      enable = 0;
+-      while(HAL_GPIO_ReadPin(BUTTON_PORT, BUTTON_PIN)) { HAL_Delay(10); }
+-      beepShort(5);
+-      HAL_Delay(300);
+-      if (HAL_GPIO_ReadPin(BUTTON_PORT, BUTTON_PIN)) {
+-        while(HAL_GPIO_ReadPin(BUTTON_PORT, BUTTON_PIN)) { HAL_Delay(10); }
+-        beepLong(5);
+-        HAL_Delay(350);
+-        poweroff();
+-      } else {
+-        setDistance += 0.25;
+-        if (setDistance > 2.6) {
+-          setDistance = 0.5;
+-        }
+-        beepShort(setDistance / 0.25);
+-        saveValue = setDistance * 1000;
+-        saveValue_valid = 1;
+-      }
+-    }
+   #else
+     if (HAL_GPIO_ReadPin(BUTTON_PORT, BUTTON_PIN)) {
+       enable = 0;                                             // disable motors
+@@ -1701,68 +1489,3 @@ void mixerFcn(int16_t rtu_speed, int16_t rtu_steer, int16_t *rty_speedR, int16_t
+     *rty_speedL = (int16_t)(tmp >> 4);        // Convert from fixed-point to int
+     *rty_speedL = CLAMP(*rty_speedL, INPUT_MIN, INPUT_MAX);
+ }
+-
+-
+-
+-/* =========================== Multiple Tap Function =========================== */
+-
+-  /* multipleTapDet(int16_t u, uint32_t timeNow, MultipleTap *x)
+-  * This function detects multiple tap presses, such as double tapping, triple tapping, etc.
+-  * Inputs:       u = int16_t (input signal); timeNow = uint32_t (current time)  
+-  * Outputs:      x->b_multipleTap (get the output here)
+-  */
+-void multipleTapDet(int16_t u, uint32_t timeNow, MultipleTap *x) {
+-  uint8_t 	b_timeout;
+-  uint8_t 	b_hyst;
+-  uint8_t 	b_pulse;
+-  uint8_t 	z_pulseCnt;
+-  uint8_t   z_pulseCntRst;
+-  uint32_t 	t_time; 
+-
+-  // Detect hysteresis
+-  if (x->b_hysteresis) {
+-    b_hyst = (u > MULTIPLE_TAP_LO);
+-  } else {
+-    b_hyst = (u > MULTIPLE_TAP_HI);
+-  }
+-
+-  // Detect pulse
+-  b_pulse = (b_hyst != x->b_hysteresis);
+-
+-  // Save time when first pulse is detected
+-  if (b_hyst && b_pulse && (x->z_pulseCntPrev == 0)) {
+-    t_time = timeNow;
+-  } else {
+-    t_time = x->t_timePrev;
+-  }
+-
+-  // Create timeout boolean
+-  b_timeout = (timeNow - t_time > MULTIPLE_TAP_TIMEOUT);
+-
+-  // Create pulse counter
+-  if ((!b_hyst) && (x->z_pulseCntPrev == 0)) {
+-    z_pulseCnt = 0U;
+-  } else {
+-    z_pulseCnt = b_pulse;
+-  }
+-
+-  // Reset counter if we detected complete tap presses OR there is a timeout
+-  if ((x->z_pulseCntPrev >= MULTIPLE_TAP_NR) || b_timeout) {
+-    z_pulseCntRst = 0U;
+-  } else {
+-    z_pulseCntRst = x->z_pulseCntPrev;
+-  }
+-  z_pulseCnt = z_pulseCnt + z_pulseCntRst;
+-
+-  // Check if complete tap presses are detected AND no timeout
+-  if ((z_pulseCnt >= MULTIPLE_TAP_NR) && (!b_timeout)) {
+-    x->b_multipleTap = !x->b_multipleTap;	// Toggle output
+-  }
+-
+-  // Update states
+-  x->z_pulseCntPrev = z_pulseCnt;
+-  x->b_hysteresis 	= b_hyst;
+-  x->t_timePrev 	  = t_time;
+-}
+-
+-
+diff --git a/platformio.ini b/platformio.ini
+index d7612db..fc3d8f5 100644
+--- a/platformio.ini
++++ b/platformio.ini
+@@ -9,42 +9,14 @@ src_dir     = Src
+ ;
+ ; Choose one or all variants get built
+ ;
+-;default_envs = VARIANT_ADC         ; Variant for control via ADC input
+-;default_envs = VARIANT_USART       ; Variant for Serial control via USART3 input
+-;default_envs = VARIANT_NUNCHUK     ; Variant for Nunchuk controlled vehicle build
+-;default_envs = VARIANT_PPM         ; Variant for RC-Remotes with PPM-Sum signal
++default_envs = VARIANT_USART       ; Variant for Serial control via USART3 input
+ ;default_envs = VARIANT_PWM         ; Variant for RC-Remotes with PWM signal
+-;default_envs = VARIANT_IBUS        ; Variant for RC-Remotes with FLYSKY IBUS
+-;default_envs = VARIANT_HOVERCAR    ; Variant for HOVERCAR build
++; default_envs = VARIANT_IBUS        ; Variant for RC-Remotes with FLYSKY IBUS
+ ;default_envs = VARIANT_HOVERBOARD  ; Variant for HOVERBOARD
+-;default_envs = VARIANT_TRANSPOTTER ; Variant for TRANSPOTTER build https://github.com/NiklasFauth/hoverboard-firmware-hack/wiki/Build-Instruction:-TranspOtter https://hackaday.io/project/161891-transpotter-ng
+-;default_envs = VARIANT_SKATEBOARD  ; Variant for SKATEBOARD build controlled via RC-Remotes with PWM signal
+ ;================================================================
+ 
+ ;================================================================
+ 
+-[env:VARIANT_ADC]
+-platform        = ststm32
+-framework       = stm32cube
+-board           = genericSTM32F103RC
+-debug_tool      = stlink
+-upload_protocol = stlink
+-
+-; Serial Port settings (make sure the COM port is correct)
+-monitor_port    = COM5
+-monitor_speed   = 115200
+-
+-build_flags =
+-    -DUSE_HAL_DRIVER
+-    -DSTM32F103xE
+-    -T./STM32F103RCTx_FLASH.ld
+-    -lc
+-    -lm
+-    -g -ggdb        ; to generate correctly the 'firmware.elf' for STM STUDIO vizualization
+-    -D VARIANT_ADC
+-
+-;================================================================
+-
+ [env:VARIANT_USART]
+ platform        = ststm32
+ framework       = stm32cube
+@@ -67,42 +39,6 @@ build_flags =
+ 
+ ;================================================================
+ 
+-[env:VARIANT_NUNCHUK]
+-platform        = ststm32
+-framework       = stm32cube
+-board           = genericSTM32F103RC
+-debug_tool      = stlink
+-upload_protocol = stlink
+-
+-build_flags =
+-    -DUSE_HAL_DRIVER
+-    -DSTM32F103xE
+-    -T./STM32F103RCTx_FLASH.ld
+-    -lc
+-    -lm
+-    -g -ggdb        ; to generate correctly the 'firmware.elf' for STM STUDIO vizualization
+-    -D VARIANT_NUNCHUK
+-
+-;================================================================
+-
+-[env:VARIANT_PPM]
+-platform        = ststm32
+-framework       = stm32cube
+-board           = genericSTM32F103RC
+-debug_tool      = stlink
+-upload_protocol = stlink
+-
+-build_flags =
+-    -DUSE_HAL_DRIVER
+-    -DSTM32F103xE
+-    -T./STM32F103RCTx_FLASH.ld
+-    -lc
+-    -lm
+-    -g -ggdb        ; to generate correctly the 'firmware.elf' for STM STUDIO vizualization
+-    -D VARIANT_PPM
+-
+-;================================================================
+-
+ [env:VARIANT_PWM]
+ platform        = ststm32
+ framework       = stm32cube
+@@ -139,24 +75,6 @@ build_flags =
+ 
+ ;================================================================
+ 
+-[env:VARIANT_HOVERCAR]
+-platform        = ststm32
+-framework       = stm32cube
+-board           = genericSTM32F103RC
+-debug_tool      = stlink
+-upload_protocol = stlink
+-
+-build_flags =
+-    -DUSE_HAL_DRIVER
+-    -DSTM32F103xE
+-    -T./STM32F103RCTx_FLASH.ld
+-    -lc
+-    -lm
+-    -g -ggdb        ; to generate correctly the 'firmware.elf' for STM STUDIO vizualization
+-    -D VARIANT_HOVERCAR
+-
+-;================================================================
+-
+ [env:VARIANT_HOVERBOARD]
+ platform        = ststm32
+ framework       = stm32cube
+@@ -174,40 +92,3 @@ build_flags =
+     -D VARIANT_HOVERBOARD
+ 
+ ;================================================================
+-
+-[env:VARIANT_TRANSPOTTER]
+-platform        = ststm32
+-framework       = stm32cube
+-board           = genericSTM32F103RC
+-debug_tool      = stlink
+-upload_protocol = stlink
+-
+-build_flags =
+-    -DUSE_HAL_DRIVER
+-    -DSTM32F103xE
+-    -T./STM32F103RCTx_FLASH.ld
+-    -lc
+-    -lm
+-    -g -ggdb        ; to generate correctly the 'firmware.elf' for STM STUDIO vizualization
+-    -D VARIANT_TRANSPOTTER
+-    
+-;================================================================
+-
+-
+-[env:VARIANT_SKATEBOARD]
+-platform        = ststm32
+-framework       = stm32cube
+-board           = genericSTM32F103RC
+-debug_tool      = stlink
+-upload_protocol = stlink
+-
+-build_flags =
+-    -DUSE_HAL_DRIVER
+-    -DSTM32F103xE
+-    -T./STM32F103RCTx_FLASH.ld
+-    -lc
+-    -lm
+-    -g -ggdb        ; to generate correctly the 'firmware.elf' for STM STUDIO vizualization
+-    -D VARIANT_SKATEBOARD
+-    
+-;================================================================

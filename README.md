@@ -43,7 +43,11 @@ xbot/
 ├── .gitignore
 ├── firmware/
 │   ├── stm32f103/
-│   │   └── README.md       # pinned upstream fetch/build/flash procedure
+│   │   ├── eferu-foc/      # pristine pinned C snapshot
+│   │   ├── xbot-fork/      # the C tree that is built and flashed
+│   │   ├── patches/        # recorded delta between the two trees
+│   │   ├── SOURCES.md      # hashes and regeneration steps
+│   │   └── README.md       # build/flash procedure
 │   └── pico2w/
 │       ├── core/           # no_std, I/O-free, host-tested
 │       └── README.md       # firmware split and build-order policy
@@ -61,9 +65,9 @@ xbot/
     └── adr/                # only decisions actually made
 ```
 
-`firmware/stm32f103/vendor/` and `firmware/pico2w/fw/` are intentionally absent
-in this commit: vendoring was deferred by operator decision, and hardware tasks
-start only after the pure `core/` layer is green (build step 4).
+`firmware/stm32f103/eferu-foc/` and `firmware/stm32f103/xbot-fork/` hold the
+pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` is still empty:
+hardware tasks start only after the pure `core/` layer is green (build step 4).
 
 ## Quality gates
 

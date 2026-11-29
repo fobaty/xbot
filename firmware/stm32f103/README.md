@@ -1,41 +1,43 @@
-# STM32F103 firmware (deferred vendor snapshot)
+# STM32F103 firmware (pinned C tree)
 
 The STM32F103 keeps the power stage and FOC/current loop. During bring-up it
 runs a patched third-party C firmware in speed/`SPD_MODE` configuration.
 
 ## Status
 
-The vendor snapshot is **not yet fetched** by operator decision. No patch file
-exists because a patch must be written against a pinned source tree. The mainboard
-baud rate and exact frame field offsets therefore remain `UNVERIFIED` in
-`docs/wiring.md` and `docs/protocol.md`.
+Both trees are committed. `eferu-foc/` is the pristine upstream snapshot at
+`efb438b`; `xbot-fork/` is that tree plus the recorded patches under `patches/`.
+Provenance and regeneration steps are in `SOURCES.md`.
+`xbot-fork/` is the only tree that XBOT builds. It has not been flashed or powered.
 
-## Procedure for the bring-up commit
+## Build and flash procedure
 
-1. From this directory, fetch the exact pinned revision (record the commit hash
-   in the commit message and below):
+1. Build from the repository root:
 
    ```sh
-   mkdir -p vendor
-   git clone --depth 1 https://github.com/patoGarces/hoverrobot-firmware-hack-FOC vendor/upstream
-   rm -rf vendor/upstream/.git
+   make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART
    ```
 
-2. Copy the pinned tree into `vendor/` and remove the temporary clone. The
-   snapshot must contain no nested `.git` directory and must be treated as
-   read-only.
-3. Apply exactly one patch from `patches/`, with a short rationale for why it is
-   needed for our board.
-4. Build with the toolchain and command used by upstream, recording the exact
-   command here. Do not change pins or protocol without an ADR.
-5. Flash with ST-Link, holding the power button during write because no NRST
-   wire is connected. Record the exact flash command here.
-6. Configure speed/`SPD_MODE` and the command timeout from `robot.toml`.
-7. Verify speed commands and hall feedback with wheels lifted and the kill
+   Recorded on 2026-11-29: zero warnings, `build/hover.bin` (32 KB),
+   `build/hover.elf`, `text 32024 / data 460 / bss 3152`. Build output is ignored
+   by git.
+2. Flash with ST-Link, holding the power button during write because no NRST
+   wire is connected:
+
+   ```sh
+   make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART flash
+   ```
+
+   This runs `st-flash --reset write build/hover.bin 0x8000000`. The flash step
+   has not been executed yet and needs explicit approval.
+3. Speed/`SPD_MODE`, the 230400 baud rate, the 100 ms command timeout and the
+   XBOT current/speed limits are already set in the build tree from
+   `robot.toml`. Do not change pins or the byte layout without an ADR.
+4. Verify speed commands and hall feedback with wheels lifted and the kill
    switch reachable. Only then mark the affected wiring facts `VERIFIED`.
 
 ## Reference only
 
 `https://github.com/patoGarces/Proyecto-Final-HoverRobot-ESP32` documents a
-proven control/telemetry approach. It is a reference, not a source to copy; our
-target is Pico 2 W + Rust, and its pin map is not used.
+proven control/telemetry approach. Its relevant control changes are captured in
+`patches/0001`; the ESP32 pin map is not used.

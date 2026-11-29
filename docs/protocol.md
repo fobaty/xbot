@@ -8,7 +8,7 @@ limits are configuration values in `robot.toml`; pin assignments live in
 
 | Link | Physical layer | Frame contract | Status |
 |---|---|---|---|
-| Pico ↔ STM32F103 | Left cable, USART2, 3.3 V | 9-byte command, 30-byte hall feedback, XOR checksum, no sequence | Baud UNVERIFIED — read from pinned firmware |
+| Pico ↔ STM32F103 | Left cable, USART2, 3.3 V | 9-byte command, 30-byte hall feedback, XOR checksum, no sequence | 230400 from pinned firmware; bench check pending |
 | Radio TX ↔ XR1 → Pico | ExpressLRS 2.4 GHz, CRSF on Pico UART1 | CRSF frames, type `0x16` RC channels | UNVERIFIED after binding |
 | Pico ↔ RPi mission | PIO UART, 8N1, one shared ground | COBS-framed header + payload, CRC-16/CCITT-FALSE | Frozen except field semantics |
 | USB console | CDC-ACM | Text line protocol, debug only | Frozen |
@@ -18,16 +18,45 @@ All multi-byte integers are little-endian.
 
 ## Pico ↔ STM32F103
 
-- Command: 9 bytes total, EFeru `SPD_MODE` shape. XOR checksum occupies the
-  final byte and is computed over the preceding bytes. No sequence field.
-- Feedback: 30 bytes total, hall positions/state from both motors. Same XOR
-  convention.
-- The mainboard zeroes torque after `command_timeout_ms` (`robot.toml`) without
-  a valid frame. That timeout is independent of the Pico watchdog.
-- **UNVERIFIED:** exact field offsets and semantics (speed, steering, flags,
-  hall encoding) must be frozen from the pinned C firmware. No encoder/decoder
-  for this link is implemented until the vendor snapshot is fetched. The XOR
-  primitive itself is implemented and tested in `xbot-core`.
+Both frames start with `0xABCD` little-endian and use a `u16` little-endian XOR
+checksum over all preceding bytes. There is no sequence field. The layout is
+frozen in ADR 0005 from the pinned `firmware/stm32f103/xbot-fork/` structs; physical
+verification with a logic analyser is still on the bench checklist.
+
+Command, 9 bytes (`SerialCommand` in `Inc/util.h`):
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 2 | start, `0xABCD` |
+| 2 | 2 | steer, `i16`, -1000..1000 |
+| 4 | 2 | speed, `i16`, -1000..1000 |
+| 6 | 1 | enable, `u8`; motors enable only when this is 1 and both inputs are near centre |
+| 7 | 2 | XOR checksum over bytes 0..6 |
+
+Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 2 | start, `0xABCD` |
+| 2 | 2 | cmd1, `i16` |
+| 4 | 2 | cmd2, `i16` |
+| 6 | 2 | speedR_meas, `i16`, rpm |
+| 8 | 2 | speedL_meas, `i16`, rpm |
+| 10 | 4 | posR, `i32` hall ticks |
+| 14 | 4 | posL, `i32` hall ticks |
+| 18 | 2 | currentR, `i16`, A * 100 |
+| 20 | 2 | currentL, `i16`, A * 100 |
+| 22 | 2 | batVoltage, `i16`, V * 100 |
+| 24 | 2 | boardTemp, `i16`, degrees C |
+| 26 | 1 | statusCode, `u8` |
+| 27 | 1 | isCharging, `u8` |
+| 28 | 2 | XOR checksum over bytes 0..27 |
+
+The mainboard zeroes torque after `command_timeout_ms` (`robot.toml`, 100 ms,
+implemented as 20 x 5 ms main-loop ticks) without a valid frame. That timeout
+is independent of the Pico watchdog. The XOR primitive is implemented and
+tested in `xbot-core`; frame encoders for this link belong in the Pico `fw/`
+layer and are not implemented yet.
 
 ## Radio: CRSF
 

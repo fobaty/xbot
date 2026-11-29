@@ -1,6 +1,8 @@
 # Build output
 /target/
 **/target/
+**/build/
+**/.dep/
 
 # Cargo lockfiles are treated as generated artifacts in this repository
 Cargo.lock
@@ -14,3 +16,19 @@ Cargo.lock
 # Editor and OS noise
 .DS_Store
 *.swp
+
+# Scratch directory used for vendor regeneration and verification
+.opencode-tmp/
+
+# Vendored third-party documentation and prebuilt CMSIS binaries are not
+# required by the STM32 build. Keep only the source trees under version control.
+firmware/stm32f103/eferu-foc/Drivers/CMSIS/DSP_Lib/
+firmware/stm32f103/eferu-foc/Drivers/CMSIS/Lib/
+firmware/stm32f103/eferu-foc/docs/
+firmware/stm32f103/eferu-foc/Arduino/
+firmware/stm32f103/eferu-foc/MDK-ARM/
+firmware/stm32f103/xbot-fork/Drivers/CMSIS/DSP_Lib/
+firmware/stm32f103/xbot-fork/Drivers/CMSIS/Lib/
+firmware/stm32f103/xbot-fork/docs/
+firmware/stm32f103/xbot-fork/Arduino/
+firmware/stm32f103/xbot-fork/MDK-ARM/
