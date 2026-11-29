@@ -1,0 +1,21 @@
+[workspace]
+resolver = "2"
+members = [
+    "app/jbot-consol",
+    "app/xbot-node",
+    "firmware/pico2w/core",
+]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+
+[workspace.metadata]
+description = "Host workspace for XBOT. Embedded firmware uses separate target-specific workspaces."
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"

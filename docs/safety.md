@@ -1,0 +1,66 @@
+# Safety model
+
+This file owns the state machine, watchdog chain and fault taxonomy. Numeric
+limits are owned by `robot.toml`; pin and cable facts by `docs/wiring.md`;
+control bytes by `docs/protocol.md`.
+
+## State machine
+
+```
+BOOT → SELF_TEST → IDLE → BALANCE → DAMPING → FAULT → SHUTDOWN
+                                          ↘ E_STOP (latched)
+```
+
+| State | Entry condition | Exit condition |
+|---|---|---|
+| `BOOT` | Power applied | Clock, ADC and links initialised |
+| `SELF_TEST` | `BOOT` complete | All self-tests pass → `IDLE`; failure → `FAULT` |
+| `IDLE` | `SELF_TEST` passed, disarmed | Radio arm + healthy links → `BALANCE` |
+| `BALANCE` | Arm request accepted | Disarm → `IDLE`; tilt cutoff → `DAMPING`; fault → `FAULT` |
+| `DAMPING` | Tilt cutoff | Tilt back in range → `BALANCE`; timeout → `FAULT` |
+| `FAULT` | Any latched fault or E-stop | Fault cleared and explicit recovery → `IDLE` |
+| `SHUTDOWN` | Charger detected or commanded shutdown | Power removed |
+| `E_STOP` | Kill switch asserted | Latched; cleared only by explicit reset with kill switch released |
+
+The kill switch is hardware-independent of firmware. The charger interlock and
+tilt cutoff override every setpoint source.
+
+## Watchdog chain
+
+1. Pico watchdog is fed only after a healthy balance step (period in
+   `robot.toml`), a fresh
+   BNO055 sample and a valid mainboard feedback frame in the same cycle.
+2. STM32F103 has an independent serial timeout that zeroes torque on missing
+   commands, plus its own IWDG.
+3. A missed feed drives `FAULT` and safe torque zero; it does not retry
+   silently.
+
+## Faults
+
+Every fault carries a severity, a fault code and a monotonic timestamp.
+Rejected frames increment a counter instead of emitting repeated log entries.
+
+| Severity | Meaning | Example |
+|---|---|---|
+| `INFO` | Recoverable, no torque change | Rejected frame counted |
+| `WARN` | Degraded authority | Weak battery, stale mission frame |
+| `CRITICAL` | Torque must be zeroed | IMU timeout, mainboard link loss, tilt cutoff |
+| `LATCHED` | Requires explicit recovery | E-stop, watchdog bite, self-test failure |
+
+Fault codes are enumerated in `xbot-core` so both firmware and host tools use
+the same set.
+
+## Limits
+
+All numeric limits — balance period, IMU rate, voltage thresholds, tilt range,
+command timeouts, wheel speed, motor current, deadband and authority window —
+are defined only in `robot.toml`. No firmware module may hard-code a copy.
+
+## Bench rules
+
+- No powered run without explicit approval.
+- Wheels lifted and kill switch reachable for every bench step.
+- No arming until radio channel map and failsafe are verified after binding.
+- Regeneration is expected when leaning back; keep regen current limited and
+  start runs near the configured charge limit.
+- Never introduce a second ground path through USB while powered.

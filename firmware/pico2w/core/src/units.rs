@@ -1,0 +1,158 @@
+//! Unit conversions and validation, with no I/O.
+
+use crate::error::CoreError;
+
+/// Rejects NaN and infinity before a value reaches control logic.
+pub fn checked(value: f32) -> Result<f32, CoreError> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(CoreError::NonFiniteValue)
+    }
+}
+
+/// Clamps a finite value into an inclusive interval.
+pub fn clamp(value: f32, minimum: f32, maximum: f32) -> Result<f32, CoreError> {
+    let value = checked(value)?;
+    let minimum = checked(minimum)?;
+    let maximum = checked(maximum)?;
+    if minimum > maximum {
+        return Err(CoreError::InvalidConfiguration);
+    }
+    Ok(value.clamp(minimum, maximum))
+}
+
+/// Converts degrees to radians.
+pub fn degrees_to_radians(degrees: f32) -> Result<f32, CoreError> {
+    checked(degrees).map(|value| value * core::f32::consts::PI / 180.0)
+}
+
+/// Converts radians to degrees.
+pub fn radians_to_degrees(radians: f32) -> Result<f32, CoreError> {
+    checked(radians).map(|value| value * 180.0 / core::f32::consts::PI)
+}
+
+/// Converts revolutions per minute to radians per second.
+pub fn rpm_to_radians_per_second(rpm: f32) -> Result<f32, CoreError> {
+    checked(rpm).map(|value| value * 2.0 * core::f32::consts::PI / 60.0)
+}
+
+/// Converts radians per minute to revolutions per minute.
+pub fn radians_per_second_to_rpm(radians_per_second: f32) -> Result<f32, CoreError> {
+    checked(radians_per_second).map(|value| value * 60.0 / (2.0 * core::f32::consts::PI))
+}
+
+/// Linear speed at the wheel contact patch.
+pub fn wheel_speed_mps(rpm: f32, radius_m: f32) -> Result<f32, CoreError> {
+    let angular = rpm_to_radians_per_second(rpm)?;
+    let radius = checked(radius_m)?;
+    if radius <= 0.0 {
+        return Err(CoreError::InvalidConfiguration);
+    }
+    checked(angular * radius)
+}
+
+/// Battery voltage state relative to the three configured thresholds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VoltageState {
+    /// Above the warning threshold.
+    Ok,
+    /// Between the warning and derate thresholds.
+    Warn,
+    /// Between the derate and stop thresholds.
+    Derate,
+    /// At or below the stop threshold.
+    Stop,
+}
+
+/// Classifies a voltage reading. Thresholds are passed in from `robot.toml`.
+pub fn classify_voltage(
+    voltage_v: f32,
+    warn_v: f32,
+    derate_v: f32,
+    stop_v: f32,
+) -> Result<VoltageState, CoreError> {
+    let voltage = checked(voltage_v)?;
+    let warn = checked(warn_v)?;
+    let derate = checked(derate_v)?;
+    let stop = checked(stop_v)?;
+    if !(stop < derate && derate < warn) {
+        return Err(CoreError::InvalidConfiguration);
+    }
+    if voltage <= stop {
+        Ok(VoltageState::Stop)
+    } else if voltage < derate {
+        Ok(VoltageState::Derate)
+    } else if voltage < warn {
+        Ok(VoltageState::Warn)
+    } else {
+        Ok(VoltageState::Ok)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checked_rejects_non_finite() {
+        assert!(checked(f32::NAN).is_err());
+        assert!(checked(f32::INFINITY).is_err());
+        assert!(checked(f32::NEG_INFINITY).is_err());
+        assert_eq!(checked(1.5), Ok(1.5));
+    }
+
+    #[test]
+    fn clamp_validates_bounds() {
+        assert_eq!(clamp(5.0, 0.0, 10.0), Ok(5.0));
+        assert_eq!(clamp(-5.0, 0.0, 10.0), Ok(0.0));
+        assert_eq!(clamp(15.0, 0.0, 10.0), Ok(10.0));
+        assert_eq!(clamp(1.0, 10.0, 0.0), Err(CoreError::InvalidConfiguration));
+        assert_eq!(clamp(f32::NAN, 0.0, 1.0), Err(CoreError::NonFiniteValue));
+    }
+
+    #[test]
+    fn angle_conversions_round_trip() {
+        let radians = degrees_to_radians(180.0).unwrap();
+        assert!((radians - core::f32::consts::PI).abs() < 1e-6);
+        let degrees = radians_to_degrees(radians).unwrap();
+        assert!((degrees - 180.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn speed_conversions_round_trip() {
+        let radians = rpm_to_radians_per_second(400.0).unwrap();
+        let rpm = radians_per_second_to_rpm(radians).unwrap();
+        assert!((rpm - 400.0).abs() < 1e-3);
+        let speed = wheel_speed_mps(400.0, 0.0825).unwrap();
+        assert!((speed - radians * 0.0825).abs() < 1e-6);
+        assert_eq!(
+            wheel_speed_mps(1.0, 0.0),
+            Err(CoreError::InvalidConfiguration)
+        );
+    }
+
+    #[test]
+    fn voltage_thresholds_are_ordered() {
+        assert_eq!(
+            classify_voltage(42.0, 36.0, 33.0, 30.0),
+            Ok(VoltageState::Ok)
+        );
+        assert_eq!(
+            classify_voltage(35.0, 36.0, 33.0, 30.0),
+            Ok(VoltageState::Warn)
+        );
+        assert_eq!(
+            classify_voltage(32.0, 36.0, 33.0, 30.0),
+            Ok(VoltageState::Derate)
+        );
+        assert_eq!(
+            classify_voltage(29.0, 36.0, 33.0, 30.0),
+            Ok(VoltageState::Stop)
+        );
+        assert_eq!(
+            classify_voltage(35.0, 30.0, 33.0, 36.0),
+            Err(CoreError::InvalidConfiguration)
+        );
+    }
+}

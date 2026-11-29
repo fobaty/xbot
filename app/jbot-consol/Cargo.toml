@@ -1,0 +1,9 @@
+[package]
+name = "jbot-consol"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Development-only USB debug console for XBOT"
+
+[dependencies]
+xbot-core = { path = "../../firmware/pico2w/core" }

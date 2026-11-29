@@ -1,0 +1,9 @@
+[package]
+name = "xbot-core"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "I/O-free, host-tested computation core for XBOT"
+
+[lib]
+path = "src/lib.rs"

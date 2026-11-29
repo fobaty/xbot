@@ -1,0 +1,44 @@
+# XBOT numeric configuration. This is the ONLY owner of tunable numbers.
+# Pin and cable facts: docs/wiring.md. Wire bytes: docs/protocol.md.
+# Hardware identity and specs: docs/hardware.md.
+# English only. Values marked UNVERIFIED must be measured before a powered run.
+
+[identity]
+name = "xbot"
+schema_version = 1
+
+[time]
+balance_period_ms = 5.0
+imu_period_ms = 10.0
+command_timeout_ms = 100.0
+mission_authority_window_ms = 300.0
+radio_reassert_ms = 2000.0
+
+[voltage]
+warn_v = 36.0
+derate_v = 33.0
+stop_v = 30.0
+
+[limits]
+tilt_limit_deg = 30.0
+tilt_cutoff_min_deg = 25.0
+tilt_cutoff_max_deg = 35.0
+wheel_speed_limit_rpm = 400.0
+motor_current_limit_a = 10.0
+radio_deadband_fraction = 0.15
+regen_soc_limit_percent = 90.0
+
+[geometry]
+wheel_radius_m = 0.0825
+
+[links]
+radio_baud = 420000
+mission_baud = 460800
+imu_i2c_hz = 400000
+# mainboard_uart_baud is intentionally absent: it is UNVERIFIED until read from
+# the pinned STM32F103 firmware. jbot contained conflicting 115200/230400
+# values, so no guess is recorded here.
+
+[control]
+# Gains are intentionally absent until measured on the bench. An empty table
+# is preferred over invented tuning values.

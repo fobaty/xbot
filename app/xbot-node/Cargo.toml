@@ -1,0 +1,9 @@
+[package]
+name = "xbot-node"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Raspberry Pi mission-computer glue for XBOT"
+
+[dependencies]
+xbot-core = { path = "../../firmware/pico2w/core" }

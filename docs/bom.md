@@ -1,0 +1,27 @@
+# Bill of materials
+
+Ownership: part specifications live in `docs/hardware.md`; pins and cables in
+`docs/wiring.md`; part counts here. No part may be ordered: everything listed is
+physically owned.
+
+| # | Part | Qty | Source | Notes |
+|---|---|---|---|---|
+| 1 | Hoverboard mainboard (STM32F103RCT6) | 1 | Donor hoverboard | Only board that drives the hub motors |
+| 2 | Hub motor with 3 hall sensors | 2 | Donor hoverboard | Inspect harness for chafing |
+| 3 | 10s2p Li-ion battery with BMS | 1 | Donor hoverboard | Handle as high-energy source |
+| 4 | Power button harness | 1 | Donor hoverboard | Momentary, firmware-held latch |
+| 5 | Charge port harness | 1 | Donor hoverboard | Includes charge-detect line |
+| 6 | 4-pin hoverboard cable | 2 | Donor hoverboard | Left and right; 12/15 V stays live |
+| 7 | Raspberry Pi Pico 2 W | 1 | Owned | Main real-time bridge and safety authority |
+| 8 | BetaFPV LiteRadio 3 Pro TX | 1 | Owned | Only arming source |
+| 9 | RadioMaster XR1 RX | 1 | Owned | Verify TX/RX pads on bench |
+| 10 | Bosch BNO055 module | 1 | Owned | Verify I2C address on bench |
+| 11 | DC-DC ≥60 V to 5 V / 1.5 A | 1 | Owned | 2 A branch fuse |
+| 12 | Main fuse ~30–40 A | 1 | Owned | In battery line |
+| 13 | Latching kill switch | 1 | Owned | Hardware emergency stop |
+| 14 | ST-Link compatible probe | 1 | Owned | SWD, no NRST wire |
+| 15 | Logic analyser | 1 | Owned | GP10 jitter measurement |
+| 16 | Multimeter | 1 | Owned | Required for `docs/wiring.md` verification |
+| 17 | Raspberry Pi class mission computer | 1 | Owned | Setpoints only, never arms |
+
+Excluded: both donor sideboards, deck and plastic covers.

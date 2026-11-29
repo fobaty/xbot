@@ -1,0 +1,180 @@
+//! Typed schema for `robot.toml`. Parsing lives in the host tools; the core
+//! only validates already-decoded values.
+
+use crate::error::CoreError;
+
+fn positive(value: f32) -> Result<(), CoreError> {
+    if value.is_finite() && value > 0.0 {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidConfiguration)
+    }
+}
+
+fn nonnegative(value: f32) -> Result<(), CoreError> {
+    if value.is_finite() && value >= 0.0 {
+        Ok(())
+    } else {
+        Err(CoreError::InvalidConfiguration)
+    }
+}
+
+/// Timing values from `robot.toml`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TimingConfig {
+    pub balance_period_ms: f32,
+    pub imu_period_ms: f32,
+    pub command_timeout_ms: f32,
+    pub mission_authority_window_ms: f32,
+    pub radio_reassert_ms: f32,
+}
+
+/// Voltage thresholds from `robot.toml`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct VoltageConfig {
+    pub warn_v: f32,
+    pub derate_v: f32,
+    pub stop_v: f32,
+}
+
+/// Safety and motion limits from `robot.toml`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LimitConfig {
+    pub tilt_limit_deg: f32,
+    pub tilt_cutoff_min_deg: f32,
+    pub tilt_cutoff_max_deg: f32,
+    pub wheel_speed_limit_rpm: f32,
+    pub motor_current_limit_a: f32,
+    pub radio_deadband_fraction: f32,
+    pub regen_soc_limit_percent: f32,
+}
+
+/// Link rates from `robot.toml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkConfig {
+    pub radio_baud: u32,
+    pub mission_baud: u32,
+    pub imu_i2c_hz: u32,
+}
+
+/// Complete validated configuration schema.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RobotConfig {
+    pub timing: TimingConfig,
+    pub voltage: VoltageConfig,
+    pub limits: LimitConfig,
+    pub links: LinkConfig,
+    pub wheel_radius_m: f32,
+}
+
+impl RobotConfig {
+    /// Rejects inconsistent or non-finite configuration before it is applied.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        let timing = &self.timing;
+        positive(timing.balance_period_ms)?;
+        positive(timing.imu_period_ms)?;
+        positive(timing.command_timeout_ms)?;
+        positive(timing.mission_authority_window_ms)?;
+        positive(timing.radio_reassert_ms)?;
+        if timing.balance_period_ms >= timing.imu_period_ms {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        if timing.command_timeout_ms <= timing.imu_period_ms
+            || timing.mission_authority_window_ms <= timing.command_timeout_ms
+            || timing.radio_reassert_ms <= timing.command_timeout_ms
+        {
+            return Err(CoreError::InvalidConfiguration);
+        }
+
+        let voltage = &self.voltage;
+        positive(voltage.warn_v)?;
+        positive(voltage.derate_v)?;
+        positive(voltage.stop_v)?;
+        if !(voltage.stop_v < voltage.derate_v && voltage.derate_v < voltage.warn_v) {
+            return Err(CoreError::InvalidConfiguration);
+        }
+
+        let limits = &self.limits;
+        positive(limits.tilt_limit_deg)?;
+        positive(limits.tilt_cutoff_min_deg)?;
+        positive(limits.tilt_cutoff_max_deg)?;
+        positive(limits.wheel_speed_limit_rpm)?;
+        positive(limits.motor_current_limit_a)?;
+        nonnegative(limits.radio_deadband_fraction)?;
+        nonnegative(limits.regen_soc_limit_percent)?;
+        if limits.radio_deadband_fraction > 1.0 || limits.regen_soc_limit_percent > 100.0 {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        if limits.tilt_cutoff_min_deg > limits.tilt_limit_deg
+            || limits.tilt_limit_deg > limits.tilt_cutoff_max_deg
+        {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        positive(self.wheel_radius_m)?;
+
+        if self.links.radio_baud == 0 || self.links.mission_baud == 0 || self.links.imu_i2c_hz == 0
+        {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn valid_config() -> RobotConfig {
+        RobotConfig {
+            timing: TimingConfig {
+                balance_period_ms: 5.0,
+                imu_period_ms: 10.0,
+                command_timeout_ms: 100.0,
+                mission_authority_window_ms: 300.0,
+                radio_reassert_ms: 2000.0,
+            },
+            voltage: VoltageConfig {
+                warn_v: 36.0,
+                derate_v: 33.0,
+                stop_v: 30.0,
+            },
+            limits: LimitConfig {
+                tilt_limit_deg: 30.0,
+                tilt_cutoff_min_deg: 25.0,
+                tilt_cutoff_max_deg: 35.0,
+                wheel_speed_limit_rpm: 400.0,
+                motor_current_limit_a: 10.0,
+                radio_deadband_fraction: 0.15,
+                regen_soc_limit_percent: 90.0,
+            },
+            links: LinkConfig {
+                radio_baud: 420_000,
+                mission_baud: 460_800,
+                imu_i2c_hz: 400_000,
+            },
+            wheel_radius_m: 0.0825,
+        }
+    }
+
+    #[test]
+    fn valid_config_passes() {
+        assert_eq!(valid_config().validate(), Ok(()));
+    }
+
+    #[test]
+    fn non_finite_values_are_rejected() {
+        let mut config = valid_config();
+        config.wheel_radius_m = f32::NAN;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn bad_ordering_is_rejected() {
+        let mut config = valid_config();
+        config.voltage.warn_v = 30.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.limits.tilt_limit_deg = 40.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+}

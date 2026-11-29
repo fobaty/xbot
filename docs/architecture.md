@@ -1,0 +1,71 @@
+# Architecture
+
+## Components
+
+```
+RC TX ──CRSF──> XR1 ──UART1──┐
+BNO055 ──I2C1───────────────┤
+USB ──CDC-ACM────────────────┼──> Pico 2 W ──USART2──> STM32F103 ──> hub motors
+RPi ──PIO UART───────────────┘         │
+                                       └──> telemetry / blackbox / defmt
+```
+
+The Pico is the only real-time bridge and safety authority. It runs the
+balance loop, command arbitration and watchdog. The mission computer proposes
+setpoints only. The STM32F103 keeps the power stage and FOC/current loop; it is
+the only board that drives the motors.
+
+## Crate split
+
+| Crate | Path | Property |
+|---|---|---|
+| `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested |
+| Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4 |
+| `jbot-consol` | `app/jbot-consol/` | Host USB debug console and telemetry model |
+| `xbot-node` | `app/xbot-node/` | Host RPi service glue and setpoint mapping |
+
+`core/` owns units, filters, controllers, protocol codecs, the state machine
+and the config schema. `fw/` owns IMU, mainboard link, balance tick, USB
+console, radio, mission link and watchdog tasks. No hardware access exists in
+`core/`.
+
+## Engineering rules
+
+- Pure computation crates use `#![forbid(unsafe_code)]`; hardware crates use
+  `#![deny(unsafe_code)]` with a small reviewed HAL module.
+- No heap in control or ISR paths: static buffers, `heapless`, fixed arrays.
+- No `unwrap`, `expect` or `panic!` in production control or transport paths;
+  typed errors lead to a defined safe state.
+- Commands are latest-value; telemetry may drop. Bounded queues have an
+  explicit overflow policy.
+- Validate before applying: length → version → CRC → sequence → age → range.
+- No blocking I/O, logging or flash writes in the balance path (period in
+  `robot.toml`). Use deferred
+  logging and counters.
+- Release profile: `opt-level = 3`, LTO, one codegen unit, `panic = "abort"`.
+- Host tests cover unit behaviour, golden vectors, corrupt/truncated/stale
+  frames and deterministic random streams.
+
+## Build order
+
+1. Freeze hardware truth (`docs/wiring.md`, `docs/hardware.md`, `docs/bom.md`,
+   `robot.toml`). Bench verification still pending.
+2. STM32F103 bench bring-up with the pinned C firmware, wheels lifted.
+3. Pico `core/` with host tests and green quality gates.
+4. Pico `fw/` and USB console, still wheels lifted, no arming.
+5. Radio ingest, channel map, arming gate and failsafe, with approval.
+6. Mission computer link and `xbot-node` services.
+7. Rust FOC replacement only after stable balance, using measured golden vectors.
+
+## Quality gates
+
+```
+cargo fmt --all -- --check
+cargo check --workspace --all-targets
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+No change to the control path is complete without before/after jitter evidence
+from GP10 and a logic analyser, or an explicit statement that the path is
+unchanged.

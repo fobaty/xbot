@@ -1,0 +1,16 @@
+# Build output
+/target/
+**/target/
+
+# Cargo lockfiles are treated as generated artifacts in this repository
+Cargo.lock
+
+# Traces, logs and probe captures
+*.log
+*.profraw
+*.svg
+*.txt.trace
+
+# Editor and OS noise
+.DS_Store
+*.swp
