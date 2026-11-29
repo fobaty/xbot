@@ -1,63 +1,270 @@
-# Hardware inventory and specifications
+# Hardware baseline
 
-This file owns hardware identity and part specifications. Pin and cable facts
-are owned by `docs/wiring.md`; tunable numbers by `robot.toml`; wire layouts by
-`docs/protocol.md`.
+| Field | Value |
+|---|---|
+| Document | Physical inventory, controllers, radio link, IMU and interfaces |
+| Code | HW-001 |
+| Version | 0.1 |
+| Status | Frozen from the hardware brief; every hardware fact is **UNVERIFIED — bench check required** until measured |
+| Scope | Hoverboard donor parts, Pico 2 W bridge, radio, BNO055, mission computer, host console |
 
-Every statement in this document is **UNVERIFIED — bench check required** until
-a physical measurement is logged here with date and method. The parts are
-physically owned; no duplicates are to be ordered and no unlisted hardware is
-assumed.
+This is the single description of the physical robot. Inventory identity and
+specifications are owned here; pin and cable facts are owned by
+[`wiring.md`](wiring.md), tunable numbers by [`robot.toml`](../robot.toml), wire
+bytes by [`protocol.md`](protocol.md), and the safety model by
+[`safety.md`](safety.md). Nothing is repeated here with a different value: this
+document points to the owner instead of copying a limit or a frame layout.
 
-## Reused from the donor hoverboard
+> **Baseline decisions.** The STM32F103 keeps the power stage and FOC/current
+> loop and runs the pinned third-party C firmware in speed/`SPD_MODE`
+> configuration; it is not a torque actuator node. The Pico 2 W owns the
+> balance loop and safety authority. The radio is the only arming source. The
+> mission computer proposes setpoints only. Link rates and frame formats are
+> those in `robot.toml` and `protocol.md`, not the torque-mode baseline from the
+> reference project.
 
-| Item | Specification | Role |
-|---|---|---|
-| Mainboard | STM32F103RCT6, Cortex-M3 72 MHz, 256 KB flash, 48 KB RAM, 12 MOSFETs in two 3-phase bridges | FOC, current limits, power latch, telemetry |
-| Hub motor (×2) | Direct drive, ~350 W each, 3 hall sensors each, 6.5 in wheel | Drive and speed feedback |
-| Battery | 10s2p Li-ion, 36 V nominal, 42.0 V full, ~30 V cutoff, 4.4 Ah, ~158 Wh, integrated BMS | Energy |
-| Power button | Momentary, firmware-held latch on PA5 | Power on/off; not an emergency stop |
-| Charge port | BMS input plus charge-detect line to PA12 | Charging and interlock |
-| Motor/hall harness (×2) | Original 3-phase + 5-wire hall | Inspect for chafing |
+## 1. Where the hardware comes from
 
-Wheel radius and voltage/current/tilt limits are configuration values in
-`robot.toml`, not restated here.
+The robot is a stock hoverboard plus one added controller board. The mainboard
+is neither replaced nor bypassed: it remains the only board that drives the
+wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 
-Discarded: both sideboards, deck and plastic covers. The sideboards are UART
-slaves with their own MCU/IMU/LEDs and transmit on the same two signal wires now
-used by the mainboard link; they remain disconnected.
+| Part | Quantity | Specification | Role |
+|---|---:|---|---|
+| Mainboard (**donor**) | 1 | STM32F103RCT6, Cortex-M3 72 MHz, 256 KB flash, 48 KB RAM, 12 MOSFETs in two 3-phase bridges | FOC, current limits, power latch, telemetry |
+| Hub motor (**donor**) | 2 | Direct drive, about 350 W each, 3 hall sensors each, 6.5 in wheel | Drive and speed feedback |
+| Battery (**donor**) | 1 | 10s2p Li-ion, 36 V nominal, 42.0 V full, about 30 V cutoff, 4.4 A·h, ~158 W·h, integrated BMS | Energy |
+| Power button (**donor**) | 1 | Momentary input, firmware-held latch on PA5 | Power on/off, not an emergency stop |
+| Charge port (**donor**) | 1 | BMS charge input plus charge-detect line on PA12 | Charging and interlock |
+| Pico 2 W (**added**) | 1 | RP2350, dual Cortex-M33 150 MHz with FPU, 520 KB SRAM, 4 MB flash, 2 UART + PIO, CYW43439 | Balance, arbitration, IMU, radio, links |
+| Radio TX (**added**) | 1 | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 ch | Operator input; only arming source |
+| Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
+| IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
+| DC-DC (**added**) | 1 | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1, BNO055 |
+| Protection (**added**) | 1 | Main fuse about 30–40 A, latching kill switch in the battery line | Hardware emergency stop |
 
-## Added parts
+**Discarded:** both sideboards, the deck and the plastic covers. The sideboards
+contain their own MCU, an MPU6050-class IMU, the battery LEDs and optical
+footpad sensors. They are UART slaves that transmit on the same two signal wires
+now used by the Pico links; keeping them connected would put two transmitters on
+one line. They remain disconnected.
 
-| Item | Specification | Role |
-|---|---|---|
-| Pico 2 W | RP2350, dual Cortex-M33 150 MHz, FPU, 520 KB SRAM, 4 MB flash, 2 UART + PIO, CYW43439 | Balance, arbitration, IMU, radio, links |
-| Radio TX | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 ch | Operator input; only arming source |
-| Radio RX | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF | CRSF into Pico UART1 |
-| IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate; period in `robot.toml` |
-| DC-DC | ≥60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1, BNO055 |
-| Protection | ~30–40 A main fuse, latching kill switch in battery line | Real emergency stop |
+The power button and latch are on the mainboard, so removing the sideboards does
+not affect power-on. Battery LEDs are not carried over.
 
-## Electrical facts
+## 2. STM32F103 mainboard
 
-- The BNO055 runs in `IMUPLUS` mode (accelerometer + gyro). Magnetometer heading
-  is corrupted by motor current, so it is not used.
-- Regeneration occurs when leaning back. Start runs at ~90 % charge and keep
-  regen current limited.
-- The power button is not an emergency stop; the kill switch is.
-- All signal wiring is 3.3 V except the STM32 right-cable pair, which is 5 V
-  tolerant. The 12/15 V conductor in each hoverboard cable stays live and must
-  be insulated and identified by multimeter before use.
-- Pico, mainboard and mission computer share one ground at the battery star
-  point. Never add a second return through USB while powered.
+Annotated mainboard photo (reference diagram from the jbot hardware
+documentation; the authoritative XBOT pin map is in [`wiring.md`](wiring.md)):
 
-## Mechanical facts
+![Annotated STM32F103 hoverboard mainboard](images/mainboard_pinout.png)
 
-- Two direct-drive hub motors, 6.5 in wheels, radius in `robot.toml`.
-- Kill switch must be reachable during all bench work; wheels lifted first.
+### 2.1 Capabilities
 
-## Measurement log
+| Function | Detail |
+|---|---|
+| MCU | STM32F103RCT6, 72 MHz, 256 KB flash, 48 KB SRAM |
+| Power stage | 2 × 3-phase MOSFET bridges, 12 FETs |
+| Current sensing | Phase shunts per motor plus DC-link shunt, sampled by ADC/DMA |
+| Rotor feedback | Three hall inputs per motor, active low |
+| Battery measurement | Resistive divider into ADC, calibrated in firmware |
+| User I/O | Status LED and buzzer on the mainboard |
+| Power control | Firmware-held latch on PA5; the button is only an input |
+| Charge detect | PA12 candidate interlock line |
+| Debug | SWD on PA13/PA14, 3.3 V logic, no NRST wire |
+| Firmware baseline | Pinned patched C firmware in speed/`SPD_MODE`; serial zero-torque timeout in `robot.toml` |
 
-| Date | Fact measured | Instrument | Result | Status |
+Timer topology, ADC/DMA alignment, dead time and hall/phase mapping stay owned by
+the pinned firmware. They become golden vectors for a later Rust FOC rewrite;
+no values are guessed here.
+
+### 2.2 External connectors
+
+The mainboard exposes exactly two 4-pin cables. Each carries GND, 12/15 V and
+two signal wires.
+
+| Cable | Signal pins | MCU function | Logic | Notes |
 |---|---|---|---|---|
-| — | none yet | — | — | all facts pending |
+| Left | PA2, PA3 | USART2 (PA2 TX, PA3 RX) | 3.3 V only, not 5 V tolerant | Pico command/feedback link |
+| Right | PB10, PB11 | USART3 TX/RX or I2C2 SCL/SDA | 5 V tolerant, wired at 3.3 V | Debug bridge / future hip link |
+
+The 12/15 V conductor stays live while the board is on. Identify it by
+multimeter, insulate it and never let it touch logic. Pin-by-pin assignment and
+verification status are in [`wiring.md`](wiring.md).
+
+### 2.3 Design constraints
+
+- The left cable carries the command and hall feedback frames described in
+  [`protocol.md`](protocol.md), with an XOR checksum and no sequence field.
+  The exact field offsets are still pending the pinned firmware snapshot.
+- The mainboard zeroes torque after the command timeout in `robot.toml` even if
+  the Pico watchdog fails. This is the second safety layer.
+- I2C2 shares PB10/PB11 with USART3; only one function can be active. I2C1
+  (PB8/PB9) and CAN are not routed.
+- No third or fourth motor can be driven: the board has exactly two 3-phase
+  bridges.
+
+## 3. Pico 2 W
+
+The authoritative XBOT pin map is in [`wiring.md`](wiring.md).
+
+### 3.1 Capabilities
+
+| Function | Detail |
+|---|---|
+| MCU | RP2350, dual Cortex-M33 150 MHz, single-precision FPU, 520 KB SRAM, 4 MB QSPI flash |
+| Timers | Hardware timers and alarms for the balance tick |
+| UARTs | 2 hardware PL011 UARTs plus PIO-based UARTs |
+| I2C | Hardware controllers, rate in `robot.toml` |
+| PIO | Extra UART for the mission link |
+| USB | Full-speed device, debug console and flashing |
+| Watchdog | On-chip watchdog, fed only after a healthy balance step, fresh IMU sample and valid mainboard link |
+| Wireless | CYW43439 present on the 2 W variant; not initialised in the current firmware |
+| Logic level | 3.3 V; GPIO are not 5 V tolerant |
+
+### 3.2 Links at a glance
+
+| Link | Pico side | Peer | contract |
+|---|---|---|---|
+| Mainboard command/feedback | UART0 on GP16 TX / GP17 RX | STM32 PA3 / PA2 | [`protocol.md`](protocol.md) |
+| Radio | UART1 on GP4 TX / GP5 RX | XR1 RX / TX | CRSF in [`protocol.md`](protocol.md) |
+| IMU | I2C1 on GP2 SDA / GP3 SCL | BNO055 | `robot.toml` for rate |
+| Mission computer | PIO UART on GP6 TX / GP7 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
+| Timing marker | GP10 out | Logic analyser | One toggle per balance step |
+| Charge detect | GP11 in | STM32 PA12 candidate | Only after bench verification |
+| Debug bridge | PIO UART on GP12 RX / GP13 TX | STM32 PB10 / PB11 | Optional |
+| Console and flashing | USB CDC-ACM | Host PC | `jbot-consol`, debug only |
+| Programming | SWD | Probe | `probe-rs`, `defmt` RTT |
+
+GP0/GP1 are spare; the former torque-link mapping must not be reused. Full pin
+table, spare GPIO list and verification statuses are in [`wiring.md`](wiring.md).
+
+### 3.3 Mounting and wiring rules
+
+- Mount the Pico on a rigid plate away from motor phase cables, with USB
+  reachable for a console without opening the robot.
+- Keep the BNO055 wiring short and twisted: I2C runs next to switching bridges.
+- Route CRSF and mission-link wiring away from phase cables; add ferrites if
+  error counters move.
+- Pico, mainboard and mission computer share one ground at the battery star
+  point. Never add a second return path through USB while powered.
+
+## 4. Motors
+
+| Parameter | Value | Source |
+|---|---|---|
+| Type | 3-phase brushless direct-drive hub motor | Donor |
+| Rated power | about 350 W each | Donor |
+| Hall sensors | 3 per motor, active low | Donor, bench verification pending |
+| Wheel diameter | 6.5 in | Donor |
+| Speed and current limits | in `robot.toml` | Configuration, not restated here |
+| Continuous torque | not measured | Bench work required under load |
+
+Do not raise speed or current limits until MOSFET and pack temperatures have
+been measured under load. The original 4.4 A·h 2p pack cannot sustain the
+current that some upstream profiles assume.
+
+## 5. Battery and power
+
+### 5.1 Pack
+
+| Parameter | Value |
+|---|---|
+| Configuration | 10s2p Li-ion |
+| Nominal voltage | 36 V |
+| Full charge | 42.0 V |
+| Cutoff | about 30 V (BMS) |
+| Capacity | 4.4 A·h, about 158 W·h |
+| Protection | Integrated BMS: overvoltage, overcurrent, short circuit, balancing |
+| Charging | Original charger through the original charge port |
+
+The BMS is not a control layer. Firmware must derate before the BMS trips,
+because a BMS cut under load removes torque instantly. Voltage thresholds are in
+`robot.toml`; they are configuration values and are not duplicated here.
+
+### 5.2 Regenerative braking
+
+A balancing robot regenerates whenever it leans back. A nearly full pack can
+open the charge path on overvoltage, leaving the DC link with nowhere to put the
+energy. Start runs near the charge limit in `robot.toml`, keep regen current
+limited and never test on a freshly charged pack.
+
+### 5.3 Charging interlock
+
+The charge-detect candidate line is PA12 on the mainboard and GP11 on the Pico.
+Its routing and polarity are **UNVERIFIED** until traced on the bench. The Pico
+treats it as an interlock and refuses to arm while the charger is plugged in.
+The chosen path must prevent driving away with the cable attached.
+
+### 5.4 Added power hardware
+
+| Item | Requirement | Reason |
+|---|---|---|
+| Main fuse | about 30–40 A | Protect pack and harness |
+| Kill switch | Latching, in the battery line, reachable in a fall | The only stop that works when firmware hangs |
+| DC-DC | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1, BNO055 |
+
+Do not power the Pico from the mainboard's internal 5 V rail without measuring
+headroom and inrush. The power button is not an emergency stop: the firmware
+holds the latch on PA5, while the hardware kill switch is the real safety path.
+
+## 6. Radio link
+
+| Item | Selection |
+|---|---|
+| Transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels |
+| Receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output |
+| Link | CRSF on Pico UART1, rate in `robot.toml`, 3.3 V logic |
+| Arming | Radio only; neither the mission computer nor the host console can arm |
+| Failsafe | Set on the transmitter; loss of frames zeroes setpoints and keeps balancing |
+
+Bind both ends on the same ExpressLRS major version before mounting the
+receiver, then verify the channel map and failsafe with the wheels lifted. The
+TX/RX pad assignment of the XR1 is **UNVERIFIED** and must be read from the
+receiver, not assumed from the label order. Channel functions and the CRSF frame
+contract are in [`protocol.md`](protocol.md).
+
+## 7. IMU
+
+| Parameter | Value |
+|---|---|
+| Part | Bosch BNO055, 9-DOF with onboard sensor fusion |
+| Interface | I2C1 on the Pico, rate in `robot.toml`, module pull-ups |
+| Address | 0x28 or 0x29; **UNVERIFIED** on the bench |
+| Mode | `IMUPLUS` (accelerometer + gyro); magnetometer heading is corrupted by motor current |
+| Outputs | Euler pitch/roll and calibrated gyro |
+| Sample period | in `robot.toml`; slower than the balance step |
+| Mounting | Rigidly fixed, low and centred between the wheels, axes aligned with the robot frame |
+| Calibration | Saved and restored at boot; re-run after any mechanical change |
+
+The BNO055 output is slower than the balance loop, so the Pico propagates gyro
+rate between fusion samples instead of waiting for a fresh angle each step.
+
+## 8. Mission computer
+
+| Parameter | Value |
+|---|---|
+| Role | Proposes setpoints, telemetry, navigation glue |
+| Selection | Raspberry Pi class computer |
+| Link | PIO UART on the Pico to RPi GPIO14/GPIO15, 8N1, rate in `robot.toml` |
+| Frame | Frozen COBS frame in [`protocol.md`](protocol.md) |
+| Authority | Setpoints only, inside the validity window in `robot.toml`; never arming, never motor torque |
+
+## 9. Host debug console
+
+`jbot-consol` is a development-only USB console for commands, monitoring,
+telemetry capture and logging. It is not part of the control path and cannot
+arm the robot. Its text line protocol is in [`protocol.md`](protocol.md).
+
+## 10. Bench verification and open items
+
+All facts in this document are marked `UNVERIFIED — bench check required` until
+measured. The full checklist is in [`wiring.md`](wiring.md); the safety rules
+are in [`safety.md`](safety.md). Open measurements:
+
+- Identify the 12/15 V conductor in each cable and insulate it.
+- Confirm the mainboard UART rate from the pinned firmware source.
+- Confirm XR1 TX/RX pads, BNO055 address and charge-detect routing.
+- Measure continuous and peak torque per wheel and MOSFET temperature under load.
+- Verify pack cutoff and BMS behaviour under regeneration.
+- Measure actuator delay and jitter with the GP10 marker before tuning gains.
