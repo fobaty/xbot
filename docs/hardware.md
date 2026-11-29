@@ -106,7 +106,10 @@ verification status are in [`wiring.md`](wiring.md).
 
 ## 3. Pico 2 W
 
-The authoritative XBOT pin map is in [`wiring.md`](wiring.md).
+Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
+[`wiring.md`](wiring.md)):
+
+![Raspberry Pi Pico 2 W pinout](images/pico2w-pinout.png)
 
 ### 3.1 Capabilities
 
