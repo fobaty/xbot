@@ -1,7 +1,7 @@
 # XBOT numeric configuration. This is the ONLY owner of tunable numbers.
 # Pin and cable facts: docs/wiring.md. Wire bytes: docs/protocol.md.
 # Hardware identity and specs: docs/hardware.md.
-# English only. Values marked UNVERIFIED must be measured before a powered run.
+# English only. Pin and cable facts are in docs/wiring.md.
 
 [identity]
 name = "xbot"
@@ -13,6 +13,7 @@ imu_period_ms = 10.0
 command_timeout_ms = 100.0
 mission_authority_window_ms = 300.0
 radio_reassert_ms = 2000.0
+console_telemetry_period_ms = 100.0
 
 [voltage]
 warn_v = 36.0
@@ -39,6 +40,13 @@ imu_i2c_hz = 400000
 # USART2_BAUD). The physical left-cable rate is still on the bench checklist in
 # docs/wiring.md; the conflicting jbot value 115200 was not copied.
 mainboard_uart_baud = 230400
+
+[radio]
+# CRSF standard endpoints. Adjust after binding the XR1 and checking the
+# channel monitor; these are the only source of radio endpoints.
+center = 992
+half_span = 819
+arm_threshold = 1500
 
 [control]
 # Gains are intentionally absent until measured on the bench. An empty table

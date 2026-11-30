@@ -1,0 +1,215 @@
+//! USB debug line protocol. Parsing is pure; the USB task owns the transport.
+//!
+//! Text commands are frozen in `docs/protocol.md`. `SET` is gated by the
+//! console task on explicit operator consent; `ARM` is never granted.
+
+use xbot_core::error::CoreError;
+use xbot_core::units::checked;
+
+/// Bit mask of structured telemetry sections emitted by the console.
+pub const SECTION_CORE: u8 = 0b001;
+pub const SECTION_IMU: u8 = 0b010;
+pub const SECTION_MB: u8 = 0b100;
+pub const SECTION_ALL: u8 = SECTION_CORE | SECTION_IMU | SECTION_MB;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ConsoleCommand {
+    Ping,
+    Status,
+    Telemetry(bool),
+    TelemetrySections(u8),
+    LogStream(bool),
+    LogDump,
+    /// Explicit consent for debug setpoints; never grants arming.
+    Operator(bool),
+    Set {
+        throttle: f32,
+        steer: f32,
+    },
+    ArmAttempt,
+}
+
+fn section_mask(name: &str) -> Option<u8> {
+    if name.eq_ignore_ascii_case("CORE") {
+        Some(SECTION_CORE)
+    } else if name.eq_ignore_ascii_case("IMU") {
+        Some(SECTION_IMU)
+    } else if name.eq_ignore_ascii_case("MB") {
+        Some(SECTION_MB)
+    } else if name.eq_ignore_ascii_case("ALL") {
+        Some(SECTION_ALL)
+    } else {
+        None
+    }
+}
+
+/// Parses one newline-terminated command. Authorization stays in the console
+/// task, which owns the operator consent state.
+pub fn parse_console(line: &str) -> Result<ConsoleCommand, CoreError> {
+    let mut words = line.split_whitespace();
+    let verb = words.next().ok_or(CoreError::InvalidLength)?;
+
+    if verb.eq_ignore_ascii_case("PING") {
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Ping)
+            .ok_or(CoreError::FramingError);
+    }
+    if verb.eq_ignore_ascii_case("STATUS") {
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Status)
+            .ok_or(CoreError::FramingError);
+    }
+    if verb.eq_ignore_ascii_case("TELEM") {
+        let mode = words.next().ok_or(CoreError::InvalidLength)?;
+        let command = if mode.eq_ignore_ascii_case("ON") {
+            ConsoleCommand::Telemetry(true)
+        } else if mode.eq_ignore_ascii_case("OFF") {
+            ConsoleCommand::Telemetry(false)
+        } else {
+            ConsoleCommand::TelemetrySections(section_mask(mode).ok_or(CoreError::OutOfRange)?)
+        };
+        return words
+            .next()
+            .is_none()
+            .then_some(command)
+            .ok_or(CoreError::FramingError);
+    }
+    if verb.eq_ignore_ascii_case("LOG") {
+        let mode = words.next().ok_or(CoreError::InvalidLength)?;
+        let command = if mode.eq_ignore_ascii_case("ON") {
+            ConsoleCommand::LogStream(true)
+        } else if mode.eq_ignore_ascii_case("OFF") {
+            ConsoleCommand::LogStream(false)
+        } else if mode.eq_ignore_ascii_case("DUMP") {
+            ConsoleCommand::LogDump
+        } else {
+            return Err(CoreError::OutOfRange);
+        };
+        return words
+            .next()
+            .is_none()
+            .then_some(command)
+            .ok_or(CoreError::FramingError);
+    }
+    if verb.eq_ignore_ascii_case("OPERATOR") {
+        let mode = words.next().ok_or(CoreError::InvalidLength)?;
+        let enabled = if mode.eq_ignore_ascii_case("ON") {
+            true
+        } else if mode.eq_ignore_ascii_case("OFF") {
+            false
+        } else {
+            return Err(CoreError::OutOfRange);
+        };
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Operator(enabled))
+            .ok_or(CoreError::FramingError);
+    }
+    if verb.eq_ignore_ascii_case("ARM") {
+        return Ok(ConsoleCommand::ArmAttempt);
+    }
+    if verb.eq_ignore_ascii_case("SET") {
+        let throttle = checked(
+            words
+                .next()
+                .ok_or(CoreError::InvalidLength)?
+                .parse::<f32>()
+                .map_err(|_| CoreError::OutOfRange)?,
+        )?;
+        let steer = checked(
+            words
+                .next()
+                .ok_or(CoreError::InvalidLength)?
+                .parse::<f32>()
+                .map_err(|_| CoreError::OutOfRange)?,
+        )?;
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Set { throttle, steer })
+            .ok_or(CoreError::FramingError);
+    }
+    Err(CoreError::FramingError)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn basic_commands_parse() {
+        assert_eq!(parse_console("PING"), Ok(ConsoleCommand::Ping));
+        assert_eq!(parse_console(" status \n"), Ok(ConsoleCommand::Status));
+        assert_eq!(
+            parse_console("TELEM ON"),
+            Ok(ConsoleCommand::Telemetry(true))
+        );
+        assert_eq!(
+            parse_console("TELEM OFF"),
+            Ok(ConsoleCommand::Telemetry(false))
+        );
+    }
+
+    #[test]
+    fn telemetry_sections_and_log_commands_parse() {
+        assert_eq!(
+            parse_console("TELEM CORE"),
+            Ok(ConsoleCommand::TelemetrySections(SECTION_CORE))
+        );
+        assert_eq!(
+            parse_console("telem all"),
+            Ok(ConsoleCommand::TelemetrySections(SECTION_ALL))
+        );
+        assert_eq!(parse_console("LOG ON"), Ok(ConsoleCommand::LogStream(true)));
+        assert_eq!(parse_console("LOG DUMP"), Ok(ConsoleCommand::LogDump));
+        assert!(parse_console("LOG MAYBE").is_err());
+        assert!(parse_console("TELEM WATCHDOG").is_err());
+    }
+
+    #[test]
+    fn operator_consent_is_explicit() {
+        assert_eq!(
+            parse_console("OPERATOR ON"),
+            Ok(ConsoleCommand::Operator(true))
+        );
+        assert_eq!(
+            parse_console("operator off"),
+            Ok(ConsoleCommand::Operator(false))
+        );
+        assert!(parse_console("OPERATOR").is_err());
+        assert!(parse_console("OPERATOR maybe").is_err());
+    }
+
+    #[test]
+    fn arming_is_never_granted() {
+        assert_eq!(parse_console("ARM"), Ok(ConsoleCommand::ArmAttempt));
+        assert_eq!(parse_console("ARM now"), Ok(ConsoleCommand::ArmAttempt));
+    }
+
+    #[test]
+    fn setpoint_values_are_validated() {
+        assert_eq!(
+            parse_console("SET 0.1 -0.2"),
+            Ok(ConsoleCommand::Set {
+                throttle: 0.1,
+                steer: -0.2
+            })
+        );
+        assert!(parse_console("SET nan 0.0").is_err());
+        assert!(parse_console("SET 0.1").is_err());
+        assert!(parse_console("SET 0.1 0.2 extra").is_err());
+    }
+
+    #[test]
+    fn malformed_lines_are_rejected() {
+        assert!(parse_console("").is_err());
+        assert!(parse_console("REBOOT").is_err());
+        assert!(parse_console("TELEM MAYBE").is_err());
+        assert!(parse_console("PING extra").is_err());
+    }
+}

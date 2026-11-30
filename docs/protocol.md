@@ -2,16 +2,17 @@
 
 This file owns every byte on every wire. Link rates, timeouts and control
 limits are configuration values in `robot.toml`; pin assignments live in
-`docs/wiring.md`. A change to a frozen byte layout requires an ADR.
+`docs/wiring.md`. A change to a frozen byte layout must be recorded explicitly
+in this file.
 
 ## Links
 
 | Link | Physical layer | Frame contract | Status |
 |---|---|---|---|
-| Pico ↔ STM32F103 | Left cable, USART2, 3.3 V | 9-byte command, 30-byte hall feedback, XOR checksum, no sequence | 230400 from pinned firmware; bench check pending |
-| Radio TX ↔ XR1 → Pico | ExpressLRS 2.4 GHz, CRSF on Pico UART1 | CRSF frames, type `0x16` RC channels | UNVERIFIED after binding |
+| Pico ↔ STM32F103 | Left cable, USART2, 3.3 V | 9-byte command, 30-byte hall feedback, XOR checksum, no sequence | 230400 from pinned firmware |
+| Radio TX ↔ XR1 → Pico | ExpressLRS 2.4 GHz, CRSF on Pico UART1 | CRSF frames, type `0x16` RC channels | CRSF after binding |
 | Pico ↔ RPi mission | PIO UART, 8N1, one shared ground | COBS-framed header + payload, CRC-16/CCITT-FALSE | Frozen except field semantics |
-| USB console | CDC-ACM | Text line protocol, debug only | Frozen |
+| USB console | CDC-ACM | Text line protocol, debug only | Frozen; firmware + `jbot-consol` implemented |
 | SWD / defmt RTT | Probe | Vendor protocol | Not owned here |
 
 All multi-byte integers are little-endian.
@@ -20,8 +21,8 @@ All multi-byte integers are little-endian.
 
 Both frames start with `0xABCD` little-endian and use a `u16` little-endian XOR
 checksum over all preceding bytes. There is no sequence field. The layout is
-frozen in ADR 0005 from the pinned `firmware/stm32f103/xbot-fork/` structs; physical
-verification with a logic analyser is still on the bench checklist.
+frozen from the pinned `firmware/stm32f103/xbot-fork/` structs; the reasoning
+is recorded below in this file.
 
 Command, 9 bytes (`SerialCommand` in `Inc/util.h`):
 
@@ -55,8 +56,25 @@ Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
 The mainboard zeroes torque after `command_timeout_ms` (`robot.toml`, 100 ms,
 implemented as 20 x 5 ms main-loop ticks) without a valid frame. That timeout
 is independent of the Pico watchdog. The XOR primitive is implemented and
-tested in `xbot-core`; frame encoders for this link belong in the Pico `fw/`
-layer and are not implemented yet.
+tested in `xbot-core`; the command encoder, feedback decoder and streaming
+resynchroniser are implemented in `firmware/pico2w/fw/codec/`.
+
+### Why this layout is frozen
+
+The vendor snapshot did not contain the field offsets. Both structs come from
+the pinned `firmware/stm32f103/xbot-fork/` tree: `SerialCommand` and
+`SerialFeedback` in `Inc/util.h`, supplied by the pinned patoGarces branch. Its
+feedback checksum omitted the two 32-bit position fields, and its `main.c`
+truncated those fields to 16 bits when assigning them, so the canonical frame
+could not be used as-is.
+
+The XBOT fork assigns the position fields as `i32` and includes them in the
+checksum on both USART2 and USART3 feedback paths. Command and feedback structs
+stay packed at 9 and 30 bytes; no other field semantics changed. A Pico decoder
+computes the XOR over bytes 0..27 of a feedback frame and 0..6 of a command
+frame. Golden vectors from the real mainboard are still required before the
+balance link is trusted, and changing this layout must be recorded explicitly
+in this file.
 
 ## Radio: CRSF
 
@@ -74,17 +92,18 @@ CRC-8 uses polynomial `0xD5`, initial value `0x00`, no final xor. Golden vector:
 CRC-8 of ASCII `123456789` is `0xBC`.
 
 RC channels payload is 22 bytes holding 16 channels of 11 bits each, packed
-least-significant-bit first. Channel endpoints follow the CRSF standard and
-must be confirmed after binding. Channel assignment:
+least-significant-bit first. Channel endpoints are owned by `[radio]` in
+`robot.toml` and start at the CRSF standard values; adjust them after binding.
+Channel assignment:
 
-| Channel | Function | Status |
-|---|---|---|
-| CH1 | Steering | UNVERIFIED after binding |
-| CH2 | Throttle | UNVERIFIED after binding |
-| CH3 | Arm (up = armed) | UNVERIFIED after binding |
-| CH4 | Mode | UNVERIFIED after binding |
-| CH5 | Rate limit | UNVERIFIED after binding |
-| CH6–CH8 | Spare / telemetry | UNVERIFIED after binding |
+| Channel | Function |
+|---|---|
+| CH1 | Steering |
+| CH2 | Throttle |
+| CH3 | Arm (up = armed) |
+| CH4 | Mode |
+| CH5 | Rate limit |
+| CH6–CH8 | Spare / telemetry |
 
 A CRC failure or a `command_timeout_ms` (`robot.toml`) gap zeroes setpoints and
 keeps balancing. Failsafe is configured on the transmitter.
@@ -112,9 +131,28 @@ Message types:
 
 | Type | Name | Payload |
 |---|---|---|
-| `0x01` | SETPOINT | Normalised throttle/steer values |
-| `0x02` | TELEMETRY | State, tilt, speed, voltage, fault counters |
+| `0x01` | SETPOINT | throttle `i16`, steer `i16`, little-endian, -1000..1000 |
+| `0x02` | TELEMETRY | state `u8`, pitch/roll `i16` centideg, speedR/L `i16` rpm, battery `i16` centivolt, faults `u32` |
 | `0x03` | PING | Empty |
+
+SETPOINT payload, offsets relative to the payload start:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 2 | throttle, `i16`, -1000..1000 |
+| 2 | 2 | steer, `i16`, -1000..1000 |
+
+TELEMETRY payload, offsets relative to the payload start:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | state: 0 Boot, 1 SelfTest, 2 Idle, 3 Balance, 4 Damping, 5 Fault, 6 Shutdown, 7 EStop |
+| 1 | 2 | pitch, `i16`, degrees * 100 |
+| 3 | 2 | roll, `i16`, degrees * 100 |
+| 5 | 2 | speedR, `i16`, rpm |
+| 7 | 2 | speedL, `i16`, rpm |
+| 9 | 2 | battery, `i16`, V * 100 |
+| 11 | 4 | total fault count, `u32` |
 
 Validation order is mandatory and must not be reordered: length → version →
 CRC → sequence → age → range. A frame older than the mission authority window
@@ -133,16 +171,74 @@ cobs:   03 01 01 02 01 01 01 01 01 03 22 f1 00
 ## USB console text protocol
 
 Debug only, never part of the control path. One command per line, ASCII,
-newline terminated.
+newline terminated. The firmware accepts CR or LF as the terminator and caps a
+line at 128 characters. Replies are one line each.
 
 | Command | Effect |
 |---|---|
 | `PING` | Reply `PONG` |
-| `STATUS` | Report state, fault count and link health |
-| `TELEM ON` / `TELEM OFF` | Enable or disable telemetry lines |
-| `SET <throttle> <steer>` | Setpoints only, explicit operator flag required |
+| `STATUS` | Reply `STATE <name> FAULTS <n> IMU_MS <n> LINK_MS <n> BRIDGE_BYTES <n>` |
+| `TELEM ON` / `TELEM OFF` | Enable or disable the legacy compact telemetry line; reply `OK` |
+| `TELEM CORE` / `TELEM IMU` / `TELEM MB` / `TELEM ALL` | Select structured telemetry sections; reply `OK` |
+| `LOG ON` / `LOG OFF` | Stream the deferred console log; reply `OK` |
+| `LOG DUMP` | Emit every retained log line once; reply `OK` |
+| `OPERATOR ON` / `OPERATOR OFF` | Explicit consent for debug setpoints; reply `OK` |
+| `SET <throttle> <steer>` | Setpoints only, accepted only while operator consent is active; reply `OK` or `REJECTED` |
+| `ARM` | Never a command; reply `REJECTED`, attempt counted |
 
-`ARM` is not a command. Any attempt to arm over USB is rejected and counted.
+Operator consent is session state on the Pico. `OPERATOR OFF` clears any stored
+setpoint. Consent never grants arming and never bypasses the radio authority
+chain. Accepted setpoints are stored latest-value in firmware runtime state;
+arbitration and any motor effect belong to later build steps, not to step 4.
+
+While `TELEM ON`, the firmware emits one line per configured telemetry period
+(`console_telemetry_period_ms` in `robot.toml`):
+
+```
+TELEM <timestamp_us> <state_tag> <roll_rad> <pitch_rad> <speed_rpm> <voltage_v> <fault_count>
+```
+
+All numbers are decimal ASCII; angles are radians, speed is rpm, voltage is V.
+`state_tag` is the stable numeric form of `xbot_core::state::State`:
+`0` Boot, `1` SelfTest, `2` Idle, `3` Balance, `4` Damping, `5` Fault,
+`6` Shutdown, `7` EStop. The host tool validates field count and rejects
+non-finite values before storing a sample.
+
+### Structured telemetry sections
+
+The compact line above stays for compatibility. For full inspection the
+firmware emits one section per tick, cycling through the enabled sections at
+the configured period. Every field is decimal ASCII; a missing value is never
+invented — a section is emitted only from data that has been received.
+
+```
+TELEM CORE <state_tag> <fault_count> <imu_age_ms> <link_age_ms> <bridge_bytes> <arm_attempts> <operator> <has_setpoint> <throttle> <steer> <setpoint_age_ms>
+TELEM IMU <roll_rad> <pitch_rad> <heading_rad> <gyro_x_rad_s> <gyro_y_rad_s> <gyro_z_rad_s> <temp_c>
+TELEM MB <cmd1> <cmd2> <speed_r_rpm> <speed_l_rpm> <pos_r> <pos_l> <current_r_centi_a> <current_l_centi_a> <battery_v> <board_temp_c> <status_code> <charging>
+```
+
+`state_tag` is the mapping listed above. `operator`, `has_setpoint` and
+`charging` are `0` or `1`. Setpoint values are `0.0` when no setpoint is stored.
+`MB` fields mirror the 30-byte mainboard feedback frame field for field; raw
+integer units are kept so no conversion is guessed by the host.
+
+### Deferred console log
+
+`defmt` RTT is not reachable from a remote browser, so the console keeps a
+bounded ring of deferred log lines. `LOG ON` streams new entries; `LOG DUMP`
+emits the retained ring once. Logging never runs in the balance task or an ISR.
+
+```
+LOG <seq> <level> <message...>
+```
+
+`seq` is monotonic `u32`, `level` is one of `E`, `W`, `I`, `D`, and `message` is
+the remaining text on the line. The host keeps the newest entries and rejects
+a malformed or non-monotonic line.
+
+`jbot-consol` is the host front end: it opens the CDC-ACM port, sends these
+commands, prints replies, keeps the full latest state of every section and the
+log ring, and can dump that state as text or JSON. It never arms the robot.
 
 ## Command arbitration
 

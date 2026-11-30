@@ -5,11 +5,21 @@ path and neither can arm the robot.
 
 ## `jbot-consol`
 
-Development-only USB debug console for commands, monitoring, telemetry
-visualisation and logging. The library implements the text line protocol from
-`docs/protocol.md` and a fixed-capacity telemetry store. `ARM` is rejected.
-The binary currently parses lines from standard input; the USB CDC transport is
-added with the Pico firmware at build step 4.
+Development-only USB debug console for commands, monitoring, telemetry capture
+and logging. It opens the Pico CDC-ACM port, sends the text line protocol from
+`docs/protocol.md`, prints replies and keeps the latest value of every section:
+`CORE`, `IMU`, `MB`, the legacy compact line and the deferred log ring.
+
+```sh
+jbot-consol --list
+jbot-consol --port /dev/ttyACM0 --operator --log telem.csv --dump state.json
+```
+
+`SHOW` prints a full snapshot of every populated section; `LOGS` prints the
+retained log ring. `--dump` writes the same state as JSON, `--log` writes the
+legacy telemetry stream as CSV. `--operator` sends `OPERATOR ON`, which only
+permits debug setpoints; `ARM` is rejected and counted. `--stdin` runs the
+parser without hardware. All models, parsers and CLI behaviour are host-tested.
 
 ## `xbot-node`
 

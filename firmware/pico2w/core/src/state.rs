@@ -14,6 +14,22 @@ pub enum State {
     EStop,
 }
 
+impl State {
+    /// Stable numeric tag used by telemetry lines on the debug console.
+    pub const fn tag(self) -> u8 {
+        match self {
+            Self::Boot => 0,
+            Self::SelfTest => 1,
+            Self::Idle => 2,
+            Self::Balance => 3,
+            Self::Damping => 4,
+            Self::Fault => 5,
+            Self::Shutdown => 6,
+            Self::EStop => 7,
+        }
+    }
+}
+
 /// Events accepted by the state machine.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Event {
@@ -106,7 +122,7 @@ impl Fault {
 }
 
 /// Per-code fault counters. Frames are counted instead of repeatedly logged.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FaultCounters {
     pub imu_timeout: u32,
     pub mainboard_link_lost: u32,
@@ -116,6 +132,26 @@ pub struct FaultCounters {
     pub radio_failsafe: u32,
     pub charger_interlock: u32,
     pub crc_failure: u32,
+}
+
+impl FaultCounters {
+    /// Const empty counters, usable from static firmware state.
+    pub const EMPTY: Self = Self {
+        imu_timeout: 0,
+        mainboard_link_lost: 0,
+        tilt_cutoff: 0,
+        watchdog_bite: 0,
+        battery_critical: 0,
+        radio_failsafe: 0,
+        charger_interlock: 0,
+        crc_failure: 0,
+    };
+}
+
+impl Default for FaultCounters {
+    fn default() -> Self {
+        Self::EMPTY
+    }
 }
 
 impl FaultCounters {
@@ -159,19 +195,19 @@ pub struct FaultLog<const N: usize> {
 
 impl<const N: usize> Default for FaultLog<N> {
     fn default() -> Self {
-        Self {
-            entries: [None; N],
-            next: 0,
-            last: None,
-            counters: FaultCounters::default(),
-        }
+        Self::new()
     }
 }
 
 impl<const N: usize> FaultLog<N> {
-    /// Creates an empty log.
-    pub fn new() -> Self {
-        Self::default()
+    /// Creates an empty log. Const so firmware can place it in static state.
+    pub const fn new() -> Self {
+        Self {
+            entries: [None; N],
+            next: 0,
+            last: None,
+            counters: FaultCounters::EMPTY,
+        }
     }
 
     /// Records a fault, overwriting the oldest entry on overflow.
@@ -200,6 +236,21 @@ impl<const N: usize> FaultLog<N> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn telemetry_tags_are_stable_and_unique() {
+        let tags = [
+            State::Boot.tag(),
+            State::SelfTest.tag(),
+            State::Idle.tag(),
+            State::Balance.tag(),
+            State::Damping.tag(),
+            State::Fault.tag(),
+            State::Shutdown.tag(),
+            State::EStop.tag(),
+        ];
+        assert_eq!(tags, [0, 1, 2, 3, 4, 5, 6, 7]);
+    }
 
     #[test]
     fn nominal_startup_sequence() {

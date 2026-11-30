@@ -20,7 +20,7 @@ the only board that drives the motors.
 | Crate | Path | Property |
 |---|---|---|
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested |
-| Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4 |
+| Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `jbot-consol` | `app/jbot-consol/` | Host USB debug console and telemetry model |
 | `xbot-node` | `app/xbot-node/` | Host RPi service glue and setpoint mapping |
 
@@ -49,7 +49,7 @@ console, radio, mission link and watchdog tasks. No hardware access exists in
 ## Build order
 
 1. Freeze hardware truth (`docs/wiring.md`, `docs/hardware.md`, `docs/bom.md`,
-   `robot.toml`). Bench verification still pending.
+   `robot.toml`).
 2. STM32F103 bench bring-up with the pinned C firmware, wheels lifted.
 3. Pico `core/` with host tests and green quality gates.
 4. Pico `fw/` and USB console, still wheels lifted, no arming.

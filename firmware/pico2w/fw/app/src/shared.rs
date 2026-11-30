@@ -1,0 +1,352 @@
+//! Bounded mailboxes and the single owner of runtime safety state.
+//!
+//! All control-path queues are latest-value: the reader drains everything and
+//! keeps only the newest item. Telemetry consumers may drop samples.
+
+use core::cell::RefCell;
+use core::sync::atomic::{AtomicU32, Ordering};
+
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
+use embassy_sync::channel::Channel;
+use embassy_sync::mutex::Mutex;
+use embassy_time::Instant;
+use heapless::{String, Vec as HeaplessVec};
+use xbot_core::config::RobotConfig;
+use xbot_core::protocol::sequence_is_newer;
+use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
+use xbot_fw_codec::arbitration::{select_source, SetpointSource};
+use xbot_fw_codec::imu::ImuSample;
+use xbot_fw_codec::mainboard::{Command, Feedback};
+
+pub const FAULT_LOG_CAPACITY: usize = 16;
+pub const LOG_CAPACITY: usize = 32;
+pub const LOG_MESSAGE_CAPACITY: usize = 96;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LogLevel {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+impl LogLevel {
+    /// Single-character level used on the console wire.
+    pub const fn code(self) -> char {
+        match self {
+            Self::Error => 'E',
+            Self::Warn => 'W',
+            Self::Info => 'I',
+            Self::Debug => 'D',
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct LogEntry {
+    pub seq: u32,
+    pub level: LogLevel,
+    pub message: String<LOG_MESSAGE_CAPACITY>,
+}
+
+impl LogEntry {
+    const fn empty() -> Self {
+        Self {
+            seq: 0,
+            level: LogLevel::Info,
+            message: String::new(),
+        }
+    }
+}
+
+/// Bounded deferred log ring. Never touched from the balance task or an ISR.
+#[derive(Debug, Default)]
+pub struct LogRing {
+    entries: HeaplessVec<LogEntry, LOG_CAPACITY>,
+}
+
+impl LogRing {
+    const fn new() -> Self {
+        Self {
+            entries: HeaplessVec::new(),
+        }
+    }
+
+    fn push(&mut self, entry: LogEntry) {
+        if self.entries.is_full() {
+            let _ = self.entries.remove(0);
+        }
+        let _ = self.entries.push(entry);
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = &LogEntry> {
+        self.entries.iter()
+    }
+}
+
+static LOG_SEQ: AtomicU32 = AtomicU32::new(0);
+static LOG: BlockingMutex<CriticalSectionRawMutex, RefCell<LogRing>> =
+    BlockingMutex::new(RefCell::new(LogRing::new()));
+
+/// Records a console-visible log line. `defmt` RTT stays independent.
+pub fn log_push(level: LogLevel, message: &str) {
+    let seq = LOG_SEQ.fetch_add(1, Ordering::Relaxed);
+    let mut entry = LogEntry::empty();
+    entry.seq = seq;
+    entry.level = level;
+    let _ = entry.message.push_str(message);
+    LOG.lock(|ring| ring.borrow_mut().push(entry));
+}
+
+/// Runs a closure against the ring without holding an async lock across awaits.
+pub fn with_logs<R>(f: impl FnOnce(&LogRing) -> R) -> R {
+    LOG.lock(|ring| f(&ring.borrow()))
+}
+
+#[macro_export]
+macro_rules! xlog {
+    ($level:ident, $code:expr, $($arg:tt)*) => {{
+        defmt::$level!($($arg)*);
+        let mut text = heapless::String::<{ $crate::shared::LOG_MESSAGE_CAPACITY }>::new();
+        let _ = core::fmt::Write::write_fmt(&mut text, format_args!($($arg)*));
+        $crate::shared::log_push($code, text.as_str());
+    }};
+}
+
+#[macro_export]
+macro_rules! xerror {
+    ($($arg:tt)*) => {
+        $crate::xlog!(error, $crate::shared::LogLevel::Error, $($arg)*)
+    };
+}
+
+#[macro_export]
+macro_rules! xwarn {
+    ($($arg:tt)*) => {
+        $crate::xlog!(warn, $crate::shared::LogLevel::Warn, $($arg)*)
+    };
+}
+
+#[macro_export]
+macro_rules! xinfo {
+    ($($arg:tt)*) => {
+        $crate::xlog!(info, $crate::shared::LogLevel::Info, $($arg)*)
+    };
+}
+
+#[macro_export]
+macro_rules! xdebug {
+    ($($arg:tt)*) => {
+        $crate::xlog!(debug, $crate::shared::LogLevel::Debug, $($arg)*)
+    };
+}
+
+pub static IMU_SAMPLES: Channel<CriticalSectionRawMutex, ImuSample, 4> = Channel::new();
+pub static FEEDBACK_FRAMES: Channel<CriticalSectionRawMutex, Feedback, 4> = Channel::new();
+pub static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new();
+pub static TELEMETRY_TX: Channel<CriticalSectionRawMutex, ([u8; 128], usize), 4> = Channel::new();
+
+/// Raw byte count from the right-cable debug bridge. The wire semantics are
+/// not defined in `docs/protocol.md`, so no frame is inferred here.
+pub static BRIDGE_BYTES: AtomicU32 = AtomicU32::new(0);
+
+pub struct RuntimeState {
+    pub state: State,
+    pub faults: FaultLog<FAULT_LOG_CAPACITY>,
+    pub last_healthy_ms: u32,
+    pub last_imu_ms: u32,
+    pub last_feedback_ms: u32,
+    pub telemetry_enabled: bool,
+    pub console_arm_attempts: u32,
+    /// Explicit consent for debug setpoints from the USB console.
+    pub operator_enabled: bool,
+    /// Latest accepted debug setpoint as (throttle, steer).
+    pub debug_setpoint: Option<(f32, f32)>,
+    pub last_setpoint_ms: u32,
+    /// Latest samples retained for deferred console telemetry.
+    pub last_imu: Option<ImuSample>,
+    pub last_feedback: Option<Feedback>,
+    /// Radio intent: only the transmitter can arm, and its setpoints are
+    /// latest-value with an explicit reassert window.
+    pub radio_setpoint: Option<(f32, f32)>,
+    pub radio_ms: u32,
+    pub radio_armed: bool,
+    pub last_deflection_ms: u32,
+    /// Mission setpoints, accepted only with a newer sequence number.
+    pub mission_setpoint: Option<(f32, f32)>,
+    pub mission_ms: u32,
+    pub mission_seq: Option<u16>,
+    /// Bit mask of structured console telemetry sections.
+    pub telemetry_sections: u8,
+    pub log_stream: bool,
+}
+
+impl RuntimeState {
+    pub const fn new() -> Self {
+        Self {
+            state: State::Boot,
+            faults: FaultLog::new(),
+            last_healthy_ms: 0,
+            last_imu_ms: 0,
+            last_feedback_ms: 0,
+            telemetry_enabled: false,
+            console_arm_attempts: 0,
+            operator_enabled: false,
+            debug_setpoint: None,
+            last_setpoint_ms: 0,
+            last_imu: None,
+            last_feedback: None,
+            radio_setpoint: None,
+            radio_ms: 0,
+            radio_armed: false,
+            last_deflection_ms: 0,
+            mission_setpoint: None,
+            mission_ms: 0,
+            mission_seq: None,
+            telemetry_sections: 0,
+            log_stream: false,
+        }
+    }
+
+    pub fn apply(&mut self, event: Event) -> State {
+        self.state = transition(self.state, event);
+        self.state
+    }
+
+    pub fn record(&mut self, code: FaultCode) {
+        self.faults.record(Fault::new(code, now_ms()));
+        if xbot_core::state::severity(code) == xbot_core::state::Severity::Critical
+            && self.state == State::Balance
+        {
+            self.state = State::Fault;
+        }
+    }
+
+    /// Rejected frames are counted without emitting a log entry per frame.
+    pub fn record_counter(&mut self, code: FaultCode) {
+        self.faults.counters.record(code);
+    }
+
+    /// Latest IMU and feedback values, dropping anything older in the queue.
+    pub fn drain_inputs(&mut self) -> (Option<ImuSample>, Option<Feedback>) {
+        let mut imu = None;
+        while let Ok(sample) = IMU_SAMPLES.try_receive() {
+            imu = Some(sample);
+        }
+        let mut feedback = None;
+        while let Ok(frame) = FEEDBACK_FRAMES.try_receive() {
+            feedback = Some(frame);
+        }
+        if imu.is_some() {
+            self.last_imu_ms = now_ms();
+            self.last_imu = imu;
+        }
+        if feedback.is_some() {
+            self.last_feedback_ms = now_ms();
+            self.last_feedback = feedback;
+        }
+        (imu, feedback)
+    }
+
+    /// Total recorded faults across all counters.
+    pub fn fault_count(&self) -> u32 {
+        let counters = &self.faults.counters;
+        counters.imu_timeout
+            + counters.mainboard_link_lost
+            + counters.tilt_cutoff
+            + counters.watchdog_bite
+            + counters.battery_critical
+            + counters.radio_failsafe
+            + counters.charger_interlock
+            + counters.crc_failure
+    }
+
+    /// Stores a debug setpoint only after explicit operator consent.
+    pub fn accept_debug_setpoint(&mut self, throttle: f32, steer: f32) -> bool {
+        if !self.operator_enabled {
+            return false;
+        }
+        self.debug_setpoint = Some((throttle, steer));
+        self.last_setpoint_ms = now_ms();
+        true
+    }
+
+    /// Stores the latest radio intent and the arm request from the transmitter.
+    pub fn note_radio(&mut self, throttle: f32, steer: f32, arm_request: bool) {
+        let now = now_ms();
+        self.radio_setpoint = Some((throttle, steer));
+        self.radio_ms = now;
+        self.radio_armed = arm_request;
+        if steer != 0.0 || throttle != 0.0 {
+            self.last_deflection_ms = now;
+        }
+    }
+
+    /// Accepts a mission setpoint only when its sequence number is newer.
+    pub fn note_mission(&mut self, throttle: f32, steer: f32, sequence: u16) -> bool {
+        if self
+            .mission_seq
+            .is_some_and(|last| !sequence_is_newer(sequence, last))
+        {
+            return false;
+        }
+        self.mission_seq = Some(sequence);
+        self.mission_setpoint = Some((throttle, steer));
+        self.mission_ms = now_ms();
+        true
+    }
+
+    /// Applies the documented precedence order to all available sources.
+    pub fn select_setpoint(&self, config: &RobotConfig) -> Option<(f32, f32)> {
+        let now = now_ms();
+        let timeout = config.timing.command_timeout_ms as u32;
+        let window = config.timing.mission_authority_window_ms as u32;
+        let reassert = config.timing.radio_reassert_ms as u32;
+
+        let radio = self
+            .radio_setpoint
+            .filter(|_| now.wrapping_sub(self.radio_ms) <= timeout);
+        let mission = self
+            .mission_setpoint
+            .filter(|_| now.wrapping_sub(self.mission_ms) <= window);
+        let console = self
+            .debug_setpoint
+            .filter(|_| now.wrapping_sub(self.last_setpoint_ms) <= timeout);
+        let reassert_active =
+            radio.is_some() && now.wrapping_sub(self.last_deflection_ms) <= reassert;
+
+        match select_source(
+            self.radio_armed,
+            mission.is_some(),
+            reassert_active,
+            console.is_some(),
+            radio.is_some(),
+        ) {
+            SetpointSource::Radio => radio,
+            SetpointSource::Mission => mission,
+            SetpointSource::Console => console,
+            SetpointSource::None => None,
+        }
+    }
+
+    pub fn note_healthy_cycle(&mut self) {
+        self.last_healthy_ms = now_ms();
+    }
+
+    pub fn bridge_bytes(&self) -> u32 {
+        BRIDGE_BYTES.load(Ordering::Relaxed)
+    }
+}
+
+impl Default for RuntimeState {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+pub static RUNTIME: Mutex<CriticalSectionRawMutex, RuntimeState> = Mutex::new(RuntimeState::new());
+
+pub fn now_ms() -> u32 {
+    Instant::now().as_millis() as u32
+}

@@ -1,0 +1,89 @@
+//! Radio receiver task for the RadioMaster XR1 on UART1 (GP5 RX).
+//!
+//! Only the transmitter can arm. A CRC failure or a frame gap zeroes setpoints
+//! and counts a failsafe fault, while balancing continues.
+
+use embassy_rp::uart::{self, Async, UartRx};
+use embassy_time::{with_timeout, Duration, Instant};
+use xbot_core::config::RobotConfig;
+use xbot_core::state::{Event, FaultCode, State};
+use xbot_fw_codec::crsf::CrsfDecoder;
+use xbot_fw_codec::radio::{decode_radio, ChannelMap};
+
+use crate::config::{arming_permitted, RADIO_BAUD};
+use crate::shared::{RuntimeState, RUNTIME};
+
+pub fn uart_config() -> uart::Config {
+    let mut config = uart::Config::default();
+    config.baudrate = RADIO_BAUD;
+    config
+}
+
+#[embassy_executor::task]
+pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config: RobotConfig) -> ! {
+    let timeout = Duration::from_millis(u64::from(config.timing.command_timeout_ms as u32));
+    let mut decoder = CrsfDecoder::new();
+    let mut block = [0u8; 32];
+    let mut last_frame = Instant::now();
+    let mut failsafe = false;
+
+    loop {
+        let received = with_timeout(timeout, rx.read(&mut block)).await;
+        match received {
+            Ok(Ok(())) => {
+                let before = decoder.crc_errors();
+                for &byte in &block {
+                    let Some((frame, length)) = decoder.feed(byte) else {
+                        continue;
+                    };
+                    match decode_radio(&frame[..length], &map) {
+                        Ok(input) => {
+                            let mut runtime = RUNTIME.lock().await;
+                            runtime.note_radio(input.throttle, input.steer, input.arm_request);
+                            update_arming(&mut runtime, input.arm_request);
+                            last_frame = Instant::now();
+                            failsafe = false;
+                        }
+                        Err(_) => {
+                            RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                        }
+                    }
+                }
+                let rejected = decoder.crc_errors().saturating_sub(before);
+                if rejected > 0 {
+                    RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                }
+            }
+            Ok(Err(_)) => {
+                RUNTIME
+                    .lock()
+                    .await
+                    .record_counter(FaultCode::RadioFailsafe);
+            }
+            Err(_) => {
+                if !failsafe && last_frame.elapsed() >= timeout {
+                    failsafe = true;
+                    let mut runtime = RUNTIME.lock().await;
+                    runtime.record_counter(FaultCode::RadioFailsafe);
+                    let armed = runtime.radio_armed;
+                    runtime.note_radio(0.0, 0.0, armed);
+                }
+            }
+        }
+    }
+}
+
+fn update_arming(runtime: &mut RuntimeState, arm_request: bool) {
+    if !arming_permitted() {
+        return;
+    }
+    match runtime.state {
+        State::Idle if arm_request => {
+            runtime.apply(Event::ArmRequest);
+        }
+        State::Balance | State::Damping if !arm_request => {
+            runtime.apply(Event::Disarm);
+        }
+        _ => {}
+    }
+}

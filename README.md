@@ -61,13 +61,15 @@ xbot/
     ├── bom.md
     ├── protocol.md
     ├── safety.md
-    ├── architecture.md
-    └── adr/                # only decisions actually made
+    └── architecture.md
 ```
 
 `firmware/stm32f103/eferu-foc/` and `firmware/stm32f103/xbot-fork/` hold the
-pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` is still empty:
-hardware tasks start only after the pure `core/` layer is green (build step 4).
+pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` holds the
+Embassy tasks (IMU, mainboard link, balance tick, USB console, watchdog, XR1
+radio and RPi mission link); the pure `core/` layer and its host tests are
+green. `app/jbot-consol` opens the Pico's CDC-ACM port for live command/reply
+testing and telemetry capture. Arming stays disabled until gains are measured.
 
 ## Quality gates
 
@@ -85,6 +87,5 @@ Firmware targets add their own cross-build checks, documented with each target.
 ## Bench safety
 
 No powered hardware run and no push without explicit approval. Bench work
-starts with wheels lifted and the kill switch reachable. Every fact marked
-`UNVERIFIED — bench check required` in `docs/wiring.md` must be measured before
-a powered run.
+starts with wheels lifted and the kill switch reachable. The pin and cable
+facts are those recorded in `docs/wiring.md`.

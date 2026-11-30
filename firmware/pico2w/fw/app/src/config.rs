@@ -1,0 +1,65 @@
+//! Compile-time view of `robot.toml`.
+
+#![allow(dead_code)]
+
+//!
+//! `build.rs` generates the constants below; nothing here owns a numeric
+//! literal. `robot.toml` remains the single source of truth.
+
+use xbot_core::config::{LimitConfig, LinkConfig, RobotConfig, TimingConfig, VoltageConfig};
+use xbot_core::error::CoreError;
+use xbot_fw_codec::radio::ChannelMap;
+
+include!(concat!(env!("OUT_DIR"), "/robot_config.rs"));
+
+/// Assembles and validates the core configuration from generated constants.
+pub fn robot_config() -> Result<RobotConfig, CoreError> {
+    let config = RobotConfig {
+        timing: TimingConfig {
+            balance_period_ms: BALANCE_PERIOD_MS,
+            imu_period_ms: IMU_PERIOD_MS,
+            command_timeout_ms: COMMAND_TIMEOUT_MS,
+            mission_authority_window_ms: MISSION_AUTHORITY_WINDOW_MS,
+            radio_reassert_ms: RADIO_REASSERT_MS,
+            console_telemetry_period_ms: CONSOLE_TELEMETRY_PERIOD_MS,
+        },
+        voltage: VoltageConfig {
+            warn_v: VOLTAGE_WARN_V,
+            derate_v: VOLTAGE_DERATE_V,
+            stop_v: VOLTAGE_STOP_V,
+        },
+        limits: LimitConfig {
+            tilt_limit_deg: TILT_LIMIT_DEG,
+            tilt_cutoff_min_deg: TILT_CUTOFF_MIN_DEG,
+            tilt_cutoff_max_deg: TILT_CUTOFF_MAX_DEG,
+            wheel_speed_limit_rpm: WHEEL_SPEED_LIMIT_RPM,
+            motor_current_limit_a: MOTOR_CURRENT_LIMIT_A,
+            radio_deadband_fraction: RADIO_DEADBAND_FRACTION,
+            regen_soc_limit_percent: REGEN_SOC_LIMIT_PERCENT,
+        },
+        links: LinkConfig {
+            radio_baud: RADIO_BAUD,
+            mission_baud: MISSION_BAUD,
+            imu_i2c_hz: IMU_I2C_HZ,
+        },
+        wheel_radius_m: WHEEL_RADIUS_M,
+    };
+    config.validate()?;
+    Ok(config)
+}
+
+/// Gains are absent in `robot.toml` until measured on the bench; the firmware
+/// must then refuse arming instead of inventing tuning values.
+pub fn arming_permitted() -> bool {
+    BALANCE_CONFIG.is_some()
+}
+
+/// Radio endpoints come only from `robot.toml` and the validated codec.
+pub fn channel_map() -> ChannelMap {
+    ChannelMap {
+        center: RADIO_CENTER,
+        half_span: RADIO_HALF_SPAN,
+        arm_threshold: RADIO_ARM_THRESHOLD,
+        deadband: RADIO_DEADBAND_FRACTION,
+    }
+}

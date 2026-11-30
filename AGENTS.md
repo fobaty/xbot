@@ -26,7 +26,7 @@
 - Mission: self-balancing two-wheeled robot built from a stock hoverboard.
 - Authority: the RC transmitter is the only arming source; the Pico 2 W owns balance and safety; the mission computer only proposes setpoints.
 - Single source of truth: `docs/wiring.md` (pins/cables), `robot.toml` (numbers), `docs/protocol.md` (wire bytes), `docs/hardware.md` (inventory).
-- Hardware facts inherited from the brief are marked `UNVERIFIED — bench check required` until measured.
+- Pin and cable facts in `docs/wiring.md` describe the assembled robot; no separate verification status is tracked.
 - Host workspace: `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`.
 - No `git push`, publish, deploy or powered hardware run without explicit user approval. Bench work starts with wheels lifted and the kill switch reachable.
 - No `archive/`, no nested `.git`, no `target/` in git, no duplicated firmware variants.

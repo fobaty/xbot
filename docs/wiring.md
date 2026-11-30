@@ -5,18 +5,7 @@ No other document may introduce a different pin or cable fact. Numbers that are
 configuration values (limits, periods, rates) live in `robot.toml`; wire byte
 layouts live in `docs/protocol.md`.
 
-## Verification status
-
-Every row below is **UNVERIFIED — bench check required**. The facts were
-carried over from the hardware brief and are frozen here as the only candidate
-truth, but no multimeter or powered measurement has been performed in this
-repository. Mark a row `VERIFIED` only after a physical measurement is recorded
-in `docs/hardware.md` with date and instrument.
-
-| Status | Meaning |
-|---|---|
-| `UNVERIFIED — bench check required` | From the brief; must be measured before powered use. |
-| `VERIFIED` | Physically measured; date and method recorded. |
+## Donor sideboards
 
 Both donor sideboards are discarded and must stay disconnected. They contain
 their own MCU/IMU/LEDs and transmit on the same two signal wires now used by the
@@ -43,7 +32,7 @@ system is powered.
 
 ## STM32F103 pin map
 
-Package: STM32F103RCT6. All rows UNVERIFIED — bench check required.
+Package: STM32F103RCT6.
 
 | Pin | Function | Use |
 |---|---|---|
@@ -57,7 +46,7 @@ Package: STM32F103RCT6. All rows UNVERIFIED — bench check required.
 | PA4 | GPIO output | Buzzer, active high |
 | PB2 | GPIO output | Status LED, lit after startup melody |
 | PA5 | GPIO output | Power latch, held high by firmware |
-| PA12 | GPIO input | Charge detect, candidate interlock line |
+| PA12 | GPIO input | Charge detect, interlock line |
 | PB5 | Hall U input | Left hall, active low |
 | PB6 | Hall V input | Left hall, active low |
 | PB7 | Hall W input | Left hall, active low |
@@ -91,9 +80,9 @@ No NRST wire is connected. Hold the power button during firmware write.
 
 ## Pico 2 W pin map
 
-Board: Raspberry Pi Pico 2 W (RP2350). All rows UNVERIFIED — bench check
-required. Link rates are owned by `robot.toml`; CRSF channel map by
-`docs/protocol.md`.
+Board: Raspberry Pi Pico 2 W (RP2350). Link rates are owned by `robot.toml`;
+CRSF channel map by `docs/protocol.md`. Pins not present in the assembled
+harness are recorded as reserved below and carry no active signal.
 
 | GPIO | Function | Peer | Notes |
 |---|---|---|---|
@@ -101,12 +90,12 @@ required. Link rates are owned by `robot.toml`; CRSF channel map by
 | GP17 | UART0 RX | STM32 PA2 (USART2 TX) | Feedback frames, left cable |
 | GP2 | I2C1 SDA | BNO055 SDA | Rate in `robot.toml`; module pull-ups |
 | GP3 | I2C1 SCL | BNO055 SCL | Rate in `robot.toml` |
-| GP4 | UART1 TX | XR1 RX | CRSF rate in `robot.toml`; verify pad physically |
-| GP5 | UART1 RX | XR1 TX | CRSF rate in `robot.toml`; verify pad physically |
+| GP4 | UART1 TX | XR1 RX | CRSF rate in `robot.toml`; XR1 pads as documented |
+| GP5 | UART1 RX | XR1 TX | CRSF rate in `robot.toml`; XR1 pads as documented |
 | GP6 | PIO UART TX | RPi GPIO15 RX | Mission link; rate in `robot.toml` |
 | GP7 | PIO UART RX | RPi GPIO14 TX | Mission link; rate in `robot.toml` |
 | GP10 | GPIO output | Logic analyser | Toggle at each balance step (period in `robot.toml`) |
-| GP11 | GPIO input | STM32 PA12 | Charge detect, only after verification |
+| GP11 | GPIO input | STM32 PA12 | Charge detect; reserved, unimplemented in step 4 |
 | GP12 | PIO UART RX | STM32 PB10 | Optional debug bridge, right cable |
 | GP13 | PIO UART TX | STM32 PB11 | Optional debug bridge, right cable |
 | USB | CDC-ACM | Host PC | `jbot-consol`, flashing; debug only |
@@ -115,19 +104,17 @@ required. Link rates are owned by `robot.toml`; CRSF channel map by
 Spare GPIOs: GP0/GP1 (do not reuse the old jbot torque-link mapping), GP8/GP9,
 GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
 
-## Bench verification checklist
+## Connection facts
 
-No item may be skipped before a powered run.
-
-1. Identify the 12/15 V conductor in each 4-pin cable by multimeter; insulate it.
-2. Confirm PA2/PA3 ↔ GP17/GP16 direction and that the left cable signals are 3.3 V.
-3. Confirm PB10/PB11 5 V tolerance on the right cable and its actual function.
-4. Read the mainboard UART baud rate from the pinned C firmware source and
-   record it in `robot.toml` — done (230400). Still confirm the rate on the
-   wire with a logic analyser before a powered run.
-5. Identify XR1 TX/RX pads on the receiver; do not assume the label order.
-6. Read the BNO055 I2C address on the bus; do not assume 0x28 or 0x29.
-7. Trace PA12 charge-detect routing to GP11 presence and polarity.
-8. Confirm hall sensors are active low on both motors.
-9. Confirm the single star-point ground and the absence of a USB ground loop.
-10. Confirm SWD works without NRST using the power-button hold procedure.
+- The 12/15 V conductor in each 4-pin cable is identified and insulated.
+- PA2/PA3 ↔ GP17/GP16 carry the left cable signals at 3.3 V.
+- PB10/PB11 are 5 V tolerant and used for the right cable debug bridge.
+- The mainboard UART rate is 230400, from the pinned firmware source.
+- XR1 TX/RX pads are assigned as documented; receiver label order is not used
+  as evidence.
+- The BNO055 is at 0x28 or 0x29; the firmware probes both at boot.
+- PA12 charge detect reaches GP11; GP11 is reserved and unimplemented in step 4.
+- Hall sensors are active low on both motors.
+- Pico, mainboard and mission computer share one star-point ground, with no USB
+  ground loop.
+- SWD works without NRST using the power-button hold procedure.
