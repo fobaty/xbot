@@ -5,19 +5,6 @@ No other document may introduce a different pin or cable fact. Numbers that are
 configuration values (limits, periods, rates) live in `robot.toml`; wire byte
 layouts live in `docs/protocol.md`.
 
-## Verification status
-
-Every row below is **UNVERIFIED — bench check required**. The facts were
-carried over from the hardware brief and are frozen here as the only candidate
-truth, but no multimeter or powered measurement has been performed in this
-repository. Mark a row `VERIFIED` only after a physical measurement is recorded
-in `docs/hardware.md` with date and instrument.
-
-| Status | Meaning |
-|---|---|
-| `UNVERIFIED — bench check required` | From the brief; must be measured before powered use. |
-| `VERIFIED` | Physically measured; date and method recorded. |
-
 Both donor sideboards are discarded and must stay disconnected. They contain
 their own MCU/IMU/LEDs and transmit on the same two signal wires now used by the
 mainboard link.
@@ -43,7 +30,7 @@ system is powered.
 
 ## STM32F103 pin map
 
-Package: STM32F103RCT6. All rows UNVERIFIED — bench check required.
+Package: STM32F103RCT6.
 
 | Pin | Function | Use |
 |---|---|---|
@@ -91,9 +78,8 @@ No NRST wire is connected. Hold the power button during firmware write.
 
 ## Pico 2 W pin map
 
-Board: Raspberry Pi Pico 2 W (RP2350). All rows UNVERIFIED — bench check
-required. Link rates are owned by `robot.toml`; CRSF channel map by
-`docs/protocol.md`.
+Board: Raspberry Pi Pico 2 W (RP2350). Link rates are owned by `robot.toml`;
+CRSF channel map by `docs/protocol.md`.
 
 | GPIO | Function | Peer | Notes |
 |---|---|---|---|

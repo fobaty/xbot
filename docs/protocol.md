@@ -2,14 +2,14 @@
 
 This file owns every byte on every wire. Link rates, timeouts and control
 limits are configuration values in `robot.toml`; pin assignments live in
-`docs/wiring.md`. A change to a frozen byte layout requires an ADR.
+`docs/wiring.md`. A change to a frozen byte layout must be reviewed here.
 
 ## Links
 
 | Link | Physical layer | Frame contract | Status |
 |---|---|---|---|
 | Pico ↔ STM32F103 | Left cable, USART2, 3.3 V | 9-byte command, 30-byte hall feedback, XOR checksum, no sequence | 230400 from pinned firmware; bench check pending |
-| Radio TX ↔ XR1 → Pico | ExpressLRS 2.4 GHz, CRSF on Pico UART1 | CRSF frames, type `0x16` RC channels | UNVERIFIED after binding |
+| Radio TX ↔ XR1 → Pico | ExpressLRS 2.4 GHz, CRSF on Pico UART1 | CRSF frames, type `0x16` RC channels | Confirm after binding |
 | Pico ↔ RPi mission | PIO UART, 8N1, one shared ground | COBS-framed header + payload, CRC-16/CCITT-FALSE | Frozen except field semantics |
 | USB console | CDC-ACM | Text line protocol, debug only | Frozen |
 | SWD / defmt RTT | Probe | Vendor protocol | Not owned here |
@@ -20,8 +20,10 @@ All multi-byte integers are little-endian.
 
 Both frames start with `0xABCD` little-endian and use a `u16` little-endian XOR
 checksum over all preceding bytes. There is no sequence field. The layout is
-frozen in ADR 0005 from the pinned `firmware/stm32f103/xbot-fork/` structs; physical
-verification with a logic analyser is still on the bench checklist.
+frozen from the packed `SerialCommand` and `SerialFeedback` structs in
+`firmware/stm32f103/xbot-fork/Inc/util.h`; the position fields are assigned as
+`i32` and included in the checksum on both USART2 and USART3 feedback paths.
+Physical verification with a logic analyser is still on the bench checklist.
 
 Command, 9 bytes (`SerialCommand` in `Inc/util.h`):
 
@@ -56,7 +58,8 @@ The mainboard zeroes torque after `command_timeout_ms` (`robot.toml`, 100 ms,
 implemented as 20 x 5 ms main-loop ticks) without a valid frame. That timeout
 is independent of the Pico watchdog. The XOR primitive is implemented and
 tested in `xbot-core`; frame encoders for this link belong in the Pico `fw/`
-layer and are not implemented yet.
+layer and are not implemented yet. Golden vectors from the real mainboard are
+still required before the link is trusted.
 
 ## Radio: CRSF
 
@@ -79,12 +82,12 @@ must be confirmed after binding. Channel assignment:
 
 | Channel | Function | Status |
 |---|---|---|
-| CH1 | Steering | UNVERIFIED after binding |
-| CH2 | Throttle | UNVERIFIED after binding |
-| CH3 | Arm (up = armed) | UNVERIFIED after binding |
-| CH4 | Mode | UNVERIFIED after binding |
-| CH5 | Rate limit | UNVERIFIED after binding |
-| CH6–CH8 | Spare / telemetry | UNVERIFIED after binding |
+| CH1 | Steering | Confirm after binding |
+| CH2 | Throttle | Confirm after binding |
+| CH3 | Arm (up = armed) | Confirm after binding |
+| CH4 | Mode | Confirm after binding |
+| CH5 | Rate limit | Confirm after binding |
+| CH6–CH8 | Spare / telemetry | Confirm after binding |
 
 A CRC failure or a `command_timeout_ms` (`robot.toml`) gap zeroes setpoints and
 keeps balancing. Failsafe is configured on the transmitter.

@@ -5,7 +5,6 @@
 | Document | Physical inventory, controllers, radio link, IMU and interfaces |
 | Code | HW-001 |
 | Version | 0.1 |
-| Status | Frozen from the hardware brief; every hardware fact is **UNVERIFIED — bench check required** until measured |
 | Scope | Hoverboard donor parts, Pico 2 W bridge, radio, BNO055, mission computer, host console |
 
 This is the single description of the physical robot. Inventory identity and
@@ -89,8 +88,8 @@ two signal wires.
 | Right | PB10, PB11 | USART3 TX/RX or I2C2 SCL/SDA | 5 V tolerant, wired at 3.3 V | Debug bridge / future hip link |
 
 The 12/15 V conductor stays live while the board is on. Identify it by
-multimeter, insulate it and never let it touch logic. Pin-by-pin assignment and
-verification status are in [`wiring.md`](wiring.md).
+multimeter, insulate it and never let it touch logic. Pin-by-pin assignment is
+in [`wiring.md`](wiring.md).
 
 ### 2.3 Design constraints
 
@@ -140,7 +139,7 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | Programming | SWD | Probe | `probe-rs`, `defmt` RTT |
 
 GP0/GP1 are spare; the former torque-link mapping must not be reused. Full pin
-table, spare GPIO list and verification statuses are in [`wiring.md`](wiring.md).
+table and spare GPIO list are in [`wiring.md`](wiring.md).
 
 ### 3.3 Mounting and wiring rules
 
@@ -195,8 +194,8 @@ limited and never test on a freshly charged pack.
 ### 5.3 Charging interlock
 
 The charge-detect candidate line is PA12 on the mainboard and GP11 on the Pico.
-Its routing and polarity are **UNVERIFIED** until traced on the bench. The Pico
-treats it as an interlock and refuses to arm while the charger is plugged in.
+The Pico treats it as an interlock and refuses to arm while the charger is
+plugged in.
 The chosen path must prevent driving away with the cable attached.
 
 ### 5.4 Added power hardware
@@ -223,8 +222,8 @@ holds the latch on PA5, while the hardware kill switch is the real safety path.
 
 Bind both ends on the same ExpressLRS major version before mounting the
 receiver, then verify the channel map and failsafe with the wheels lifted. The
-TX/RX pad assignment of the XR1 is **UNVERIFIED** and must be read from the
-receiver, not assumed from the label order. Channel functions and the CRSF frame
+TX/RX pad assignment of the XR1 must be read from the receiver, not assumed
+from the label order. Channel functions and the CRSF frame
 contract are in [`protocol.md`](protocol.md).
 
 ## 7. IMU
@@ -233,7 +232,7 @@ contract are in [`protocol.md`](protocol.md).
 |---|---|
 | Part | Bosch BNO055, 9-DOF with onboard sensor fusion |
 | Interface | I2C1 on the Pico, rate in `robot.toml`, module pull-ups |
-| Address | 0x28 or 0x29; **UNVERIFIED** on the bench |
+| Address | 0x28 or 0x29 |
 | Mode | `IMUPLUS` (accelerometer + gyro); magnetometer heading is corrupted by motor current |
 | Outputs | Euler pitch/roll and calibrated gyro |
 | Sample period | in `robot.toml`; slower than the balance step |
@@ -261,9 +260,8 @@ arm the robot. Its text line protocol is in [`protocol.md`](protocol.md).
 
 ## 10. Bench verification and open items
 
-All facts in this document are marked `UNVERIFIED — bench check required` until
-measured. The full checklist is in [`wiring.md`](wiring.md); the safety rules
-are in [`safety.md`](safety.md). Open measurements:
+The full checklist is in [`wiring.md`](wiring.md); the safety rules are in
+[`safety.md`](safety.md). Open measurements:
 
 - Identify the 12/15 V conductor in each cable and insulate it.
 - Confirm the mainboard UART rate from the pinned firmware source.

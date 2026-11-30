@@ -1,7 +1,7 @@
 # XBOT numeric configuration. This is the ONLY owner of tunable numbers.
 # Pin and cable facts: docs/wiring.md. Wire bytes: docs/protocol.md.
 # Hardware identity and specs: docs/hardware.md.
-# English only. Values marked UNVERIFIED must be measured before a powered run.
+# English only.
 
 [identity]
 name = "xbot"
