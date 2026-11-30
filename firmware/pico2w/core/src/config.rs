@@ -27,6 +27,7 @@ pub struct TimingConfig {
     pub command_timeout_ms: f32,
     pub mission_authority_window_ms: f32,
     pub radio_reassert_ms: f32,
+    pub console_telemetry_period_ms: f32,
 }
 
 /// Voltage thresholds from `robot.toml`.
@@ -76,6 +77,7 @@ impl RobotConfig {
         positive(timing.command_timeout_ms)?;
         positive(timing.mission_authority_window_ms)?;
         positive(timing.radio_reassert_ms)?;
+        positive(timing.console_telemetry_period_ms)?;
         if timing.balance_period_ms >= timing.imu_period_ms {
             return Err(CoreError::InvalidConfiguration);
         }
@@ -132,6 +134,7 @@ mod tests {
                 command_timeout_ms: 100.0,
                 mission_authority_window_ms: 300.0,
                 radio_reassert_ms: 2000.0,
+                console_telemetry_period_ms: 100.0,
             },
             voltage: VoltageConfig {
                 warn_v: 36.0,

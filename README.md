@@ -11,42 +11,39 @@ never arms the robot and never commands motor torque directly.
 
 The robot is a stock hoverboard plus one added controller board. The mainboard
 is neither replaced nor bypassed: it remains the only board that drives the
-wheel motors. The Pico 2 W owns robot behaviour and safety logic.
-
-Inventory identity and specifications are owned by
-[`docs/hardware.md`](docs/hardware.md); pins and cables by
-[`docs/wiring.md`](docs/wiring.md).
+wheel motors.
 
 | Donor part | Specification | Role |
 |---|---|---|
 | Mainboard | STM32F103RCT6, Cortex-M3 72 MHz, 256 KB flash, 48 KB RAM, 12 MOSFETs in two 3-phase bridges | FOC, current limits, power latch, telemetry; not a torque actuator node |
-| Hub motors | 2× direct drive, about 350 W each, 3 hall sensors each, 6.5 in wheel | Drive and speed feedback |
+| Hub motors | 2× direct-drive brushless, about 350 W each, 3 hall sensors each, 6.5 in wheels | Drive and speed feedback |
 | Battery | 10s2p Li-ion, 36 V nominal, 42.0 V full, about 30 V cutoff, 4.4 A·h, ~158 W·h, integrated BMS | Energy |
 | Power button | Momentary input, firmware-held latch on PA5 | Power on/off; not an emergency stop |
-| Charge port | BMS charge input plus charge-detect line on PA12 | Charging and charge interlock |
-| 4-pin cables | 2× GND, 12/15 V and two signal wires | Mainboard links; the 12/15 V conductor stays live |
+| Charge port | BMS charge input with a charge-detect line on PA12 | Charging and charge interlock |
+| Hoverboard cables | 2× 4-pin cable, each with GND, 12/15 V and two signal wires | Mainboard command/feedback and debug/future hip link |
 
 Discarded: both sideboards, the deck and the plastic covers. The sideboards
-contain their own MCU, an MPU6050-class IMU, the battery LEDs and optical
-footpad sensors. They are UART slaves transmitting on the same two signal wires
-now used by the Pico links, so they stay disconnected. Power-on is unaffected:
-the button and latch are on the mainboard; the battery LEDs are not carried over.
+contain their own MCU, an MPU6050-class IMU, battery LEDs and optical footpad
+sensors. They are UART slaves that transmit on the same two signal wires now
+used by the Pico links, so keeping them connected would put two transmitters on
+one line. Power-on is unaffected: the button and latch live on the mainboard.
 
 Added to the robot:
 
 | Part | Selection | Role |
 |---|---|---|
-| Real-time controller | Raspberry Pi Pico 2 W (RP2350, dual Cortex-M33 150 MHz with FPU, 520 KB SRAM, 4 MB flash) | Balance, arbitration, IMU, radio, links, safety |
-| Radio transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 ch | Operator input; only arming source |
-| Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
-| IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
+| Real-time controller | Raspberry Pi Pico 2 W (RP2350, dual Cortex-M33 150 MHz, FPU, 520 KB SRAM, 4 MB flash) | Balance loop, arbitration, safety state machine, IMU, radio, links, watchdog |
+| Radio transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels | Operator input; only arming source |
+| Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF stream into Pico UART1 |
+| IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop |
 | DC-DC | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1 and BNO055 supply |
-| Protection | Main fuse about 30–40 A, latching kill switch in the battery line | Hardware emergency stop |
-| Mission computer | Raspberry Pi class computer | Setpoints only; never arms, never commands torque |
+| Protection | Main fuse about 30–40 A plus a latching kill switch in the battery line | The only stop that works when firmware hangs |
+| Mission computer | Raspberry Pi class computer | Proposes setpoints; never arms, never commands torque |
 
-The transmitter and receiver must be bound on the same ExpressLRS major version;
-XR1 TX/RX pads, the BNO055 address and charge-detect routing are bench checks.
-The radio is a command and arming input, not a safety path.
+The transmitter and receiver must be bound on the same ExpressLRS major version.
+The radio is a command and arming input, not a safety path. Full specifications
+live in [`docs/hardware.md`](docs/hardware.md); authoritative pins and cables
+are in [`docs/wiring.md`](docs/wiring.md).
 
 ## Authority model
 
@@ -59,6 +56,36 @@ The radio is a command and arming input, not a safety path.
 
 The latching kill switch is a hardware emergency stop independent of firmware.
 The power button is not an emergency stop.
+
+## Control architecture
+
+```mermaid
+flowchart TB
+    TX["LiteRadio 3 Pro<br/>ELRS 2.4 GHz"]
+    RX["XR1 receiver<br/>CRSF"]
+    IMU["BNO055<br/>I2C"]
+    PICO["Pico 2 W · RP2350<br/>balance, arbitration, safety"]
+    MCU["Hoverboard mainboard<br/>STM32F103RCT6 · FOC"]
+    MOT["2× hub motors"]
+    BAT["10s2p pack"]
+    PC["Mission computer<br/>setpoints only"]
+
+    TX -->|"2.4 GHz"| RX
+    RX -->|"UART1 · CRSF"| PICO
+    IMU -->|"I2C1"| PICO
+    PC -->|"PIO UART · setpoints"| PICO
+    PICO -->|"UART0 · commands"| MCU
+    MCU -->|"hall feedback"| PICO
+    BAT --> MCU
+    MCU --> MOT
+```
+
+The balance loop depends on neither external link: losing the radio or the
+mission computer zeroes setpoints, it does not cut motor torque. Only the radio
+can arm. The mainboard zeroes torque on its own after a command timeout even if
+the Pico watchdog fails. Rates, frame formats and limits are owned by
+[`robot.toml`](robot.toml) and [`docs/protocol.md`](docs/protocol.md); the state
+machine and watchdog chain are in [`docs/safety.md`](docs/safety.md).
 
 ## Single source of truth
 
@@ -91,6 +118,7 @@ xbot/
 │   │   └── README.md       # build/flash procedure
 │   └── pico2w/
 │       ├── core/           # no_std, I/O-free, host-tested
+│       ├── fw/             # Embassy tasks
 │       └── README.md       # firmware split and build-order policy
 ├── app/
 │   ├── jbot-consol/        # USB debug console, telemetry capture
@@ -102,12 +130,16 @@ xbot/
     ├── bom.md
     ├── protocol.md
     ├── safety.md
-    └── architecture.md
+    ├── architecture.md
+    └── images/             # annotated mainboard and Pico pinout diagrams
 ```
 
 `firmware/stm32f103/eferu-foc/` and `firmware/stm32f103/xbot-fork/` hold the
-pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` is still empty:
-hardware tasks start only after the pure `core/` layer is green (build step 4).
+pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` holds the
+Embassy tasks (IMU, mainboard link, balance tick, USB console, watchdog, XR1
+radio and RPi mission link); the pure `core/` layer and its host tests are green.
+`app/jbot-consol` opens the Pico's CDC-ACM port for live command/reply testing
+and telemetry capture. Arming stays disabled until gains are measured.
 
 ## Quality gates
 
@@ -122,7 +154,22 @@ cargo clippy --workspace --all-targets -- -D warnings
 
 Firmware targets add their own cross-build checks, documented with each target.
 
+## Documentation
+
+| Document | Contents |
+|---|---|
+| [`docs/hardware.md`](docs/hardware.md) | Donor hardware, added parts, interfaces, bench checklist |
+| [`docs/wiring.md`](docs/wiring.md) | Single cross-board pin/cable table |
+| [`docs/bom.md`](docs/bom.md) | Part counts; everything listed is physically owned |
+| [`docs/protocol.md`](docs/protocol.md) | Every byte on every link |
+| [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |
+| [`docs/architecture.md`](docs/architecture.md) | Components, crate split, build order |
+| [`robot.toml`](robot.toml) | The only owner of tunable numbers |
+
 ## Bench safety
 
-No powered hardware run and no push without explicit approval. Bench work
-starts with wheels lifted and the kill switch reachable.
+No powered hardware run and no push without explicit approval. Bench work starts
+with wheels lifted and the kill switch reachable. The pin and cable facts are
+those recorded in [`docs/wiring.md`](docs/wiring.md). Regenerative braking and
+the charge interlock are donor-specific hazards; see
+[`docs/safety.md`](docs/safety.md) before any powered run.

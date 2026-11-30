@@ -1,0 +1,8 @@
+[target.'cfg(all(target_arch = "arm", target_os = "none"))']
+runner = "probe-rs run --chip RP235x"
+
+# The firmware target is always passed explicitly with --target. Keeping this
+# config target-free lets `cargo test` run host-side codec tests.
+
+[env]
+DEFMT_LOG = "debug"

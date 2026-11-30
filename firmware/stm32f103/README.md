@@ -32,9 +32,8 @@ Provenance and regeneration steps are in `SOURCES.md`.
    has not been executed yet and needs explicit approval.
 3. Speed/`SPD_MODE`, the 230400 baud rate, the 100 ms command timeout and the
    XBOT current/speed limits are already set in the build tree from
-   `robot.toml`. Pins and the byte layout are owned by `docs/wiring.md` and
-   `docs/protocol.md`.
-4. Verify speed commands and hall feedback with wheels lifted and the kill
+   `robot.toml`. Do not change pins or the byte layout without updating their owners: `docs/wiring.md` and `docs/protocol.md`.
+4. Exercise speed commands and hall feedback with wheels lifted and the kill
    switch reachable.
 
 ## Reference only

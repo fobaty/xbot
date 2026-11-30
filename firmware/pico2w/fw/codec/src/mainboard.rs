@@ -1,0 +1,284 @@
+//! Command and feedback frames for the left cable to the STM32F103.
+//!
+//! Layouts are frozen in `docs/protocol.md`; the XOR primitive comes from
+//! `xbot-core`. The 9-byte command is sent to PA3, the 30-byte feedback arrives
+//! from PA2 on GP16/GP17 respectively.
+
+use xbot_core::error::CoreError;
+use xbot_core::protocol::xor_checksum;
+use xbot_core::units::clamp;
+
+pub const COMMAND_LEN: usize = 9;
+pub const FEEDBACK_LEN: usize = 30;
+pub const START_LOW: u8 = 0xAB;
+pub const START_HIGH: u8 = 0xCD;
+pub const CHECKSUM_LEN: usize = 2;
+pub const FEEDBACK_CRC_OFFSET: usize = 28;
+pub const COMMAND_SCALE: f32 = 1000.0;
+
+/// Latest-value command. Torque is zero unless `enable` is set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Command {
+    pub steer: i16,
+    pub speed: i16,
+    pub enable: bool,
+}
+
+impl Command {
+    /// Safe command: both axes centred and motor enable cleared.
+    pub const fn disabled() -> Self {
+        Self {
+            steer: 0,
+            speed: 0,
+            enable: false,
+        }
+    }
+
+    /// Encodes into the caller's buffer, including the little-endian XOR sum.
+    pub fn encode(self, out: &mut [u8; COMMAND_LEN]) {
+        out[0] = START_LOW;
+        out[1] = START_HIGH;
+        out[2..4].copy_from_slice(&self.steer.to_le_bytes());
+        out[4..6].copy_from_slice(&self.speed.to_le_bytes());
+        out[6] = u8::from(self.enable);
+        let checksum = u16::from(xor_checksum(&out[..7]));
+        out[7..9].copy_from_slice(&checksum.to_le_bytes());
+    }
+}
+
+/// Decoded feedback frame. Raw units are kept: scaled integers belong to the
+/// wire, conversion to physical units belongs to the caller.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Feedback {
+    pub cmd1: i16,
+    pub cmd2: i16,
+    pub speed_r_rpm: i16,
+    pub speed_l_rpm: i16,
+    pub pos_r: i32,
+    pub pos_l: i32,
+    pub current_r_centi_a: i16,
+    pub current_l_centi_a: i16,
+    pub battery_centi_v: i16,
+    pub board_temp_c: i16,
+    pub status_code: u8,
+    pub charging: u8,
+}
+
+impl Feedback {
+    /// Validates framing and checksum before exposing any field.
+    pub fn decode(frame: &[u8]) -> Result<Self, CoreError> {
+        if frame.len() < FEEDBACK_LEN {
+            return Err(CoreError::InvalidLength);
+        }
+        if frame[0] != START_LOW || frame[1] != START_HIGH {
+            return Err(CoreError::FramingError);
+        }
+        let expected =
+            u16::from_le_bytes([frame[FEEDBACK_CRC_OFFSET], frame[FEEDBACK_CRC_OFFSET + 1]]);
+        let actual = u16::from(xor_checksum(&frame[..FEEDBACK_CRC_OFFSET]));
+        if expected != actual {
+            return Err(CoreError::ChecksumMismatch);
+        }
+        Ok(Self {
+            cmd1: i16::from_le_bytes([frame[2], frame[3]]),
+            cmd2: i16::from_le_bytes([frame[4], frame[5]]),
+            speed_r_rpm: i16::from_le_bytes([frame[6], frame[7]]),
+            speed_l_rpm: i16::from_le_bytes([frame[8], frame[9]]),
+            pos_r: i32::from_le_bytes([frame[10], frame[11], frame[12], frame[13]]),
+            pos_l: i32::from_le_bytes([frame[14], frame[15], frame[16], frame[17]]),
+            current_r_centi_a: i16::from_le_bytes([frame[18], frame[19]]),
+            current_l_centi_a: i16::from_le_bytes([frame[20], frame[21]]),
+            battery_centi_v: i16::from_le_bytes([frame[22], frame[23]]),
+            board_temp_c: i16::from_le_bytes([frame[24], frame[25]]),
+            status_code: frame[26],
+            charging: frame[27],
+        })
+    }
+}
+
+/// Streaming decoder with a fixed buffer; resynchronises on the start marker.
+pub struct FeedbackDecoder {
+    buffer: [u8; FEEDBACK_LEN],
+    filled: usize,
+    crc_errors: u32,
+}
+
+impl FeedbackDecoder {
+    pub const fn new() -> Self {
+        Self {
+            buffer: [0; FEEDBACK_LEN],
+            filled: 0,
+            crc_errors: 0,
+        }
+    }
+
+    pub const fn crc_errors(&self) -> u32 {
+        self.crc_errors
+    }
+
+    /// Consumes one byte and returns a frame only after length, framing and
+    /// checksum validation. Corrupt frames are counted, never emitted.
+    pub fn feed(&mut self, byte: u8) -> Option<Feedback> {
+        if self.filled == FEEDBACK_LEN {
+            self.buffer.copy_within(1.., 0);
+            self.filled -= 1;
+        }
+        self.buffer[self.filled] = byte;
+        self.filled += 1;
+        if self.filled < FEEDBACK_LEN {
+            return None;
+        }
+
+        if self.buffer[0] != START_LOW || self.buffer[1] != START_HIGH {
+            let mut resume = self.filled;
+            for index in 0..self.filled - 1 {
+                if self.buffer[index] == START_LOW && self.buffer[index + 1] == START_HIGH {
+                    resume = index;
+                    break;
+                }
+            }
+            if resume == self.filled {
+                self.filled = 0;
+            } else {
+                self.buffer.copy_within(resume..self.filled, 0);
+                self.filled -= resume;
+            }
+            return None;
+        }
+
+        let result = Feedback::decode(&self.buffer[..FEEDBACK_LEN]);
+        self.filled = 0;
+        match result {
+            Ok(feedback) => Some(feedback),
+            Err(CoreError::ChecksumMismatch) => {
+                self.crc_errors = self.crc_errors.saturating_add(1);
+                None
+            }
+            Err(_) => None,
+        }
+    }
+}
+
+impl Default for FeedbackDecoder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+/// Converts bounded balance torque into the left-cable command fields.
+/// `steer` is the differential half and `speed` the common-mode half.
+pub fn command_from_torque(left: f32, right: f32, enable: bool) -> Result<Command, CoreError> {
+    let to_i16 = |value: f32| -> Result<i16, CoreError> {
+        Ok((clamp(value, -1.0, 1.0)? * COMMAND_SCALE) as i16)
+    };
+    Ok(Command {
+        steer: to_i16((right - left) * 0.5)?,
+        speed: to_i16((right + left) * 0.5)?,
+        enable,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn golden_feedback() -> [u8; FEEDBACK_LEN] {
+        let mut frame = [0u8; FEEDBACK_LEN];
+        frame[0] = START_LOW;
+        frame[1] = START_HIGH;
+        frame[6..8].copy_from_slice(&12i16.to_le_bytes());
+        frame[8..10].copy_from_slice(&(-7i16).to_le_bytes());
+        frame[10..14].copy_from_slice(&1234i32.to_le_bytes());
+        frame[18..20].copy_from_slice(&(-250i16).to_le_bytes());
+        frame[22..24].copy_from_slice(&(4200i16).to_le_bytes());
+        frame[26] = 3;
+        frame[27] = 1;
+        let crc = xor_checksum(&frame[..FEEDBACK_CRC_OFFSET]);
+        frame[FEEDBACK_CRC_OFFSET..].copy_from_slice(&u16::from(crc).to_le_bytes());
+        frame
+    }
+
+    #[test]
+    fn command_matches_documented_layout() {
+        let mut bytes = [0u8; COMMAND_LEN];
+        Command {
+            steer: -1000,
+            speed: 500,
+            enable: true,
+        }
+        .encode(&mut bytes);
+        assert_eq!(&bytes[0..2], &[START_LOW, START_HIGH]);
+        assert_eq!(i16::from_le_bytes([bytes[2], bytes[3]]), -1000);
+        assert_eq!(i16::from_le_bytes([bytes[4], bytes[5]]), 500);
+        assert_eq!(bytes[6], 1);
+        assert_eq!(
+            u16::from_le_bytes([bytes[7], bytes[8]]),
+            u16::from(xor_checksum(&bytes[..7]))
+        );
+    }
+
+    #[test]
+    fn disabled_command_is_centred_and_not_enabled() {
+        let mut bytes = [0u8; COMMAND_LEN];
+        Command::disabled().encode(&mut bytes);
+        assert_eq!(bytes[2..7], [0, 0, 0, 0, 0]);
+    }
+
+    #[test]
+    fn feedback_decodes_golden_frame() {
+        let decoded = Feedback::decode(&golden_feedback()).unwrap();
+        assert_eq!(decoded.speed_r_rpm, 12);
+        assert_eq!(decoded.speed_l_rpm, -7);
+        assert_eq!(decoded.pos_r, 1234);
+        assert_eq!(decoded.current_r_centi_a, -250);
+        assert_eq!(decoded.battery_centi_v, 4200);
+        assert_eq!(decoded.status_code, 3);
+        assert_eq!(decoded.charging, 1);
+    }
+
+    #[test]
+    fn feedback_rejects_short_corrupt_and_misframed_frames() {
+        let mut frame = golden_feedback();
+        assert_eq!(
+            Feedback::decode(&frame[..FEEDBACK_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        frame[3] ^= 0x01;
+        assert_eq!(Feedback::decode(&frame), Err(CoreError::ChecksumMismatch));
+        frame = golden_feedback();
+        frame[0] = 0x00;
+        assert_eq!(Feedback::decode(&frame), Err(CoreError::FramingError));
+    }
+
+    #[test]
+    fn decoder_resynchronises_and_counts_crc_failures() {
+        let mut decoder = FeedbackDecoder::new();
+        let frame = golden_feedback();
+        for byte in [0x55, 0x00, 0xFF] {
+            assert!(decoder.feed(byte).is_none());
+        }
+        let mut corrupt = frame;
+        corrupt[3] ^= 0x80;
+        for byte in corrupt {
+            assert!(decoder.feed(byte).is_none());
+        }
+        assert_eq!(decoder.crc_errors(), 1);
+        for (index, &byte) in frame.iter().enumerate() {
+            let emitted = decoder.feed(byte);
+            assert_eq!(emitted.is_some(), index == FEEDBACK_LEN - 1);
+        }
+        assert_eq!(decoder.crc_errors(), 1);
+    }
+
+    #[test]
+    fn torque_mapping_is_bounded_and_signed() {
+        let forward = command_from_torque(0.5, 0.5, true).unwrap();
+        assert_eq!(forward.speed, 500);
+        assert_eq!(forward.steer, 0);
+        let turn = command_from_torque(-1.0, 1.0, true).unwrap();
+        assert_eq!(turn.steer, 1000);
+        assert_eq!(turn.speed, 0);
+        assert!(command_from_torque(f32::NAN, 0.0, true).is_err());
+        assert_eq!(command_from_torque(4.0, -4.0, false).unwrap().steer, -1000);
+    }
+}

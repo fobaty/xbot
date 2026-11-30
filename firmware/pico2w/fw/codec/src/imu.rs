@@ -1,0 +1,194 @@
+//! BNO055 register facts and pure sample decoding.
+//!
+//! Register addresses, scale factors and mode codes are datasheet constants,
+//! not tunable numbers. Bus rate and sample period live in `robot.toml`.
+//! The I2C address is UNVERIFIED in `docs/hardware.md` and is always supplied
+//! by the caller; the default mode is `IMUPLUS` as required there.
+
+use xbot_core::error::CoreError;
+
+pub const CHIP_ID: u8 = 0xA0;
+pub const REG_CHIP_ID: u8 = 0x00;
+pub const REG_PAGE_ID: u8 = 0x07;
+pub const REG_GYRO_X_LSB: u8 = 0x14;
+pub const REG_EUL_H_LSB: u8 = 0x1A;
+pub const REG_TEMP: u8 = 0x34;
+pub const REG_CALIB_STAT: u8 = 0x35;
+pub const REG_ST_RESULT: u8 = 0x36;
+pub const REG_SYS_STAT: u8 = 0x39;
+pub const REG_SYS_ERR: u8 = 0x3A;
+pub const REG_UNIT_SEL: u8 = 0x3B;
+pub const REG_OPR_MODE: u8 = 0x3D;
+pub const REG_PWR_MODE: u8 = 0x3E;
+pub const REG_SYS_TRIGGER: u8 = 0x3F;
+pub const REG_TEMP_SOURCE: u8 = 0x40;
+pub const REG_CALIBRATION_PROFILE: u8 = 0x55;
+pub const CALIBRATION_PROFILE_LEN: usize = 22;
+
+pub const PAGE_0: u8 = 0x00;
+pub const MODE_CONFIG: u8 = 0x00;
+pub const MODE_IMUPLUS: u8 = 0x08;
+pub const MODE_NDOF: u8 = 0x0C;
+pub const UNIT_SEL_DEFAULT: u8 = 0x00;
+pub const SOFT_RESET: u8 = 0x20;
+pub const POWER_NORMAL: u8 = 0x00;
+pub const SELF_TEST_OK: u8 = 0x0F;
+pub const FUSION_RUNNING: u8 = 0x05;
+pub const NO_ERROR: u8 = 0x00;
+
+pub const MOTION_BURST_LEN: usize = 12;
+pub const LSB_PER_DEG: f32 = 16.0;
+pub const LSB_PER_DEG_PER_S: f32 = 16.0;
+pub const LSB_PER_CELSIUS: f32 = 1.0;
+
+/// Sensor fusion mode. Motor current corrupts the magnetometer, so `IMUPLUS`
+/// is the project mode from `docs/hardware.md`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperationMode {
+    ImuPlus,
+    Ndof,
+}
+
+impl OperationMode {
+    pub const fn register_value(self) -> u8 {
+        match self {
+            Self::ImuPlus => MODE_IMUPLUS,
+            Self::Ndof => MODE_NDOF,
+        }
+    }
+}
+
+/// One decoded BNO055 sample, in SI units.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ImuSample {
+    pub heading_rad: f32,
+    pub roll_rad: f32,
+    pub pitch_rad: f32,
+    pub gyro_x_rad_s: f32,
+    pub gyro_y_rad_s: f32,
+    pub gyro_z_rad_s: f32,
+    pub temperature_c: f32,
+}
+
+/// Two-bit calibration levels from `CALIB_STAT`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Calibration {
+    pub sys: u8,
+    pub gyro: u8,
+    pub accel: u8,
+    pub mag: u8,
+}
+
+impl Calibration {
+    /// IMUPLUS needs only accelerometer and gyro calibration; the
+    /// magnetometer is not used for balance.
+    pub const fn is_ready_for(self, mode: OperationMode) -> bool {
+        self.accel == 3
+            && self.gyro == 3
+            && match mode {
+                OperationMode::ImuPlus => true,
+                OperationMode::Ndof => self.mag == 3 && self.sys == 3,
+            }
+    }
+}
+
+/// Decodes a 12-byte burst starting at `0x14`: gyro XYZ then Euler H/R/P,
+/// all little-endian i16. `UNIT_SEL` must have been forced to `0x00`.
+pub fn decode_sample(motion: &[u8], temp_raw: i8) -> Result<ImuSample, CoreError> {
+    if motion.len() < MOTION_BURST_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    let read = |offset: usize| -> i16 { i16::from_le_bytes([motion[offset], motion[offset + 1]]) };
+    let to_radians =
+        |raw: i16| -> f32 { f32::from(raw) / LSB_PER_DEG * core::f32::consts::PI / 180.0 };
+    let to_radians_per_second =
+        |raw: i16| -> f32 { f32::from(raw) / LSB_PER_DEG_PER_S * core::f32::consts::PI / 180.0 };
+    Ok(ImuSample {
+        gyro_x_rad_s: to_radians_per_second(read(0)),
+        gyro_y_rad_s: to_radians_per_second(read(2)),
+        gyro_z_rad_s: to_radians_per_second(read(4)),
+        heading_rad: to_radians(read(6)),
+        roll_rad: to_radians(read(8)),
+        pitch_rad: to_radians(read(10)),
+        temperature_c: f32::from(temp_raw) / LSB_PER_CELSIUS,
+    })
+}
+
+pub fn decode_calibration(raw: u8) -> Calibration {
+    Calibration {
+        mag: raw & 0x03,
+        accel: (raw >> 2) & 0x03,
+        gyro: (raw >> 4) & 0x03,
+        sys: (raw >> 6) & 0x03,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn near(actual: f32, expected: f32) {
+        assert!((actual - expected).abs() < 1.0e-6, "{actual} != {expected}");
+    }
+
+    #[test]
+    fn zero_burst_decodes_to_zero_sample() {
+        let sample = decode_sample(&[0u8; MOTION_BURST_LEN], 0).unwrap();
+        near(sample.roll_rad, 0.0);
+        near(sample.pitch_rad, 0.0);
+        near(sample.gyro_z_rad_s, 0.0);
+        near(sample.temperature_c, 0.0);
+    }
+
+    #[test]
+    fn scales_match_bosch_datasheet_vectors() {
+        let mut motion = [0u8; MOTION_BURST_LEN];
+        motion[0..2].copy_from_slice(&256i16.to_le_bytes());
+        motion[8..10].copy_from_slice(&(-256i16).to_le_bytes());
+        motion[10..12].copy_from_slice(&16i16.to_le_bytes());
+        let sample = decode_sample(&motion, 23).unwrap();
+        near(sample.gyro_x_rad_s, 0.279_252_68);
+        near(sample.roll_rad, -0.279_252_68);
+        near(sample.pitch_rad, 0.017_453_292);
+        near(sample.temperature_c, 23.0);
+    }
+
+    #[test]
+    fn truncated_burst_is_rejected() {
+        assert_eq!(
+            decode_sample(&[0u8; MOTION_BURST_LEN - 1], 0),
+            Err(CoreError::InvalidLength)
+        );
+    }
+
+    #[test]
+    fn calibration_levels_and_mode_gate() {
+        assert_eq!(
+            decode_calibration(0xFF),
+            Calibration {
+                sys: 3,
+                gyro: 3,
+                accel: 3,
+                mag: 3
+            }
+        );
+        assert_eq!(
+            decode_calibration(0xE4),
+            Calibration {
+                sys: 3,
+                gyro: 2,
+                accel: 1,
+                mag: 0
+            }
+        );
+        let imu_ready = Calibration {
+            sys: 0,
+            gyro: 3,
+            accel: 3,
+            mag: 0,
+        };
+        assert!(imu_ready.is_ready_for(OperationMode::ImuPlus));
+        assert!(!imu_ready.is_ready_for(OperationMode::Ndof));
+        assert_eq!(OperationMode::ImuPlus.register_value(), MODE_IMUPLUS);
+    }
+}

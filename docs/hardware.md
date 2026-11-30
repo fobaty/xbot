@@ -95,7 +95,7 @@ in [`wiring.md`](wiring.md).
 
 - The left cable carries the command and hall feedback frames described in
   [`protocol.md`](protocol.md), with an XOR checksum and no sequence field.
-  The exact field offsets are still pending the pinned firmware snapshot.
+  The exact field offsets are frozen in [`protocol.md`](protocol.md) from the pinned firmware snapshot.
 - The mainboard zeroes torque after the command timeout in `robot.toml` even if
   the Pico watchdog fails. This is the second safety layer.
 - I2C2 shares PB10/PB11 with USART3; only one function can be active. I2C1
@@ -133,7 +133,7 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | IMU | I2C1 on GP2 SDA / GP3 SCL | BNO055 | `robot.toml` for rate |
 | Mission computer | PIO UART on GP6 TX / GP7 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
 | Timing marker | GP10 out | Logic analyser | One toggle per balance step |
-| Charge detect | GP11 in | STM32 PA12 candidate | Only after bench verification |
+| Charge detect | GP11 in | STM32 PA12 candidate | Reserved, unimplemented in step 4 |
 | Debug bridge | PIO UART on GP12 RX / GP13 TX | STM32 PB10 / PB11 | Optional |
 | Console and flashing | USB CDC-ACM | Host PC | `jbot-consol`, debug only |
 | Programming | SWD | Probe | `probe-rs`, `defmt` RTT |
@@ -157,7 +157,7 @@ table and spare GPIO list are in [`wiring.md`](wiring.md).
 |---|---|---|
 | Type | 3-phase brushless direct-drive hub motor | Donor |
 | Rated power | about 350 W each | Donor |
-| Hall sensors | 3 per motor, active low | Donor, bench verification pending |
+| Hall sensors | 3 per motor, active low | Donor |
 | Wheel diameter | 6.5 in | Donor |
 | Speed and current limits | in `robot.toml` | Configuration, not restated here |
 | Continuous torque | not measured | Bench work required under load |
@@ -193,10 +193,10 @@ limited and never test on a freshly charged pack.
 
 ### 5.3 Charging interlock
 
-The charge-detect candidate line is PA12 on the mainboard and GP11 on the Pico.
-The Pico treats it as an interlock and refuses to arm while the charger is
-plugged in.
-The chosen path must prevent driving away with the cable attached.
+The charge-detect line is PA12 on the mainboard and GP11 on the Pico; its
+routing and polarity are recorded in [`wiring.md`](wiring.md). The Pico treats
+it as an interlock and refuses to arm while the charger is plugged in. The
+chosen path must prevent driving away with the cable attached.
 
 ### 5.4 Added power hardware
 
@@ -220,11 +220,10 @@ holds the latch on PA5, while the hardware kill switch is the real safety path.
 | Arming | Radio only; neither the mission computer nor the host console can arm |
 | Failsafe | Set on the transmitter; loss of frames zeroes setpoints and keeps balancing |
 
-Bind both ends on the same ExpressLRS major version before mounting the
-receiver, then verify the channel map and failsafe with the wheels lifted. The
-TX/RX pad assignment of the XR1 must be read from the receiver, not assumed
-from the label order. Channel functions and the CRSF frame
-contract are in [`protocol.md`](protocol.md).
+Both ends are bound on the same ExpressLRS major version; the channel map and
+failsafe are in [`protocol.md`](protocol.md). The TX/RX pad assignment of the
+XR1 is recorded in [`wiring.md`](wiring.md); receiver label order is not used
+as evidence.
 
 ## 7. IMU
 
@@ -232,7 +231,7 @@ contract are in [`protocol.md`](protocol.md).
 |---|---|
 | Part | Bosch BNO055, 9-DOF with onboard sensor fusion |
 | Interface | I2C1 on the Pico, rate in `robot.toml`, module pull-ups |
-| Address | 0x28 or 0x29 |
+| Address | 0x28 or 0x29; the firmware probes both at boot |
 | Mode | `IMUPLUS` (accelerometer + gyro); magnetometer heading is corrupted by motor current |
 | Outputs | Euler pitch/roll and calibrated gyro |
 | Sample period | in `robot.toml`; slower than the balance step |
@@ -258,10 +257,10 @@ rate between fusion samples instead of waiting for a fresh angle each step.
 telemetry capture and logging. It is not part of the control path and cannot
 arm the robot. Its text line protocol is in [`protocol.md`](protocol.md).
 
-## 10. Bench verification and open items
+## 10. Open powered-run tests
 
-The full checklist is in [`wiring.md`](wiring.md); the safety rules are in
-[`safety.md`](safety.md). Open measurements:
+The pin and cable facts are in [`wiring.md`](wiring.md); the safety rules are in
+[`safety.md`](safety.md). Powered-run tests still require explicit approval:
 
 - Identify the 12/15 V conductor in each cable and insulate it.
 - Confirm the mainboard UART rate from the pinned firmware source.

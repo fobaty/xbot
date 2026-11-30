@@ -1,0 +1,177 @@
+//! Generates firmware constants from `robot.toml`, the only numeric source.
+//!
+//! No value is duplicated in the firmware source. A missing or malformed key
+//! fails the build rather than silently substituting a tuned number.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+fn main() {
+    println!("cargo:rerun-if-changed=../../../../robot.toml");
+    println!("cargo:rerun-if-changed=../memory.x");
+    println!("cargo:rustc-link-arg-bins=--nmagic");
+    println!("cargo:rustc-link-arg-bins=-Tlink.x");
+    println!("cargo:rustc-link-arg-bins=-Tdefmt.x");
+
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out.join("memory.x"), include_bytes!("../memory.x"))
+        .unwrap_or_else(|error| panic!("cannot copy memory.x: {error}"));
+    println!("cargo:rustc-link-search={}", out.display());
+
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    let source = root.join("../../../../robot.toml");
+    let text = fs::read_to_string(&source).unwrap_or_else(|error| {
+        panic!("cannot read {}: {error}", source.display());
+    });
+
+    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut section = String::new();
+    for (line_number, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            section = name.trim().to_owned();
+            sections.entry(section.clone()).or_default();
+            continue;
+        }
+        let (key, value) = line.split_once('=').unwrap_or_else(|| {
+            panic!("robot.toml:{}: expected key = value", line_number + 1);
+        });
+        let previous = sections
+            .entry(section.clone())
+            .or_default()
+            .insert(key.trim().to_owned(), value.trim().to_owned());
+        assert!(previous.is_none(), "robot.toml: duplicate key {key}");
+    }
+
+    let get = |group: &str, key: &str| -> String {
+        sections
+            .get(group)
+            .and_then(|values| values.get(key))
+            .unwrap_or_else(|| panic!("robot.toml: missing [{group}] {key}"))
+            .clone()
+    };
+    let number = |group: &str, key: &str| -> String {
+        let value = get(group, key);
+        let parsed: f64 = value.parse().unwrap_or_else(|_| {
+            panic!("robot.toml: [{group}] {key} is not a number: {value}");
+        });
+        assert!(
+            parsed.is_finite(),
+            "robot.toml: [{group}] {key} is not finite"
+        );
+        value
+    };
+    let integer = |group: &str, key: &str| -> String {
+        let value = get(group, key);
+        let parsed: u32 = value.parse().unwrap_or_else(|_| {
+            panic!("robot.toml: [{group}] {key} is not u32: {value}");
+        });
+        parsed.to_string()
+    };
+
+    let mut output = String::from("// Generated from robot.toml by build.rs. Do not edit.\n");
+    for (key, group) in [
+        ("BALANCE_PERIOD_MS", "balance_period_ms"),
+        ("IMU_PERIOD_MS", "imu_period_ms"),
+        ("COMMAND_TIMEOUT_MS", "command_timeout_ms"),
+        ("MISSION_AUTHORITY_WINDOW_MS", "mission_authority_window_ms"),
+        ("RADIO_REASSERT_MS", "radio_reassert_ms"),
+        ("CONSOLE_TELEMETRY_PERIOD_MS", "console_telemetry_period_ms"),
+    ] {
+        output.push_str(&format!(
+            "pub const {key}: f32 = {}f32;\n",
+            number("time", group)
+        ));
+    }
+    for (key, group) in [
+        ("VOLTAGE_WARN_V", "warn_v"),
+        ("VOLTAGE_DERATE_V", "derate_v"),
+        ("VOLTAGE_STOP_V", "stop_v"),
+        ("TILT_LIMIT_DEG", "tilt_limit_deg"),
+        ("TILT_CUTOFF_MIN_DEG", "tilt_cutoff_min_deg"),
+        ("TILT_CUTOFF_MAX_DEG", "tilt_cutoff_max_deg"),
+        ("WHEEL_SPEED_LIMIT_RPM", "wheel_speed_limit_rpm"),
+        ("MOTOR_CURRENT_LIMIT_A", "motor_current_limit_a"),
+        ("RADIO_DEADBAND_FRACTION", "radio_deadband_fraction"),
+        ("REGEN_SOC_LIMIT_PERCENT", "regen_soc_limit_percent"),
+        ("WHEEL_RADIUS_M", "wheel_radius_m"),
+    ] {
+        let group_name = if key == "WHEEL_RADIUS_M" {
+            "geometry"
+        } else if key.starts_with("VOLTAGE") {
+            "voltage"
+        } else {
+            "limits"
+        };
+        output.push_str(&format!(
+            "pub const {key}: f32 = {}f32;\n",
+            number(group_name, group)
+        ));
+    }
+    for (key, group) in [
+        ("RADIO_BAUD", "radio_baud"),
+        ("MISSION_BAUD", "mission_baud"),
+        ("IMU_I2C_HZ", "imu_i2c_hz"),
+        ("MAINBOARD_UART_BAUD", "mainboard_uart_baud"),
+    ] {
+        output.push_str(&format!(
+            "pub const {key}: u32 = {}u32;\n",
+            integer("links", group)
+        ));
+    }
+    for (key, group) in [
+        ("RADIO_CENTER", "center"),
+        ("RADIO_HALF_SPAN", "half_span"),
+        ("RADIO_ARM_THRESHOLD", "arm_threshold"),
+    ] {
+        let value: u32 = get("radio", group)
+            .parse()
+            .unwrap_or_else(|_| panic!("robot.toml: [radio] {group} is not u32"));
+        assert!(value <= u32::from(u16::MAX), "[radio] {group} exceeds u16");
+        output.push_str(&format!("pub const {key}: u16 = {value}u16;\n"));
+    }
+
+    let control = sections.get("control");
+    let gain_keys = [
+        "tilt_kp",
+        "tilt_ki",
+        "tilt_kd",
+        "tilt_rate_gain",
+        "steering_gain",
+        "integral_limit",
+    ];
+    let present = gain_keys
+        .iter()
+        .all(|key| control.and_then(|values| values.get(*key)).is_some());
+    let any_present = gain_keys
+        .iter()
+        .any(|key| control.and_then(|values| values.get(*key)).is_some());
+    assert!(
+        !any_present || present,
+        "robot.toml: [control] must define all six gains or none"
+    );
+    if present {
+        output.push_str("pub const BALANCE_CONFIG: Option<xbot_core::control::BalanceConfig> = Some(xbot_core::control::BalanceConfig {\n");
+        for key in gain_keys {
+            output.push_str(&format!("    {key}: {}f32,\n", number("control", key)));
+        }
+        output.push_str("});\n");
+    } else {
+        output.push_str(
+            "pub const BALANCE_CONFIG: Option<xbot_core::control::BalanceConfig> = None;\n",
+        );
+    }
+
+    let destination = out.join("robot_config.rs");
+    fs::write(&destination, output).unwrap_or_else(|error| {
+        panic!("cannot write {}: {error}", destination.display());
+    });
+}

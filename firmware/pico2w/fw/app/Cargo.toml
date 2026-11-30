@@ -1,0 +1,30 @@
+[package]
+name = "xbot-fw"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Embassy firmware for the Pico 2 W bridge and safety authority"
+
+[dependencies]
+xbot-core = { path = "../../core" }
+xbot-fw-codec = { path = "../codec" }
+
+embassy-executor = { version = "0.10.0", features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-time = { version = "0.5.1", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-rp = { version = "0.10.0", features = ["defmt", "rp235xa", "time-driver", "critical-section-impl"] }
+embassy-sync = { version = "0.8.0", features = ["defmt"] }
+embassy-usb = { version = "0.6.0", features = ["defmt"] }
+embassy-futures = "0.1.2"
+
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+
+static_cell = "2.1"
+heapless = "0.9"
+embedded-hal-async = "1.0"
+embedded-io-async = { version = "0.7.0", features = ["defmt"] }
+
+cortex-m-rt = "0.7"

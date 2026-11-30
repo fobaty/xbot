@@ -6,4 +6,5 @@ license = "MIT"
 description = "Development-only USB debug console for XBOT"
 
 [dependencies]
+serialport = "4"
 xbot-core = { path = "../../firmware/pico2w/core" }

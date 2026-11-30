@@ -1,0 +1,10 @@
+[package]
+name = "xbot-fw-codec"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Host-tested wire codecs shared by the Pico firmware"
+
+[dependencies]
+xbot-core = { path = "../../core" }

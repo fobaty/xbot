@@ -9,7 +9,12 @@ pub enum LineCommand {
     Ping,
     Status,
     Telemetry(bool),
-    Setpoints { throttle: f32, steer: f32 },
+    /// Explicit debug-setpoint consent. Does not grant arming.
+    Operator(bool),
+    Setpoints {
+        throttle: f32,
+        steer: f32,
+    },
 }
 
 /// Reasons a line was rejected.
@@ -72,6 +77,19 @@ pub fn parse_line(line: &str) -> Result<LineCommand, ParseError> {
         }
         return Err(ParseError::BadArguments);
     }
+    if command.eq_ignore_ascii_case("OPERATOR") {
+        let argument = parts.next().ok_or(ParseError::BadArguments)?;
+        if parts.next().is_some() {
+            return Err(ParseError::BadArguments);
+        }
+        if argument.eq_ignore_ascii_case("ON") {
+            return Ok(LineCommand::Operator(true));
+        }
+        if argument.eq_ignore_ascii_case("OFF") {
+            return Ok(LineCommand::Operator(false));
+        }
+        return Err(ParseError::BadArguments);
+    }
     if command.eq_ignore_ascii_case("SET") {
         let throttle_text = parts.next().ok_or(ParseError::BadArguments)?;
         let steer_text = parts.next().ok_or(ParseError::BadArguments)?;
@@ -102,6 +120,8 @@ mod tests {
         assert_eq!(parse_line("  status  "), Ok(LineCommand::Status));
         assert_eq!(parse_line("telem on"), Ok(LineCommand::Telemetry(true)));
         assert_eq!(parse_line("TELEM OFF"), Ok(LineCommand::Telemetry(false)));
+        assert_eq!(parse_line("operator on"), Ok(LineCommand::Operator(true)));
+        assert_eq!(parse_line("OPERATOR OFF"), Ok(LineCommand::Operator(false)));
         assert_eq!(
             parse_line("SET 0.25 -0.5"),
             Ok(LineCommand::Setpoints {
@@ -123,6 +143,8 @@ mod tests {
         assert_eq!(parse_line("BOGUS"), Err(ParseError::UnknownCommand));
         assert_eq!(parse_line("TELEM"), Err(ParseError::BadArguments));
         assert_eq!(parse_line("TELEM ON extra"), Err(ParseError::BadArguments));
+        assert_eq!(parse_line("OPERATOR"), Err(ParseError::BadArguments));
+        assert_eq!(parse_line("OPERATOR maybe"), Err(ParseError::BadArguments));
         assert_eq!(parse_line("SET 1"), Err(ParseError::BadArguments));
         assert_eq!(parse_line("SET 1 2 3"), Err(ParseError::BadArguments));
         assert_eq!(parse_line("SET x 1"), Err(ParseError::BadArguments));
