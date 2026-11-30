@@ -12,7 +12,8 @@ and logging. It opens the Pico CDC-ACM port, sends the text line protocol from
 
 ```sh
 jbot-consol --list
-jbot-consol --port /dev/ttyACM0 --operator --log telem.csv --dump state.json
+# macOS uses /dev/cu.usbmodem… ; Linux uses /dev/ttyACM0
+jbot-consol --port /dev/cu.usbmodemXXXX --operator --log telem.csv --dump state.json
 ```
 
 `SHOW` prints a full snapshot of every populated section; `LOGS` prints the

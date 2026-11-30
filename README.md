@@ -7,6 +7,9 @@ authority and adds a Raspberry Pi Pico 2 W as the real-time bridge and safety
 authority. A Raspberry Pi class mission computer proposes setpoints only; it
 never arms the robot and never commands motor torque directly.
 
+**New here?** Start with [`docs/getting-started.md`](docs/getting-started.md):
+tools, current status and the full bring-up sequence.
+
 ## Hardware used from the hoverboard
 
 The robot is a stock hoverboard plus one added controller board. The mainboard
@@ -100,6 +103,11 @@ machine and watchdog chain are in [`docs/safety.md`](docs/safety.md).
 No value is repeated in prose with a different meaning. Cross-references point
 to the owner instead of copying values.
 
+Build-time copies are derived from these owners and are never edited by hand:
+`firmware/stm32f103/xbot-fork/Inc/config.h` (STM32 settings from `robot.toml` via
+`firmware/stm32f103/patches/0002`) and `firmware/pico2w/fw/app/build.rs` (Pico
+constants generated from `robot.toml`).
+
 ## Repository layout
 
 ```
@@ -158,6 +166,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 
 | Document | Contents |
 |---|---|
+| [`docs/getting-started.md`](docs/getting-started.md) | Tools, current status, bring-up runbook |
 | [`docs/hardware.md`](docs/hardware.md) | Donor hardware, added parts, interfaces, bench checklist |
 | [`docs/wiring.md`](docs/wiring.md) | Single cross-board pin/cable table |
 | [`docs/bom.md`](docs/bom.md) | Part counts; everything listed is physically owned |

@@ -48,6 +48,9 @@ console, radio, mission link and watchdog tasks. No hardware access exists in
 
 ## Build order
 
+The executable runbook for these steps, including tool installation and flash
+commands, is [`getting-started.md`](getting-started.md).
+
 1. Freeze hardware truth (`docs/wiring.md`, `docs/hardware.md`, `docs/bom.md`,
    `robot.toml`).
 2. STM32F103 bench bring-up with the pinned C firmware, wheels lifted.

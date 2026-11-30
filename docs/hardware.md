@@ -257,14 +257,34 @@ rate between fusion samples instead of waiting for a fresh angle each step.
 telemetry capture and logging. It is not part of the control path and cannot
 arm the robot. Its text line protocol is in [`protocol.md`](protocol.md).
 
-## 10. Open powered-run tests
+## 10. Bench checklist
 
-The pin and cable facts are in [`wiring.md`](wiring.md); the safety rules are in
-[`safety.md`](safety.md). Powered-run tests still require explicit approval:
+Complete these in order. This is a procedure, not a fact owner: pin and cable
+facts are in [`wiring.md`](wiring.md), numbers in `robot.toml`, wire bytes in
+[`protocol.md`](protocol.md) and safety rules in [`safety.md`](safety.md). Every
+powered step requires explicit approval, wheels lifted and the kill switch
+reachable. The full command sequence is in [`getting-started.md`](getting-started.md).
 
-- Identify the 12/15 V conductor in each cable and insulate it.
-- Confirm the mainboard UART rate from the pinned firmware source.
-- Confirm XR1 TX/RX pads, BNO055 address and charge-detect routing.
-- Measure continuous and peak torque per wheel and MOSFET temperature under load.
-- Verify pack cutoff and BMS behaviour under regeneration.
-- Measure actuator delay and jitter with the GP10 marker before tuning gains.
+### 10.1 Power-off inspection
+
+- [ ] Both donor sideboards are disconnected; the 12/15 V conductor in each cable is identified and insulated.
+- [ ] Pico, mainboard and mission computer share exactly one star-point ground; no second return path through USB.
+- [ ] Left-cable signals between `PA2`/`PA3` and `GP17`/`GP16` match `wiring.md` at 3.3 V.
+- [ ] XR1 TX/RX pads, BNO055 address and charge-detect routing match `wiring.md`.
+- [ ] Mainboard UART rate matches the pinned firmware source and `robot.toml` `[links]`.
+- [ ] Kill switch is in the battery line and reachable.
+
+### 10.2 Bring-up, wheels lifted
+
+- [ ] Host quality gates pass (`README.md`) and `xbot-fw` cross-builds (`firmware/pico2w/fw/README.md`).
+- [ ] STM32F103 is built and flashed from `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
+- [ ] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
+- [ ] Pico is flashed over SWD (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
+- [ ] Radio is bound on the same ELRS major version; channel map, arm gate and failsafe verified; `[radio]` in `robot.toml` updated from the channel monitor.
+- [ ] Gains measured and added to `[control]` in `robot.toml` before arming is enabled.
+
+### 10.3 Open powered-run tests
+
+- [ ] Measure continuous and peak torque per wheel and MOSFET temperature under load.
+- [ ] Verify pack cutoff and BMS behaviour under regeneration.
+- [ ] Measure actuator delay and jitter with the GP10 marker before tuning gains.

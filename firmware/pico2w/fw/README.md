@@ -54,5 +54,36 @@ cargo clippy --manifest-path firmware/pico2w/fw/Cargo.toml \
   --target thumbv8m.main-none-eabihf -p xbot-fw --bin xbot-fw -- -D warnings
 ```
 
+## Flashing
+
+Flashing requires explicit approval. The configured runner in this workspace's
+`.cargo/config.toml` is `probe-rs run --chip RP235x`; install it with
+`cargo install probe-rs-tools` and add the target with
+`rustup target add thumbv8m.main-none-eabihf`.
+
+From the repository root, build and flash in one step:
+
+```sh
+cargo run --release --manifest-path firmware/pico2w/fw/Cargo.toml \
+  --target thumbv8m.main-none-eabihf -p xbot-fw
+```
+
+To flash an ELF that has already been built, call the runner directly:
+
+```sh
+probe-rs run --chip RP235x \
+  firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw
+```
+
+This is a separate target workspace, so the default target directory is
+`firmware/pico2w/fw/target/`; adjust the path if `CARGO_TARGET_DIR` is set. SWD
+pads and the power-button hold procedure are in `docs/wiring.md`. `probe-rs run`
+stays attached for `defmt` RTT; detach with Ctrl-C.
+
+After flashing, verify over USB with `jbot-consol`: `PING` replies `PONG`,
+`STATUS` reports a state and `ARM` replies `REJECTED` until gains are measured.
+Commands and replies are owned by `docs/protocol.md`; the full bring-up order is
+in `docs/getting-started.md`.
+
 No flashing, powered run, or arming without explicit approval. Bench runs start
 with wheels lifted and the kill switch reachable.
