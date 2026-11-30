@@ -28,17 +28,17 @@ Command, 9 bytes (`SerialCommand` in `Inc/util.h`):
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 2 | start, `0xABCD` |
+| 0 | 2 | start, `0xABCD` little-endian (wire bytes CD AB) |
 | 2 | 2 | steer, `i16`, -1000..1000 |
 | 4 | 2 | speed, `i16`, -1000..1000 |
 | 6 | 1 | enable, `u8`; motors enable only when this is 1 and both inputs are near centre |
-| 7 | 2 | XOR checksum over bytes 0..6 |
+| 7 | 2 | 16-bit XOR over little-endian words in bytes 0..6; the odd trailing byte goes into the low half |
 
 Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 2 | start, `0xABCD` |
+| 0 | 2 | start, `0xABCD` little-endian (wire bytes CD AB) |
 | 2 | 2 | cmd1, `i16` |
 | 4 | 2 | cmd2, `i16` |
 | 6 | 2 | speedR_meas, `i16`, rpm |
@@ -51,7 +51,7 @@ Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
 | 24 | 2 | boardTemp, `i16`, degrees C |
 | 26 | 1 | statusCode, `u8` |
 | 27 | 1 | isCharging, `u8` |
-| 28 | 2 | XOR checksum over bytes 0..27 |
+| 28 | 2 | 16-bit XOR over little-endian words in bytes 0..27 |
 
 The mainboard zeroes torque after `command_timeout_ms` (`robot.toml`, 100 ms,
 implemented as 20 x 5 ms main-loop ticks) without a valid frame. That timeout
@@ -70,9 +70,11 @@ could not be used as-is.
 
 The XBOT fork assigns the position fields as `i32` and includes them in the
 checksum on both USART2 and USART3 feedback paths. Command and feedback structs
-stay packed at 9 and 30 bytes; no other field semantics changed. A Pico decoder
-computes the XOR over bytes 0..27 of a feedback frame and 0..6 of a command
-frame. Golden vectors from the real mainboard are still required before the
+stay packed at 9 and 30 bytes; no other field semantics changed. Both structs
+are packed little-endian, so the 16-bit start word is CD AB on the wire, not
+AB CD. A Pico decoder
+computes the same 16-bit word XOR over bytes 0..27 of a feedback frame and
+0..6 of a command frame. Golden vectors from the real mainboard are still required before the
 balance link is trusted, and changing this layout must be recorded explicitly
 in this file.
 

@@ -57,6 +57,21 @@ pub fn xor_checksum(data: &[u8]) -> u8 {
         .fold(0u8, |accumulator, &byte| accumulator ^ byte)
 }
 
+/// 16-bit XOR over little-endian words, with a trailing odd byte folded into
+/// the low half. The pinned mainboard XORs packed fields as 16-bit values,
+/// which is not the same as XORing every byte into a single accumulator.
+pub fn xor_checksum16(data: &[u8]) -> u16 {
+    let (words, tail) = data.as_chunks::<2>();
+    let mut sum = 0u16;
+    for [low, high] in words {
+        sum ^= u16::from_le_bytes([*low, *high]);
+    }
+    if let [byte] = tail {
+        sum ^= u16::from(*byte);
+    }
+    sum
+}
+
 /// Consistent Overhead Byte Stuffing with a `0x00` delimiter.
 pub fn cobs_encode(input: &[u8], output: &mut [u8]) -> Result<usize, CoreError> {
     let required = input.len() + input.len() / 254 + 2;
@@ -291,6 +306,7 @@ mod tests {
         assert_eq!(crc8_dvb_s2(b"123456789"), 0xBC);
         assert_eq!(crc16_ccitt_false(b"123456789"), 0x29B1);
         assert_eq!(xor_checksum(&[1, 2, 3, 4]), 4);
+        assert_eq!(xor_checksum16(&[0xCD, 0xAB, 0, 0, 0, 0, 0]), 0xABCD);
     }
 
     #[test]

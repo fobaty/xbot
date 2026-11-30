@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "app/jbot-consol",
     "app/xbot-node",
+    "app/xbot-ui",
     "firmware/pico2w/core",
 ]
 

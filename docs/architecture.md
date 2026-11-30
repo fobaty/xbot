@@ -22,6 +22,7 @@ the only board that drives the motors.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `jbot-consol` | `app/jbot-consol/` | Host USB debug console and telemetry model |
+| `xbot-ui` | `app/xbot-ui/` | Host desktop bench UI; reuses the console parsers |
 | `xbot-node` | `app/xbot-node/` | Host RPi service glue and setpoint mapping |
 
 `core/` owns units, filters, controllers, protocol codecs, the state machine

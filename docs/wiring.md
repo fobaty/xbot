@@ -98,8 +98,9 @@ harness are recorded as reserved below and carry no active signal.
 | GP11 | GPIO input | STM32 PA12 | Charge detect; reserved, unimplemented in step 4 |
 | GP12 | PIO UART RX | STM32 PB10 | Optional debug bridge, right cable |
 | GP13 | PIO UART TX | STM32 PB11 | Optional debug bridge, right cable |
-| USB | CDC-ACM | Host PC | `jbot-consol`, flashing; debug only |
-| SWD | SWDIO / SWCLK | Probe | `probe-rs`, `defmt` RTT |
+| USB | CDC-ACM | Host PC | `jbot-consol`, debug only |
+| USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing |
+| SWD | SWDIO / SWCLK | Probe | Debug/RTT only; not used for flashing |
 
 Spare GPIOs: GP0/GP1 (do not reuse the old jbot torque-link mapping), GP8/GP9,
 GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
@@ -117,4 +118,4 @@ GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
 - Hall sensors are active low on both motors.
 - Pico, mainboard and mission computer share one star-point ground, with no USB
   ground loop.
-- SWD works without NRST using the power-button hold procedure.
+- The Pico is flashed over USB BOOTSEL. SWD has no NRST wire and is not used for flashing.

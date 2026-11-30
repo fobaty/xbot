@@ -5,13 +5,15 @@
 //! from PA2 on GP16/GP17 respectively.
 
 use xbot_core::error::CoreError;
-use xbot_core::protocol::xor_checksum;
+use xbot_core::protocol::xor_checksum16;
 use xbot_core::units::clamp;
 
 pub const COMMAND_LEN: usize = 9;
 pub const FEEDBACK_LEN: usize = 30;
-pub const START_LOW: u8 = 0xAB;
-pub const START_HIGH: u8 = 0xCD;
+// The packed `SerialCommand`/`SerialFeedback` structs are little-endian, so the
+// 16-bit 0xABCD start word goes on the wire as CD AB.
+pub const START_LOW: u8 = 0xCD;
+pub const START_HIGH: u8 = 0xAB;
 pub const CHECKSUM_LEN: usize = 2;
 pub const FEEDBACK_CRC_OFFSET: usize = 28;
 pub const COMMAND_SCALE: f32 = 1000.0;
@@ -41,7 +43,7 @@ impl Command {
         out[2..4].copy_from_slice(&self.steer.to_le_bytes());
         out[4..6].copy_from_slice(&self.speed.to_le_bytes());
         out[6] = u8::from(self.enable);
-        let checksum = u16::from(xor_checksum(&out[..7]));
+        let checksum = xor_checksum16(&out[..7]);
         out[7..9].copy_from_slice(&checksum.to_le_bytes());
     }
 }
@@ -75,7 +77,7 @@ impl Feedback {
         }
         let expected =
             u16::from_le_bytes([frame[FEEDBACK_CRC_OFFSET], frame[FEEDBACK_CRC_OFFSET + 1]]);
-        let actual = u16::from(xor_checksum(&frame[..FEEDBACK_CRC_OFFSET]));
+        let actual = xor_checksum16(&frame[..FEEDBACK_CRC_OFFSET]);
         if expected != actual {
             return Err(CoreError::ChecksumMismatch);
         }
@@ -193,8 +195,8 @@ mod tests {
         frame[22..24].copy_from_slice(&(4200i16).to_le_bytes());
         frame[26] = 3;
         frame[27] = 1;
-        let crc = xor_checksum(&frame[..FEEDBACK_CRC_OFFSET]);
-        frame[FEEDBACK_CRC_OFFSET..].copy_from_slice(&u16::from(crc).to_le_bytes());
+        let crc = xor_checksum16(&frame[..FEEDBACK_CRC_OFFSET]);
+        frame[FEEDBACK_CRC_OFFSET..].copy_from_slice(&crc.to_le_bytes());
         frame
     }
 
@@ -207,13 +209,13 @@ mod tests {
             enable: true,
         }
         .encode(&mut bytes);
-        assert_eq!(&bytes[0..2], &[START_LOW, START_HIGH]);
+        assert_eq!(&bytes[0..2], &[0xCD, 0xAB]);
         assert_eq!(i16::from_le_bytes([bytes[2], bytes[3]]), -1000);
         assert_eq!(i16::from_le_bytes([bytes[4], bytes[5]]), 500);
         assert_eq!(bytes[6], 1);
         assert_eq!(
             u16::from_le_bytes([bytes[7], bytes[8]]),
-            u16::from(xor_checksum(&bytes[..7]))
+            xor_checksum16(&bytes[..7])
         );
     }
 
@@ -226,7 +228,9 @@ mod tests {
 
     #[test]
     fn feedback_decodes_golden_frame() {
-        let decoded = Feedback::decode(&golden_feedback()).unwrap();
+        let frame = golden_feedback();
+        assert_eq!(&frame[0..2], &[0xCD, 0xAB]);
+        let decoded = Feedback::decode(&frame).unwrap();
         assert_eq!(decoded.speed_r_rpm, 12);
         assert_eq!(decoded.speed_l_rpm, -7);
         assert_eq!(decoded.pos_r, 1234);

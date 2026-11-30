@@ -116,6 +116,11 @@ fn run_serial(config: &Config) -> io::Result<()> {
         .timeout(Duration::from_millis(config.timeout_ms))
         .open()
         .map_err(|error| io::Error::other(format!("cannot open {port_name}: {error}")))?;
+    // Embassy's CDC task waits for DTR before it starts the console loop.
+    port.write_data_terminal_ready(true)
+        .map_err(|error| io::Error::other(format!("cannot assert DTR on {port_name}: {error}")))?;
+    port.write_request_to_send(true)
+        .map_err(|error| io::Error::other(format!("cannot assert RTS on {port_name}: {error}")))?;
     let mut reader = port.try_clone().map_err(io::Error::other)?;
 
     let stop = Arc::new(AtomicBool::new(false));
@@ -140,8 +145,6 @@ fn run_serial(config: &Config) -> io::Result<()> {
     port.flush()?;
 
     let stdin = io::stdin();
-    let stdout = io::stdout();
-    let mut output = stdout.lock();
     for line in stdin.lock().lines() {
         let line = match line {
             Ok(line) => line,
@@ -155,15 +158,15 @@ fn run_serial(config: &Config) -> io::Result<()> {
             let snapshot = state
                 .lock()
                 .map_err(|_| io::Error::other("console state lock poisoned"))?;
-            write!(output, "{}", snapshot.render_text())?;
-            output.flush()?;
+            write!(io::stdout(), "{}", snapshot.render_text())?;
+            io::stdout().flush()?;
             continue;
         }
         if trimmed.eq_ignore_ascii_case("LOGS") {
             let snapshot = state
                 .lock()
                 .map_err(|_| io::Error::other("console state lock poisoned"))?;
-            print_logs(&snapshot, &mut output)?;
+            print_logs(&snapshot, &mut io::stdout())?;
             continue;
         }
         match parse_line(trimmed) {

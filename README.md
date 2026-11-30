@@ -130,6 +130,7 @@ xbot/
 │       └── README.md       # firmware split and build-order policy
 ├── app/
 │   ├── jbot-consol/        # USB debug console, telemetry capture
+│   ├── xbot-ui/            # Desktop bench UI: plots, setpoints, events
 │   ├── xbot-node/          # RPi setpoint/telemetry service
 │   └── README.md
 └── docs/
@@ -147,7 +148,8 @@ pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` holds the
 Embassy tasks (IMU, mainboard link, balance tick, USB console, watchdog, XR1
 radio and RPi mission link); the pure `core/` layer and its host tests are green.
 `app/jbot-consol` opens the Pico's CDC-ACM port for live command/reply testing
-and telemetry capture. Arming stays disabled until gains are measured.
+and telemetry capture; `app/xbot-ui` is the desktop bench view built on the same
+parsers. Arming stays disabled until gains are measured.
 
 ## Quality gates
 

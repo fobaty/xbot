@@ -8,7 +8,8 @@ runs a patched third-party C firmware in speed/`SPD_MODE` configuration.
 Both trees are committed. `eferu-foc/` is the pristine upstream snapshot at
 `efb438b`; `xbot-fork/` is that tree plus the recorded patches under `patches/`.
 Provenance and regeneration steps are in `SOURCES.md`.
-`xbot-fork/` is the only tree that XBOT builds. It has not been flashed or powered.
+`xbot-fork/` is the only tree that XBOT builds. It was flashed on 2026-11-30
+and verified by read-back, but has not been powered-tested on the bench.
 
 ## Build and flash procedure
 
@@ -28,8 +29,9 @@ Provenance and regeneration steps are in `SOURCES.md`.
    make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART flash
    ```
 
-   This runs `st-flash --reset write build/hover.bin 0x8000000`. The flash step
-   has not been executed yet and needs explicit approval.
+   This runs `st-flash --reset write build/hover.bin 0x8000000`. Executed on
+   2026-11-30 with the power button held during the write; st-link verification
+   and a separate read-back both matched `build/hover.bin`.
 3. Speed/`SPD_MODE`, the 230400 baud rate, the 100 ms command timeout and the
    XBOT current/speed limits are already set in the build tree from
    `robot.toml`. Do not change pins or the byte layout without updating their owners: `docs/wiring.md` and `docs/protocol.md`.

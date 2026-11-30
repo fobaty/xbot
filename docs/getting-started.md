@@ -6,11 +6,16 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (recorded 2026-11-29).** The STM32F103 tree builds cleanly but
-has not been flashed or powered. The Pico `core/` and `fw/codec/` host tests are
-green and `xbot-fw` cross-builds, but has not been flashed. Arming is disabled
-because `robot.toml` `[control]` has no measured gains yet. Every powered step
-requires explicit approval.
+**Current state (updated 2026-11-30).** The STM32F103 tree builds cleanly and
+was flashed and read-back-verified on 2026-11-30, but has not been powered-tested
+on the bench. The Pico `core/` and `fw/codec/` host tests are green, `xbot-fw`
+cross-builds, and the ELF was written to Pico flash over USB BOOTSEL and checked
+with `picotool verify`. The console smoke test passed on 2026-11-30: `PING`
+replies `PONG`, `STATUS` reports `IDLE` and `TELEM CORE|IMU|MB` are populated.
+The mainboard link is healthy — `LINK_MS` stays in the low milliseconds and
+`TELEM MB` shows live battery and board temperature. Arming is disabled because
+`robot.toml` `[control]` has no measured gains yet. Every powered step requires
+explicit approval.
 
 ## 1. Install the tools
 
@@ -18,10 +23,11 @@ requires explicit approval.
 |---|---|---|
 | Rust 1.99+ | host tests, Pico firmware | `rust-version` in every `Cargo.toml` |
 | `rustup target add thumbv8m.main-none-eabihf` | Pico cross-build | target is always passed explicitly with `--target` |
-| `probe-rs` | flashing the Pico over SWD, `defmt` RTT | install with `cargo install probe-rs-tools`; runner `probe-rs run --chip RP235x` is already configured in `firmware/pico2w/fw/.cargo/config.toml` |
+| `picotool` | converting the Pico ELF to UF2 and verifying flash | `--platform rp2350` selects family ID `0xe48bff59` |
 | `make` and `arm-none-eabi-gcc` | STM32 C build | `PREFIX = arm-none-eabi-` in the Makefile |
 | `st-flash` (stlink tools) | STM32 flash | the `flash` target runs `st-flash --reset write build/hover.bin 0x8000000` |
 | `jbot-consol` or a serial terminal | console smoke test | see [`app/README.md`](../app/README.md) |
+| `xbot-ui` | desktop bench view | `cargo run -p xbot-ui` |
 
 The STM32 build needs no network: both C snapshots are committed, with provenance
 in [`firmware/stm32f103/SOURCES.md`](../firmware/stm32f103/SOURCES.md).
@@ -84,17 +90,30 @@ wheels lifted, exercise speed commands and hall feedback before proceeding.
 
 ## 6. Flash the Pico 2 W
 
-The configured runner flashes over SWD. From the repository root:
+The Pico is flashed only over USB BOOTSEL as UF2; SWD/probe-rs is not a flashing
+method here. Build and convert from the repository root:
 
 ```sh
-cargo run --release --manifest-path firmware/pico2w/fw/Cargo.toml \
+cargo build --release --manifest-path firmware/pico2w/fw/Cargo.toml \
   --target thumbv8m.main-none-eabihf -p xbot-fw
+picotool uf2 convert -t elf \
+  firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw \
+  firmware/pico2w/fw/target/xbot-fw.uf2 \
+  --platform rp2350 --family 0xe48bff59
 ```
 
-To flash an already built ELF directly:
+Hold BOOTSEL while connecting USB; the board mounts as `/Volumes/RP2350` on
+macOS. Copy the UF2 to that volume — the bootloader writes it and reboots into
+the application automatically:
 
 ```sh
-probe-rs run --chip RP235x \
+cp firmware/pico2w/fw/target/xbot-fw.uf2 /Volumes/RP2350/
+```
+
+To check what was written, re-enter BOOTSEL and compare flash with the ELF:
+
+```sh
+picotool verify -t elf \
   firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw
 ```
 

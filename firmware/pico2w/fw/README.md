@@ -27,7 +27,8 @@ Only these connections are populated on the bench so far:
   optional debug bridge. The active pinned mainboard variant has USART3
   disabled, and `docs/protocol.md` defines no byte contract for this link, so
   step 4 does not drive it: no baud or frame format is invented.
-- USB CDC-ACM → host PC, `jbot-consol` and flashing only. The console accepts
+- USB CDC-ACM → host PC, `jbot-consol` only. Flashing uses the USB BOOTSEL
+  mass-storage interface, not CDC-ACM. The console accepts
   `OPERATOR ON/OFF` for debug setpoint consent, structured `TELEM CORE|IMU|MB`
   sections and `LOG ON/OFF|DUMP` for the deferred log ring; none of these can
   arm the robot.
@@ -56,34 +57,44 @@ cargo clippy --manifest-path firmware/pico2w/fw/Cargo.toml \
 
 ## Flashing
 
-Flashing requires explicit approval. The configured runner in this workspace's
-`.cargo/config.toml` is `probe-rs run --chip RP235x`; install it with
-`cargo install probe-rs-tools` and add the target with
-`rustup target add thumbv8m.main-none-eabihf`.
+The Pico 2 W is flashed **only** over USB BOOTSEL as a UF2 file. SWD/probe-rs is
+not a flashing method for this project; the runner in `.cargo/config.toml` is
+not used for flashing. Flashing requires explicit approval.
 
-From the repository root, build and flash in one step:
+From the repository root, build the ELF and convert it to UF2. `picotool`
+selects the RP2350 family ID (`0xe48bff59`) from `--platform`:
 
 ```sh
-cargo run --release --manifest-path firmware/pico2w/fw/Cargo.toml \
+cargo build --release --manifest-path firmware/pico2w/fw/Cargo.toml \
   --target thumbv8m.main-none-eabihf -p xbot-fw
+picotool uf2 convert -t elf \
+  firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw \
+  firmware/pico2w/fw/target/xbot-fw.uf2 \
+  --platform rp2350 --family 0xe48bff59
 ```
 
-To flash an ELF that has already been built, call the runner directly:
+Hold BOOTSEL while connecting the Pico's USB to the host. The board mounts as a
+mass-storage volume, normally `/Volumes/RP2350` on macOS. Copy the UF2 there;
+the bootloader writes it and reboots into the application automatically:
 
 ```sh
-probe-rs run --chip RP235x \
+cp firmware/pico2w/fw/target/xbot-fw.uf2 /Volumes/RP2350/
+```
+
+To verify what was written, re-enter BOOTSEL and compare flash against the ELF:
+
+```sh
+picotool verify -t elf \
   firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw
 ```
 
 This is a separate target workspace, so the default target directory is
-`firmware/pico2w/fw/target/`; adjust the path if `CARGO_TARGET_DIR` is set. SWD
-pads and the power-button hold procedure are in `docs/wiring.md`. `probe-rs run`
-stays attached for `defmt` RTT; detach with Ctrl-C.
+`firmware/pico2w/fw/target/`; adjust the paths if `CARGO_TARGET_DIR` is set.
 
-After flashing, verify over USB with `jbot-consol`: `PING` replies `PONG`,
-`STATUS` reports a state and `ARM` replies `REJECTED` until gains are measured.
-Commands and replies are owned by `docs/protocol.md`; the full bring-up order is
-in `docs/getting-started.md`.
+After the application boots, verify over USB with `jbot-consol`: `PING` replies
+`PONG`, `STATUS` reports a state and `ARM` replies `REJECTED` until gains are
+measured. Commands and replies are owned by `docs/protocol.md`; the full
+bring-up order is in `docs/getting-started.md`.
 
 No flashing, powered run, or arming without explicit approval. Bench runs start
 with wheels lifted and the kill switch reachable.
