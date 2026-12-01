@@ -16,7 +16,22 @@ pub const START_LOW: u8 = 0xCD;
 pub const START_HIGH: u8 = 0xAB;
 pub const CHECKSUM_LEN: usize = 2;
 pub const FEEDBACK_CRC_OFFSET: usize = 28;
+pub const FEEDBACK_STATUS_OFFSET: usize = 26;
+pub const FEEDBACK_CHARGING_OFFSET: usize = 27;
 pub const COMMAND_SCALE: f32 = 1000.0;
+
+/// Mirrors the mainboard's field-wise XOR in `main.c`.
+///
+/// The C expression XORs 16-bit fields, then `statusCode` and `isCharging` as
+/// separate `uint8_t` values. Both bytes therefore land in the low half of the
+/// accumulator; packing bytes 26..28 into one little-endian word would put
+/// `isCharging` in the high half and break every frame while charging.
+fn feedback_checksum(frame: &[u8]) -> u16 {
+    let mut sum = xor_checksum16(&frame[..FEEDBACK_STATUS_OFFSET]);
+    sum ^= u16::from(frame[FEEDBACK_STATUS_OFFSET]);
+    sum ^= u16::from(frame[FEEDBACK_CHARGING_OFFSET]);
+    sum
+}
 
 /// Latest-value command. Torque is zero unless `enable` is set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -77,7 +92,7 @@ impl Feedback {
         }
         let expected =
             u16::from_le_bytes([frame[FEEDBACK_CRC_OFFSET], frame[FEEDBACK_CRC_OFFSET + 1]]);
-        let actual = xor_checksum16(&frame[..FEEDBACK_CRC_OFFSET]);
+        let actual = feedback_checksum(frame);
         if expected != actual {
             return Err(CoreError::ChecksumMismatch);
         }
@@ -195,7 +210,14 @@ mod tests {
         frame[22..24].copy_from_slice(&(4200i16).to_le_bytes());
         frame[26] = 3;
         frame[27] = 1;
-        let crc = xor_checksum16(&frame[..FEEDBACK_CRC_OFFSET]);
+        // Same expression as `main.c`: 16-bit fields, then the two trailing
+        // `uint8_t` values folded into the low half individually.
+        let mut crc = 0u16;
+        for [low, high] in frame[..FEEDBACK_STATUS_OFFSET].as_chunks::<2>().0 {
+            crc ^= u16::from_le_bytes([*low, *high]);
+        }
+        crc ^= u16::from(frame[FEEDBACK_STATUS_OFFSET]);
+        crc ^= u16::from(frame[FEEDBACK_CHARGING_OFFSET]);
         frame[FEEDBACK_CRC_OFFSET..].copy_from_slice(&crc.to_le_bytes());
         frame
     }
@@ -238,6 +260,17 @@ mod tests {
         assert_eq!(decoded.battery_centi_v, 4200);
         assert_eq!(decoded.status_code, 3);
         assert_eq!(decoded.charging, 1);
+    }
+
+    #[test]
+    fn feedback_tail_bytes_are_folded_individually() {
+        let frame = golden_feedback();
+        // statusCode = 3, isCharging = 1: the mainboard XORs both as separate
+        // low-half values, not as one little-endian word.
+        let packed = xor_checksum16(&frame[..FEEDBACK_CRC_OFFSET]);
+        assert_ne!(packed, feedback_checksum(&frame));
+        assert_eq!(packed ^ feedback_checksum(&frame), 0x0101);
+        assert!(Feedback::decode(&frame).is_ok());
     }
 
     #[test]

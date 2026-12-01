@@ -6,13 +6,14 @@
 
 use embassy_rp::i2c::{Async, I2c as EmbassyI2c};
 use embassy_rp::peripherals::I2C1;
-use embassy_time::{Duration, Ticker};
+use embassy_time::{Duration, Ticker, Timer};
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::i2c::I2c;
 use xbot_core::config::RobotConfig;
-use xbot_core::state::FaultCode;
+use xbot_core::state::{Event, FaultCode, State};
 
 use crate::shared::{IMU_SAMPLES, RUNTIME};
+use crate::{xinfo, xwarn};
 
 pub type BoardI2c = EmbassyI2c<'static, I2C1, Async>;
 use xbot_core::error::CoreError;
@@ -29,6 +30,28 @@ const RESET_DELAY_MS: u32 = 650;
 const MODE_SETTLE_MS: u32 = 30;
 const ID_RETRIES: usize = 10;
 const ID_RETRY_MS: u32 = 50;
+
+/// Datasheet power-on-reset time. The sensor shares the 3.3 V rail with the
+/// Pico, so a cold start must not probe before it can answer.
+const POWER_ON_MS: u64 = 650;
+/// Gap between discovery attempts while the sensor is absent.
+const PROBE_RETRY_MS: u64 = 250;
+/// Gap between full initialisation attempts after a failed mode switch.
+const INIT_RETRY_MS: u64 = 500;
+/// Initialisation attempts before the task releases the bus and re-probes.
+const INIT_RETRIES: u32 = 3;
+/// Consecutive read failures before the driver re-probes and re-initialises.
+const SAMPLE_ERROR_LIMIT: u32 = 20;
+
+/// Non-blocking `DelayNs`: the 650 ms sensor reset must never stall the USB
+/// and mainboard tasks that share the executor thread.
+pub struct AsyncDelay;
+
+impl DelayNs for AsyncDelay {
+    async fn delay_ns(&mut self, ns: u32) {
+        Timer::after(Duration::from_nanos(u64::from(ns))).await;
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Error<E> {
@@ -175,21 +198,113 @@ where
         self.read(REG_SYS_ERR, &mut error).await?;
         Ok(status[0] == FUSION_RUNNING && error[0] == NO_ERROR)
     }
+
+    /// Returns the I2C peripheral so the task can re-probe after a failure.
+    pub fn release(self) -> I2C {
+        self.i2c
+    }
 }
 
+/// Owns the BNO055 for the lifetime of the firmware.
+///
+/// A missing or slow sensor must never stop the USB console or the mainboard
+/// link: discovery and initialisation retry here while every other task keeps
+/// running. The state machine stays in self-test until the first good
+/// initialisation, so no arming decision is made on an unverified IMU.
 #[embassy_executor::task]
-pub async fn imu_task(mut sensor: Bno055<BoardI2c>, config: RobotConfig) -> ! {
+pub async fn imu_task(mut i2c: BoardI2c, config: RobotConfig) -> ! {
+    let mut delay = AsyncDelay;
     let period_us = (config.timing.imu_period_ms * 1000.0) as u64;
     let mut ticker = Ticker::every(Duration::from_micros(period_us));
+
+    // Give the sensor its power-on time before the first probe.
+    Timer::after(Duration::from_millis(POWER_ON_MS)).await;
+
     loop {
-        ticker.next().await;
-        match sensor.sample().await {
-            Ok(sample) => {
-                let _ = IMU_SAMPLES.try_send(sample);
-            }
-            Err(_) => {
-                RUNTIME.lock().await.record_counter(FaultCode::ImuTimeout);
+        let address = probe_until_found(&mut i2c).await;
+        let mut sensor = Bno055::new(i2c, address, OperationMode::ImuPlus);
+        if !init_until_ready(&mut sensor, &mut delay).await {
+            // The sensor answered its address but never accepted the mode
+            // switch: release the bus and start discovery again.
+            i2c = sensor.release();
+            Timer::after(Duration::from_millis(PROBE_RETRY_MS)).await;
+            continue;
+        }
+        announce_ready(&mut sensor).await;
+        note_self_test_passed().await;
+
+        let mut consecutive_errors = 0u32;
+        loop {
+            ticker.next().await;
+            match sensor.sample().await {
+                Ok(sample) => {
+                    consecutive_errors = 0;
+                    let _ = IMU_SAMPLES.try_send(sample);
+                }
+                Err(_) => {
+                    consecutive_errors = consecutive_errors.saturating_add(1);
+                    RUNTIME.lock().await.record_counter(FaultCode::ImuTimeout);
+                    if consecutive_errors >= SAMPLE_ERROR_LIMIT {
+                        break;
+                    }
+                }
             }
         }
+
+        // The sensor stopped answering: release the bus and start over. The
+        // balance loop keeps running on stale data and raises its own fault.
+        i2c = sensor.release();
+        Timer::after(Duration::from_millis(PROBE_RETRY_MS)).await;
+    }
+}
+
+async fn probe_until_found(i2c: &mut BoardI2c) -> u8 {
+    loop {
+        if let Ok(address) = probe_address(i2c).await {
+            return address;
+        }
+        RUNTIME.lock().await.record_counter(FaultCode::ImuTimeout);
+        Timer::after(Duration::from_millis(PROBE_RETRY_MS)).await;
+    }
+}
+
+/// Initialises the sensor with bounded retries.
+///
+/// Returns `false` when the sensor keeps accepting writes but never completes
+/// the mode switch, so the caller can re-probe instead of waiting forever.
+async fn init_until_ready(sensor: &mut Bno055<BoardI2c>, delay: &mut AsyncDelay) -> bool {
+    for _ in 0..INIT_RETRIES {
+        if sensor.init(delay, None).await.is_ok() {
+            return true;
+        }
+        RUNTIME.lock().await.record_counter(FaultCode::ImuTimeout);
+        Timer::after(Duration::from_millis(INIT_RETRY_MS)).await;
+    }
+    false
+}
+
+async fn announce_ready(sensor: &mut Bno055<BoardI2c>) {
+    if !sensor.fusion_ok().await.unwrap_or(false) {
+        xwarn!("imu fusion not settled yet");
+    }
+    match sensor.calibration().await {
+        Ok(calibration) if calibration.is_ready_for(OperationMode::ImuPlus) => {
+            xinfo!("imu accel+gyro calibrated");
+        }
+        Ok(_) => xwarn!("imu calibration incomplete"),
+        Err(_) => xwarn!("imu calibration read failed"),
+    }
+}
+
+async fn note_self_test_passed() {
+    let mut runtime = RUNTIME.lock().await;
+    // Only the boot path is completed here. A latched fault (watchdog, charger
+    // interlock) must be cleared by an explicit operator action, never by a
+    // sensor that happens to answer again.
+    match runtime.state {
+        State::Boot | State::SelfTest => {
+            runtime.apply(Event::SelfTestPassed);
+        }
+        _ => {}
     }
 }
