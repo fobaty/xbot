@@ -98,7 +98,7 @@ harness are recorded as reserved below and carry no active signal.
 | GP11 | GPIO input | STM32 PA12 | Charge detect; reserved, unimplemented in step 4 |
 | GP12 | PIO UART RX | STM32 PB10 | Optional debug bridge, right cable |
 | GP13 | PIO UART TX | STM32 PB11 | Optional debug bridge, right cable |
-| USB | CDC-ACM | Host PC | `jbot-consol`, debug only |
+| USB | CDC-ACM | Host PC | `xbot-console`, debug only |
 | USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing |
 | SWD | SWDIO / SWCLK | Probe | Debug/RTT only; not used for flashing |
 

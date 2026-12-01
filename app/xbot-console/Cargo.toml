@@ -1,0 +1,19 @@
+[package]
+name = "xbot-console"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "XBOT Pico 2 W bench console: USB debug link, live attitude and telemetry"
+
+[[bin]]
+name = "xbot-console"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.37", default-features = false, features = [
+    "default_fonts",
+    "glow",
+    "links",
+    "system_fonts",
+] }
+serialport = "4"

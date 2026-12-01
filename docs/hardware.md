@@ -135,7 +135,7 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | Timing marker | GP10 out | Logic analyser | One toggle per balance step |
 | Charge detect | GP11 in | STM32 PA12 candidate | Reserved, unimplemented in step 4 |
 | Debug bridge | PIO UART on GP12 RX / GP13 TX | STM32 PB10 / PB11 | Optional |
-| Console | USB CDC-ACM | Host PC | `jbot-consol`, debug only |
+| Console | USB CDC-ACM | Host PC | `xbot-console`, debug only |
 | Programming | USB mass storage (BOOTSEL) | Host PC | UF2; `picotool` converts and verifies |
 
 GP0/GP1 are spare; the former torque-link mapping must not be reused. Full pin
@@ -253,7 +253,7 @@ rate between fusion samples instead of waiting for a fresh angle each step.
 
 ## 9. Host debug console
 
-`jbot-consol` is a development-only USB console for commands, monitoring,
+`xbot-console` is a development-only desktop console for commands, monitoring,
 telemetry capture and logging. It is not part of the control path and cannot
 arm the robot. Its text line protocol is in [`protocol.md`](protocol.md).
 

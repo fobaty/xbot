@@ -3,42 +3,47 @@
 All crates here are host-side tools. None is part of the real-time control path
 and none can arm the robot.
 
-## `jbot-consol`
+## `xbot-console`
 
-Development-only USB debug console for commands, monitoring, telemetry capture
-and logging. It opens the Pico CDC-ACM port, asserts DTR (the Pico's Embassy console task
-waits for DTR before it starts), sends the text line protocol from
-`docs/protocol.md`, prints replies and keeps the latest value of every section:
-`CORE`, `IMU`, `MB`, the legacy compact line and the deferred log ring.
+Desktop bench console built with `eframe`/`egui`. It opens the Pico 2 W
+CDC-ACM port, sends the text line protocol from `docs/protocol.md`, and keeps
+the latest value of every section: `CORE`, `IMU`, `MB`, the legacy compact line
+and the deferred log ring.
+
+The window follows the JBOT console layout: a top link bar, a left control rail
+and a central instrument panel with an artificial horizon, compass, gauge
+cards, status chips, detail grids, the firmware log and the operator event log.
+It never provides an arming control; the RC transmitter is the only arming
+source.
 
 ```sh
-jbot-consol --list
+cargo run -p xbot-console -- --list
 # macOS uses /dev/cu.usbmodem… ; Linux uses /dev/ttyACM0
-jbot-consol --port /dev/cu.usbmodemXXXX --operator --log telem.csv --dump state.json
+cargo run -p xbot-console -- --port /dev/cu.usbmodemXXXX
+cargo run -p xbot-console -- --demo
 ```
 
-`SHOW` prints a full snapshot of every populated section; `LOGS` prints the
-retained log ring. `--dump` writes the same state as JSON, `--log` writes the
-legacy telemetry stream as CSV. `--operator` sends `OPERATOR ON`, which only
-permits debug setpoints; `ARM` is rejected and counted. `--stdin` runs the
-parser without hardware. All models, parsers and CLI behaviour are host-tested.
+Select the Pico port and press **Connect**. The link thread raises DTR
+best-effort, requests `TELEM ALL`, `PING` and `STATUS`, and retries a missing or
+re-enumerated port until the operator disconnects. When the old device name
+disappears and exactly one Pico-like port is present, the thread adopts that
+port automatically; it never guesses between several candidates. A read that
+returns end-of-stream is treated as a disconnect, so a Pico restart does not
+leave the console stuck on a dead file descriptor.
 
-## `xbot-ui`
+Operator consent is off by default. `SET` is disabled until `OPERATOR ON` is
+sent; consent is dropped, and the stored setpoint zeroed, whenever the link
+closes. Setpoints are normalised like the radio and mission paths (`-1.0` full
+reverse/left, `1.0` full forward/right) and expire after
+`command_timeout_ms`. An `ARM` line typed into the raw command box is refused
+locally and by the firmware, and the attempt is counted.
 
-Desktop bench UI built with `eframe`/`egui` and `egui_plot`. It opens the same
-Pico CDC-ACM port as `jbot-consol`, asserts DTR, and reuses that crate's parsers.
-The window shows live attitude, gyro and drive plots, battery and board
-temperature, a setpoint/radio panel and the event log.
+Recording writes two CSV files under `csv/` with a shared millisecond clock:
+one telemetry row per 100 ms and one action row per operator event. Every
+session also appends to `logs/xbot-events.log`.
 
-```sh
-cargo run -p xbot-ui
-```
-
-Select the Pico port and press **Connect**. Operator consent is off by default;
-`SET` is disabled until it is enabled, and there is no ARM control — arming stays
-exclusively with the RC transmitter. Raw CRSF channels are not part of the USB
-console protocol, so the radio panel shows only the setpoint values the firmware
-publishes in `TELEM CORE`.
+Parsing, state and recording are pure and host-tested without a port or a
+window.
 
 ## `xbot-node`
 
@@ -47,6 +52,5 @@ normalised setpoints with a deadband. It never arms and never emits motor
 torque. The binary demonstrates the mapping with values supplied on the command
 line; the PIO UART transport is added at build step 6.
 
-`jbot-consol` and `xbot-node` depend on `xbot-core` for shared types and
-validation; `xbot-ui` reuses `jbot-consol`'s parsers. Run all host tests with
-`cargo test --workspace`.
+`xbot-console` is self-contained; `xbot-node` depends on `xbot-core` for shared
+types and validation. Run all host tests with `cargo test --workspace`.

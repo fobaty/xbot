@@ -6,7 +6,6 @@
 use std::fmt::Write as _;
 use std::io::{self, Write};
 
-use crate::link::parse_telemetry_line;
 use crate::telemetry::TelemetrySample;
 
 /// Maximum retained log lines. Older entries are dropped first.
@@ -135,8 +134,8 @@ fn flag_at(parts: &[&str], index: usize) -> Result<bool, ModelError> {
     }
 }
 
-/// Parses `TELEM CORE|IMU|MB …` lines. The legacy seven-field line belongs to
-/// `link::parse_telemetry_line` and is deliberately not accepted here.
+/// Parses a `CORE|IMU|MB …` section body (the `TELEM ` prefix is removed by
+/// the caller). The legacy seven-field line is deliberately not accepted here.
 pub fn parse_section_line(line: &str) -> Result<SectionData, ModelError> {
     let parts = fields(line);
     let section = match parts.first().copied() {
@@ -233,7 +232,7 @@ pub fn parse_log_line(line: &str) -> Result<LogEntry, ModelError> {
 }
 
 /// Latest known value of every console-visible domain.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ConsoleState {
     pub core: Option<CoreTelemetry>,
     pub imu: Option<ImuTelemetry>,
@@ -248,30 +247,47 @@ impl ConsoleState {
         Self::default()
     }
 
+    /// Stores the latest value of one structured section.
+    pub fn apply_section(&mut self, data: SectionData) {
+        match data {
+            SectionData::Core(value) => self.core = Some(value),
+            SectionData::Imu(value) => self.imu = Some(value),
+            SectionData::Mb(value) => self.mb = Some(value),
+        }
+    }
+
+    /// Stores the latest compact telemetry sample.
+    pub fn apply_legacy(&mut self, sample: TelemetrySample) {
+        self.legacy = Some(sample);
+    }
+
+    /// Keeps a firmware log entry, dropping replayed sequence numbers.
+    pub fn push_log(&mut self, entry: LogEntry) {
+        if entry.seq > self.last_log_seq {
+            self.last_log_seq = entry.seq;
+            if self.logs.len() == LOG_CAPACITY {
+                self.logs.remove(0);
+            }
+            self.logs.push(entry);
+        }
+    }
+
     /// Returns true when the line was recognized and stored.
     pub fn apply_line(&mut self, line: &str) -> bool {
-        if let Ok(data) = parse_section_line(line) {
-            match data {
-                SectionData::Core(value) => self.core = Some(value),
-                SectionData::Imu(value) => self.imu = Some(value),
-                SectionData::Mb(value) => self.mb = Some(value),
-            }
+        let line = line.trim();
+        let section = line.strip_prefix("TELEM ").unwrap_or(line);
+        if let Ok(data) = parse_section_line(section) {
+            self.apply_section(data);
             return true;
         }
-        if line.starts_with("TELEM ") {
-            if let Ok(sample) = parse_telemetry_line(line.trim_start_matches("TELEM ")) {
-                self.legacy = Some(sample);
+        if let Some(payload) = line.strip_prefix("TELEM ") {
+            if let Some(sample) = crate::protocol::parse_compact(payload) {
+                self.apply_legacy(sample);
                 return true;
             }
         }
         if let Ok(entry) = parse_log_line(line) {
-            if entry.seq > self.last_log_seq {
-                self.last_log_seq = entry.seq;
-                if self.logs.len() == LOG_CAPACITY {
-                    self.logs.remove(0);
-                }
-                self.logs.push(entry);
-            }
+            self.push_log(entry);
             return true;
         }
         false
@@ -279,6 +295,11 @@ impl ConsoleState {
 
     pub fn logs(&self) -> &[LogEntry] {
         &self.logs
+    }
+
+    /// True when at least one telemetry domain has a value.
+    pub fn has_telemetry(&self) -> bool {
+        self.core.is_some() || self.imu.is_some() || self.mb.is_some() || self.legacy.is_some()
     }
 
     /// Human-readable snapshot of every populated domain.
@@ -561,6 +582,18 @@ mod tests {
         assert!(state.imu.is_some());
         assert!(state.mb.is_none());
         assert!(!state.apply_line("PONG"));
+    }
+
+    #[test]
+    fn accepts_telemetry_prefixed_lines() {
+        let mut state = ConsoleState::new();
+        assert!(state.apply_line("TELEM CORE 2 0 3 4 0 0 0 0 0 0 0"));
+        assert!(state.apply_line("TELEM IMU 0.1 -0.2 0.3 0 0 0 30.0"));
+        assert!(state.apply_line("TELEM 1234 2 0.1 -0.2 12.5 36.4 0"));
+        assert_eq!(state.core.map(|core| core.state_tag), Some(2));
+        assert_eq!(state.imu.map(|imu| imu.temp_c), Some(30.0));
+        assert_eq!(state.legacy.map(|sample| sample.timestamp_us), Some(1234));
+        assert!(state.has_telemetry());
     }
 
     #[test]

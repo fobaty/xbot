@@ -16,6 +16,15 @@ generated from `robot.toml` by `app/build.rs`; no firmware source duplicates a
 tunable value. Gains are absent in `robot.toml`, so arming is disabled until
 they are measured.
 
+## Boot behaviour
+
+`main` brings up USB, UART0, UART1 and the PIO mission UART before it touches
+the IMU, and every task is spawned regardless of sensor health. The BNO055 task
+waits for its power-on time, then retries discovery and initialisation on its
+own; the state machine stays in self-test until the first good initialisation.
+A missing, slow or unresponsive sensor therefore never hides the USB console or
+the mainboard link.
+
 ## Assembled links
 
 Only these connections are populated on the bench so far:
@@ -27,7 +36,7 @@ Only these connections are populated on the bench so far:
   optional debug bridge. The active pinned mainboard variant has USART3
   disabled, and `docs/protocol.md` defines no byte contract for this link, so
   step 4 does not drive it: no baud or frame format is invented.
-- USB CDC-ACM → host PC, `jbot-consol` only. Flashing uses the USB BOOTSEL
+- USB CDC-ACM → host PC, `xbot-console` only. Flashing uses the USB BOOTSEL
   mass-storage interface, not CDC-ACM. The console accepts
   `OPERATOR ON/OFF` for debug setpoint consent, structured `TELEM CORE|IMU|MB`
   sections and `LOG ON/OFF|DUMP` for the deferred log ring; none of these can
@@ -91,7 +100,7 @@ picotool verify -t elf \
 This is a separate target workspace, so the default target directory is
 `firmware/pico2w/fw/target/`; adjust the paths if `CARGO_TARGET_DIR` is set.
 
-After the application boots, verify over USB with `jbot-consol`: `PING` replies
+After the application boots, verify over USB with `xbot-console`: `PING` replies
 `PONG`, `STATUS` reports a state and `ARM` replies `REJECTED` until gains are
 measured. Commands and replies are owned by `docs/protocol.md`; the full
 bring-up order is in `docs/getting-started.md`.

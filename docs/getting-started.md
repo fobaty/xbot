@@ -26,8 +26,7 @@ explicit approval.
 | `picotool` | converting the Pico ELF to UF2 and verifying flash | `--platform rp2350` selects family ID `0xe48bff59` |
 | `make` and `arm-none-eabi-gcc` | STM32 C build | `PREFIX = arm-none-eabi-` in the Makefile |
 | `st-flash` (stlink tools) | STM32 flash | the `flash` target runs `st-flash --reset write build/hover.bin 0x8000000` |
-| `jbot-consol` or a serial terminal | console smoke test | see [`app/README.md`](../app/README.md) |
-| `xbot-ui` | desktop bench view | `cargo run -p xbot-ui` |
+| `xbot-console` or a serial terminal | console smoke test | see [`app/README.md`](../app/README.md) |
 
 The STM32 build needs no network: both C snapshots are committed, with provenance
 in [`firmware/stm32f103/SOURCES.md`](../firmware/stm32f103/SOURCES.md).
@@ -125,14 +124,15 @@ The full flashing procedure, target-directory note and verification steps are in
 With USB connected, check the port and open the console:
 
 ```sh
-jbot-consol --list
-jbot-consol --port /dev/cu.usbmodemXXXX   # macOS; Linux: /dev/ttyACM0
+cargo run -p xbot-console -- --list
+cargo run -p xbot-console -- --port /dev/cu.usbmodemXXXX   # macOS; Linux: /dev/ttyACM0
 ```
 
-`PING` must reply `PONG`; `STATUS` must report a state; `TELEM CORE` must show
-populated sections. `ARM` must reply `REJECTED` — consent and arming are
-different things, and only the radio can arm. `--stdin` runs the parser without
-hardware. Console commands and replies are owned by
+Select the Pico port and press **Connect**, or start with `--demo` to inspect
+the window without hardware. `PING` must reply `PONG`; `STATUS` must report a
+state; `TELEM ALL` must show populated sections. `ARM` must reply `REJECTED` —
+consent and arming are different things, and only the radio can arm. Console
+commands and replies are owned by
 [`docs/protocol.md`](protocol.md#usb-console-text-protocol).
 
 ## 8. Bind and calibrate the radio

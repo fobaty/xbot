@@ -54,7 +54,7 @@ are in [`docs/wiring.md`](docs/wiring.md).
 |---|---|---|---|
 | RC transmitter (ExpressLRS) | yes | **yes (only source)** | via Pico |
 | Mission computer (RPi) | yes | no | no |
-| USB console (`jbot-consol`) | yes, with explicit operator flag | no | no |
+| USB console (`xbot-console`) | yes, with explicit operator flag | no | no |
 | STM32F103 mainboard | no | no | yes, bounded by Pico + its own limits |
 
 The latching kill switch is a hardware emergency stop independent of firmware.
@@ -129,8 +129,7 @@ xbot/
 │       ├── fw/             # Embassy tasks
 │       └── README.md       # firmware split and build-order policy
 ├── app/
-│   ├── jbot-consol/        # USB debug console, telemetry capture
-│   ├── xbot-ui/            # Desktop bench UI: plots, setpoints, events
+│   ├── xbot-console/       # Desktop bench console: telemetry, logs, setpoints
 │   ├── xbot-node/          # RPi setpoint/telemetry service
 │   └── README.md
 └── docs/
@@ -147,9 +146,9 @@ xbot/
 pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` holds the
 Embassy tasks (IMU, mainboard link, balance tick, USB console, watchdog, XR1
 radio and RPi mission link); the pure `core/` layer and its host tests are green.
-`app/jbot-consol` opens the Pico's CDC-ACM port for live command/reply testing
-and telemetry capture; `app/xbot-ui` is the desktop bench view built on the same
-parsers. Arming stays disabled until gains are measured.
+`app/xbot-console` opens the Pico's CDC-ACM port for live command/reply testing,
+telemetry capture and session recording. Arming stays disabled until gains are
+measured; the RC transmitter remains the only arming source.
 
 ## Quality gates
 

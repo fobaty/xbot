@@ -1,0 +1,16 @@
+//! Host-side pieces of the XBOT Pico 2 W debug console.
+//!
+//! The console is not part of the control path and can never arm the robot.
+//! Parsing, state, and recording are pure so they are host-tested without a
+//! serial port or a window.
+
+pub mod app;
+pub mod attitude;
+pub mod cli;
+pub mod console;
+pub mod link;
+pub mod model;
+pub mod protocol;
+pub mod record;
+pub mod telemetry;
+pub mod theme;

@@ -12,7 +12,7 @@ in this file.
 | Pico ↔ STM32F103 | Left cable, USART2, 3.3 V | 9-byte command, 30-byte hall feedback, XOR checksum, no sequence | 230400 from pinned firmware |
 | Radio TX ↔ XR1 → Pico | ExpressLRS 2.4 GHz, CRSF on Pico UART1 | CRSF frames, type `0x16` RC channels | CRSF after binding |
 | Pico ↔ RPi mission | PIO UART, 8N1, one shared ground | COBS-framed header + payload, CRC-16/CCITT-FALSE | Frozen except field semantics |
-| USB console | CDC-ACM | Text line protocol, debug only | Frozen; firmware + `jbot-consol` implemented |
+| USB console | CDC-ACM | Text line protocol, debug only | Frozen; firmware + `xbot-console` implemented |
 | SWD / defmt RTT | Probe | Vendor protocol | Not owned here |
 
 All multi-byte integers are little-endian.
@@ -51,7 +51,7 @@ Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
 | 24 | 2 | boardTemp, `i16`, degrees C |
 | 26 | 1 | statusCode, `u8` |
 | 27 | 1 | isCharging, `u8` |
-| 28 | 2 | 16-bit XOR over little-endian words in bytes 0..27 |
+| 28 | 2 | 16-bit XOR of the 16-bit fields; `statusCode` and `isCharging` are each folded into the low half |
 
 The mainboard zeroes torque after `command_timeout_ms` (`robot.toml`, 100 ms,
 implemented as 20 x 5 ms main-loop ticks) without a valid frame. That timeout
@@ -72,9 +72,13 @@ The XBOT fork assigns the position fields as `i32` and includes them in the
 checksum on both USART2 and USART3 feedback paths. Command and feedback structs
 stay packed at 9 and 30 bytes; no other field semantics changed. Both structs
 are packed little-endian, so the 16-bit start word is CD AB on the wire, not
-AB CD. A Pico decoder
-computes the same 16-bit word XOR over bytes 0..27 of a feedback frame and
-0..6 of a command frame. Golden vectors from the real mainboard are still required before the
+AB CD. The checksum is the XOR of the 16-bit field values, not of arbitrary
+byte words: for the command, `enable` is a single `u8` folded into the low half;
+for the feedback, `statusCode` and `isCharging` are two separate `u8` values,
+each folded into the low half. Packing bytes 26..28 of the feedback into one
+little-endian word would put `isCharging` in the high half and reject every
+frame while charging. A Pico decoder must reproduce the field-wise expression in
+`main.c`. Golden vectors from the real mainboard are still required before the
 balance link is trusted, and changing this layout must be recorded explicitly
 in this file.
 
@@ -238,9 +242,10 @@ LOG <seq> <level> <message...>
 the remaining text on the line. The host keeps the newest entries and rejects
 a malformed or non-monotonic line.
 
-`jbot-consol` is the host front end: it opens the CDC-ACM port, sends these
-commands, prints replies, keeps the full latest state of every section and the
-log ring, and can dump that state as text or JSON. It never arms the robot.
+`xbot-console` is the host front end: it opens the CDC-ACM port, sends these
+commands, shows replies, keeps the full latest state of every section and the
+log ring, and records telemetry and operator actions as CSV. It never arms the
+robot.
 
 ## Command arbitration
 
