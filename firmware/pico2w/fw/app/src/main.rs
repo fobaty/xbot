@@ -22,7 +22,6 @@ use embassy_time::{Duration, Timer};
 use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
 use embassy_usb::{Builder, Config};
 use static_cell::StaticCell;
-use xbot_core::state::Event;
 use {defmt_rtt as _, panic_probe as _};
 
 use crate::shared::RUNTIME;

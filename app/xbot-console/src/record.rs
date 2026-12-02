@@ -272,7 +272,7 @@ pub fn format_state_row(t_ms: u64, state: &ConsoleState) -> String {
         mb_text(&|value| value.current_r_centi_a.to_string()),
         mb_text(&|value| value.current_l_centi_a.to_string()),
         mb_text(&|value| format!("{:.2}", value.battery_v)),
-        mb_text(&|value| value.board_temp_c.to_string()),
+        mb_text(&|value| format!("{:.1}", value.board_temp_c)),
         mb_text(&|value| value.status_code.to_string()),
         mb_text(&|value| u8::from(value.charging).to_string()),
     )
@@ -303,10 +303,10 @@ mod tests {
         let mut state = ConsoleState::new();
         state.apply_line("CORE 3 2 12 5 7 1 1 1 0.25 -0.5 4");
         state.apply_line("IMU 0.1 -0.2 0.3 0.01 -0.02 0.03 31.5");
-        state.apply_line("MB 10 -10 12 -12 100 -100 250 -250 36.4 30 0 1");
+        state.apply_line("MB 10 -10 12 -12 100 -100 250 -250 36.4 300 0 1");
         let row = format_state_row(1234, &state);
         assert!(row.starts_with("1234,3,2,12,5,7,1,1,1,0.250,-0.500,4,"));
-        assert!(row.contains(",36.40,30,0,1"));
+        assert!(row.contains(",36.40,30.0,0,1"));
         assert_eq!(TELEMETRY_HEADER.split(',').count(), row.split(',').count());
     }
 

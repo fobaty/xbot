@@ -272,7 +272,7 @@ async fn emit_periodic(
                                 frame.current_r_centi_a,
                                 frame.current_l_centi_a,
                                 f32::from(frame.battery_centi_v) / 100.0,
-                                frame.board_temp_c,
+                                frame.board_temp_deci_c,
                                 frame.status_code,
                                 frame.charging,
                             );

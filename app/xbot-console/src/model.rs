@@ -48,7 +48,9 @@ pub struct MbTelemetry {
     pub current_r_centi_a: i16,
     pub current_l_centi_a: i16,
     pub battery_v: f32,
-    pub board_temp_c: i16,
+    /// Board temperature in degrees Celsius. The wire carries tenths of a
+    /// degree; conversion happens once, at ingestion.
+    pub board_temp_c: f32,
     pub status_code: u8,
     pub charging: bool,
 }
@@ -190,7 +192,7 @@ pub fn parse_section_line(line: &str) -> Result<SectionData, ModelError> {
                 current_r_centi_a: uint_at(values, 6)?,
                 current_l_centi_a: uint_at(values, 7)?,
                 battery_v: float_at(values, 8)?,
-                board_temp_c: uint_at(values, 9)?,
+                board_temp_c: f32::from(uint_at::<i16>(values, 9)?) / 10.0,
                 status_code: uint_at(values, 10)?,
                 charging: flag_at(values, 11)?,
             }))
@@ -349,7 +351,7 @@ impl ConsoleState {
             Some(mb) => {
                 let _ = writeln!(
                     out,
-                    "MB cmd=({},{}) rpm=({},{}) pos=({},{}) current=({},{}) batt={:.2}V temp={}C status={} charging={}",
+                    "MB cmd=({},{}) rpm=({},{}) pos=({},{}) current=({},{}) batt={:.2}V temp={:.1}C status={} charging={}",
                     mb.cmd1,
                     mb.cmd2,
                     mb.speed_r_rpm,
@@ -529,13 +531,14 @@ mod tests {
         assert_eq!(imu.roll_rad, 0.1);
         assert_eq!(imu.temp_c, 31.5);
         let SectionData::Mb(mb) =
-            parse_section_line("MB 10 -10 12 -12 100 -100 250 -250 36.4 30 0 1").unwrap()
+            parse_section_line("MB 10 -10 12 -12 100 -100 250 -250 36.4 300 0 1").unwrap()
         else {
             panic!("expected MB");
         };
         assert_eq!(mb.pos_r, 100);
         assert_eq!(mb.current_l_centi_a, -250);
         assert_eq!(mb.battery_v, 36.4);
+        assert_eq!(mb.board_temp_c, 30.0);
         assert!(mb.charging);
     }
 

@@ -76,7 +76,8 @@ pub struct Feedback {
     pub current_r_centi_a: i16,
     pub current_l_centi_a: i16,
     pub battery_centi_v: i16,
-    pub board_temp_c: i16,
+    /// Board temperature in tenths of a degree Celsius.
+    pub board_temp_deci_c: i16,
     pub status_code: u8,
     pub charging: u8,
 }
@@ -106,7 +107,7 @@ impl Feedback {
             current_r_centi_a: i16::from_le_bytes([frame[18], frame[19]]),
             current_l_centi_a: i16::from_le_bytes([frame[20], frame[21]]),
             battery_centi_v: i16::from_le_bytes([frame[22], frame[23]]),
-            board_temp_c: i16::from_le_bytes([frame[24], frame[25]]),
+            board_temp_deci_c: i16::from_le_bytes([frame[24], frame[25]]),
             status_code: frame[26],
             charging: frame[27],
         })

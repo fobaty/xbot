@@ -10,11 +10,17 @@ CDC-ACM port, sends the text line protocol from `docs/protocol.md`, and keeps
 the latest value of every section: `CORE`, `IMU`, `MB`, the legacy compact line
 and the deferred log ring.
 
-The window follows the JBOT console layout: a top link bar, a left control rail
-and a central instrument panel with an artificial horizon, compass, gauge
-cards, status chips, detail grids, the firmware log and the operator event log.
+The window follows the JBOT console layout: a fixed safety rail with the state,
+arm authority and a large STOP button, a top link bar, a left control rail and
+a central instrument panel with an artificial horizon, compass, gauge cards,
+status chips, 60-second trend sparklines, detail grids, the firmware log and the
+operator event log. The debug setpoint is driven by a spring-return joystick
+with fine trim sliders; releasing the stick sends zero.
+
 It never provides an arming control; the RC transmitter is the only arming
-source.
+source. The ARM button is deliberately disabled and labelled with that owner.
+STOP is always available: it sends `SET 0 0`, then `OPERATOR OFF`, and clears
+the local stick. `Esc` triggers the same stop.
 
 ```sh
 cargo run -p xbot-console -- --list

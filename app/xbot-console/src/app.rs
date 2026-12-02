@@ -11,16 +11,18 @@
 
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, Layout, Margin, RichText, ScrollArea, Stroke, Vec2};
+use eframe::egui::{self, Align, Color32, Key, Layout, Margin, RichText, ScrollArea, Stroke, Vec2};
 
 use crate::attitude::{self, Attitude};
 use crate::cli::Config;
 use crate::console::{self, LineCommand, LogMode, TelemetryMode};
+use crate::joystick::{self, Axes};
 use crate::link::{self, LinkEvent, LinkHandle};
 use crate::model::{ConsoleState, CoreTelemetry, ImuTelemetry, LogEntry, MbTelemetry};
 use crate::protocol::{Message, Status};
 use crate::record::{self, EventLog, SessionRecorder};
 use crate::theme;
+use crate::trend::{self, History, Sample as TrendSample};
 
 /// Telemetry older than this is drawn with a stale badge.
 const STALE_AFTER: Duration = Duration::from_millis(500);
@@ -35,6 +37,13 @@ const SETPOINT_PERIOD: Duration = Duration::from_millis(50);
 const EVENT_CAPACITY: usize = 400;
 /// Telemetry recording period.
 const RECORD_PERIOD: Duration = Duration::from_millis(100);
+/// Trend sampling period. Matches the recorder so the dashboard and the CSV
+/// describe the same window.
+const TREND_PERIOD: Duration = Duration::from_millis(100);
+/// Retained raw commands for Up/Down recall.
+const COMMAND_HISTORY_CAPACITY: usize = 50;
+/// Joystick diameter in the control rail.
+const JOYSTICK_SIZE: f32 = 168.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
@@ -95,10 +104,16 @@ pub struct ConsoleApp {
     operator: bool,
     throttle: f32,
     steer: f32,
+    joystick_active: bool,
     last_setpoint_tx: Instant,
     last_status_poll: Instant,
     last_port_scan: Instant,
     command: String,
+    command_history: Vec<String>,
+    command_recall: Option<usize>,
+
+    history: History,
+    last_trend: Instant,
 
     recorder: Option<SessionRecorder>,
     last_record: Instant,
@@ -142,10 +157,15 @@ impl ConsoleApp {
             operator: false,
             throttle: 0.0,
             steer: 0.0,
+            joystick_active: false,
             last_setpoint_tx: Instant::now() - SETPOINT_PERIOD,
             last_status_poll: Instant::now() - STATUS_PERIOD,
             last_port_scan: Instant::now(),
             command: String::new(),
+            command_history: Vec::new(),
+            command_recall: None,
+            history: History::new(),
+            last_trend: Instant::now(),
             recorder: None,
             last_record: Instant::now(),
             event_log,
@@ -208,6 +228,8 @@ impl ConsoleApp {
             self.operator = false;
             self.throttle = 0.0;
             self.steer = 0.0;
+            self.joystick_active = false;
+            self.history.clear();
             if announce {
                 self.note(Level::Warn, "link closed by the operator");
             }
@@ -223,6 +245,10 @@ impl ConsoleApp {
             self.demo = true;
             self.demo_started = Instant::now();
             self.state = ConsoleState::new();
+            self.history.clear();
+            self.joystick_active = false;
+            self.throttle = 0.0;
+            self.steer = 0.0;
             self.status = None;
             self.core_at = None;
             self.imu_at = None;
@@ -236,6 +262,10 @@ impl ConsoleApp {
         } else {
             self.demo = false;
             self.state = ConsoleState::new();
+            self.history.clear();
+            self.joystick_active = false;
+            self.throttle = 0.0;
+            self.steer = 0.0;
             self.status = None;
             self.core_at = None;
             self.imu_at = None;
@@ -258,6 +288,12 @@ impl ConsoleApp {
         if self.connected && self.last_status_poll.elapsed() >= STATUS_PERIOD {
             self.last_status_poll = Instant::now();
             self.send_line("STATUS".to_owned(), Level::Debug);
+        }
+
+        // The firmware drops a setpoint after `command_timeout_ms`; while the
+        // stick is held, refresh it at the same rate as a slider drag.
+        if self.joystick_active && self.operator && self.connected {
+            self.send_setpoint();
         }
 
         // Keep the selector current while offline so a Pico that re-enumerated
@@ -292,6 +328,8 @@ impl ConsoleApp {
                 self.operator = false;
                 self.throttle = 0.0;
                 self.steer = 0.0;
+                self.joystick_active = false;
+                self.history.clear();
                 self.refresh_ports();
                 self.note(Level::Warn, format!("link lost: {reason}"));
             }
@@ -408,6 +446,7 @@ impl ConsoleApp {
             self.send_line("OPERATOR OFF".to_owned(), Level::Info);
             self.throttle = 0.0;
             self.steer = 0.0;
+            self.joystick_active = false;
             self.note(Level::Info, "operator consent cleared; setpoint zeroed");
         }
     }
@@ -415,7 +454,76 @@ impl ConsoleApp {
     fn zero_setpoint(&mut self) {
         self.throttle = 0.0;
         self.steer = 0.0;
+        self.joystick_active = false;
         self.send_line("SET 0 0".to_owned(), Level::Info);
+    }
+
+    /// Operator stop: zero the stored setpoint, drop consent and release the
+    /// stick. This can only reduce authority; it never arms or requests motion.
+    fn emergency_stop(&mut self) {
+        self.throttle = 0.0;
+        self.steer = 0.0;
+        self.joystick_active = false;
+        if self.connected {
+            // Zero first, then revoke consent, so a stale non-zero setpoint is
+            // never left stored if the second line is lost.
+            self.send_line("SET 0 0".to_owned(), Level::Warn);
+            self.set_operator(false);
+            self.note(
+                Level::Warn,
+                "STOP pressed: setpoint zeroed, consent cleared",
+            );
+        } else {
+            self.note(
+                Level::Warn,
+                "STOP pressed: local setpoint zeroed (link offline)",
+            );
+        }
+    }
+
+    fn recall_command(&mut self, direction: i32) {
+        if self.command_history.is_empty() {
+            return;
+        }
+        let last = self.command_history.len() - 1;
+        let index = match (self.command_recall, direction.signum()) {
+            (None, -1) => last,
+            (None, _) => return,
+            (Some(current), -1) => current.saturating_sub(1),
+            (Some(current), _) => (current + 1).min(last),
+        };
+        self.command_recall = Some(index);
+        self.command = self.command_history[index].clone();
+    }
+
+    fn remember_command(&mut self, line: &str) {
+        if self.command_history.last().is_none_or(|last| last != line) {
+            if self.command_history.len() == COMMAND_HISTORY_CAPACITY {
+                self.command_history.remove(0);
+            }
+            self.command_history.push(line.to_owned());
+        }
+        self.command_recall = None;
+    }
+
+    fn update_trends(&mut self) {
+        if self.last_trend.elapsed() < TREND_PERIOD {
+            return;
+        }
+        self.last_trend = Instant::now();
+        let attitude = self.attitude();
+        let mb = self.state.mb;
+        self.history.push(TrendSample {
+            pitch_deg: attitude.map(|value| value.pitch_deg),
+            roll_deg: attitude.map(|value| value.roll_deg),
+            battery_v: mb.map(|value| value.battery_v),
+            current_a: mb
+                .map(|value| f32::from(value.current_r_centi_a + value.current_l_centi_a) / 100.0),
+            wheel_rpm: mb.map(|value| {
+                f32::from(value.speed_r_rpm.unsigned_abs() + value.speed_l_rpm.unsigned_abs()) * 0.5
+            }),
+            board_temp_c: mb.map(|value| value.board_temp_c),
+        });
     }
 
     fn submit_command(&mut self) {
@@ -424,6 +532,7 @@ impl ConsoleApp {
             return;
         }
         self.command.clear();
+        self.remember_command(&text);
         match console::parse_line(&text) {
             Ok(LineCommand::ArmAttempt) => self.note(
                 Level::Warn,
@@ -512,7 +621,7 @@ impl ConsoleApp {
                 current_r_centi_a: (speed * 0.6) as i16,
                 current_l_centi_a: (-speed * 0.6) as i16,
                 battery_v: 39.2 - 0.3 * (t * 0.02).sin(),
-                board_temp_c: 28,
+                board_temp_c: 32.8,
                 status_code: 0,
                 charging: false,
             }));
@@ -768,7 +877,10 @@ impl ConsoleApp {
                     .inner_margin(Margin::same(10)),
             )
             .show(root, |ui| {
+                self.safety_card(ui);
+                ui.add_space(8.0);
                 ScrollArea::vertical()
+                    .id_salt("control_rail")
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         self.link_card(ui);
@@ -781,6 +893,81 @@ impl ConsoleApp {
                         ui.add_space(8.0);
                         self.command_card(ui);
                     });
+            });
+    }
+
+    /// Always-visible safety rail: state, arm authority and the stop control.
+    ///
+    /// The console cannot arm. The arm control is deliberately disabled and
+    /// labelled with its owner so the missing button is explained, not hidden.
+    fn safety_card(&mut self, ui: &mut egui::Ui) {
+        let armed = !self.demo && matches!(self.state_name().as_str(), "BALANCE" | "DAMPING");
+        let (arm_text, arm_color) = if armed {
+            ("ARMED", theme::GREEN)
+        } else {
+            ("DISARMED", theme::MUTED)
+        };
+        egui::Frame::new()
+            .fill(theme::CARD)
+            .stroke(Stroke::new(
+                1.0,
+                if armed { theme::GREEN } else { theme::BORDER },
+            ))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(Margin::same(10))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new("SAFETY")
+                            .size(10.0)
+                            .strong()
+                            .color(theme::ACCENT),
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(arm_text).strong().color(arm_color));
+                    });
+                });
+                ui.add_space(2.0);
+                let state = self.state_name();
+                ui.label(
+                    RichText::new(format!(
+                        "state {state} · faults {}",
+                        self.fault_count()
+                            .map_or_else(|| "--".to_owned(), |count| count.to_string())
+                    ))
+                    .monospace()
+                    .size(10.0)
+                    .color(self.state_color()),
+                );
+                ui.add_space(6.0);
+                ui.horizontal(|ui| {
+                    let stop = egui::Button::new(
+                        RichText::new("■ STOP")
+                            .size(16.0)
+                            .strong()
+                            .color(Color32::WHITE),
+                    )
+                    .fill(theme::RED.gamma_multiply(0.75))
+                    .min_size(Vec2::new(132.0, 38.0));
+                    let response = ui.add(stop).on_hover_text("Esc also stops");
+                    if response.clicked() {
+                        self.emergency_stop();
+                    }
+                    let arm = egui::Button::new(
+                        RichText::new("ARM").size(14.0).strong().color(theme::MUTED),
+                    )
+                    .min_size(Vec2::new(70.0, 38.0));
+                    ui.add_enabled(false, arm).on_hover_text(
+                        "Arming is reserved to the RC transmitter (CH3). The firmware also \
+                         refuses arming while measured balance gains are absent.",
+                    );
+                });
+                ui.label(
+                    RichText::new("ARM is radio-only; STOP zeroes the setpoint and drops consent.")
+                        .size(9.5)
+                        .color(theme::MUTED),
+                );
             });
     }
 
@@ -860,22 +1047,72 @@ impl ConsoleApp {
             let enabled = self.connected && self.operator;
             let mut changed = false;
             let mut released = false;
+            let mut dragging = false;
+            let mut axes = Axes {
+                throttle: self.throttle,
+                steer: self.steer,
+            };
             ui.add_enabled_ui(enabled, |ui| {
+                let output = joystick::joystick(ui, JOYSTICK_SIZE, axes);
+                if output.active {
+                    axes = output.axes;
+                    dragging = true;
+                }
+                released |= output.response.drag_stopped() || output.response.clicked();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("THROTTLE").size(9.0).color(theme::MUTED));
+                    ui.label(
+                        RichText::new(format!("{:+.2}", axes.throttle))
+                            .monospace()
+                            .size(11.0)
+                            .color(joystick::magnitude_color(axes)),
+                    );
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("STEER").size(9.0).color(theme::MUTED));
+                    ui.label(
+                        RichText::new(format!("{:+.2}", axes.steer))
+                            .monospace()
+                            .size(11.0)
+                            .color(theme::TEXT),
+                    );
+                });
+                ui.label(
+                    RichText::new("drag the stick; release to return to centre")
+                        .size(9.0)
+                        .color(theme::MUTED),
+                );
+                ui.add_space(4.0);
                 let throttle = ui.add(
                     egui::Slider::new(&mut self.throttle, -1.0..=1.0)
-                        .text("throttle")
+                        .text("trim throttle")
                         .step_by(0.01),
                 );
                 changed |= throttle.changed();
                 released |= throttle.drag_stopped();
                 let steer = ui.add(
                     egui::Slider::new(&mut self.steer, -1.0..=1.0)
-                        .text("steer")
+                        .text("trim steer")
                         .step_by(0.01),
                 );
                 changed |= steer.changed();
                 released |= steer.drag_stopped();
             });
+            if dragging {
+                self.throttle = axes.throttle;
+                self.steer = axes.steer;
+                self.joystick_active = true;
+                self.send_setpoint();
+            } else if released {
+                // Spring return is intentional: the firmware expires the
+                // setpoint anyway, and a released stick must never keep moving.
+                self.joystick_active = false;
+                self.throttle = 0.0;
+                self.steer = 0.0;
+                self.last_setpoint_tx = Instant::now() - SETPOINT_PERIOD;
+                self.send_setpoint();
+            } else if changed {
+                self.send_setpoint();
+            }
             ui.horizontal(|ui| {
                 if ui
                     .add_enabled(enabled, egui::Button::new("Send setpoint"))
@@ -891,15 +1128,6 @@ impl ConsoleApp {
                     self.zero_setpoint();
                 }
             });
-            if changed {
-                self.send_setpoint();
-            }
-            // A drag can end inside the rate-limit window; send the final
-            // position explicitly so the stored setpoint is not one step stale.
-            if released {
-                self.last_setpoint_tx = Instant::now() - SETPOINT_PERIOD;
-                self.send_setpoint();
-            }
             if let Some(core) = self.state.core {
                 field(
                     ui,
@@ -1020,11 +1248,49 @@ impl ConsoleApp {
                         .hint_text("PING / STATUS / TELEM ALL / LOG DUMP")
                         .desired_width(input_width),
                 );
-                let enter =
-                    response.has_focus() && ui.input(|state| state.key_pressed(egui::Key::Enter));
+                let enter = response.has_focus() && ui.input(|state| state.key_pressed(Key::Enter));
+                let up = response.has_focus()
+                    && ui.input_mut(|state| state.consume_key(egui::Modifiers::NONE, Key::ArrowUp));
+                let down = response.has_focus()
+                    && ui.input_mut(|state| {
+                        state.consume_key(egui::Modifiers::NONE, Key::ArrowDown)
+                    });
+                if up {
+                    self.recall_command(-1);
+                }
+                if down {
+                    self.recall_command(1);
+                }
                 if ui.button("Send").clicked() || enter {
                     self.submit_command();
                 }
+            });
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(
+                        !self.command_history.is_empty(),
+                        egui::Button::new("▲").small(),
+                    )
+                    .on_hover_text("previous command")
+                    .clicked()
+                {
+                    self.recall_command(-1);
+                }
+                if ui
+                    .add_enabled(
+                        !self.command_history.is_empty(),
+                        egui::Button::new("▼").small(),
+                    )
+                    .on_hover_text("next command")
+                    .clicked()
+                {
+                    self.recall_command(1);
+                }
+                ui.label(
+                    RichText::new("up/down recalls history")
+                        .size(9.5)
+                        .color(theme::MUTED),
+                );
             });
             ui.label(
                 RichText::new("ARM is refused by the firmware and by this window.")
@@ -1093,6 +1359,8 @@ impl ConsoleApp {
                         self.instrument_row(ui, attitude.as_ref());
                         ui.add_space(10.0);
                         self.status_chips(ui);
+                        ui.add_space(10.0);
+                        self.trend_card(ui);
                         ui.add_space(10.0);
                         self.detail_grid(ui);
                         ui.add_space(10.0);
@@ -1206,6 +1474,13 @@ impl ConsoleApp {
         } else {
             theme::GREEN
         };
+        let battery_subtitle = self.state.mb.map_or_else(
+            || "pack 30-42 V".to_owned(),
+            |mb| {
+                let current = f32::from(mb.current_r_centi_a + mb.current_l_centi_a) / 100.0;
+                format!("{current:+.2} A · {:.1} °C", mb.board_temp_c)
+            },
+        );
 
         let (right, left) = self
             .state
@@ -1260,7 +1535,7 @@ impl ConsoleApp {
                 (
                     "BATTERY",
                     &battery_text,
-                    "pack 30-42 V".to_owned(),
+                    battery_subtitle,
                     ((battery_v - 30.0) / 12.0).clamp(0.0, 1.0),
                     battery_color,
                 ),
@@ -1336,6 +1611,31 @@ impl ConsoleApp {
                     format!("{} B", core.bridge_bytes),
                     theme::TEXT,
                 );
+                if let Some(mb) = self.state.mb {
+                    let current = f32::from(mb.current_r_centi_a + mb.current_l_centi_a) / 100.0;
+                    chip(
+                        ui,
+                        "CURRENT",
+                        format!("{current:+.2} A"),
+                        if current.abs() > 10.0 {
+                            theme::AMBER
+                        } else {
+                            theme::TEXT
+                        },
+                    );
+                    chip(
+                        ui,
+                        "BOARD",
+                        format!("{:.1} °C", mb.board_temp_c),
+                        if mb.board_temp_c >= 70.0 {
+                            theme::RED
+                        } else if mb.board_temp_c >= 55.0 {
+                            theme::AMBER
+                        } else {
+                            theme::GREEN
+                        },
+                    );
+                }
                 chip(
                     ui,
                     "CONSENT",
@@ -1386,6 +1686,79 @@ impl ConsoleApp {
                     theme::TEXT,
                 );
             }
+        });
+    }
+
+    fn trend_card(&self, ui: &mut egui::Ui) {
+        card(ui, "TRENDS · LAST 60 s", |ui| {
+            ui.columns(3, |columns| {
+                trend::sparkline(
+                    &mut columns[0],
+                    "PITCH",
+                    "°",
+                    &self.history.pitch,
+                    theme::ACCENT,
+                    54.0,
+                    Some((-45.0, 45.0)),
+                );
+                trend::sparkline(
+                    &mut columns[1],
+                    "ROLL",
+                    "°",
+                    &self.history.roll,
+                    theme::AMBER,
+                    54.0,
+                    Some((-45.0, 45.0)),
+                );
+                trend::sparkline(
+                    &mut columns[2],
+                    "BATTERY",
+                    " V",
+                    &self.history.battery,
+                    theme::GREEN,
+                    54.0,
+                    Some((30.0, 42.0)),
+                );
+            });
+            ui.add_space(6.0);
+            let temp_color = self.state.mb.map_or(theme::MUTED, |mb| {
+                if mb.board_temp_c >= 70.0 {
+                    theme::RED
+                } else if mb.board_temp_c >= 55.0 {
+                    theme::AMBER
+                } else {
+                    theme::GREEN
+                }
+            });
+            ui.columns(3, |columns| {
+                trend::sparkline(
+                    &mut columns[0],
+                    "CURRENT",
+                    " A",
+                    &self.history.current,
+                    theme::ACCENT,
+                    54.0,
+                    Some((-10.0, 10.0)),
+                );
+                trend::sparkline(
+                    &mut columns[1],
+                    "WHEEL",
+                    " rpm",
+                    &self.history.wheel,
+                    theme::TEXT,
+                    54.0,
+                    Some((0.0, 400.0)),
+                );
+                trend::sparkline(
+                    &mut columns[2],
+                    "BOARD TEMP",
+                    " °C",
+                    &self.history.board_temp,
+                    temp_color,
+                    54.0,
+                    Some((20.0, 80.0)),
+                );
+            });
         });
     }
 
@@ -1463,7 +1836,7 @@ impl ConsoleApp {
                             &format!("{} / {} cA", mb.current_r_centi_a, mb.current_l_centi_a),
                         );
                         row(ui, "battery", &format!("{:.2} V", mb.battery_v));
-                        row(ui, "board", &format!("{} °C", mb.board_temp_c));
+                        row(ui, "board", &format!("{:.1} °C", mb.board_temp_c));
                         row(ui, "status", &format!("0x{:02x}", mb.status_code));
                         row(ui, "charging", if mb.charging { "yes" } else { "no" });
                     });
@@ -1579,7 +1952,14 @@ impl eframe::App for ConsoleApp {
 
         self.poll_link();
         self.update_demo();
+        self.update_trends();
         self.update_recording();
+
+        // A global stop shortcut is safe even when a text field has focus: it
+        // only ever removes authority.
+        if ui.input(|state| state.key_pressed(Key::Escape)) {
+            self.emergency_stop();
+        }
 
         self.top_bar(ui);
         self.controls_panel(ui);

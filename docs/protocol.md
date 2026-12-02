@@ -48,7 +48,7 @@ Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
 | 18 | 2 | currentR, `i16`, A * 100 |
 | 20 | 2 | currentL, `i16`, A * 100 |
 | 22 | 2 | batVoltage, `i16`, V * 100 |
-| 24 | 2 | boardTemp, `i16`, degrees C |
+| 24 | 2 | boardTemp, `i16`, °C * 10 (tenths of a degree Celsius) |
 | 26 | 1 | statusCode, `u8` |
 | 27 | 1 | isCharging, `u8` |
 | 28 | 2 | 16-bit XOR of the 16-bit fields; `statusCode` and `isCharging` are each folded into the low half |
@@ -225,8 +225,10 @@ TELEM MB <cmd1> <cmd2> <speed_r_rpm> <speed_l_rpm> <pos_r> <pos_l> <current_r_ce
 
 `state_tag` is the mapping listed above. `operator`, `has_setpoint` and
 `charging` are `0` or `1`. Setpoint values are `0.0` when no setpoint is stored.
-`MB` fields mirror the 30-byte mainboard feedback frame field for field; raw
-integer units are kept so no conversion is guessed by the host.
+`MB` fields mirror the 30-byte mainboard feedback frame field for field. Raw
+integer units are kept for position and current; the host divides `board_temp_c`
+by 10, because the wire value is tenths of a degree Celsius (the pinned
+mainboard source labels the same value `TEMP` as `°C *10`).
 
 ### Deferred console log
 

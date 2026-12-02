@@ -6,16 +6,16 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (updated 2026-11-30).** The STM32F103 tree builds cleanly and
+**Current state (updated 2026-12-01).** The STM32F103 tree builds cleanly and
 was flashed and read-back-verified on 2026-11-30, but has not been powered-tested
 on the bench. The Pico `core/` and `fw/codec/` host tests are green, `xbot-fw`
 cross-builds, and the ELF was written to Pico flash over USB BOOTSEL and checked
-with `picotool verify`. The console smoke test passed on 2026-11-30: `PING`
-replies `PONG`, `STATUS` reports `IDLE` and `TELEM CORE|IMU|MB` are populated.
+with `picotool verify`. The console smoke test was re-run on 2026-12-01: `PING`
+replies `PONG`, `STATUS` reports `IDLE`, and `TELEM CORE|IMU|MB` are populated.
 The mainboard link is healthy — `LINK_MS` stays in the low milliseconds and
-`TELEM MB` shows live battery and board temperature. Arming is disabled because
-`robot.toml` `[control]` has no measured gains yet. Every powered step requires
-explicit approval.
+`TELEM MB` shows live position, current and battery values. Arming is disabled
+because `robot.toml` `[control]` has no measured gains yet. Every powered step
+requires explicit approval.
 
 ## 1. Install the tools
 
