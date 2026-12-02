@@ -22,6 +22,21 @@ pub fn clamp(value: f32, minimum: f32, maximum: f32) -> Result<f32, CoreError> {
     Ok(value.clamp(minimum, maximum))
 }
 
+/// Inclusive range every setpoint axis is expressed in.
+pub const SETPOINT_LIMIT: f32 = 1.0;
+
+/// Rejects a setpoint axis outside `±SETPOINT_LIMIT`.
+///
+/// Out-of-range values are refused rather than clamped so the source of the
+/// request learns that its intent was not honoured.
+pub fn setpoint_axis(value: f32) -> Result<f32, CoreError> {
+    let value = checked(value)?;
+    if value.abs() > SETPOINT_LIMIT {
+        return Err(CoreError::OutOfRange);
+    }
+    Ok(value)
+}
+
 /// Converts degrees to radians.
 pub fn degrees_to_radians(degrees: f32) -> Result<f32, CoreError> {
     checked(degrees).map(|value| value * core::f32::consts::PI / 180.0)
@@ -109,6 +124,16 @@ mod tests {
         assert_eq!(clamp(15.0, 0.0, 10.0), Ok(10.0));
         assert_eq!(clamp(1.0, 10.0, 0.0), Err(CoreError::InvalidConfiguration));
         assert_eq!(clamp(f32::NAN, 0.0, 1.0), Err(CoreError::NonFiniteValue));
+    }
+
+    #[test]
+    fn setpoint_axis_enforces_the_normalised_range() {
+        assert_eq!(setpoint_axis(0.0), Ok(0.0));
+        assert_eq!(setpoint_axis(1.0), Ok(1.0));
+        assert_eq!(setpoint_axis(-1.0), Ok(-1.0));
+        assert_eq!(setpoint_axis(1.01), Err(CoreError::OutOfRange));
+        assert_eq!(setpoint_axis(-100.0), Err(CoreError::OutOfRange));
+        assert_eq!(setpoint_axis(f32::NAN), Err(CoreError::NonFiniteValue));
     }
 
     #[test]

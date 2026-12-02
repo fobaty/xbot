@@ -18,7 +18,7 @@ use xbot_fw_codec::console::{
     parse_console, ConsoleCommand, SECTION_CORE, SECTION_IMU, SECTION_MB,
 };
 
-use crate::shared::{now_ms, with_logs, LogRing, LOG_CAPACITY, RUNTIME};
+use crate::shared::{now_ms, with_logs, LogRing, SetpointRejection, LOG_CAPACITY, RUNTIME};
 use crate::{xdebug, xerror, xinfo, xwarn};
 
 pub type UsbDriver = Driver<'static, USB>;
@@ -112,9 +112,9 @@ async fn handle_line(
         Ok(ConsoleCommand::Telemetry(enabled)) => {
             let mut runtime = RUNTIME.lock().await;
             runtime.telemetry_enabled = enabled;
-            if enabled {
-                runtime.telemetry_sections = 0;
-            }
+            // The compact line and the section mask are mutually exclusive, so
+            // selecting either mode clears the other and OFF silences both.
+            runtime.telemetry_sections = 0;
             let _ = answer.push_str("OK");
         }
         Ok(ConsoleCommand::TelemetrySections(mask)) => {
@@ -144,13 +144,23 @@ async fn handle_line(
             let _ = answer.push_str("OK");
         }
         Ok(ConsoleCommand::Set { throttle, steer }) => {
-            let accepted = RUNTIME.lock().await.accept_debug_setpoint(throttle, steer);
-            if accepted {
-                xinfo!("console setpoint applied {} {}", throttle, steer);
-                let _ = answer.push_str("OK");
-            } else {
-                xwarn!("console setpoint rejected: no operator consent");
-                let _ = answer.push_str("REJECTED: operator consent required");
+            let outcome = RUNTIME
+                .lock()
+                .await
+                .accept_debug_setpoint(throttle, steer);
+            match outcome {
+                Ok(()) => {
+                    xinfo!("console setpoint applied {} {}", throttle, steer);
+                    let _ = answer.push_str("OK");
+                }
+                Err(SetpointRejection::NoConsent) => {
+                    xwarn!("console setpoint rejected: no operator consent");
+                    let _ = answer.push_str("REJECTED: operator consent required");
+                }
+                Err(SetpointRejection::OutOfRange) => {
+                    xwarn!("console setpoint rejected: outside -1..=1");
+                    let _ = answer.push_str("REJECTED: setpoint must be within -1..=1");
+                }
             }
         }
         Ok(ConsoleCommand::ArmAttempt) => {

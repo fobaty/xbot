@@ -15,6 +15,7 @@ use heapless::{String, Vec as HeaplessVec};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
+use xbot_core::units::setpoint_axis;
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::imu::ImuSample;
 use xbot_fw_codec::mainboard::{Command, Feedback};
@@ -41,6 +42,15 @@ impl LogLevel {
             Self::Debug => 'D',
         }
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why a debug setpoint was not stored, so the console can answer precisely.
+pub enum SetpointRejection {
+    /// `OPERATOR ON` has not been sent.
+    NoConsent,
+    /// An axis was outside `±xbot_core::units::SETPOINT_LIMIT`.
+    OutOfRange,
 }
 
 #[derive(Clone, Debug)]
@@ -262,14 +272,21 @@ impl RuntimeState {
             + counters.crc_failure
     }
 
-    /// Stores a debug setpoint only after explicit operator consent.
-    pub fn accept_debug_setpoint(&mut self, throttle: f32, steer: f32) -> bool {
+    /// Stores a debug setpoint only after explicit operator consent and only
+    /// when both axes are inside the normalised range.
+    pub fn accept_debug_setpoint(
+        &mut self,
+        throttle: f32,
+        steer: f32,
+    ) -> Result<(), SetpointRejection> {
         if !self.operator_enabled {
-            return false;
+            return Err(SetpointRejection::NoConsent);
         }
+        let throttle = setpoint_axis(throttle).map_err(|_| SetpointRejection::OutOfRange)?;
+        let steer = setpoint_axis(steer).map_err(|_| SetpointRejection::OutOfRange)?;
         self.debug_setpoint = Some((throttle, steer));
         self.last_setpoint_ms = now_ms();
-        true
+        Ok(())
     }
 
     /// Stores the latest radio intent and the arm request from the transmitter.

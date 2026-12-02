@@ -62,6 +62,12 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     xinfo!("xbot pico2w boot");
 
+    // Boot only starts the run; the self-test itself is the hardware bring-up.
+    // Entering SELF_TEST here makes the IMU ready edge below the single
+    // "self-test passed" edge the state machine expects (Boot -> SelfTest ->
+    // Idle), instead of relying on an IMU re-probe to advance by accident.
+    RUNTIME.lock().await.apply(xbot_core::state::Event::SelfTestPassed);
+
     // The self-test is completed by the IMU task once it successfully
     // initialises. This ensures the state machine never advances to Idle
     // while the sensor is missing or unresponsive.

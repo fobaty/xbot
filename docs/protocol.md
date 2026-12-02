@@ -184,18 +184,23 @@ line at 128 characters. Replies are one line each.
 |---|---|
 | `PING` | Reply `PONG` |
 | `STATUS` | Reply `STATE <name> FAULTS <n> IMU_MS <n> LINK_MS <n> BRIDGE_BYTES <n>` |
-| `TELEM ON` / `TELEM OFF` | Enable or disable the legacy compact telemetry line; reply `OK` |
+| `TELEM ON` / `TELEM OFF` | Enable or disable the legacy compact telemetry line; either reply also clears any selected sections, so `TELEM OFF` silences everything |
 | `TELEM CORE` / `TELEM IMU` / `TELEM MB` / `TELEM ALL` | Select structured telemetry sections; reply `OK` |
 | `LOG ON` / `LOG OFF` | Stream the deferred console log; reply `OK` |
 | `LOG DUMP` | Emit every retained log line once; reply `OK` |
 | `OPERATOR ON` / `OPERATOR OFF` | Explicit consent for debug setpoints; reply `OK` |
-| `SET <throttle> <steer>` | Setpoints only, accepted only while operator consent is active; reply `OK` or `REJECTED` |
+| `SET <throttle> <steer>` | Setpoints in `-1..=1`, accepted only while operator consent is active; reply `OK` or `REJECTED` |
 | `ARM` | Never a command; reply `REJECTED`, attempt counted |
 
 Operator consent is session state on the Pico. `OPERATOR OFF` clears any stored
 setpoint. Consent never grants arming and never bypasses the radio authority
-chain. Accepted setpoints are stored latest-value in firmware runtime state;
-arbitration and any motor effect belong to later build steps, not to step 4.
+chain. Every setpoint axis is normalised to `-1..=1`: the radio decoder clamps
+its channel mapping, the mission decoder clamps its payload, and `SET` refuses
+out-of-range values with `REJECTED: setpoint must be within -1..=1` instead of
+silently clamping them. Accepted setpoints are stored latest-value in firmware
+runtime state and expire from arbitration after `command_timeout_ms`; storing
+them does not move the motors because the balance step only emits commands in
+`BALANCE`.
 
 While `TELEM ON`, the firmware emits one line per configured telemetry period
 (`console_telemetry_period_ms` in `robot.toml`):

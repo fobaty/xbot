@@ -1139,7 +1139,7 @@ impl ConsoleApp {
                     "stored",
                     &format!(
                         "{} ({} ms)",
-                        if core.has_setpoint { "yes" } else { "no" },
+                        if setpoint_is_fresh(core) { "yes" } else { "no" },
                         core.setpoint_age_ms
                     ),
                 );
@@ -1654,7 +1654,7 @@ impl ConsoleApp {
                     } else {
                         "none".to_owned()
                     },
-                    if core.has_setpoint {
+                    if setpoint_is_fresh(core) {
                         theme::ACCENT
                     } else {
                         theme::MUTED
@@ -1777,7 +1777,13 @@ impl ConsoleApp {
                         row(
                             ui,
                             "setpoint",
-                            if core.has_setpoint { "stored" } else { "none" },
+                            if setpoint_is_fresh(core) {
+                                "live"
+                            } else if core.has_setpoint {
+                                "stale"
+                            } else {
+                                "none"
+                            },
                         );
                         row(ui, "throttle", &format!("{:+.3}", core.throttle));
                         row(ui, "steer", &format!("{:+.3}", core.steer));
@@ -2106,6 +2112,14 @@ fn age_color(age_ms: u32) -> Color32 {
     } else {
         theme::RED
     }
+}
+
+/// A stored setpoint is only an active intent while it is younger than the
+/// firmware's command timeout; older values stay in telemetry but are ignored
+/// by arbitration. `STALE_AFTER` is the display margin that also covers a
+/// dropped console link, which keeps the firmware value frozen.
+fn setpoint_is_fresh(core: CoreTelemetry) -> bool {
+    core.has_setpoint && core.setpoint_age_ms <= STALE_AFTER.as_millis() as u32
 }
 
 fn state_label(tag: u8) -> &'static str {
