@@ -12,13 +12,16 @@ use embassy_time::{with_timeout, Duration};
 use embassy_usb::class::cdc_acm::CdcAcmClass;
 use embassy_usb::driver::EndpointError;
 use heapless::{String, Vec as HeaplessVec};
+use xbot_core::config::RobotConfig;
 use xbot_core::error::CoreError;
 use xbot_core::state::State;
 use xbot_fw_codec::console::{
     parse_console, ConsoleCommand, SECTION_CORE, SECTION_IMU, SECTION_MB,
 };
 
-use crate::shared::{now_ms, with_logs, LogRing, SetpointRejection, LOG_CAPACITY, RUNTIME};
+use crate::shared::{
+    now_ms, with_logs, LogRing, MotorRejection, SetpointRejection, LOG_CAPACITY, RUNTIME,
+};
 use crate::{xdebug, xerror, xinfo, xwarn};
 
 pub type UsbDriver = Driver<'static, USB>;
@@ -55,6 +58,7 @@ pub async fn usb_task(mut device: UsbDevice) -> ! {
 pub async fn console_loop(
     class: &mut CdcAcmClass<'static, UsbDriver>,
     telemetry_period_ms: f32,
+    config: &RobotConfig,
 ) -> Result<(), Disconnected> {
     let mut packet = [0u8; MAX_PACKET];
     let mut line = String::<LINE_CAPACITY>::new();
@@ -73,7 +77,7 @@ pub async fn console_loop(
         for &byte in &packet[..count] {
             if byte == b'\n' || byte == b'\r' {
                 if !line.is_empty() {
-                    handle_line(class, line.as_str()).await?;
+                    handle_line(class, line.as_str(), config).await?;
                     line.clear();
                 }
                 continue;
@@ -89,6 +93,7 @@ pub async fn console_loop(
 async fn handle_line(
     class: &mut CdcAcmClass<'static, UsbDriver>,
     line: &str,
+    config: &RobotConfig,
 ) -> Result<(), Disconnected> {
     xdebug!("console command {}", line);
     let mut answer = String::<LINE_CAPACITY>::new();
@@ -138,16 +143,14 @@ async fn handle_line(
             runtime.operator_enabled = enabled;
             if !enabled {
                 runtime.debug_setpoint = None;
+                runtime.clear_motor_test();
             }
             drop(runtime);
             xinfo!("console operator consent {}", enabled);
             let _ = answer.push_str("OK");
         }
         Ok(ConsoleCommand::Set { throttle, steer }) => {
-            let outcome = RUNTIME
-                .lock()
-                .await
-                .accept_debug_setpoint(throttle, steer);
+            let outcome = RUNTIME.lock().await.accept_debug_setpoint(throttle, steer);
             match outcome {
                 Ok(()) => {
                     xinfo!("console setpoint applied {} {}", throttle, steer);
@@ -169,6 +172,31 @@ async fn handle_line(
             drop(runtime);
             xwarn!("console arm attempt rejected");
             let _ = answer.push_str("REJECTED: radio is the only arming source");
+        }
+        Ok(ConsoleCommand::Motor { throttle, steer }) => {
+            let outcome = RUNTIME
+                .lock()
+                .await
+                .accept_motor_test(throttle, steer, config);
+            match outcome {
+                Ok(()) => {
+                    xinfo!("bench motor demand {} {}", throttle, steer);
+                    let _ = answer.push_str("OK");
+                }
+                Err(rejection) => {
+                    xwarn!(
+                        "bench motor demand rejected: {}",
+                        motor_rejection(rejection)
+                    );
+                    let _ = answer.push_str("REJECTED: ");
+                    let _ = answer.push_str(motor_rejection(rejection));
+                }
+            }
+        }
+        Ok(ConsoleCommand::MotorOff) => {
+            RUNTIME.lock().await.clear_motor_test();
+            xinfo!("bench motor test stopped");
+            let _ = answer.push_str("OK");
         }
         Err(CoreError::OutOfRange) => {
             let _ = answer.push_str("REJECTED");
@@ -364,5 +392,18 @@ fn state_name(state: State) -> &'static str {
         State::Fault => "FAULT",
         State::Shutdown => "SHUTDOWN",
         State::EStop => "E_STOP",
+    }
+}
+
+/// Console reply text for a refused bench demand. The strings are part of the
+/// documented protocol, so they stay stable.
+fn motor_rejection(rejection: MotorRejection) -> &'static str {
+    match rejection {
+        MotorRejection::NotIdle => "bench motor test requires IDLE",
+        MotorRejection::NoConsent => "operator consent required",
+        MotorRejection::ImuStale => "imu data stale",
+        MotorRejection::TiltLimit => "tilt outside bench limit",
+        MotorRejection::MainboardStale => "mainboard data stale",
+        MotorRejection::OutOfRange => "motor demand must be within -1..=1",
     }
 }

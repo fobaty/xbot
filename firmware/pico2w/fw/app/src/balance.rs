@@ -34,6 +34,21 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             let mut runtime = RUNTIME.lock().await;
             apply_tilt_override(&mut runtime, imu.map(|sample| sample.pitch_rad), &config);
 
+            if runtime.state == State::Idle {
+                // Open-loop bench test: the only path that energises the
+                // motors while disarmed. It never reaches the balance
+                // controller and expires on its own hold timeout.
+                let output = runtime.motor_output();
+                if output.enable {
+                    command = command_from_torque(output.left, output.right, true)
+                        .unwrap_or_else(|_| Command::disabled());
+                }
+            } else {
+                // Leaving IDLE cancels any bench demand, so a fault or an arm
+                // request can never inherit it.
+                runtime.clear_motor_test();
+            }
+
             if runtime.state == State::Balance {
                 if imu.is_none() {
                     runtime.record(xbot_core::state::FaultCode::ImuTimeout);

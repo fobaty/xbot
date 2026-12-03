@@ -66,7 +66,10 @@ async fn main(spawner: Spawner) {
     // Entering SELF_TEST here makes the IMU ready edge below the single
     // "self-test passed" edge the state machine expects (Boot -> SelfTest ->
     // Idle), instead of relying on an IMU re-probe to advance by accident.
-    RUNTIME.lock().await.apply(xbot_core::state::Event::SelfTestPassed);
+    RUNTIME
+        .lock()
+        .await
+        .apply(xbot_core::state::Event::SelfTestPassed);
 
     // The self-test is completed by the IMU task once it successfully
     // initialises. This ensures the state machine never advances to Idle
@@ -176,12 +179,19 @@ async fn main(spawner: Spawner) {
         loop {
             class.wait_connection().await;
             xinfo!("console connected");
-            if console::console_loop(&mut class, config.timing.console_telemetry_period_ms)
-                .await
-                .is_err()
+            if console::console_loop(
+                &mut class,
+                config.timing.console_telemetry_period_ms,
+                &config,
+            )
+            .await
+            .is_err()
             {
                 xwarn!("console disconnected");
             }
+            // A closed window must not leave a bench demand behind; the hold
+            // timeout would stop it anyway, but the stop is immediate here.
+            RUNTIME.lock().await.clear_motor_test();
         }
     };
     join3(

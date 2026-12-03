@@ -61,6 +61,11 @@ are defined only in `robot.toml`. No firmware module may hard-code a copy.
 - No powered run without explicit approval.
 - Wheels lifted and kill switch reachable for every bench step.
 - No arming until radio channel map and failsafe are verified after binding.
+- The open-loop `MOTOR` test is the only way the console energises the motors.
+  It runs only in `IDLE`, only with `OPERATOR ON`, holds for at most
+  `motor_hold_ms` without a refresh, stops on `MOTOR OFF`/`OPERATOR OFF`/leaving
+  `IDLE`/disconnect, and its demand is capped by `[bench] motor_torque_limit`.
+  It is not arming and never feeds the balance controller.
 - Regeneration is expected when leaning back; keep regen current limited and
   start runs near the configured charge limit.
 - Never introduce a second ground path through USB while powered.

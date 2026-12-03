@@ -27,6 +27,13 @@ pub enum ConsoleCommand {
         steer: f32,
     },
     ArmAttempt,
+    /// Open-loop bench demand in normalised units, scaled by the bench limit.
+    Motor {
+        throttle: f32,
+        steer: f32,
+    },
+    /// Stops the bench motor test immediately.
+    MotorOff,
 }
 
 fn section_mask(name: &str) -> Option<u8> {
@@ -112,6 +119,29 @@ pub fn parse_console(line: &str) -> Result<ConsoleCommand, CoreError> {
     }
     if verb.eq_ignore_ascii_case("ARM") {
         return Ok(ConsoleCommand::ArmAttempt);
+    }
+    if verb.eq_ignore_ascii_case("MOTOR") {
+        let first = words.next().ok_or(CoreError::InvalidLength)?;
+        if first.eq_ignore_ascii_case("OFF") {
+            return words
+                .next()
+                .is_none()
+                .then_some(ConsoleCommand::MotorOff)
+                .ok_or(CoreError::FramingError);
+        }
+        let throttle = checked(first.parse::<f32>().map_err(|_| CoreError::OutOfRange)?)?;
+        let steer = checked(
+            words
+                .next()
+                .ok_or(CoreError::InvalidLength)?
+                .parse::<f32>()
+                .map_err(|_| CoreError::OutOfRange)?,
+        )?;
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Motor { throttle, steer })
+            .ok_or(CoreError::FramingError);
     }
     if verb.eq_ignore_ascii_case("SET") {
         let throttle = checked(
@@ -203,6 +233,23 @@ mod tests {
         assert!(parse_console("SET nan 0.0").is_err());
         assert!(parse_console("SET 0.1").is_err());
         assert!(parse_console("SET 0.1 0.2 extra").is_err());
+    }
+
+    #[test]
+    fn motor_test_commands_parse() {
+        assert_eq!(
+            parse_console("MOTOR 0.5 -0.25"),
+            Ok(ConsoleCommand::Motor {
+                throttle: 0.5,
+                steer: -0.25
+            })
+        );
+        assert_eq!(parse_console("motor off"), Ok(ConsoleCommand::MotorOff));
+        assert!(parse_console("MOTOR").is_err());
+        assert!(parse_console("MOTOR 0.5").is_err());
+        assert!(parse_console("MOTOR 0.5 0.2 extra").is_err());
+        assert!(parse_console("MOTOR inf 0.0").is_err());
+        assert!(parse_console("MOTOR OFF 0.0").is_err());
     }
 
     #[test]

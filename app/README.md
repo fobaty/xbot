@@ -63,6 +63,15 @@ never arms or commands motion. Each step shows `PASS`, `FAIL`, `running` or
 `skip` with the evidence it saw, and the report stays on screen until the next
 run or a disconnect.
 
+The **Motor bench** panel holds an open-loop `MOTOR` demand down only while the
+button is pressed. It streams at 10 Hz, sends `MOTOR OFF` on release, consent
+change, **STOP** and disconnect, and shows the mainboard's echoed `cmd1`/`cmd2`
+plus wheel speed. The firmware scales the demand by
+`[bench] motor_torque_limit`, refuses it outside `IDLE`, requires operator
+consent and fresh IMU/mainboard data, and disables the drivers when a refresh is
+late. It is a wiring and feedback check, not arming: the balance controller is
+never involved and arming still needs measured gains plus a verified radio.
+
 Parsing, state and recording are pure and host-tested without a port or a
 window.
 

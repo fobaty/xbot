@@ -12,13 +12,16 @@ use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Instant;
 use heapless::{String, Vec as HeaplessVec};
+use xbot_core::bench::{self, MotorDemand, MotorOutput};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
-use xbot_core::units::setpoint_axis;
+use xbot_core::units::{radians_to_degrees, setpoint_axis};
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::imu::ImuSample;
 use xbot_fw_codec::mainboard::{Command, Feedback};
+
+use crate::config::{BENCH_HOLD_MS, BENCH_SETTLE_MS, BENCH_TORQUE_LIMIT};
 
 pub const FAULT_LOG_CAPACITY: usize = 16;
 pub const LOG_CAPACITY: usize = 32;
@@ -50,6 +53,23 @@ pub enum SetpointRejection {
     /// `OPERATOR ON` has not been sent.
     NoConsent,
     /// An axis was outside `±xbot_core::units::SETPOINT_LIMIT`.
+    OutOfRange,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Why a bench motor demand was refused, so the console can answer precisely.
+pub enum MotorRejection {
+    /// The state machine is not `IDLE`.
+    NotIdle,
+    /// `OPERATOR ON` has not been sent.
+    NoConsent,
+    /// No fresh IMU sample to check the tilt guard.
+    ImuStale,
+    /// The chassis is leaning beyond the tilt limit.
+    TiltLimit,
+    /// No fresh mainboard feedback to trust the motor path.
+    MainboardStale,
+    /// An axis was outside the normalised range or not finite.
     OutOfRange,
 }
 
@@ -174,6 +194,8 @@ pub struct RuntimeState {
     /// Latest accepted debug setpoint as (throttle, steer).
     pub debug_setpoint: Option<(f32, f32)>,
     pub last_setpoint_ms: u32,
+    /// Open-loop bench demand, never used outside `IDLE`.
+    pub motor_demand: Option<MotorDemand>,
     /// Latest samples retained for deferred console telemetry.
     pub last_imu: Option<ImuSample>,
     pub last_feedback: Option<Feedback>,
@@ -205,6 +227,7 @@ impl RuntimeState {
             operator_enabled: false,
             debug_setpoint: None,
             last_setpoint_ms: 0,
+            motor_demand: None,
             last_imu: None,
             last_feedback: None,
             radio_setpoint: None,
@@ -287,6 +310,66 @@ impl RuntimeState {
         self.debug_setpoint = Some((throttle, steer));
         self.last_setpoint_ms = now_ms();
         Ok(())
+    }
+
+    /// Starts or refreshes the open-loop bench motor test.
+    ///
+    /// The test is not arming and never feeds the balance path, so it is
+    /// refused outside `IDLE`, without consent, or whenever the tilt and link
+    /// evidence it relies on is missing. Keeping the guard here means the
+    /// console cannot invent its own rules.
+    pub fn accept_motor_test(
+        &mut self,
+        throttle: f32,
+        steer: f32,
+        config: &RobotConfig,
+    ) -> Result<(), MotorRejection> {
+        if self.state != State::Idle {
+            return Err(MotorRejection::NotIdle);
+        }
+        if !self.operator_enabled {
+            return Err(MotorRejection::NoConsent);
+        }
+        let now = now_ms();
+        let timeout = config.timing.command_timeout_ms as u32;
+        let imu = self
+            .last_imu
+            .filter(|_| now.wrapping_sub(self.last_imu_ms) <= timeout)
+            .ok_or(MotorRejection::ImuStale)?;
+        let tilt_deg = radians_to_degrees(imu.pitch_rad).map_err(|_| MotorRejection::OutOfRange)?;
+        if tilt_deg.abs() > config.limits.tilt_limit_deg {
+            return Err(MotorRejection::TiltLimit);
+        }
+        if self.last_feedback.is_none() || now.wrapping_sub(self.last_feedback_ms) > timeout {
+            return Err(MotorRejection::MainboardStale);
+        }
+        let started_ms = self.motor_demand.map(|demand| demand.started_ms);
+        let demand = MotorDemand::new(throttle, steer, now, started_ms)
+            .map_err(|_| MotorRejection::OutOfRange)?;
+        self.motor_demand = Some(demand);
+        Ok(())
+    }
+
+    /// Mainboard command for the active bench demand. An expired or unusable
+    /// demand disables the drivers and forgets the test, so a lost console can
+    /// never leave torque applied.
+    pub fn motor_output(&mut self) -> MotorOutput {
+        let output = bench::output(
+            self.motor_demand,
+            now_ms(),
+            BENCH_TORQUE_LIMIT,
+            BENCH_HOLD_MS,
+            BENCH_SETTLE_MS,
+        );
+        if !output.enable {
+            self.motor_demand = None;
+        }
+        output
+    }
+
+    /// Stops the bench motor test, if one is running.
+    pub fn clear_motor_test(&mut self) {
+        self.motor_demand = None;
     }
 
     /// Stores the latest radio intent and the arm request from the transmitter.

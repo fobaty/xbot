@@ -190,17 +190,30 @@ line at 128 characters. Replies are one line each.
 | `LOG DUMP` | Emit every retained log line once; reply `OK` |
 | `OPERATOR ON` / `OPERATOR OFF` | Explicit consent for debug setpoints; reply `OK` |
 | `SET <throttle> <steer>` | Setpoints in `-1..=1`, accepted only while operator consent is active; reply `OK` or `REJECTED` |
+| `MOTOR <throttle> <steer>` | Open-loop bench demand in `-1..=1`, scaled by `[bench] motor_torque_limit`; accepted only in `IDLE` with consent and fresh IMU/mainboard data; reply `OK` or `REJECTED` |
+| `MOTOR OFF` | Stop the bench motor test immediately; reply `OK` |
 | `ARM` | Never a command; reply `REJECTED`, attempt counted |
 
 Operator consent is session state on the Pico. `OPERATOR OFF` clears any stored
-setpoint. Consent never grants arming and never bypasses the radio authority
-chain. Every setpoint axis is normalised to `-1..=1`: the radio decoder clamps
-its channel mapping, the mission decoder clamps its payload, and `SET` refuses
-out-of-range values with `REJECTED: setpoint must be within -1..=1` instead of
-silently clamping them. Accepted setpoints are stored latest-value in firmware
-runtime state and expire from arbitration after `command_timeout_ms`; storing
-them does not move the motors because the balance step only emits commands in
-`BALANCE`.
+setpoint and stops the bench motor test. Consent never grants arming and never
+bypasses the radio authority chain. Every setpoint axis is normalised to
+`-1..=1`: the radio decoder clamps its channel mapping, the mission decoder
+clamps its payload, and `SET` refuses out-of-range values with
+`REJECTED: setpoint must be within -1..=1` instead of silently clamping them.
+Accepted setpoints are stored latest-value in firmware runtime state and expire
+from arbitration after `command_timeout_ms`; storing them does not move the
+motors because the balance step only emits commands in `BALANCE`.
+
+`MOTOR` is a bench-only open-loop test, not arming: it is refused unless the
+firmware is `IDLE`, operator consent is on, an IMU sample newer than
+`command_timeout_ms` keeps the chassis inside `tilt_limit_deg`, and mainboard
+feedback is equally fresh. The demand is scaled by `[bench] motor_torque_limit`
+and must be refreshed at least every `motor_hold_ms`, otherwise the drivers are
+disabled. The first `motor_settle_ms` of a test enable the motors with zero
+torque, because the mainboard only enables while both inputs sit near centre.
+`MOTOR OFF`, `OPERATOR OFF`, leaving `IDLE` and a console disconnect all stop
+the test. The demands are deliberately not part of the setpoint arbitration and
+never reach the balance controller.
 
 While `TELEM ON`, the firmware emits one line per configured telemetry period
 (`console_telemetry_period_ms` in `robot.toml`):

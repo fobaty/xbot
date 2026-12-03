@@ -47,10 +47,7 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
                         Err(_) => {
                             if !crc_failing {
                                 crc_failing = true;
-                                RUNTIME
-                                    .lock()
-                                    .await
-                                    .record_counter(FaultCode::CrcFailure);
+                                RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
                             }
                         }
                     }

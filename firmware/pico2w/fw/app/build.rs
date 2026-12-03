@@ -127,6 +127,33 @@ fn main() {
             integer("links", group)
         ));
     }
+    let bench_limit = number("bench", "motor_torque_limit");
+    let parsed_limit: f32 = bench_limit
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [bench] motor_torque_limit is not f32"));
+    assert!(
+        parsed_limit > 0.0 && parsed_limit <= 1.0,
+        "robot.toml: [bench] motor_torque_limit must be in (0, 1]"
+    );
+    let bench_hold: u32 = integer("bench", "motor_hold_ms")
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [bench] motor_hold_ms is not u32"));
+    let bench_settle: u32 = integer("bench", "motor_settle_ms")
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [bench] motor_settle_ms is not u32"));
+    assert!(
+        bench_settle > 0 && bench_settle <= bench_hold,
+        "robot.toml: [bench] motor_settle_ms must be in 1..=motor_hold_ms"
+    );
+    output.push_str(&format!(
+        "pub const BENCH_TORQUE_LIMIT: f32 = {bench_limit}f32;\n"
+    ));
+    output.push_str(&format!(
+        "pub const BENCH_HOLD_MS: u32 = {bench_hold}u32;\n"
+    ));
+    output.push_str(&format!(
+        "pub const BENCH_SETTLE_MS: u32 = {bench_settle}u32;\n"
+    ));
     for (key, group) in [
         ("RADIO_CENTER", "center"),
         ("RADIO_HALF_SPAN", "half_span"),

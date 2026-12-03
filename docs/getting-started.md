@@ -145,6 +145,21 @@ The same script runs without a window and exits non-zero on any failure:
 cargo run -p xbot-console -- --check --port /dev/cu.usbmodemXXXX
 ```
 
+### Bench motor test
+
+With the wheels in the air, connect, tick **Operator consent**, and hold
+**Hold to run** in the **Motor bench** panel. The console streams
+`MOTOR <throttle> <steer>` at 10 Hz while the button is down and sends
+`MOTOR OFF` on release, on consent change, on **STOP** and on disconnect. The
+firmware scales the demand by `[bench] motor_torque_limit`, refuses it outside
+`IDLE`, and disables the drivers when the demand is not refreshed within
+`motor_hold_ms`. Watch `cmd1`/`cmd2` and the wheel speeds in the same panel to
+confirm the command reached the mainboard and the encoders answer.
+
+This is an open-loop check of wiring, direction and feedback, not arming: it
+never runs the balance controller and never energises the motors outside
+`IDLE`. Arming stays disabled until step 9 fills `[control]`.
+
 ## 8. Bind and calibrate the radio
 
 1. Bind the LiteRadio 3 Pro and XR1 on the same ExpressLRS major version.

@@ -51,3 +51,15 @@ arm_threshold = 1500
 [control]
 # Gains are intentionally absent until measured on the bench. An empty table
 # is preferred over invented tuning values.
+
+[bench]
+# Open-loop motor test driven from the console. The demand is normalised
+# -1..=1 and scaled by this limit, so the app cannot ask for more torque than
+# the bench allows. It never arms or balances and only runs in IDLE.
+motor_torque_limit = 0.10
+# A demand must be refreshed at least this often, otherwise the drivers are
+# disabled. The console streams at 10 Hz while the hold button is down.
+motor_hold_ms = 500
+# The mainboard enables its motors only while both inputs are near centre, so
+# every test starts with this much zero-torque enable time.
+motor_settle_ms = 200

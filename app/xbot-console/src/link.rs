@@ -316,9 +316,11 @@ fn run_serial(
             }
         }
 
-        // Safety: drop the stored debug setpoint and operator consent on every
-        // link end, including an unexpected USB disconnect. The firmware also
-        // expires a stale setpoint after `command_timeout_ms`.
+        // Safety: stop the bench motor test and drop the stored debug setpoint
+        // and operator consent on every link end, including an unexpected USB
+        // disconnect. The firmware also expires a stale setpoint after
+        // `command_timeout_ms` and a stale bench demand after its hold timeout.
+        let _ = write_line(port.as_mut(), "MOTOR OFF");
         let _ = write_line(port.as_mut(), "SET 0 0");
         let _ = write_line(port.as_mut(), "OPERATOR OFF");
         let _ = port.flush();

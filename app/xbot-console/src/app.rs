@@ -34,6 +34,9 @@ const STATUS_PERIOD: Duration = Duration::from_secs(1);
 const PORT_SCAN_PERIOD: Duration = Duration::from_secs(1);
 /// Minimum spacing between `SET` lines while a slider is dragged.
 const SETPOINT_PERIOD: Duration = Duration::from_millis(50);
+/// Minimum spacing between `MOTOR` lines while the hold button is down. The
+/// firmware drops the demand after its own hold timeout; this is the refresh.
+const MOTOR_PERIOD: Duration = Duration::from_millis(100);
 /// Retained operator events. The firmware log ring has its own bound.
 const EVENT_CAPACITY: usize = 400;
 /// Telemetry recording period.
@@ -107,6 +110,12 @@ pub struct ConsoleApp {
     steer: f32,
     joystick_active: bool,
     last_setpoint_tx: Instant,
+    /// Hold-to-run bench motor demand, separate from the balance setpoint.
+    motor_throttle: f32,
+    motor_steer: f32,
+    motor_hold: bool,
+    motor_streaming: bool,
+    last_motor_tx: Instant,
     last_status_poll: Instant,
     last_port_scan: Instant,
     command: String,
@@ -162,6 +171,11 @@ impl ConsoleApp {
             steer: 0.0,
             joystick_active: false,
             last_setpoint_tx: Instant::now() - SETPOINT_PERIOD,
+            motor_throttle: 0.0,
+            motor_steer: 0.0,
+            motor_hold: false,
+            motor_streaming: false,
+            last_motor_tx: Instant::now() - MOTOR_PERIOD,
             last_status_poll: Instant::now() - STATUS_PERIOD,
             last_port_scan: Instant::now(),
             command: String::new(),
@@ -223,13 +237,16 @@ impl ConsoleApp {
 
     fn disconnect(&mut self, announce: bool) {
         if let Some(mut link) = self.link.take() {
-            // The link thread writes `SET 0 0` and `OPERATOR OFF` before the
-            // port is released; this is the last line of defence on a normal
-            // close. An unexpected USB removal cannot be helped here, and the
-            // firmware expires a stale setpoint after `command_timeout_ms`.
+            // The link thread writes `MOTOR OFF`, `SET 0 0` and `OPERATOR OFF`
+            // before the port is released; this is the last line of defence on
+            // a normal close. An unexpected USB removal cannot be helped here:
+            // the firmware drops the bench demand after its hold timeout and
+            // expires a stale setpoint after `command_timeout_ms`.
             link.shutdown();
             self.connected = false;
             self.operator = false;
+            self.motor_hold = false;
+            self.motor_streaming = false;
             self.throttle = 0.0;
             self.steer = 0.0;
             self.joystick_active = false;
@@ -291,6 +308,7 @@ impl ConsoleApp {
         }
 
         self.drive_bench_check();
+        self.drive_motor_test();
         let checking = self.check.as_ref().is_some_and(BenchCheck::is_running);
 
         if self.connected && !checking && self.last_status_poll.elapsed() >= STATUS_PERIOD {
@@ -334,6 +352,8 @@ impl ConsoleApp {
                 // Consent is session state, not host state: a reconnect must
                 // be an explicit operator decision.
                 self.operator = false;
+                self.motor_hold = false;
+                self.motor_streaming = false;
                 self.throttle = 0.0;
                 self.steer = 0.0;
                 self.joystick_active = false;
@@ -456,6 +476,7 @@ impl ConsoleApp {
                 "debug setpoint consent enabled; radio authority still wins",
             );
         } else {
+            self.stop_motor_test();
             self.send_line("OPERATOR OFF".to_owned(), Level::Info);
             self.throttle = 0.0;
             self.steer = 0.0;
@@ -471,9 +492,53 @@ impl ConsoleApp {
         self.send_line("SET 0 0".to_owned(), Level::Info);
     }
 
+    // ---------------------------------------------------------- motor bench --
+
+    /// Streams the hold-to-run demand while the button is down. The firmware
+    /// scales it by the bench limit and refuses it outside `IDLE`, so the app
+    /// only has to stop asking when the link, consent or state changes.
+    fn drive_motor_test(&mut self) {
+        let allowed = self.connected
+            && self.operator
+            && !self.demo
+            && self.state_name() == "IDLE"
+            && !self.check.as_ref().is_some_and(BenchCheck::is_running);
+        if !allowed || !self.motor_hold {
+            self.stop_motor_test();
+            return;
+        }
+        if self.last_motor_tx.elapsed() < MOTOR_PERIOD {
+            return;
+        }
+        self.last_motor_tx = Instant::now();
+        let line = format!("MOTOR {:.3} {:.3}", self.motor_throttle, self.motor_steer);
+        let sent = self
+            .link
+            .as_mut()
+            .is_some_and(|link| link.send(line.clone()));
+        self.motor_streaming = sent;
+        if sent {
+            self.log_only(Level::Debug, format!("tx {line}"));
+        } else {
+            self.note(Level::Warn, format!("not sent (link offline): {line}"));
+        }
+    }
+
+    /// Stops the bench test. `MOTOR OFF` goes out once, from whichever path
+    /// ends the run: button release, consent change, STOP or a disconnect.
+    fn stop_motor_test(&mut self) {
+        self.motor_hold = false;
+        let streaming = self.motor_streaming;
+        self.motor_streaming = false;
+        if streaming && self.connected {
+            self.send_line("MOTOR OFF".to_owned(), Level::Info);
+        }
+    }
+
     /// Operator stop: zero the stored setpoint, drop consent and release the
     /// stick. This can only reduce authority; it never arms or requests motion.
     fn emergency_stop(&mut self) {
+        self.stop_motor_test();
         self.throttle = 0.0;
         self.steer = 0.0;
         self.joystick_active = false;
@@ -516,6 +581,7 @@ impl ConsoleApp {
             return;
         }
         self.drop_bench_authority();
+        self.stop_motor_test();
         self.check = Some(BenchCheck::new(Instant::now()));
         self.note(
             Level::Info,
@@ -997,6 +1063,8 @@ impl ConsoleApp {
                         ui.add_space(8.0);
                         self.operator_card(ui);
                         ui.add_space(8.0);
+                        self.motor_card(ui);
+                        ui.add_space(8.0);
                         self.stream_card(ui);
                         ui.add_space(8.0);
                         self.record_card(ui);
@@ -1254,6 +1322,82 @@ impl ConsoleApp {
                     ),
                 );
                 field(ui, "arm attempts", &core.arm_attempts.to_string());
+            }
+        });
+    }
+
+    /// Hold-to-run open-loop motor test. This is the only control that
+    /// energises the motors while the robot is disarmed; the firmware scales
+    /// the demand by the bench limit in `robot.toml` and refuses it outside
+    /// `IDLE`.
+    fn motor_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, "MOTOR BENCH · WHEELS UP", |ui| {
+            ui.label(
+                RichText::new("Open-loop test, not arming: no balance, no radio authority.")
+                    .size(10.0)
+                    .color(theme::AMBER),
+            );
+            ui.label(
+                RichText::new(
+                    "The demand is scaled by the bench limit and must be refreshed; releasing \
+                     the button or losing the link stops the motors.",
+                )
+                .size(10.0)
+                .color(theme::MUTED),
+            );
+            let idle = self.state_name() == "IDLE";
+            let enabled = self.connected && self.operator && !self.demo && idle;
+            if !enabled {
+                let reason = if !self.connected {
+                    "link offline"
+                } else if !self.operator {
+                    "operator consent is off"
+                } else if !idle {
+                    "firmware is not IDLE"
+                } else {
+                    "demo mode"
+                };
+                ui.label(RichText::new(reason).size(10.0).color(theme::MUTED));
+            }
+            ui.add_space(4.0);
+            ui.add_enabled_ui(enabled, |ui| {
+                ui.add(
+                    egui::Slider::new(&mut self.motor_throttle, -1.0..=1.0)
+                        .text("common torque")
+                        .step_by(0.01),
+                );
+                ui.add(
+                    egui::Slider::new(&mut self.motor_steer, -1.0..=1.0)
+                        .text("differential")
+                        .step_by(0.01),
+                );
+                let button = egui::Button::new(RichText::new("Hold to run").strong());
+                let response = ui.add_sized([ui.available_width(), 28.0], button);
+                if response.is_pointer_button_down_on() {
+                    self.motor_hold = true;
+                    if !self.motor_streaming {
+                        self.note(
+                            Level::Warn,
+                            "bench motor test engaged: hold to keep it running",
+                        );
+                    }
+                } else if self.motor_hold {
+                    self.stop_motor_test();
+                }
+            });
+            if self.state.mb.is_some() {
+                if let Some(mb) = self.state.mb {
+                    field(
+                        ui,
+                        "mainboard command",
+                        &format!("{:+} / {:+}", mb.cmd1, mb.cmd2),
+                    );
+                    field(
+                        ui,
+                        "wheel speed",
+                        &format!("{:+} / {:+} rpm", mb.speed_r_rpm, mb.speed_l_rpm),
+                    );
+                }
             }
         });
     }
