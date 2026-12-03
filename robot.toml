@@ -60,7 +60,7 @@ torque_limit = 0.20
 # degrees, in the telemetry sign. Every IMU pitch is shifted by this value so
 # home reads zero and the tilt guards measure lean from vertical. Leave it
 # commented out until measured: an absent key keeps arming refused.
-# pitch_trim_deg = 0.0
+pitch_trim_deg = -3.1875
 # Signed pitch reference at full forward throttle. Positive means the measured
 # pitch grows when the chassis leans toward the forward wheel direction; flip
 # the sign after the bench push test if the robot drives backwards.
