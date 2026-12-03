@@ -25,6 +25,7 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
     let mut decoder = CrsfDecoder::new();
     let mut block = [0u8; 32];
     let mut failsafe = false;
+    let mut crc_failing = false;
 
     loop {
         let received = with_timeout(timeout, rx.read(&mut block)).await;
@@ -41,14 +42,24 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
                             runtime.note_radio(input.throttle, input.steer, input.arm_request);
                             update_arming(&mut runtime, input.arm_request);
                             failsafe = false;
+                            crc_failing = false;
                         }
                         Err(_) => {
-                            RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                            if !crc_failing {
+                                crc_failing = true;
+                                RUNTIME
+                                    .lock()
+                                    .await
+                                    .record_counter(FaultCode::CrcFailure);
+                            }
                         }
                     }
                 }
                 let rejected = decoder.crc_errors().saturating_sub(before);
-                if rejected > 0 {
+                if rejected > 0 && !crc_failing {
+                    // A floating receiver emits endless garbage; count the
+                    // corrupted run once until a decodable frame returns.
+                    crc_failing = true;
                     RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
                 }
             }
