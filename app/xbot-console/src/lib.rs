@@ -6,6 +6,8 @@
 
 pub mod app;
 pub mod attitude;
+pub mod check;
+pub mod check_run;
 pub mod cli;
 pub mod console;
 pub mod joystick;

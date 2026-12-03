@@ -10,8 +10,10 @@
 //! would be refused by the firmware anyway.
 
 use std::process::ExitCode;
+use std::time::Duration;
 
 use xbot_console::app::ConsoleApp;
+use xbot_console::check_run;
 use xbot_console::cli::{self, Mode};
 use xbot_console::link;
 
@@ -38,6 +40,35 @@ fn main() -> ExitCode {
                 println!("{port}");
             }
             return ExitCode::SUCCESS;
+        }
+        Mode::Check => {
+            let port = config.port.clone().or_else(|| {
+                link::available_ports()
+                    .into_iter()
+                    .find(|name| link::looks_like_pico(name))
+            });
+            let Some(port) = port else {
+                eprintln!("xbot-console: no Pico-like serial port found");
+                return ExitCode::from(2);
+            };
+            return match check_run::run(&port, Duration::from_secs(30)) {
+                Ok(report) => {
+                    println!();
+                    println!(
+                        "{} passed, {} failed, {} skipped",
+                        report.passed, report.failed, report.skipped
+                    );
+                    if report.failed == 0 && report.skipped == 0 {
+                        ExitCode::SUCCESS
+                    } else {
+                        ExitCode::FAILURE
+                    }
+                }
+                Err(error) => {
+                    eprintln!("xbot-console: {error}");
+                    ExitCode::FAILURE
+                }
+            };
         }
         Mode::Serial | Mode::Demo => {}
     }

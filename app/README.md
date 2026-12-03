@@ -27,6 +27,8 @@ cargo run -p xbot-console -- --list
 # macOS uses /dev/cu.usbmodem… ; Linux uses /dev/ttyACM0
 cargo run -p xbot-console -- --port /dev/cu.usbmodemXXXX
 cargo run -p xbot-console -- --demo
+# Same bench check without a window; exit code 0 means every step passed.
+cargo run -p xbot-console -- --check --port /dev/cu.usbmodemXXXX
 ```
 
 Select the Pico port and press **Connect**. The link thread raises DTR
@@ -47,6 +49,19 @@ locally and by the firmware, and the attempt is counted.
 Recording writes two CSV files under `csv/` with a shared millisecond clock:
 one telemetry row per 100 ms and one action row per operator event. Every
 session also appends to `logs/xbot-events.log`.
+
+A **Bench check** panel runs a fixed script against the connected Pico and
+grades every step: `PING`/`PONG`, a parsed `STATUS`, all three structured
+telemetry sections, IMU and mainboard ages below 100 ms, `cmd1`/`cmd2` zero in
+`IDLE`, `SET` refused without consent, `ARM` refused, out-of-range `SET`
+refused, and a consented setpoint that appears in `TELEM CORE` and is cleared by
+`OPERATOR OFF`. It also fails if a fault counter grows during the run. It
+refuses to start unless the firmware reports `IDLE`, and on any failed step or
+loss of fresh `IDLE` telemetry it skips the rest and sends `SET 0 0` /
+`OPERATOR OFF`, so it never stores authority on a bench it cannot vouch for. It
+never arms or commands motion. Each step shows `PASS`, `FAIL`, `running` or
+`skip` with the evidence it saw, and the report stays on screen until the next
+run or a disconnect.
 
 Parsing, state and recording are pure and host-tested without a port or a
 window.

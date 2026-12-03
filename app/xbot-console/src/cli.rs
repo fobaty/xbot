@@ -17,6 +17,8 @@ pub enum Mode {
     Demo,
     /// Print the detected serial ports and exit.
     List,
+    /// Run the bench check over a serial port and print the verdict, no window.
+    Check,
     /// Print usage and exit.
     Help,
 }
@@ -43,7 +45,7 @@ impl fmt::Display for CliError {
             Self::MissingValue(flag) => write!(formatter, "{flag} requires a value"),
             Self::UnknownFlag(flag) => write!(formatter, "unknown flag '{flag}'"),
             Self::ConflictingModes => {
-                formatter.write_str("--demo, --list and --help are mutually exclusive")
+                formatter.write_str("--demo, --list, --check and --help are mutually exclusive")
             }
         }
     }
@@ -59,6 +61,7 @@ Usage: xbot-console [OPTIONS]
   --demo          Synthetic telemetry, no serial port
   --operator      Start with debug-setpoint consent; never grants arming
   --list          List available serial ports and exit
+  --check         Run the bench check headlessly and exit with 0 on a full pass
   -h, --help      Show this help
 
 The console never arms the robot: the RC transmitter is the only arming
@@ -84,6 +87,7 @@ where
     let mut mode_flags = 0;
     let mut demo = false;
     let mut list = false;
+    let mut check = false;
     let mut help = false;
     let mut index = 0;
 
@@ -100,6 +104,10 @@ where
             }
             "--demo" => {
                 demo = true;
+                mode_flags += 1;
+            }
+            "--check" => {
+                check = true;
                 mode_flags += 1;
             }
             "--operator" => config.operator = true,
@@ -120,6 +128,8 @@ where
         Mode::List
     } else if demo {
         Mode::Demo
+    } else if check {
+        Mode::Check
     } else {
         Mode::Serial
     };
@@ -162,6 +172,7 @@ mod tests {
     fn mode_flags_select_a_mode() {
         assert_eq!(parse_args(["--demo"]).unwrap().mode, Mode::Demo);
         assert_eq!(parse_args(["--list"]).unwrap().mode, Mode::List);
+        assert_eq!(parse_args(["--check"]).unwrap().mode, Mode::Check);
         assert_eq!(parse_args(["--help"]).unwrap().mode, Mode::Help);
         assert_eq!(parse_args(["-h"]).unwrap().mode, Mode::Help);
     }
@@ -178,6 +189,10 @@ mod tests {
         );
         assert_eq!(
             parse_args(["--demo", "--list"]),
+            Err(CliError::ConflictingModes)
+        );
+        assert_eq!(
+            parse_args(["--check", "--demo"]),
             Err(CliError::ConflictingModes)
         );
     }

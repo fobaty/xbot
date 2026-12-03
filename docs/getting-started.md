@@ -135,6 +135,16 @@ consent and arming are different things, and only the radio can arm. Console
 commands and replies are owned by
 [`docs/protocol.md`](protocol.md#usb-console-text-protocol).
 
+With the link open and the firmware in `IDLE`, press **Run checks** in the
+**Bench check** panel. It scripts the same checks above plus the setpoint
+lifecycle and reports `PASS`/`FAIL` for each step, which is the quickest way to
+tell a working bench from a broken one. It never arms and never commands motion.
+The same script runs without a window and exits non-zero on any failure:
+
+```sh
+cargo run -p xbot-console -- --check --port /dev/cu.usbmodemXXXX
+```
+
 ## 8. Bind and calibrate the radio
 
 1. Bind the LiteRadio 3 Pro and XR1 on the same ExpressLRS major version.

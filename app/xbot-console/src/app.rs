@@ -14,6 +14,7 @@ use std::time::{Duration, Instant};
 use eframe::egui::{self, Align, Color32, Key, Layout, Margin, RichText, ScrollArea, Stroke, Vec2};
 
 use crate::attitude::{self, Attitude};
+use crate::check::{Action, BenchCheck, Outcome};
 use crate::cli::Config;
 use crate::console::{self, LineCommand, LogMode, TelemetryMode};
 use crate::joystick::{self, Axes};
@@ -118,6 +119,8 @@ pub struct ConsoleApp {
     recorder: Option<SessionRecorder>,
     last_record: Instant,
     event_log: Option<EventLog>,
+    /// Active protocol and safety self-check, if the operator started one.
+    check: Option<BenchCheck>,
     styled: bool,
 }
 
@@ -169,6 +172,7 @@ impl ConsoleApp {
             recorder: None,
             last_record: Instant::now(),
             event_log,
+            check: None,
             styled: false,
         };
         app.operator = app.config.operator;
@@ -229,6 +233,7 @@ impl ConsoleApp {
             self.throttle = 0.0;
             self.steer = 0.0;
             self.joystick_active = false;
+            self.check = None;
             self.history.clear();
             if announce {
                 self.note(Level::Warn, "link closed by the operator");
@@ -285,14 +290,17 @@ impl ConsoleApp {
             self.handle_link_event(event);
         }
 
-        if self.connected && self.last_status_poll.elapsed() >= STATUS_PERIOD {
+        self.drive_bench_check();
+        let checking = self.check.as_ref().is_some_and(BenchCheck::is_running);
+
+        if self.connected && !checking && self.last_status_poll.elapsed() >= STATUS_PERIOD {
             self.last_status_poll = Instant::now();
             self.send_line("STATUS".to_owned(), Level::Debug);
         }
 
         // The firmware drops a setpoint after `command_timeout_ms`; while the
         // stick is held, refresh it at the same rate as a slider drag.
-        if self.joystick_active && self.operator && self.connected {
+        if self.joystick_active && self.operator && self.connected && !checking {
             self.send_setpoint();
         }
 
@@ -329,6 +337,7 @@ impl ConsoleApp {
                 self.throttle = 0.0;
                 self.steer = 0.0;
                 self.joystick_active = false;
+                self.check = None;
                 self.history.clear();
                 self.refresh_ports();
                 self.note(Level::Warn, format!("link lost: {reason}"));
@@ -342,6 +351,7 @@ impl ConsoleApp {
     }
 
     fn apply_message(&mut self, message: Message, raw: String) {
+        let observed = message.clone();
         match message {
             Message::Core(value) => {
                 self.state
@@ -390,6 +400,9 @@ impl ConsoleApp {
             Message::Err(text) => self.note(Level::Error, text),
             Message::Banner(text) => self.note(Level::Info, text),
             Message::Garbage(_) => self.note(Level::Debug, format!("unparsed: {raw}")),
+        }
+        if let Some(check) = self.check.as_mut() {
+            check.observe(&observed, self.state.core, self.state.mb);
         }
     }
 
@@ -479,6 +492,103 @@ impl ConsoleApp {
                 "STOP pressed: local setpoint zeroed (link offline)",
             );
         }
+    }
+
+    // --------------------------------------------------------- bench check --
+
+    /// Starts the protocol and safety self-check. It is refused unless the
+    /// firmware is `IDLE`, because the script stores a setpoint on purpose.
+    fn start_bench_check(&mut self) {
+        if self.demo {
+            self.note(Level::Warn, "bench check needs a live link, not demo mode");
+            return;
+        }
+        if !self.connected {
+            self.note(Level::Warn, "bench check needs a live link");
+            return;
+        }
+        let state = self.state_name();
+        if state != "IDLE" {
+            self.note(
+                Level::Warn,
+                format!("bench check needs IDLE, firmware is {state}"),
+            );
+            return;
+        }
+        self.drop_bench_authority();
+        self.check = Some(BenchCheck::new(Instant::now()));
+        self.note(
+            Level::Info,
+            "bench check started: protocol, health and safety",
+        );
+    }
+
+    fn stop_bench_check(&mut self) {
+        let commands = self
+            .check
+            .as_mut()
+            .map(BenchCheck::abort)
+            .unwrap_or_default();
+        for line in commands {
+            self.send_line(line.to_owned(), Level::Warn);
+        }
+        self.drop_bench_authority();
+        self.note(Level::Warn, "bench check stopped by the operator");
+    }
+
+    fn drive_bench_check(&mut self) {
+        // Stale sections cannot prove the firmware is still `IDLE`, and the
+        // check aborts rather than storing a setpoint on a guess.
+        let core = self
+            .state
+            .core
+            .filter(|_| self.core_at.is_some_and(|at| at.elapsed() <= STALE_AFTER));
+        let mb = self
+            .state
+            .mb
+            .filter(|_| self.mb_at.is_some_and(|at| at.elapsed() <= STALE_AFTER));
+        let actions = self
+            .check
+            .as_mut()
+            .map(|check| check.poll(Instant::now(), core, mb))
+            .unwrap_or_default();
+        let mut finished = false;
+        for action in actions {
+            match action {
+                Action::Send(line) => self.send_line(line.to_owned(), Level::Debug),
+                Action::Finished => finished = true,
+            }
+        }
+        if finished {
+            self.report_bench_check();
+        }
+    }
+
+    /// Notes the verdict and drops every bit of host authority while keeping
+    /// the report on screen until the next run or a disconnect.
+    fn report_bench_check(&mut self) {
+        if let Some(check) = self.check.as_ref() {
+            let (passed, failed) = check.tally();
+            let total = check.results().len();
+            let level = if failed == 0 {
+                Level::Info
+            } else {
+                Level::Warn
+            };
+            self.note(
+                level,
+                format!("bench check finished: {passed}/{total} passed, {failed} failed"),
+            );
+        }
+        self.drop_bench_authority();
+    }
+
+    /// Clears consent and any host-side motion request, but keeps the report.
+    fn drop_bench_authority(&mut self) {
+        self.operator = false;
+        self.throttle = 0.0;
+        self.steer = 0.0;
+        self.joystick_active = false;
     }
 
     fn recall_command(&mut self, direction: i32) {
@@ -1364,6 +1474,8 @@ impl ConsoleApp {
                         ui.add_space(10.0);
                         self.detail_grid(ui);
                         ui.add_space(10.0);
+                        self.bench_check_card(ui);
+                        ui.add_space(10.0);
                         ui.columns(2, |columns| {
                             self.firmware_log(&mut columns[0]);
                             self.event_log(&mut columns[1]);
@@ -1853,6 +1965,78 @@ impl ConsoleApp {
         });
     }
 
+    /// Drives the self-check from the UI and shows every step's verdict.
+    fn bench_check_card(&mut self, ui: &mut egui::Ui) {
+        card(ui, "BENCH CHECK · PROTOCOL & SAFETY", |ui| {
+            ui.label(
+                RichText::new(
+                    "Runs PING, STATUS, TELEM ALL, health ages and the safety refusals against \
+                     the live Pico. It never arms and never commands motion.",
+                )
+                .size(10.0)
+                .color(theme::MUTED),
+            );
+            let running = self.check.as_ref().is_some_and(BenchCheck::is_running);
+            ui.horizontal(|ui| {
+                let run = egui::Button::new(RichText::new("Run checks").strong());
+                if ui.add_enabled(self.connected && !running, run).clicked() {
+                    self.start_bench_check();
+                }
+                if ui.add_enabled(running, egui::Button::new("Stop")).clicked() {
+                    self.stop_bench_check();
+                }
+                if let Some(check) = self.check.as_ref() {
+                    let (passed, failed) = check.tally();
+                    ui.label(
+                        RichText::new(format!("{passed} pass · {failed} fail"))
+                            .monospace()
+                            .size(11.0)
+                            .color(if failed == 0 {
+                                theme::GREEN
+                            } else {
+                                theme::RED
+                            }),
+                    );
+                }
+            });
+            match self.check.as_ref() {
+                Some(check) => {
+                    ui.add_space(4.0);
+                    egui::Grid::new("bench_check_results")
+                        .num_columns(3)
+                        .spacing([10.0, 3.0])
+                        .show(ui, |ui| {
+                            for result in check.results() {
+                                ui.label(
+                                    RichText::new(result.outcome.label())
+                                        .monospace()
+                                        .size(10.5)
+                                        .strong()
+                                        .color(outcome_color(result.outcome)),
+                                );
+                                ui.label(RichText::new(result.name).size(11.0).color(theme::TEXT));
+                                ui.label(
+                                    RichText::new(&result.detail)
+                                        .monospace()
+                                        .size(10.0)
+                                        .color(theme::MUTED),
+                                );
+                                ui.end_row();
+                            }
+                        });
+                }
+                None => {
+                    ui.label(
+                        RichText::new("not run")
+                            .monospace()
+                            .size(10.5)
+                            .color(theme::MUTED),
+                    );
+                }
+            }
+        });
+    }
+
     fn firmware_log(&self, ui: &mut egui::Ui) {
         card(ui, "FIRMWARE LOG", |ui| {
             let logs = self.state.logs();
@@ -2102,6 +2286,15 @@ fn preferred_port(ports: &[String]) -> String {
         .find(|name| link::looks_like_pico(name))
         .cloned()
         .unwrap_or_default()
+}
+
+fn outcome_color(outcome: Outcome) -> Color32 {
+    match outcome {
+        Outcome::Pass => theme::GREEN,
+        Outcome::Fail => theme::RED,
+        Outcome::Running => theme::ACCENT,
+        Outcome::Pending | Outcome::Skipped => theme::MUTED,
+    }
 }
 
 fn age_color(age_ms: u32) -> Color32 {

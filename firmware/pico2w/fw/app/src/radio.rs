@@ -4,7 +4,7 @@
 //! and counts a failsafe fault, while balancing continues.
 
 use embassy_rp::uart::{self, Async, UartRx};
-use embassy_time::{with_timeout, Duration, Instant};
+use embassy_time::{with_timeout, Duration};
 use xbot_core::config::RobotConfig;
 use xbot_core::state::{Event, FaultCode, State};
 use xbot_fw_codec::crsf::CrsfDecoder;
@@ -24,7 +24,6 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
     let timeout = Duration::from_millis(u64::from(config.timing.command_timeout_ms as u32));
     let mut decoder = CrsfDecoder::new();
     let mut block = [0u8; 32];
-    let mut last_frame = Instant::now();
     let mut failsafe = false;
 
     loop {
@@ -41,7 +40,6 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
                             let mut runtime = RUNTIME.lock().await;
                             runtime.note_radio(input.throttle, input.steer, input.arm_request);
                             update_arming(&mut runtime, input.arm_request);
-                            last_frame = Instant::now();
                             failsafe = false;
                         }
                         Err(_) => {
@@ -55,13 +53,21 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
                 }
             }
             Ok(Err(_)) => {
-                RUNTIME
-                    .lock()
-                    .await
-                    .record_counter(FaultCode::RadioFailsafe);
+                // A floating or absent receiver makes the UART error on every
+                // read. Count the loss of link once, not once per read, so the
+                // fault total stays a signal instead of a rate counter.
+                if !failsafe {
+                    failsafe = true;
+                    RUNTIME
+                        .lock()
+                        .await
+                        .record_counter(FaultCode::RadioFailsafe);
+                }
             }
             Err(_) => {
-                if !failsafe && last_frame.elapsed() >= timeout {
+                // A frame gap also drops the last command; balancing keeps
+                // running with zero setpoints until a valid frame returns.
+                if !failsafe {
                     failsafe = true;
                     let mut runtime = RUNTIME.lock().await;
                     runtime.record_counter(FaultCode::RadioFailsafe);
