@@ -75,7 +75,10 @@ are packed little-endian, so the 16-bit start word is CD AB on the wire, not
 AB CD. The checksum is the XOR of the 16-bit field values, not of arbitrary
 byte words: for the command, `enable` is a single `u8` folded into the low half;
 for the feedback, `statusCode` and `isCharging` are two separate `u8` values,
-each folded into the low half. Packing bytes 26..28 of the feedback into one
+each folded into the low half. The `i32` positions are XORed at full width and
+the accumulator is truncated to `u16`, so only their low 16 bits contribute;
+XOR-ing all wire bytes as 16-bit words instead inverts the checksum whenever
+the two positions differ in sign. Packing bytes 26..28 of the feedback into one
 little-endian word would put `isCharging` in the high half and reject every
 frame while charging. A Pico decoder must reproduce the field-wise expression in
 `main.c`. Golden vectors from the real mainboard are still required before the
