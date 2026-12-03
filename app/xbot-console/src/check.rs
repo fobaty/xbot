@@ -130,7 +130,7 @@ static STEPS: [Step; 14] = [
         timeout: REPLY_TIMEOUT,
     },
     Step {
-        name: "safety: ARM refused",
+        name: "safety: ARM gate refuses",
         command: Some("ARM"),
         expect: Expect::RejectedArm,
         timeout: REPLY_TIMEOUT,
@@ -392,8 +392,11 @@ impl BenchCheck {
                     self.fail_now(text.clone());
                 }
             }
+            // Gains are checked before consent, so a gainless robot names the
+            // gains. Both answers prove the request was not granted.
             (Expect::RejectedArm, Message::Rejected(text)) => {
-                if contains(text, "radio is the only arming source") {
+                if contains(text, "balance gains are absent") || contains(text, "operator consent")
+                {
                     self.complete(Outcome::Pass, text.clone());
                 } else {
                     self.fail_now(text.clone());
@@ -659,7 +662,7 @@ mod tests {
         actions = check.poll(now, Some(idle), Some(mb()));
         assert_eq!(send(&actions), Some("ARM"));
         check.observe(
-            &Message::Rejected("REJECTED: radio is the only arming source".to_owned()),
+            &Message::Rejected("REJECTED: balance gains are absent".to_owned()),
             Some(idle),
             Some(mb()),
         );

@@ -14,6 +14,7 @@ use xbot_fw_codec::mainboard::{command_from_torque, Command};
 
 use crate::config::BALANCE_CONFIG;
 use crate::shared::{RuntimeState, COMMANDS, RUNTIME};
+use crate::xwarn;
 
 #[embassy_executor::task]
 pub async fn balance_task(config: RobotConfig) -> ! {
@@ -32,6 +33,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
 
         {
             let mut runtime = RUNTIME.lock().await;
+            if runtime.expire_console_arm(config.timing.console_arm_timeout_ms as u32) {
+                xwarn!("console arm heartbeat lost: disarmed");
+            }
             apply_tilt_override(&mut runtime, imu.map(|sample| sample.pitch_rad), &config);
 
             if runtime.state == State::Idle {
@@ -64,12 +68,19 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 }
 
                 // Latest-value arbitration: fresh mission > stick reassert >
-                // console debug > radio > zero. Only steering is used until
-                // the throttle-to-tilt mapping is tuned on the bench.
+                // console debug > radio > zero. Both axes reach the controller:
+                // throttle shifts the pitch reference, steering is differential.
                 if let (Some(sample), Some(active)) = (imu, controller.as_mut()) {
-                    let (_, steering) = runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
-                    let output =
-                        active.update(sample.pitch_rad, sample.gyro_y_rad_s, steering, dt_s, 1.0);
+                    let (throttle, steering) =
+                        runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
+                    let output = active.update(
+                        sample.pitch_rad,
+                        sample.gyro_y_rad_s,
+                        throttle,
+                        steering,
+                        dt_s,
+                        config.control.torque_limit,
+                    );
                     match output {
                         Ok(torque) if runtime.state == State::Balance => {
                             command = command_from_torque(torque.left, torque.right, true)

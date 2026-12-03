@@ -9,6 +9,7 @@
 #[cfg(test)]
 extern crate std;
 
+pub mod arm;
 pub mod bench;
 pub mod config;
 pub mod control;

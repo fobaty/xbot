@@ -17,7 +17,8 @@ document points to the owner instead of copying a limit or a frame layout.
 > **Baseline decisions.** The STM32F103 keeps the power stage and FOC/current
 > loop and runs the pinned third-party C firmware in speed/`SPD_MODE`
 > configuration; it is not a torque actuator node. The Pico 2 W owns the
-> balance loop and safety authority. The radio is the only arming source. The
+> balance loop and safety authority. Arming comes from the console heartbeat or
+> the radio (optional). The
 > mission computer proposes setpoints only. Link rates and frame formats are
 > those in `robot.toml` and `protocol.md`, not the torque-mode baseline from the
 > reference project.
@@ -36,7 +37,7 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Power button (**donor**) | 1 | Momentary input, firmware-held latch on PA5 | Power on/off, not an emergency stop |
 | Charge port (**donor**) | 1 | BMS charge input plus charge-detect line on PA12 | Charging and interlock |
 | Pico 2 W (**added**) | 1 | RP2350, dual Cortex-M33 150 MHz with FPU, 520 KB SRAM, 4 MB flash, 2 UART + PIO, CYW43439 | Balance, arbitration, IMU, radio, links |
-| Radio TX (**added**) | 1 | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 ch | Operator input; only arming source |
+| Radio TX (**added**) | 1 | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 ch | Operator input; optional arming source |
 | Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
 | DC-DC (**added**) | 1 | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1, BNO055 |

@@ -186,26 +186,44 @@ line at 128 characters. Replies are one line each.
 | Command | Effect |
 |---|---|
 | `PING` | Reply `PONG` |
-| `STATUS` | Reply `STATE <name> FAULTS <n> IMU_MS <n> LINK_MS <n> BRIDGE_BYTES <n>` |
+| `STATUS` | Reply `STATE <name> FAULTS <n> IMU_MS <n> LINK_MS <n> BRIDGE_BYTES <n> LINK_ERRS <n> CRC_ERRS <n> ARM <0\|1> CONSOLE_ARM <0\|1>` |
 | `TELEM ON` / `TELEM OFF` | Enable or disable the legacy compact telemetry line; either reply also clears any selected sections, so `TELEM OFF` silences everything |
 | `TELEM CORE` / `TELEM IMU` / `TELEM MB` / `TELEM ALL` | Select structured telemetry sections; reply `OK` |
 | `LOG ON` / `LOG OFF` | Stream the deferred console log; reply `OK` |
 | `LOG DUMP` | Emit every retained log line once; reply `OK` |
-| `OPERATOR ON` / `OPERATOR OFF` | Explicit consent for debug setpoints; reply `OK` |
+| `OPERATOR ON` / `OPERATOR OFF` | Explicit consent for debug setpoints and console arming; `OFF` also disarms; reply `OK` |
 | `SET <throttle> <steer>` | Setpoints in `-1..=1`, accepted only while operator consent is active; reply `OK` or `REJECTED` |
 | `MOTOR <throttle> <steer>` | Open-loop bench demand in `-1..=1`, scaled by `[bench] motor_torque_limit`; accepted only in `IDLE` with consent and fresh IMU/mainboard data; reply `OK` or `REJECTED` |
 | `MOTOR OFF` | Stop the bench motor test immediately; reply `OK` |
-| `ARM` | Never a command; reply `REJECTED`, attempt counted |
+| `ARM` | Console arm start, then the heartbeat that keeps it alive; reply `OK` or `REJECTED: <reason>` |
+| `DISARM` | Drop console authority immediately; reply `OK` |
 
 Operator consent is session state on the Pico. `OPERATOR OFF` clears any stored
-setpoint and stops the bench motor test. Consent never grants arming and never
-bypasses the radio authority chain. Every setpoint axis is normalised to
-`-1..=1`: the radio decoder clamps its channel mapping, the mission decoder
-clamps its payload, and `SET` refuses out-of-range values with
+setpoint, stops the bench motor test and drops console authority. Consent never
+bypasses the safety evidence or the kill switch. Every setpoint axis is
+normalised to `-1..=1`: the radio decoder clamps its channel mapping, the
+mission decoder clamps its payload, and `SET` refuses out-of-range values with
 `REJECTED: setpoint must be within -1..=1` instead of silently clamping them.
 Accepted setpoints are stored latest-value in firmware runtime state and expire
-from arbitration after `command_timeout_ms`; storing them does not move the
-motors because the balance step only emits commands in `BALANCE`.
+from arbitration after `command_timeout_ms`.
+
+### Console arming
+
+`ARM` makes the USB console an additional arming authority; the RC transmitter
+remains an optional second one. The first `ARM` is accepted only when the
+firmware is `IDLE`, `[control]` gains are present, `OPERATOR ON` is active, IMU
+and mainboard data are fresher than `command_timeout_ms`, and the chassis is
+inside `tilt_limit_deg`. Every later `ARM` is a heartbeat that refreshes
+`console_arm_timeout_ms` (300 ms); a gap, `DISARM`, `OPERATOR OFF`, a lost USB
+link, leaving `BALANCE`/`DAMPING` for another state, or any critical fault
+disarms. `STATUS` reports the union as `ARM` and the console source as
+`CONSOLE_ARM`.
+
+Only a console-armed session turns `SET` into motion: throttle shifts the pitch
+reference by `[control] drive_tilt_limit_deg` and steering is differential.
+Balance torque is capped by `[control] torque_limit`. Arming from the radio
+keeps its own edge behaviour and is not cancelled by an idle transmitter while
+the console holds authority.
 
 `MOTOR` is a bench-only open-loop test, not arming: it is refused unless the
 firmware is `IDLE`, operator consent is on, an IMU sample newer than

@@ -85,6 +85,7 @@ fn main() {
         ("MISSION_AUTHORITY_WINDOW_MS", "mission_authority_window_ms"),
         ("RADIO_REASSERT_MS", "radio_reassert_ms"),
         ("CONSOLE_TELEMETRY_PERIOD_MS", "console_telemetry_period_ms"),
+        ("CONSOLE_ARM_TIMEOUT_MS", "console_arm_timeout_ms"),
     ] {
         output.push_str(&format!(
             "pub const {key}: f32 = {}f32;\n",
@@ -154,6 +155,20 @@ fn main() {
     output.push_str(&format!(
         "pub const BENCH_SETTLE_MS: u32 = {bench_settle}u32;\n"
     ));
+
+    // Balance authority is capped in `robot.toml` so a first powered run can
+    // start well below full torque without touching the firmware.
+    let balance_limit = number("control", "torque_limit");
+    let parsed_balance_limit: f32 = balance_limit
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [control] torque_limit is not f32"));
+    assert!(
+        parsed_balance_limit > 0.0 && parsed_balance_limit <= 1.0,
+        "robot.toml: [control] torque_limit must be in (0, 1]"
+    );
+    output.push_str(&format!(
+        "pub const BALANCE_TORQUE_LIMIT: f32 = {balance_limit}f32;\n"
+    ));
     for (key, group) in [
         ("RADIO_CENTER", "center"),
         ("RADIO_HALF_SPAN", "half_span"),
@@ -190,6 +205,10 @@ fn main() {
         for key in gain_keys {
             output.push_str(&format!("    {key}: {}f32,\n", number("control", key)));
         }
+        output.push_str(&format!(
+            "    drive_tilt_limit_deg: {}f32,\n",
+            number("control", "drive_tilt_limit_deg")
+        ));
         output.push_str("});\n");
     } else {
         output.push_str(

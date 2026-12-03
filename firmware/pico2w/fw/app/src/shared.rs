@@ -12,6 +12,7 @@ use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex;
 use embassy_time::Instant;
 use heapless::{String, Vec as HeaplessVec};
+use xbot_core::arm::{check_start, heartbeat_expired, ArmEvidence, ArmRejection};
 use xbot_core::bench::{self, MotorDemand, MotorOutput};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::sequence_is_newer;
@@ -189,6 +190,9 @@ pub struct RuntimeState {
     pub last_feedback_ms: u32,
     pub telemetry_enabled: bool,
     pub console_arm_attempts: u32,
+    /// True while the console holds a fresh arming heartbeat.
+    pub console_armed: bool,
+    pub console_arm_ms: u32,
     /// Explicit consent for debug setpoints from the USB console.
     pub operator_enabled: bool,
     /// Latest accepted debug setpoint as (throttle, steer).
@@ -224,6 +228,8 @@ impl RuntimeState {
             last_feedback_ms: 0,
             telemetry_enabled: false,
             console_arm_attempts: 0,
+            console_armed: false,
+            console_arm_ms: 0,
             operator_enabled: false,
             debug_setpoint: None,
             last_setpoint_ms: 0,
@@ -310,6 +316,86 @@ impl RuntimeState {
         self.debug_setpoint = Some((throttle, steer));
         self.last_setpoint_ms = now_ms();
         Ok(())
+    }
+
+    /// Starts or refreshes a console-armed session.
+    ///
+    /// The console is an additional authority, not a bypass: gains, consent,
+    /// fresh IMU and mainboard evidence and the tilt guard all still apply.
+    /// Once armed, each `ARM` is a heartbeat; a gap disarms.
+    pub fn console_arm(
+        &mut self,
+        config: &RobotConfig,
+        gains_present: bool,
+    ) -> Result<(), ArmRejection> {
+        if self.console_armed {
+            self.console_arm_ms = now_ms();
+            return Ok(());
+        }
+        let now = now_ms();
+        let evidence = ArmEvidence {
+            state: self.state,
+            consent: self.operator_enabled,
+            gains_present,
+            imu_age_ms: self.imu_age_ms(),
+            mainboard_age_ms: now.wrapping_sub(self.last_feedback_ms),
+            tilt_deg: self
+                .last_imu
+                .and_then(|sample| radians_to_degrees(sample.pitch_rad).ok())
+                .unwrap_or(f32::NAN),
+            radio_armed: self.radio_armed,
+        };
+        check_start(
+            &evidence,
+            config.timing.console_arm_timeout_ms as u32,
+            config.limits.tilt_limit_deg,
+        )?;
+        self.console_armed = true;
+        self.console_arm_ms = now;
+        self.apply(Event::ArmRequest);
+        Ok(())
+    }
+
+    /// Explicit console disarm. Radio authority is untouched.
+    pub fn console_disarm(&mut self) {
+        if self.console_armed {
+            self.console_armed = false;
+            self.apply(Event::Disarm);
+        }
+    }
+
+    /// Disarms when the console stopped refreshing `ARM`. Returns true on the
+    /// edge so the caller can log it once.
+    pub fn expire_console_arm(&mut self, timeout_ms: u32) -> bool {
+        if !self.console_armed {
+            return false;
+        }
+        if heartbeat_expired(now_ms(), self.console_arm_ms, timeout_ms) {
+            self.console_armed = false;
+            self.apply(Event::Disarm);
+            return true;
+        }
+        false
+    }
+
+    /// Losing the USB link drops every console-granted privilege at once.
+    pub fn console_link_lost(&mut self) {
+        self.console_armed = false;
+        if matches!(self.state, State::Balance | State::Damping) {
+            self.apply(Event::Disarm);
+        }
+        self.operator_enabled = false;
+        self.debug_setpoint = None;
+        self.motor_demand = None;
+    }
+
+    /// True when either authority holds the robot armed.
+    pub fn armed(&self) -> bool {
+        self.radio_armed || self.console_armed
+    }
+
+    pub fn imu_age_ms(&self) -> u32 {
+        now_ms().wrapping_sub(self.last_imu_ms)
     }
 
     /// Starts or refreshes the open-loop bench motor test.
@@ -417,7 +503,7 @@ impl RuntimeState {
             radio.is_some() && now.wrapping_sub(self.last_deflection_ms) <= reassert;
 
         match select_source(
-            self.radio_armed,
+            self.armed(),
             mission.is_some(),
             reassert_active,
             console.is_some(),

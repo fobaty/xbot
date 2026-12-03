@@ -1,7 +1,7 @@
 //! Pure PID and balance controllers. No I/O and no hardware constants.
 
 use crate::error::CoreError;
-use crate::units::{checked, clamp};
+use crate::units::{checked, clamp, degrees_to_radians, setpoint_axis};
 
 /// Proportional-integral-derivative controller with bounded integral action.
 #[derive(Clone, Copy, Debug)]
@@ -94,6 +94,12 @@ pub struct BalanceConfig {
     pub tilt_rate_gain: f32,
     pub steering_gain: f32,
     pub integral_limit: f32,
+    /// Signed reference lean at full forward throttle, in degrees.
+    ///
+    /// Positive means the measured pitch grows when the chassis leans toward
+    /// the forward wheel direction. Flip the sign if the bench push test shows
+    /// the opposite, rather than editing the firmware.
+    pub drive_tilt_limit_deg: f32,
 }
 
 /// Differential wheel torque commands, normalised to `[-1, 1]`.
@@ -109,6 +115,7 @@ pub struct BalanceController {
     tilt_pid: Pid,
     tilt_rate_gain: f32,
     steering_gain: f32,
+    drive_tilt_limit_deg: f32,
 }
 
 impl BalanceController {
@@ -116,6 +123,7 @@ impl BalanceController {
     pub fn new(config: BalanceConfig) -> Result<Self, CoreError> {
         let tilt_rate_gain = checked(config.tilt_rate_gain)?;
         let steering_gain = checked(config.steering_gain)?;
+        let drive_tilt_limit_deg = checked(config.drive_tilt_limit_deg)?;
         Ok(Self {
             tilt_pid: Pid::new(
                 config.tilt_kp,
@@ -127,25 +135,33 @@ impl BalanceController {
             )?,
             tilt_rate_gain,
             steering_gain,
+            drive_tilt_limit_deg,
         })
     }
 
     /// Produces left and right torque commands for one balance step.
+    ///
+    /// `throttle` shifts the pitch reference so the chassis leans into the
+    /// requested direction; `steering` is the differential request. Both are
+    /// already normalised to `-1..=1` by the caller.
     pub fn update(
         &mut self,
-        tilt_error_rad: f32,
+        tilt_rad: f32,
         tilt_rate_rad_s: f32,
+        throttle: f32,
         steering: f32,
         dt_s: f32,
         torque_limit: f32,
     ) -> Result<BalanceOutput, CoreError> {
         let tilt_rate = checked(tilt_rate_rad_s)?;
-        let steering = checked(steering)?;
+        let throttle = setpoint_axis(throttle)?;
+        let steering = setpoint_axis(steering)?;
         let limit = checked(torque_limit)?;
         if limit < 0.0 {
             return Err(CoreError::OutOfRange);
         }
-        let common = self.tilt_pid.update(tilt_error_rad, dt_s)?;
+        let reference = degrees_to_radians(self.drive_tilt_limit_deg * throttle)?;
+        let common = self.tilt_pid.update(tilt_rad - reference, dt_s)?;
         let damped = clamp(common + self.tilt_rate_gain * tilt_rate, -1.0, 1.0)?;
         let differential = clamp(steering * self.steering_gain, -1.0, 1.0)?;
         Ok(BalanceOutput {
@@ -172,28 +188,42 @@ mod tests {
             tilt_rate_gain: 0.5,
             steering_gain: 0.5,
             integral_limit: 1.0,
+            drive_tilt_limit_deg: 6.0,
         })
         .unwrap()
     }
 
     #[test]
     fn forward_tilt_drives_both_wheels() {
-        let output = controller().update(0.1, 0.0, 0.0, 0.005, 1.0).unwrap();
+        let output = controller().update(0.1, 0.0, 0.0, 0.0, 0.005, 1.0).unwrap();
         assert!(output.left > 0.0);
         assert!(output.right > 0.0);
         assert_eq!(output.left, output.right);
     }
 
     #[test]
+    fn throttle_shifts_the_pitch_reference() {
+        // Leaning forward while asking for reverse should brake: the measured
+        // pitch is above the reference, so the common torque is positive.
+        let output = controller()
+            .update(0.2, 0.0, -1.0, 0.0, 0.005, 1.0)
+            .unwrap();
+        assert!(output.left > 0.0);
+        assert!(output.right > 0.0);
+    }
+
+    #[test]
     fn steering_produces_a_differential() {
-        let output = controller().update(0.0, 0.0, 1.0, 0.005, 1.0).unwrap();
+        let output = controller().update(0.0, 0.0, 0.0, 1.0, 0.005, 1.0).unwrap();
         assert!(output.right > 0.0);
         assert!(output.left < 0.0);
     }
 
     #[test]
     fn torque_limit_is_respected() {
-        let output = controller().update(1.0, 1.0, 1.0, 0.005, 0.25).unwrap();
+        let output = controller()
+            .update(1.0, 1.0, 1.0, 1.0, 0.005, 0.25)
+            .unwrap();
         assert!(output.left >= -0.25 && output.left <= 0.25);
         assert!(output.right >= -0.25 && output.right <= 0.25);
     }
@@ -201,11 +231,15 @@ mod tests {
     #[test]
     fn non_finite_inputs_are_rejected() {
         assert_eq!(
-            controller().update(f32::NAN, 0.0, 0.0, 0.005, 1.0),
+            controller().update(f32::NAN, 0.0, 0.0, 0.0, 0.005, 1.0),
             Err(CoreError::NonFiniteValue)
         );
         assert_eq!(
-            controller().update(0.0, f32::INFINITY, 0.0, 0.005, 1.0),
+            controller().update(0.0, f32::INFINITY, 0.0, 0.0, 0.005, 1.0),
+            Err(CoreError::NonFiniteValue)
+        );
+        assert_eq!(
+            controller().update(0.0, 0.0, f32::NAN, 0.0, 0.005, 1.0),
             Err(CoreError::NonFiniteValue)
         );
     }

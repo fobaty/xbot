@@ -24,7 +24,7 @@
 ## 4. Project facts
 
 - Mission: self-balancing two-wheeled robot built from a stock hoverboard.
-- Authority: the RC transmitter is the only arming source; the Pico 2 W owns balance and safety; the mission computer only proposes setpoints.
+- Authority: the Pico 2 W owns balance and safety; arming comes from the console (`ARM` heartbeat) or the RC transmitter (option, later); the mission computer only proposes setpoints.
 - Single source of truth: `docs/wiring.md` (pins/cables), `robot.toml` (numbers), `docs/protocol.md` (wire bytes), `docs/hardware.md` (inventory).
 - Pin and cable facts in `docs/wiring.md` describe the assembled robot; no separate verification status is tracked.
 - Host workspace: `cargo fmt --all -- --check`, `cargo check --workspace --all-targets`, `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`.

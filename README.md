@@ -36,7 +36,7 @@ Added to the robot:
 | Part | Selection | Role |
 |---|---|---|
 | Real-time controller | Raspberry Pi Pico 2 W (RP2350, dual Cortex-M33 150 MHz, FPU, 520 KB SRAM, 4 MB flash) | Balance loop, arbitration, safety state machine, IMU, radio, links, watchdog |
-| Radio transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels | Operator input; only arming source |
+| Radio transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels | Operator input; optional arming source |
 | Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF stream into Pico UART1 |
 | IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop |
 | DC-DC | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1 and BNO055 supply |
@@ -147,8 +147,9 @@ pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` holds the
 Embassy tasks (IMU, mainboard link, balance tick, USB console, watchdog, XR1
 radio and RPi mission link); the pure `core/` layer and its host tests are green.
 `app/xbot-console` opens the Pico's CDC-ACM port for live command/reply testing,
-telemetry capture and session recording. Arming stays disabled until gains are
-measured; the RC transmitter remains the only arming source.
+telemetry capture and session recording. Arming needs measured gains; the
+console arms on a 10 Hz heartbeat, the RC transmitter is an optional second
+authority.
 
 ## Quality gates
 

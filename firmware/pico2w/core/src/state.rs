@@ -58,6 +58,7 @@ pub fn transition(state: State, event: Event) -> State {
         (State::SelfTest, Event::SelfTestFailed) => State::Fault,
         (State::Idle, Event::ArmRequest) => State::Balance,
         (State::Balance, Event::Disarm) => State::Idle,
+        (State::Damping, Event::Disarm) => State::Idle,
         (State::Balance, Event::TiltCutoff) => State::Damping,
         (State::Damping, Event::TiltRecovered) => State::Balance,
         (_, Event::WatchdogBite) => State::Fault,
@@ -282,6 +283,11 @@ mod tests {
             assert_eq!(transition(state, event), State::EStop);
         }
         assert_eq!(transition(state, Event::ResetEStop), State::Idle);
+    }
+
+    #[test]
+    fn a_lost_authority_disarms_from_damping() {
+        assert_eq!(transition(State::Damping, Event::Disarm), State::Idle);
     }
 
     #[test]

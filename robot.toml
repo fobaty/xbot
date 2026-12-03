@@ -14,6 +14,9 @@ command_timeout_ms = 100.0
 mission_authority_window_ms = 300.0
 radio_reassert_ms = 2000.0
 console_telemetry_period_ms = 100.0
+# A console-armed session must repeat ARM at least this often. The window is
+# also the deadman: losing the USB link, the app or the heartbeat disarms.
+console_arm_timeout_ms = 300.0
 
 [voltage]
 warn_v = 36.0
@@ -51,6 +54,12 @@ arm_threshold = 1500
 [control]
 # Gains are intentionally absent until measured on the bench. An empty table
 # is preferred over invented tuning values.
+# Caps balance authority so a first powered run starts well below full torque.
+torque_limit = 0.20
+# Signed pitch reference at full forward throttle. Positive means the measured
+# pitch grows when the chassis leans toward the forward wheel direction; flip
+# the sign after the bench push test if the robot drives backwards.
+drive_tilt_limit_deg = 6.0
 
 [bench]
 # Open-loop motor test driven from the console. The demand is normalised

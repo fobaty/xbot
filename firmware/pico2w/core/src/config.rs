@@ -28,6 +28,8 @@ pub struct TimingConfig {
     pub mission_authority_window_ms: f32,
     pub radio_reassert_ms: f32,
     pub console_telemetry_period_ms: f32,
+    /// How long a console heartbeat keeps an armed session alive.
+    pub console_arm_timeout_ms: f32,
 }
 
 /// Voltage thresholds from `robot.toml`.
@@ -50,6 +52,14 @@ pub struct LimitConfig {
     pub regen_soc_limit_percent: f32,
 }
 
+/// Balance authority and drive mapping from `robot.toml`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ControlConfig {
+    /// Hard cap on the normalised balance torque, so a bench run starts well
+    /// below full authority.
+    pub torque_limit: f32,
+}
+
 /// Link rates from `robot.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LinkConfig {
@@ -64,6 +74,7 @@ pub struct RobotConfig {
     pub timing: TimingConfig,
     pub voltage: VoltageConfig,
     pub limits: LimitConfig,
+    pub control: ControlConfig,
     pub links: LinkConfig,
     pub wheel_radius_m: f32,
 }
@@ -78,12 +89,14 @@ impl RobotConfig {
         positive(timing.mission_authority_window_ms)?;
         positive(timing.radio_reassert_ms)?;
         positive(timing.console_telemetry_period_ms)?;
+        positive(timing.console_arm_timeout_ms)?;
         if timing.balance_period_ms >= timing.imu_period_ms {
             return Err(CoreError::InvalidConfiguration);
         }
         if timing.command_timeout_ms <= timing.imu_period_ms
             || timing.mission_authority_window_ms <= timing.command_timeout_ms
             || timing.radio_reassert_ms <= timing.command_timeout_ms
+            || timing.console_arm_timeout_ms < timing.command_timeout_ms
         {
             return Err(CoreError::InvalidConfiguration);
         }
@@ -114,6 +127,11 @@ impl RobotConfig {
         }
         positive(self.wheel_radius_m)?;
 
+        positive(self.control.torque_limit)?;
+        if self.control.torque_limit > 1.0 {
+            return Err(CoreError::InvalidConfiguration);
+        }
+
         if self.links.radio_baud == 0 || self.links.mission_baud == 0 || self.links.imu_i2c_hz == 0
         {
             return Err(CoreError::InvalidConfiguration);
@@ -135,6 +153,7 @@ mod tests {
                 mission_authority_window_ms: 300.0,
                 radio_reassert_ms: 2000.0,
                 console_telemetry_period_ms: 100.0,
+                console_arm_timeout_ms: 300.0,
             },
             voltage: VoltageConfig {
                 warn_v: 36.0,
@@ -150,6 +169,7 @@ mod tests {
                 radio_deadband_fraction: 0.15,
                 regen_soc_limit_percent: 90.0,
             },
+            control: ControlConfig { torque_limit: 0.2 },
             links: LinkConfig {
                 radio_baud: 420_000,
                 mission_baud: 460_800,
@@ -178,6 +198,23 @@ mod tests {
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         let mut config = valid_config();
         config.limits.tilt_limit_deg = 40.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn console_heartbeat_must_outlive_a_command_frame() {
+        let mut config = valid_config();
+        config.timing.console_arm_timeout_ms = 50.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn balance_torque_limit_is_bounded() {
+        let mut config = valid_config();
+        config.control.torque_limit = 0.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.control.torque_limit = 1.5;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
     }
 }

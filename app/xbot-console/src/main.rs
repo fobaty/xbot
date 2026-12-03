@@ -5,9 +5,9 @@
 //! firmware log ring, record a session, and send debug setpoints while the
 //! firmware holds explicit operator consent.
 //!
-//! The RC transmitter is the only arming source. This binary has no arming
-//! control: an `ARM` line typed into the raw command box is refused locally and
-//! would be refused by the firmware anyway.
+//! `ARM` is a heartbeat-gated console authority: the firmware checks gains,
+//! consent, fresh sensors and the tilt guard, and disarms once the window stops
+//! repeating it. The RC transmitter remains an optional second authority.
 
 use std::process::ExitCode;
 use std::time::Duration;

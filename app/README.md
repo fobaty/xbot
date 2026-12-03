@@ -17,10 +17,12 @@ status chips, 60-second trend sparklines, detail grids, the firmware log and the
 operator event log. The debug setpoint is driven by a spring-return joystick
 with fine trim sliders; releasing the stick sends zero.
 
-It never provides an arming control; the RC transmitter is the only arming
-source. The ARM button is deliberately disabled and labelled with that owner.
-STOP is always available: it sends `SET 0 0`, then `OPERATOR OFF`, and clears
-the local stick. `Esc` triggers the same stop.
+`ARM` requests console authority and then acts as a 10 Hz heartbeat: the
+firmware accepts it only with measured gains, consent and fresh sensors, and
+disarms once the window stops repeating it. The RC transmitter remains an
+optional second authority. STOP is always available: it sends `DISARM`, `SET 0
+0`, then `OPERATOR OFF`, and clears the local stick. `Esc` triggers the same
+stop.
 
 ```sh
 cargo run -p xbot-console -- --list
@@ -43,8 +45,8 @@ Operator consent is off by default. `SET` is disabled until `OPERATOR ON` is
 sent; consent is dropped, and the stored setpoint zeroed, whenever the link
 closes. Setpoints are normalised like the radio and mission paths (`-1.0` full
 reverse/left, `1.0` full forward/right) and expire after
-`command_timeout_ms`. An `ARM` line typed into the raw command box is refused
-locally and by the firmware, and the attempt is counted.
+`command_timeout_ms`. `ARM` typed into the raw command box sends the same
+request as the button and is checked by the firmware.
 
 Recording writes two CSV files under `csv/` with a shared millisecond clock:
 one telemetry row per 100 ms and one action row per operator event. Every
@@ -53,7 +55,7 @@ session also appends to `logs/xbot-events.log`.
 A **Bench check** panel runs a fixed script against the connected Pico and
 grades every step: `PING`/`PONG`, a parsed `STATUS`, all three structured
 telemetry sections, IMU and mainboard ages below 100 ms, `cmd1`/`cmd2` zero in
-`IDLE`, `SET` refused without consent, `ARM` refused, out-of-range `SET`
+`IDLE`, `SET` refused without consent, `ARM` refused without consent, out-of-range `SET`
 refused, and a consented setpoint that appears in `TELEM CORE` and is cleared by
 `OPERATOR OFF`. It also fails if a fault counter grows during the run. It
 refuses to start unless the firmware reports `IDLE`, and on any failed step or

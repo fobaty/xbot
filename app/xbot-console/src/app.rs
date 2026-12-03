@@ -5,9 +5,12 @@
 //! cards, status chips, detail grids, the firmware log ring and the operator
 //! event log.
 //!
-//! This window can never arm the robot. The RC transmitter is the only arming
-//! source. `SET` lines are stored by the firmware only while it holds explicit
-//! operator consent, and consent is dropped whenever the link closes.
+//! `ARM` is a heartbeat-gated request: the firmware checks gains, consent,
+//! fresh sensors and the tilt guard, and disarms within
+//! `console_arm_timeout_ms` once this window stops refreshing it. The RC
+//! transmitter remains an alternative authority. `SET` lines are stored only
+//! while the firmware holds explicit operator consent, and consent is dropped
+//! whenever the link closes.
 
 use std::time::{Duration, Instant};
 
@@ -48,6 +51,9 @@ const TREND_PERIOD: Duration = Duration::from_millis(100);
 const COMMAND_HISTORY_CAPACITY: usize = 50;
 /// Joystick diameter in the control rail.
 const JOYSTICK_SIZE: f32 = 168.0;
+/// Console arm heartbeat. The firmware disarms after `console_arm_timeout_ms`
+/// (300 ms), so losing the app or the USB link stops the motors.
+const ARM_PERIOD: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Level {
@@ -106,6 +112,9 @@ pub struct ConsoleApp {
     started: Instant,
     events: Vec<Event>,
     operator: bool,
+    /// Local mirror of the console arm session; the firmware owns the decision.
+    console_arm: bool,
+    last_arm_tx: Instant,
     throttle: f32,
     steer: f32,
     joystick_active: bool,
@@ -167,6 +176,8 @@ impl ConsoleApp {
             started: Instant::now(),
             events: Vec::new(),
             operator: false,
+            console_arm: false,
+            last_arm_tx: Instant::now() - ARM_PERIOD,
             throttle: 0.0,
             steer: 0.0,
             joystick_active: false,
@@ -322,6 +333,17 @@ impl ConsoleApp {
             self.send_setpoint();
         }
 
+        // Console arm is a deadman: the firmware disarms when this heartbeat
+        // stops, so a frozen app or a pulled cable cannot leave torque on.
+        if self.console_arm {
+            if !self.connected || self.demo || !self.operator {
+                self.console_arm = false;
+            } else if self.last_arm_tx.elapsed() >= ARM_PERIOD {
+                self.last_arm_tx = Instant::now();
+                self.send_line("ARM".to_owned(), Level::Debug);
+            }
+        }
+
         // Keep the selector current while offline so a Pico that re-enumerated
         // after a restart can be connected without a manual Refresh.
         if self.link.is_none() && self.last_port_scan.elapsed() >= PORT_SCAN_PERIOD {
@@ -352,6 +374,7 @@ impl ConsoleApp {
                 // Consent is session state, not host state: a reconnect must
                 // be an explicit operator decision.
                 self.operator = false;
+                self.console_arm = false;
                 self.motor_hold = false;
                 self.motor_streaming = false;
                 self.throttle = 0.0;
@@ -416,7 +439,16 @@ impl ConsoleApp {
             // `OK` is the normal reply to every command; showing one per
             // slider step would bury the events that matter.
             Message::Ok(_) => {}
-            Message::Rejected(text) => self.note(Level::Warn, text),
+            Message::Rejected(text) => {
+                // A refused beat must stop the heartbeat, otherwise the window
+                // keeps hammering ARM with a precondition it cannot meet.
+                if self.console_arm && !text.contains("setpoint") && !text.contains("motor") {
+                    self.console_arm = false;
+                    self.note(Level::Warn, format!("console arm refused: {text}"));
+                } else {
+                    self.note(Level::Warn, text);
+                }
+            }
             Message::Err(text) => self.note(Level::Error, text),
             Message::Banner(text) => self.note(Level::Info, text),
             Message::Garbage(_) => self.note(Level::Debug, format!("unparsed: {raw}")),
@@ -473,10 +505,11 @@ impl ConsoleApp {
             self.send_line("OPERATOR ON".to_owned(), Level::Info);
             self.note(
                 Level::Warn,
-                "debug setpoint consent enabled; radio authority still wins",
+                "debug setpoint consent enabled; console arm still needs a click",
             );
         } else {
             self.stop_motor_test();
+            self.console_arm = false;
             self.send_line("OPERATOR OFF".to_owned(), Level::Info);
             self.throttle = 0.0;
             self.steer = 0.0;
@@ -535,10 +568,44 @@ impl ConsoleApp {
         }
     }
 
+    /// Requests console authority. The firmware re-checks every precondition
+    /// and answers `REJECTED` with the missing one; this only starts the
+    /// heartbeat and asks.
+    fn arm(&mut self) {
+        if self.demo || !self.connected {
+            self.note(Level::Warn, "arm refused: link offline");
+            return;
+        }
+        if !self.operator {
+            self.note(Level::Warn, "arm refused: operator consent is off");
+            return;
+        }
+        self.console_arm = true;
+        self.last_arm_tx = Instant::now();
+        self.send_line("ARM".to_owned(), Level::Warn);
+        self.note(
+            Level::Warn,
+            "console arm requested; heartbeat 10 Hz, release or STOP disarms",
+        );
+    }
+
+    /// Drops console authority immediately.
+    fn disarm(&mut self) {
+        let was_armed = self.console_arm;
+        self.console_arm = false;
+        if self.connected {
+            self.send_line("DISARM".to_owned(), Level::Warn);
+        }
+        if was_armed {
+            self.note(Level::Info, "console disarm sent");
+        }
+    }
+
     /// Operator stop: zero the stored setpoint, drop consent and release the
     /// stick. This can only reduce authority; it never arms or requests motion.
     fn emergency_stop(&mut self) {
         self.stop_motor_test();
+        self.disarm();
         self.throttle = 0.0;
         self.steer = 0.0;
         self.joystick_active = false;
@@ -710,10 +777,8 @@ impl ConsoleApp {
         self.command.clear();
         self.remember_command(&text);
         match console::parse_line(&text) {
-            Ok(LineCommand::ArmAttempt) => self.note(
-                Level::Warn,
-                "ARM refused: the RC transmitter is the only arming source",
-            ),
+            Ok(LineCommand::Arm) => self.arm(),
+            Ok(LineCommand::Disarm) => self.disarm(),
             Ok(LineCommand::Operator(enabled)) => self.set_operator(enabled),
             Ok(LineCommand::Set { throttle, steer }) => {
                 self.throttle = throttle;
@@ -1074,10 +1139,10 @@ impl ConsoleApp {
             });
     }
 
-    /// Always-visible safety rail: state, arm authority and the stop control.
+    /// Always-visible safety rail: state, arm control and the stop control.
     ///
-    /// The console cannot arm. The arm control is deliberately disabled and
-    /// labelled with its owner so the missing button is explained, not hidden.
+    /// Console arm is an additional authority: it needs consent and a healthy
+    /// bench, and it is a deadman because the firmware wants the heartbeat.
     fn safety_card(&mut self, ui: &mut egui::Ui) {
         let armed = !self.demo && matches!(self.state_name().as_str(), "BALANCE" | "DAMPING");
         let (arm_text, arm_color) = if armed {
@@ -1132,19 +1197,36 @@ impl ConsoleApp {
                     if response.clicked() {
                         self.emergency_stop();
                     }
-                    let arm = egui::Button::new(
-                        RichText::new("ARM").size(14.0).strong().color(theme::MUTED),
-                    )
-                    .min_size(Vec2::new(70.0, 38.0));
-                    ui.add_enabled(false, arm).on_hover_text(
-                        "Arming is reserved to the RC transmitter (CH3). The firmware also \
-                         refuses arming while measured balance gains are absent.",
+                    let arm_enabled = self.connected && !self.demo && self.operator;
+                    let arm_label = if self.console_arm { "DISARM" } else { "ARM" };
+                    let arm =
+                        egui::Button::new(RichText::new(arm_label).size(14.0).strong().color(
+                            if arm_enabled {
+                                theme::TEXT
+                            } else {
+                                theme::MUTED
+                            },
+                        ))
+                        .min_size(Vec2::new(86.0, 38.0));
+                    let response = ui.add_enabled(arm_enabled, arm).on_hover_text(
+                        "Console arm needs OPERATOR ON and measured gains; it holds only \
+                         while this window keeps sending ARM at 10 Hz.",
                     );
+                    if response.clicked() {
+                        if self.console_arm {
+                            self.disarm();
+                        } else {
+                            self.arm();
+                        }
+                    }
                 });
                 ui.label(
-                    RichText::new("ARM is radio-only; STOP zeroes the setpoint and drops consent.")
-                        .size(9.5)
-                        .color(theme::MUTED),
+                    RichText::new(
+                        "ARM holds on a 10 Hz console heartbeat; STOP disarms and zeroes the \
+                         setpoint.",
+                    )
+                    .size(9.5)
+                    .color(theme::MUTED),
                 );
             });
     }
@@ -1195,7 +1277,7 @@ impl ConsoleApp {
     fn operator_card(&mut self, ui: &mut egui::Ui) {
         card(ui, "DEBUG SETPOINT", |ui| {
             ui.label(
-                RichText::new("The RC transmitter is the only arming source.")
+                RichText::new("Console arm and radio arm are both gated by measured gains.")
                     .size(11.0)
                     .color(theme::AMBER),
             );
@@ -1547,9 +1629,12 @@ impl ConsoleApp {
                 );
             });
             ui.label(
-                RichText::new("ARM is refused by the firmware and by this window.")
-                    .size(10.0)
-                    .color(theme::MUTED),
+                RichText::new(
+                    "ARM is granted by the firmware only with fresh sensors, consent and a \
+                     live heartbeat.",
+                )
+                .size(10.0)
+                .color(theme::MUTED),
             );
         });
     }

@@ -59,14 +59,16 @@ Usage: xbot-console [OPTIONS]
 
   --port <PATH>   Serial device to open (for example /dev/cu.usbmodem1101)
   --demo          Synthetic telemetry, no serial port
-  --operator      Start with debug-setpoint consent; never grants arming
+  --operator      Start with debug-setpoint consent; arming still needs ARM
   --list          List available serial ports and exit
   --check         Run the bench check headlessly and exit with 0 on a full pass
   -h, --help      Show this help
 
-The console never arms the robot: the RC transmitter is the only arming
-source. SET commands are stored only while the firmware holds operator
-consent, and expire after the configured command timeout."
+ARM is a heartbeat: it is accepted only with measured gains, consent and fresh
+sensors, and the firmware disarms when the window stops repeating it. The RC
+transmitter is an optional second authority. SET commands are stored only while
+the firmware holds operator consent, and expire after the configured command
+timeout."
 }
 
 /// Parses arguments after the program name.

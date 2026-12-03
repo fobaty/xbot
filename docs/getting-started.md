@@ -38,8 +38,9 @@ in [`firmware/stm32f103/SOURCES.md`](../firmware/stm32f103/SOURCES.md).
 - [`docs/hardware.md` §10](hardware.md#10-bench-checklist) — the bench checklist, in the order it must be done.
 
 Non-negotiables: wheels lifted, kill switch reachable, no second ground path
-through USB, no powered run without explicit approval. The RC transmitter is the
-only arming source; USB and the mission computer can only propose setpoints.
+through USB, no powered run without explicit approval. Arming needs measured
+gains; the console arms on a heartbeat, the RC transmitter is an optional
+second authority, and the mission computer only proposes setpoints.
 
 ## 3. Host checks (power off)
 
@@ -130,9 +131,10 @@ cargo run -p xbot-console -- --port /dev/cu.usbmodemXXXX   # macOS; Linux: /dev/
 
 Select the Pico port and press **Connect**, or start with `--demo` to inspect
 the window without hardware. `PING` must reply `PONG`; `STATUS` must report a
-state; `TELEM ALL` must show populated sections. `ARM` must reply `REJECTED` —
-consent and arming are different things, and only the radio can arm. Console
-commands and replies are owned by
+state; `TELEM ALL` must show populated sections. `ARM` must reply
+`REJECTED: balance gains are absent` until step 9 fills `[control]`; with gains
+present it is accepted only with consent and fresh sensors. Console commands and
+replies are owned by
 [`docs/protocol.md`](protocol.md#usb-console-text-protocol).
 
 With the link open and the firmware in `IDLE`, press **Run checks** in the
@@ -158,7 +160,25 @@ confirm the command reached the mainboard and the encoders answer.
 
 This is an open-loop check of wiring, direction and feedback, not arming: it
 never runs the balance controller and never energises the motors outside
-`IDLE`. Arming stays disabled until step 9 fills `[control]`.
+`IDLE`.
+
+### Console arm (bench, before the radio)
+
+Once `[control]` has measured gains, the console can arm without the radio:
+
+1. Wheels on the ground, held by hand or on a stand, kill switch reachable, and
+   a single ground path through USB (isolator or battery-powered host).
+2. Tick **Operator consent**, then press **ARM**. The firmware accepts only in
+   `IDLE` with fresh IMU/mainboard data and a tilt inside `tilt_limit_deg`.
+3. Hold the joystick forward for a short push; the console keeps the arm alive
+   with a 10 Hz `ARM` heartbeat and streams `SET` while the stick moves.
+4. Release the stick, then **STOP** (or `Esc`): `DISARM`, `SET 0 0`,
+   `OPERATOR OFF`.
+
+Losing the window, the cable or the heartbeat disarms within
+`console_arm_timeout_ms`. The torque is capped by `[control] torque_limit`, and
+`[control] drive_tilt_limit_deg` sets the lean at full throttle; if the robot
+drives backwards, flip that sign rather than editing firmware.
 
 ## 8. Bind and calibrate the radio
 
@@ -174,8 +194,8 @@ never runs the balance controller and never energises the motors outside
 
 `robot.toml` `[control]` is intentionally empty. Measure the controller gains on
 the bench (GP10 timing marker and logic analyser per `docs/architecture.md`), add
-them to `[control]`, and only then enable arming. Until then `xbot-fw` refuses to
-arm regardless of the transmitter.
+them to `[control]`, and only then arm — from the console first, the radio
+later. Until then `xbot-fw` refuses every arm request, console or radio.
 
 ## 10. First powered run
 

@@ -1,7 +1,7 @@
 //! Radio receiver task for the RadioMaster XR1 on UART1 (GP5 RX).
 //!
-//! Only the transmitter can arm. A CRC failure or a frame gap zeroes setpoints
-//! and counts a failsafe fault, while balancing continues.
+//! Only the transmitter can arm from the radio path. A CRC failure or a frame
+//! gap zeroes setpoints and counts a failsafe fault, while balancing continues.
 
 use embassy_rp::uart::{self, Async, UartRx};
 use embassy_time::{with_timeout, Duration};
@@ -95,7 +95,9 @@ fn update_arming(runtime: &mut RuntimeState, arm_request: bool) {
         State::Idle if arm_request => {
             runtime.apply(Event::ArmRequest);
         }
-        State::Balance | State::Damping if !arm_request => {
+        // A disarmed stick only disarms a radio session; a console session has
+        // its own heartbeat and must not be cancelled by an idle transmitter.
+        State::Balance | State::Damping if !arm_request && !runtime.console_armed => {
             runtime.apply(Event::Disarm);
         }
         _ => {}

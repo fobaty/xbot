@@ -189,9 +189,10 @@ async fn main(spawner: Spawner) {
             {
                 xwarn!("console disconnected");
             }
-            // A closed window must not leave a bench demand behind; the hold
-            // timeout would stop it anyway, but the stop is immediate here.
-            RUNTIME.lock().await.clear_motor_test();
+            // A closed window must not leave an arm session or bench demand
+            // behind; the heartbeat timeout would stop it anyway, but the stop
+            // is immediate here.
+            RUNTIME.lock().await.console_link_lost();
         }
     };
     join3(

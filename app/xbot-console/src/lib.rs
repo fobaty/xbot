@@ -1,8 +1,8 @@
 //! Host-side pieces of the XBOT Pico 2 W debug console.
 //!
-//! The console is not part of the control path and can never arm the robot.
-//! Parsing, state, and recording are pure so they are host-tested without a
-//! serial port or a window.
+//! The console can request arming (heartbeat-gated) but never bypasses the
+//! firmware safety evidence. Parsing, state, and recording are pure so they are
+//! host-tested without a serial port or a window.
 
 pub mod app;
 pub mod attitude;

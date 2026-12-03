@@ -1,7 +1,9 @@
 //! USB CDC-ACM debug console. Text commands are frozen in `docs/protocol.md`.
 //!
-//! The console never arms. `SET` requires explicit operator consent toggled by
-//! `OPERATOR ON`. Structured sections and the deferred log ring are emitted
+//! The console is an additional arming authority: `ARM` requires measured
+//! gains, `OPERATOR ON`, fresh sensors and a healthy tilt, and it must be
+//! refreshed as a heartbeat. Losing it disarms. `SET` requires explicit
+//! operator consent. Structured sections and the deferred log ring are emitted
 //! only while their respective streams are enabled.
 
 use core::fmt::Write as _;
@@ -19,9 +21,11 @@ use xbot_fw_codec::console::{
     parse_console, ConsoleCommand, SECTION_CORE, SECTION_IMU, SECTION_MB,
 };
 
+use crate::config::arming_permitted;
 use crate::shared::{
     now_ms, with_logs, LogRing, MotorRejection, SetpointRejection, LOG_CAPACITY, RUNTIME,
 };
+use xbot_core::arm::ArmRejection;
 use crate::{xdebug, xerror, xinfo, xwarn};
 
 pub type UsbDriver = Driver<'static, USB>;
@@ -106,7 +110,7 @@ async fn handle_line(
             let runtime = RUNTIME.lock().await;
             let _ = write!(
                 answer,
-                "STATE {} FAULTS {} IMU_MS {} LINK_MS {} BRIDGE_BYTES {} LINK_ERRS {} CRC_ERRS {}",
+                "STATE {} FAULTS {} IMU_MS {} LINK_MS {} BRIDGE_BYTES {} LINK_ERRS {} CRC_ERRS {} ARM {} CONSOLE_ARM {}",
                 state_name(runtime.state),
                 runtime.fault_count(),
                 now_ms().wrapping_sub(runtime.last_imu_ms),
@@ -114,6 +118,8 @@ async fn handle_line(
                 runtime.bridge_bytes(),
                 runtime.faults.counters.mainboard_link_lost,
                 runtime.faults.counters.crc_failure,
+                u8::from(runtime.armed()),
+                u8::from(runtime.console_armed),
             );
         }
         Ok(ConsoleCommand::Rxb) => match crate::mainboard::last_block().await {
@@ -157,6 +163,7 @@ async fn handle_line(
             if !enabled {
                 runtime.debug_setpoint = None;
                 runtime.clear_motor_test();
+                runtime.console_disarm();
             }
             drop(runtime);
             xinfo!("console operator consent {}", enabled);
@@ -179,12 +186,30 @@ async fn handle_line(
                 }
             }
         }
-        Ok(ConsoleCommand::ArmAttempt) => {
-            let mut runtime = RUNTIME.lock().await;
-            runtime.console_arm_attempts = runtime.console_arm_attempts.saturating_add(1);
-            drop(runtime);
-            xwarn!("console arm attempt rejected");
-            let _ = answer.push_str("REJECTED: radio is the only arming source");
+        Ok(ConsoleCommand::Arm) => {
+            let outcome = RUNTIME
+                .lock()
+                .await
+                .console_arm(config, arming_permitted());
+            match outcome {
+                Ok(()) => {
+                    xinfo!("console arm accepted");
+                    let _ = answer.push_str("OK");
+                }
+                Err(rejection) => {
+                    let mut runtime = RUNTIME.lock().await;
+                    runtime.console_arm_attempts = runtime.console_arm_attempts.saturating_add(1);
+                    drop(runtime);
+                    xwarn!("console arm rejected: {}", arm_rejection(rejection));
+                    let _ = answer.push_str("REJECTED: ");
+                    let _ = answer.push_str(arm_rejection(rejection));
+                }
+            }
+        }
+        Ok(ConsoleCommand::Disarm) => {
+            RUNTIME.lock().await.console_disarm();
+            xinfo!("console disarm");
+            let _ = answer.push_str("OK");
         }
         Ok(ConsoleCommand::Motor { throttle, steer }) => {
             let outcome = RUNTIME
@@ -418,5 +443,18 @@ fn motor_rejection(rejection: MotorRejection) -> &'static str {
         MotorRejection::TiltLimit => "tilt outside bench limit",
         MotorRejection::MainboardStale => "mainboard data stale",
         MotorRejection::OutOfRange => "motor demand must be within -1..=1",
+    }
+}
+
+/// Console reply text for a refused arm start, likewise part of the protocol.
+fn arm_rejection(rejection: ArmRejection) -> &'static str {
+    match rejection {
+        ArmRejection::GainsAbsent => "balance gains are absent",
+        ArmRejection::NotArmed => "arm requires IDLE",
+        ArmRejection::RadioArmed => "armed by the transmitter",
+        ArmRejection::NoConsent => "operator consent required",
+        ArmRejection::ImuStale => "imu data stale",
+        ArmRejection::MainboardStale => "mainboard data stale",
+        ArmRejection::TiltLimit => "tilt outside arm limit",
     }
 }

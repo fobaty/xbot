@@ -1,7 +1,8 @@
 //! USB debug line protocol. Parsing is pure; the USB task owns the transport.
 //!
 //! Text commands are frozen in `docs/protocol.md`. `SET` is gated by the
-//! console task on explicit operator consent; `ARM` is never granted.
+//! console task on explicit operator consent; `ARM` is a heartbeat-gated
+//! arm request that the task checks against the safety evidence.
 
 use xbot_core::error::CoreError;
 use xbot_core::units::checked;
@@ -28,7 +29,10 @@ pub enum ConsoleCommand {
         throttle: f32,
         steer: f32,
     },
-    ArmAttempt,
+    /// Arm start or heartbeat while the console holds authority.
+    Arm,
+    /// Immediate console disarm; the transmitter authority is untouched.
+    Disarm,
     /// Open-loop bench demand in normalised units, scaled by the bench limit.
     Motor {
         throttle: f32,
@@ -127,7 +131,18 @@ pub fn parse_console(line: &str) -> Result<ConsoleCommand, CoreError> {
             .ok_or(CoreError::FramingError);
     }
     if verb.eq_ignore_ascii_case("ARM") {
-        return Ok(ConsoleCommand::ArmAttempt);
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Arm)
+            .ok_or(CoreError::FramingError);
+    }
+    if verb.eq_ignore_ascii_case("DISARM") {
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Disarm)
+            .ok_or(CoreError::FramingError);
     }
     if verb.eq_ignore_ascii_case("MOTOR") {
         let first = words.next().ok_or(CoreError::InvalidLength)?;
@@ -227,9 +242,11 @@ mod tests {
     }
 
     #[test]
-    fn arming_is_never_granted() {
-        assert_eq!(parse_console("ARM"), Ok(ConsoleCommand::ArmAttempt));
-        assert_eq!(parse_console("ARM now"), Ok(ConsoleCommand::ArmAttempt));
+    fn arming_and_disarming_parse() {
+        assert_eq!(parse_console("ARM"), Ok(ConsoleCommand::Arm));
+        assert_eq!(parse_console("disarm"), Ok(ConsoleCommand::Disarm));
+        assert!(parse_console("ARM now").is_err());
+        assert!(parse_console("DISARM now").is_err());
     }
 
     #[test]

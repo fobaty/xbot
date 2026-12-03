@@ -7,6 +7,9 @@
 # Cargo lockfiles are treated as generated artifacts in this repository
 Cargo.lock
 
+# Console session recordings
+/csv/
+
 # Traces, logs and probe captures
 *.log
 *.profraw

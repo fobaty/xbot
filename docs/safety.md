@@ -15,7 +15,7 @@ BOOT → SELF_TEST → IDLE → BALANCE → DAMPING → FAULT → SHUTDOWN
 |---|---|---|
 | `BOOT` | Power applied | Clock, ADC and links initialised |
 | `SELF_TEST` | `BOOT` complete | All self-tests pass → `IDLE`; failure → `FAULT` |
-| `IDLE` | `SELF_TEST` passed, disarmed | Radio arm + healthy links → `BALANCE` |
+| `IDLE` | `SELF_TEST` passed, disarmed | Console arm heartbeat or radio arm, gains present, healthy links → `BALANCE` |
 | `BALANCE` | Arm request accepted | Disarm → `IDLE`; tilt cutoff → `DAMPING`; fault → `FAULT` |
 | `DAMPING` | Tilt cutoff | Tilt back in range → `BALANCE`; timeout → `FAULT` |
 | `FAULT` | Any latched fault or E-stop | Fault cleared and explicit recovery → `IDLE` |
@@ -24,6 +24,22 @@ BOOT → SELF_TEST → IDLE → BALANCE → DAMPING → FAULT → SHUTDOWN
 
 The kill switch is hardware-independent of firmware. The charger interlock and
 tilt cutoff override every setpoint source.
+
+## Arming authorities
+
+Arming needs measured `[control]` gains; without them the firmware creates no
+balance controller and refuses every arm request.
+
+- **Console** — `ARM` over USB. Accepted only in `IDLE`, with `OPERATOR ON`,
+  fresh IMU and mainboard data, and a tilt inside `tilt_limit_deg`. It is a
+  deadman: the console repeats `ARM` at 10 Hz and the firmware disarms after
+  `console_arm_timeout_ms` without one. `DISARM`, `OPERATOR OFF`, a USB
+  disconnect, a critical fault or `E_STOP` stop it immediately.
+- **Radio (optional, later)** — the transmitter arms with its own switch edge;
+  an idle transmitter does not cancel a console session.
+
+A disarmed robot still reports telemetry, and `MOTOR` remains the only
+open-loop way to energise the motors while disarmed.
 
 ## Watchdog chain
 
@@ -60,12 +76,17 @@ are defined only in `robot.toml`. No firmware module may hard-code a copy.
 
 - No powered run without explicit approval.
 - Wheels lifted and kill switch reachable for every bench step.
-- No arming until radio channel map and failsafe are verified after binding.
-- The open-loop `MOTOR` test is the only way the console energises the motors.
-  It runs only in `IDLE`, only with `OPERATOR ON`, holds for at most
-  `motor_hold_ms` without a refresh, stops on `MOTOR OFF`/`OPERATOR OFF`/leaving
-  `IDLE`/disconnect, and its demand is capped by `[bench] motor_torque_limit`.
-  It is not arming and never feeds the balance controller.
+- Console arming is the bench path until the radio is bound; it requires
+  measured gains, `OPERATOR ON` and a live 10 Hz heartbeat, and every run starts
+  with `[control] torque_limit` well below full authority.
+- A console-armed run keeps USB attached for the heartbeat, so it must not add a
+  second ground path: use a USB isolator or a battery-powered host with no
+  charger connected.
+- The open-loop `MOTOR` test is the only way the console energises the motors
+  while disarmed. It runs only in `IDLE`, only with `OPERATOR ON`, holds for at
+  most `motor_hold_ms` without a refresh, stops on `MOTOR OFF`/`OPERATOR
+  OFF`/leaving `IDLE`/disconnect, and its demand is capped by `[bench]
+  motor_torque_limit`. It never feeds the balance controller.
 - Regeneration is expected when leaning back; keep regen current limited and
   start runs near the configured charge limit.
 - Never introduce a second ground path through USB while powered.

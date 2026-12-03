@@ -6,7 +6,9 @@
 //! `build.rs` generates the constants below; nothing here owns a numeric
 //! literal. `robot.toml` remains the single source of truth.
 
-use xbot_core::config::{LimitConfig, LinkConfig, RobotConfig, TimingConfig, VoltageConfig};
+use xbot_core::config::{
+    ControlConfig, LimitConfig, LinkConfig, RobotConfig, TimingConfig, VoltageConfig,
+};
 use xbot_core::error::CoreError;
 use xbot_fw_codec::radio::ChannelMap;
 
@@ -22,6 +24,7 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
             mission_authority_window_ms: MISSION_AUTHORITY_WINDOW_MS,
             radio_reassert_ms: RADIO_REASSERT_MS,
             console_telemetry_period_ms: CONSOLE_TELEMETRY_PERIOD_MS,
+            console_arm_timeout_ms: CONSOLE_ARM_TIMEOUT_MS,
         },
         voltage: VoltageConfig {
             warn_v: VOLTAGE_WARN_V,
@@ -36,6 +39,9 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
             motor_current_limit_a: MOTOR_CURRENT_LIMIT_A,
             radio_deadband_fraction: RADIO_DEADBAND_FRACTION,
             regen_soc_limit_percent: REGEN_SOC_LIMIT_PERCENT,
+        },
+        control: ControlConfig {
+            torque_limit: BALANCE_TORQUE_LIMIT,
         },
         links: LinkConfig {
             radio_baud: RADIO_BAUD,

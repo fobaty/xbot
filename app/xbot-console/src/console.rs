@@ -68,8 +68,10 @@ pub enum LineCommand {
         throttle: f32,
         steer: f32,
     },
-    /// `ARM` is never granted; the firmware counts the attempt and refuses.
-    ArmAttempt,
+    /// Arm start or heartbeat; the firmware checks the safety evidence.
+    Arm,
+    /// Immediate console disarm.
+    Disarm,
 }
 
 /// Largest accepted debug setpoint magnitude on either axis.
@@ -89,7 +91,8 @@ impl LineCommand {
             Self::Operator(true) => "OPERATOR ON".to_owned(),
             Self::Operator(false) => "OPERATOR OFF".to_owned(),
             Self::Set { throttle, steer } => format!("SET {throttle} {steer}"),
-            Self::ArmAttempt => "ARM".to_owned(),
+            Self::Arm => "ARM".to_owned(),
+            Self::Disarm => "DISARM".to_owned(),
         }
     }
 }
@@ -188,9 +191,12 @@ pub fn parse_line(line: &str) -> Result<LineCommand, ParseError> {
         return Ok(LineCommand::Set { throttle, steer });
     }
     if command.eq_ignore_ascii_case("ARM") {
-        // The firmware answers REJECTED and counts the attempt; parsing it is
-        // not permission to arm.
-        return Ok(LineCommand::ArmAttempt);
+        // Parsing is not permission: the firmware checks the safety evidence
+        // and answers REJECTED with the missing precondition.
+        return no_more(parts).map(|()| LineCommand::Arm);
+    }
+    if command.eq_ignore_ascii_case("DISARM") {
+        return no_more(parts).map(|()| LineCommand::Disarm);
     }
     Err(ParseError::UnknownCommand)
 }
@@ -245,10 +251,12 @@ mod tests {
     }
 
     #[test]
-    fn arm_is_a_probe_not_a_permission() {
-        assert_eq!(parse_line("ARM"), Ok(LineCommand::ArmAttempt));
-        assert_eq!(parse_line("arm now"), Ok(LineCommand::ArmAttempt));
-        assert_eq!(LineCommand::ArmAttempt.wire(), "ARM");
+    fn arm_and_disarm_round_trip() {
+        assert_eq!(parse_line("ARM"), Ok(LineCommand::Arm));
+        assert_eq!(parse_line("disarm"), Ok(LineCommand::Disarm));
+        assert_eq!(LineCommand::Arm.wire(), "ARM");
+        assert_eq!(LineCommand::Disarm.wire(), "DISARM");
+        assert_eq!(parse_line("ARM now"), Err(ParseError::BadArguments));
     }
 
     #[test]
