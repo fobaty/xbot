@@ -1,0 +1,13 @@
+[package]
+name = "xbot-sim"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "XBOT balance-gain designer and closed-loop sanity simulation"
+
+[[bin]]
+name = "xbot-sim"
+path = "src/main.rs"
+
+[dependencies]
+xbot-core = { path = "../../firmware/pico2w/core" }

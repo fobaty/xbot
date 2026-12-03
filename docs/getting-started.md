@@ -188,14 +188,46 @@ drives backwards, flip that sign rather than editing firmware.
 3. Confirm the channel map (`docs/protocol.md`) and configure the transmitter
    failsafe; verify CH3 arm/disarm and that a CRC or link gap zeroes setpoints
    while balancing continues (`docs/safety.md`).
-4. Do not arm before this step is complete.
+4. The radio stays out of the arm chain until this step is complete; console
+   arming is the bench path meanwhile.
 
 ## 9. Measure gains, then enable arming
 
-`robot.toml` `[control]` is intentionally empty. Measure the controller gains on
-the bench (GP10 timing marker and logic analyser per `docs/architecture.md`), add
-them to `[control]`, and only then arm — from the console first, the radio
-later. Until then `xbot-fw` refuses every arm request, console or radio.
+`robot.toml` `[control]` has no gains yet, so `xbot-fw` refuses every arm
+request, console or radio. Gains come from one measured plant number, not from
+guesswork:
+
+1. **Suspend the chassis** so it can pitch freely but cannot translate, wheels
+   in the air, kill switch reachable, one ground path.
+2. **Fix the sign.** Tilt the chassis forward by hand and watch
+   `TELEM IMU <roll> <pitch> <heading> <gyro_x> <gyro_y> <gyro_z>`. The loop
+   uses `pitch` and `gyro_y`; note which way each moves.
+3. **Measure `K`.** With `OPERATOR ON` and the robot in `IDLE`, send
+   `MOTOR 0.1 0`, wait half a second, `MOTOR 0 0`, then `MOTOR -0.1 0`. In the
+   recorded CSV take the first ~100 ms of each step and compute
+   `K = (Δgyro_y / Δt) / torque`, in `1/s²` per torque unit. Both wheels get the
+   same demand, so `gyro_y` is the pitch reaction. A positive demand must move
+   `gyro_y` **against** the pitch sign; if it moves with it, the pitch/gyro or
+   drive direction is inverted and that is a mapping fix, not a gain.
+4. **Measure `h`**, the centre of mass above the axle, in metres.
+5. **Design the loop** with `xbot-sim` (see `app/README.md`). Start with
+   `--omega 7 --zeta 0.7` and the current `torque_limit`,
+   `drive_tilt_limit_deg`, `steering_gain` and `integral_limit`. The tool prints
+   a paste-ready block and a verdict; a loop that oscillates, saturates or
+   diverges is not ready.
+6. **Paste the block** into `[control]`, rebuild and flash, and run
+   `cargo run -p xbot-console -- --check`. The ARM step must now answer
+   `REJECTED: operator consent required` (gains present, consent off).
+7. **First armed run on the suspension**, with `torque_limit` temporarily
+   halved, no stick input: the chassis must chase the tilt back instead of
+   oscillating. Only then does §10 apply, and the first drive is a short push
+   from the console arm procedure above.
+
+`tilt_kd` stays zero: rate damping lives in `tilt_rate_gain`, which the design
+step sets directly from `zeta`. Re-run the tool whenever `K`, `h` or the wheel
+set changes. Record the GP10 jitter evidence required by
+[`docs/architecture.md`](architecture.md#quality-gates) when the control path
+itself changes.
 
 ## 10. First powered run
 

@@ -1,7 +1,8 @@
 # Host applications
 
 All crates here are host-side tools. None is part of the real-time control path
-and none can arm the robot.
+and none can bypass the firmware's safety evidence; the console can request a
+heartbeat-gated arm.
 
 ## `xbot-console`
 
@@ -84,5 +85,27 @@ normalised setpoints with a deadband. It never arms and never emits motor
 torque. The binary demonstrates the mapping with values supplied on the command
 line; the PIO UART transport is added at build step 6.
 
-`xbot-console` is self-contained; `xbot-node` depends on `xbot-core` for shared
-types and validation. Run all host tests with `cargo test --workspace`.
+## `xbot-sim`
+
+Designs the six `[control]` gains from one measured bench number and checks the
+result before anything is flashed. The plant is the inverted pendulum
+`tilt'' = (g / h) * tilt - K * torque`, where `K` is the angular acceleration
+one unit of normalised torque produces, measured with the open-loop `MOTOR`
+step. The simulation uses the real `BalanceController` from `xbot-core`, so the
+printed gains and the simulated response cannot drift from the firmware.
+
+```sh
+cargo run -p xbot-sim -- --accel 40 --height 0.20 --omega 7 --zeta 0.7 \
+  --torque-limit 0.20 --drive-tilt-deg 6 --steering-gain 0.3 --integral-limit 0.1
+```
+
+It prints a paste-ready `[control]` block plus a verdict (settles, oscillates,
+starved by `torque_limit`, or diverged) and exits non-zero unless the loop
+settles. It owns no robot numbers: every value comes from the command line,
+which keeps `robot.toml` the only source of truth. The ideal plant ignores
+friction, actuator delay and wheel slip, so a pass here is a precondition for a
+suspended bench run, not a substitute for it.
+
+`xbot-console` is self-contained; `xbot-node` and `xbot-sim` depend on
+`xbot-core` for shared types and validation. Run all host tests with
+`cargo test --workspace`.

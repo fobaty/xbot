@@ -131,6 +131,7 @@ xbot/
 ├── app/
 │   ├── xbot-console/       # Desktop bench console: telemetry, logs, setpoints
 │   ├── xbot-node/          # RPi setpoint/telemetry service
+│   ├── xbot-sim/           # Balance-gain design from a measured plant
 │   └── README.md
 └── docs/
     ├── wiring.md           # THE single pin/cable table
@@ -149,7 +150,8 @@ radio and RPi mission link); the pure `core/` layer and its host tests are green
 `app/xbot-console` opens the Pico's CDC-ACM port for live command/reply testing,
 telemetry capture and session recording. Arming needs measured gains; the
 console arms on a 10 Hz heartbeat, the RC transmitter is an optional second
-authority.
+authority. `app/xbot-sim` turns the one bench-measured plant number into the
+`[control]` gains and simulates the loop before it is flashed.
 
 ## Quality gates
 
