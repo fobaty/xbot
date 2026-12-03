@@ -135,6 +135,10 @@ static int32_t    speedFixdt;           // local fixed-point variable for speed 
 static uint32_t    buzzerTimer_prev = 0;
 static uint32_t    inactivity_timeout_counter;
 
+// A 30-byte feedback frame takes about 1.3 ms at 230400 baud. Anything longer
+// means the transmit state machine is wedged and the link is silent.
+#define FEEDBACK_TX_TIMEOUT_MS  10
+
 static uint16_t rate = RATE; // Adjustable rate to support multiple drive modes on startup
 
 
@@ -313,11 +317,19 @@ int main(void) {
         Feedback.isCharging     = (uint8_t)!HAL_GPIO_ReadPin(CHARGER_PORT,CHARGER_PIN);
 
         #if defined(FEEDBACK_SERIAL_USART2)
-          if(__HAL_DMA_GET_COUNTER(huart2.hdmatx) == 0) {
+          static uint32_t feedback_tx_tick;   // HAL tick of the last feedback transmit
+          if (huart2.gState == HAL_UART_STATE_READY) {
             Feedback.checksum   = (uint16_t)(Feedback.start ^ Feedback.cmd1 ^ Feedback.cmd2 ^ Feedback.speedR_meas ^ Feedback.speedL_meas 
                                            ^ Feedback.posR ^ Feedback.posL ^ Feedback.batVoltage ^ Feedback.boardTemp ^ Feedback.statusCode ^ Feedback.isCharging ^ Feedback.currentR ^ Feedback.currentL);
 
             HAL_UART_Transmit_DMA(&huart2, (uint8_t *)&Feedback, sizeof(Feedback));
+            feedback_tx_tick = HAL_GetTick();
+          } else if ((HAL_GetTick() - feedback_tx_tick) > FEEDBACK_TX_TIMEOUT_MS) {
+            /* The HAL sets gState before starting the DMA and leaves it set when
+               the start fails, and an aborted transfer can leave the counter
+               non-zero. Either wedges the link until the next power cycle. */
+            HAL_UART_AbortTransmit(&huart2);
+            feedback_tx_tick = HAL_GetTick();
           }
         #endif
         #if defined(FEEDBACK_SERIAL_USART3)

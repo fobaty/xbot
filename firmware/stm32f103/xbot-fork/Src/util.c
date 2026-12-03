@@ -127,6 +127,7 @@ static uint16_t timeoutCntADC = ADC_PROTECT_TIMEOUT;  // Timeout counter for ADC
 #if defined(DEBUG_SERIAL_USART2) || defined(CONTROL_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2)
 static uint8_t  rx_buffer_L[SERIAL_BUFFER_SIZE];      // USART Rx DMA circular buffer
 static uint32_t rx_buffer_L_len = ARRAY_LEN(rx_buffer_L);
+static volatile uint8_t usart2_rx_restart_request;    // set when a line error aborted the RX DMA
 #endif
 #if defined(CONTROL_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2)
 static uint16_t timeoutCntSerial_L = SERIAL_TIMEOUT;  // Timeout counter for Rx Serial command
@@ -956,6 +957,10 @@ void usart2_rx_check(void)
   static uint32_t old_pos;
   uint32_t pos;
   pos = rx_buffer_L_len - __HAL_DMA_GET_COUNTER(huart2.hdmarx);         // Calculate current position in buffer
+  if (usart2_rx_restart_request) {                                      // DMA restarted after a line error
+    usart2_rx_restart_request = 0;
+    old_pos = pos;
+  }
   #endif
 
   #if defined(DEBUG_SERIAL_USART2)
@@ -1016,6 +1021,27 @@ void usart2_rx_check(void)
   }
 	#endif
 }
+
+
+/*
+ * Restart USART2 reception after a line error. The HAL aborts the RX DMA on any
+ * noise, framing or overrun error and never re-arms it, which would leave the
+ * board deaf until the next power cycle.
+ */
+#if defined(DEBUG_SERIAL_USART2) || defined(CONTROL_SERIAL_USART2) || defined(SIDEBOARD_SERIAL_USART2)
+void usart2_rx_restart(void) {
+  usart2_rx_restart_request = 1;
+  __HAL_UART_CLEAR_OREFLAG(&huart2);
+  HAL_UART_Receive_DMA(&huart2, (uint8_t *)rx_buffer_L, sizeof(rx_buffer_L));
+  SET_BIT(huart2.Instance->CR3, USART_CR3_EIE);
+}
+
+void HAL_UART_ErrorCallback(UART_HandleTypeDef *huart) {
+  if (huart->Instance == USART2) {
+    usart2_rx_restart();
+  }
+}
+#endif
 
 
 /*

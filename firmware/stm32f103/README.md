@@ -38,6 +38,15 @@ and verified by read-back, but has not been powered-tested on the bench.
 4. Exercise speed commands and hall feedback with wheels lifted and the kill
    switch reachable.
 
+## UART recovery (patch 0003)
+
+The vendor HAL aborts the USART2 receive DMA on any noise, framing or overrun
+error and never re-arms it, and `HAL_UART_Transmit_DMA` leaves `gState` busy
+when the DMA start races the previous completion. Either wedges the feedback
+link until a power cycle while the motor loop keeps running. `patches/0003`
+re-arms RX from `HAL_UART_ErrorCallback` and aborts a transmit that has not
+completed within 10 ms.
+
 ## Reference only
 
 `https://github.com/patoGarces/Proyecto-Final-HoverRobot-ESP32` documents a

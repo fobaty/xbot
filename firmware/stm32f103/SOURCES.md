@@ -14,7 +14,7 @@ was verified without them.
 | Path | Revision | Date | Role |
 |---|---|---|---|
 | `eferu-foc/` | `efb438bf514c9f8c80471f79ab87d2f7099746ea` | 2023-01-08 | Pristine upstream base, read-only |
-| `xbot-fork/` | upstream base + `patches/0001` + `patches/0002` | 2026-11-29 | The tree that is actually built and flashed |
+| `xbot-fork/` | upstream base + `patches/0001` + `patches/0002` + `patches/0003` | 2026-11-29 | The tree that is actually built and flashed |
 
 Upstream: https://github.com/EFeru/hoverboard-firmware-hack-FOC
 
