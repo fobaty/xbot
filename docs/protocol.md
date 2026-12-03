@@ -211,13 +211,16 @@ from arbitration after `command_timeout_ms`.
 
 `ARM` makes the USB console an additional arming authority; the RC transmitter
 remains an optional second one. The first `ARM` is accepted only when the
-firmware is `IDLE`, `[control]` gains are present, `OPERATOR ON` is active, IMU
-and mainboard data are fresher than `command_timeout_ms`, and the chassis is
-inside `tilt_limit_deg`. Every later `ARM` is a heartbeat that refreshes
+firmware is `IDLE`, `[control]` gains are present, `[control] pitch_trim_deg`
+records the measured equilibrium, `OPERATOR ON` is active, IMU and mainboard
+data are fresher than `command_timeout_ms`, and the chassis is inside
+`tilt_limit_deg`. Every later `ARM` is a heartbeat that refreshes
 `console_arm_timeout_ms` (300 ms); a gap, `DISARM`, `OPERATOR OFF`, a lost USB
 link, leaving `BALANCE`/`DAMPING` for another state, or any critical fault
 disarms. `STATUS` reports the union as `ARM` and the console source as
-`CONSOLE_ARM`.
+`CONSOLE_ARM`. Refusals name the missing piece, for example
+`REJECTED: balance gains are absent` or
+`REJECTED: equilibrium pitch is not recorded`.
 
 Only a console-armed session turns `SET` into motion: throttle shifts the pitch
 reference by `[control] drive_tilt_limit_deg` and steering is differential.
@@ -264,6 +267,9 @@ TELEM MB <cmd1> <cmd2> <speed_r_rpm> <speed_l_rpm> <pos_r> <pos_l> <current_r_ce
 
 `state_tag` is the mapping listed above. `operator`, `has_setpoint` and
 `charging` are `0` or `1`. Setpoint values are `0.0` when no setpoint is stored.
+`pitch_rad` is home-relative: the firmware subtracts the recorded
+`[control] pitch_trim_deg`, so a chassis standing at its equilibrium reads
+zero, and with the key absent the raw sensor angle is reported.
 `MB` fields mirror the 30-byte mainboard feedback frame field for field. Raw
 integer units are kept for position and current; the host divides `board_temp_c`
 by 10, because the wire value is tenths of a degree Celsius (the pinned

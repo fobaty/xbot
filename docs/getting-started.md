@@ -164,7 +164,8 @@ never runs the balance controller and never energises the motors outside
 
 ### Console arm (bench, before the radio)
 
-Once `[control]` has measured gains, the console can arm without the radio:
+Once `[control]` records the equilibrium pitch and has measured gains, the
+console can arm without the radio:
 
 1. Wheels on the ground, held by hand or on a stand, kill switch reachable, and
    a single ground path through USB (isolator or battery-powered host).
@@ -191,37 +192,44 @@ drives backwards, flip that sign rather than editing firmware.
 4. The radio stays out of the arm chain until this step is complete; console
    arming is the bench path meanwhile.
 
-## 9. Measure gains, then enable arming
+## 9. Record home, measure gains, then enable arming
 
 `robot.toml` `[control]` has no gains yet, so `xbot-fw` refuses every arm
-request, console or radio. Gains come from one measured plant number, not from
-guesswork:
+request, console or radio. Home and gains both come from bench measurements,
+not guesswork:
 
-1. **Suspend the chassis** so it can pitch freely but cannot translate, wheels
-   in the air, kill switch reachable, one ground path.
-2. **Fix the sign.** Tilt the chassis forward by hand and watch
+1. **Record home.** Put the chassis on its wheels at its mechanical
+   equilibrium — the stance where it would balance — hold it steady, and read
+   `TELEM IMU` pitch. Uncomment `[control] pitch_trim_deg` and write that value
+   in degrees, with its sign. Rebuild and reflash: at the same stance pitch must
+   now read `0.000`. If it does not, the value or sign is wrong, not the sensor.
+   Every later angle, including the tilt guard, is relative to this home.
+2. **Suspend or rope-hold the chassis** so it can pitch freely but cannot
+   translate, kill switch reachable, one ground path. For the `K` measurement
+   the wheels should carry the weight, with the rope just catching a lurch.
+3. **Fix the sign.** Tilt the chassis forward by hand and watch
    `TELEM IMU <roll> <pitch> <heading> <gyro_x> <gyro_y> <gyro_z>`. The loop
    uses `pitch` and `gyro_y`; note which way each moves.
-3. **Measure `K`.** With `OPERATOR ON` and the robot in `IDLE`, send
+4. **Measure `K`.** With `OPERATOR ON` and the robot in `IDLE`, send
    `MOTOR 0.1 0`, wait half a second, `MOTOR 0 0`, then `MOTOR -0.1 0`. In the
    recorded CSV take the first ~100 ms of each step and compute
    `K = (Δgyro_y / Δt) / torque`, in `1/s²` per torque unit. Both wheels get the
    same demand, so `gyro_y` is the pitch reaction. A positive demand must move
    `gyro_y` **against** the pitch sign; if it moves with it, the pitch/gyro or
    drive direction is inverted and that is a mapping fix, not a gain.
-4. **Measure `h`**, the centre of mass above the axle, in metres.
-5. **Design the loop** with `xbot-sim` (see `app/README.md`). Start with
+5. **Measure `h`**, the centre of mass above the axle, in metres.
+6. **Design the loop** with `xbot-sim` (see `app/README.md`). Start with
    `--omega 7 --zeta 0.7` and the current `torque_limit`,
    `drive_tilt_limit_deg`, `steering_gain` and `integral_limit`. The tool prints
    a paste-ready block and a verdict; a loop that oscillates, saturates or
    diverges is not ready.
-6. **Paste the block** into `[control]`, rebuild and flash, and run
+7. **Paste the block** into `[control]`, rebuild and flash, and run
    `cargo run -p xbot-console -- --check`. The ARM step must now answer
-   `REJECTED: operator consent required` (gains present, consent off).
-7. **First armed run on the suspension**, with `torque_limit` temporarily
-   halved, no stick input: the chassis must chase the tilt back instead of
-   oscillating. Only then does §10 apply, and the first drive is a short push
-   from the console arm procedure above.
+   `REJECTED: operator consent required` (gains and home present, consent off).
+8. **First armed run on the rope**, with `torque_limit` temporarily halved, no
+   stick input: the chassis must chase the tilt back instead of oscillating.
+   Only then does §10 apply, and the first drive is a short push from the
+   console arm procedure above.
 
 `tilt_kd` stays zero: rate damping lives in `tilt_rate_gain`, which the design
 step sets directly from `zeta`. Re-run the tool whenever `K`, `h` or the wheel

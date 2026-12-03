@@ -12,6 +12,8 @@ use crate::state::State;
 pub enum ArmRejection {
     /// `[control]` gains are absent, so no controller exists.
     GainsAbsent,
+    /// `[control] pitch_trim_deg` is absent, so home was never recorded.
+    HomeAbsent,
     /// The state machine is not `IDLE` and not already console-armed.
     NotArmed,
     /// The console is armed by the transmitter, which owns the disarming edge.
@@ -32,6 +34,7 @@ pub struct ArmEvidence {
     pub state: State,
     pub consent: bool,
     pub gains_present: bool,
+    pub home_present: bool,
     pub imu_age_ms: u32,
     pub mainboard_age_ms: u32,
     pub tilt_deg: f32,
@@ -47,6 +50,9 @@ pub fn check_start(
 ) -> Result<(), ArmRejection> {
     if !evidence.gains_present {
         return Err(ArmRejection::GainsAbsent);
+    }
+    if !evidence.home_present {
+        return Err(ArmRejection::HomeAbsent);
     }
     if evidence.radio_armed {
         return Err(ArmRejection::RadioArmed);
@@ -83,6 +89,7 @@ mod tests {
             state: State::Idle,
             consent: true,
             gains_present: true,
+            home_present: true,
             imu_age_ms: 10,
             mainboard_age_ms: 20,
             tilt_deg: 1.0,
@@ -104,6 +111,13 @@ mod tests {
                     ..evidence()
                 },
                 ArmRejection::GainsAbsent,
+            ),
+            (
+                ArmEvidence {
+                    home_present: false,
+                    ..evidence()
+                },
+                ArmRejection::HomeAbsent,
             ),
             (
                 ArmEvidence {

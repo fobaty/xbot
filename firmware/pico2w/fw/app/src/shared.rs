@@ -17,7 +17,7 @@ use xbot_core::bench::{self, MotorDemand, MotorOutput};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
-use xbot_core::units::{radians_to_degrees, setpoint_axis};
+use xbot_core::units::{home_relative_pitch, radians_to_degrees, setpoint_axis};
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::imu::ImuSample;
 use xbot_fw_codec::mainboard::{Command, Feedback};
@@ -268,10 +268,22 @@ impl RuntimeState {
     }
 
     /// Latest IMU and feedback values, dropping anything older in the queue.
-    pub fn drain_inputs(&mut self) -> (Option<ImuSample>, Option<Feedback>) {
+    ///
+    /// `pitch_trim_deg` moves the IMU pitch into the balance frame once, at
+    /// ingestion, so the controller, the tilt guard, the arming gate and the
+    /// console all see the same home-relative angle.
+    pub fn drain_inputs(
+        &mut self,
+        pitch_trim_deg: Option<f32>,
+    ) -> (Option<ImuSample>, Option<Feedback>) {
         let mut imu = None;
         while let Ok(sample) = IMU_SAMPLES.try_receive() {
             imu = Some(sample);
+        }
+        if let (Some(sample), Some(trim)) = (imu.as_mut(), pitch_trim_deg) {
+            if let Ok(relative) = home_relative_pitch(sample.pitch_rad, trim) {
+                sample.pitch_rad = relative;
+            }
         }
         let mut feedback = None;
         while let Ok(frame) = FEEDBACK_FRAMES.try_receive() {
@@ -337,6 +349,7 @@ impl RuntimeState {
             state: self.state,
             consent: self.operator_enabled,
             gains_present,
+            home_present: config.control.pitch_trim_deg.is_some(),
             imu_age_ms: self.imu_age_ms(),
             mainboard_age_ms: now.wrapping_sub(self.last_feedback_ms),
             tilt_deg: self

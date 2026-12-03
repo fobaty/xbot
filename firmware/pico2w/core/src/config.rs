@@ -58,6 +58,11 @@ pub struct ControlConfig {
     /// Hard cap on the normalised balance torque, so a bench run starts well
     /// below full authority.
     pub torque_limit: f32,
+    /// Measured pitch at mechanical equilibrium, degrees.
+    ///
+    /// Subtracted from every IMU pitch so "home" reads zero. Absent means the
+    /// equilibrium was never recorded, and arming stays refused.
+    pub pitch_trim_deg: Option<f32>,
 }
 
 /// Link rates from `robot.toml`.
@@ -131,6 +136,17 @@ impl RobotConfig {
         if self.control.torque_limit > 1.0 {
             return Err(CoreError::InvalidConfiguration);
         }
+        if let Some(trim) = self.control.pitch_trim_deg {
+            // The trim is signed, so only finiteness is checked here.
+            if !trim.is_finite() {
+                return Err(CoreError::InvalidConfiguration);
+            }
+            // A trim wider than the tilt limit would mean the sensor is
+            // mounted wrong, not that home is offset.
+            if trim.abs() >= limits.tilt_limit_deg {
+                return Err(CoreError::InvalidConfiguration);
+            }
+        }
 
         if self.links.radio_baud == 0 || self.links.mission_baud == 0 || self.links.imu_i2c_hz == 0
         {
@@ -169,7 +185,10 @@ mod tests {
                 radio_deadband_fraction: 0.15,
                 regen_soc_limit_percent: 90.0,
             },
-            control: ControlConfig { torque_limit: 0.2 },
+            control: ControlConfig {
+                torque_limit: 0.2,
+                pitch_trim_deg: Some(0.0),
+            },
             links: LinkConfig {
                 radio_baud: 420_000,
                 mission_baud: 460_800,
@@ -215,6 +234,20 @@ mod tests {
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         let mut config = valid_config();
         config.control.torque_limit = 1.5;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn pitch_trim_is_optional_but_bounded() {
+        let mut config = valid_config();
+        config.control.pitch_trim_deg = None;
+        assert_eq!(config.validate(), Ok(()));
+        config.control.pitch_trim_deg = Some(-3.5);
+        assert_eq!(config.validate(), Ok(()));
+        config.control.pitch_trim_deg = Some(f32::NAN);
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        // A trim at or past the tilt limit is a mounting fault, not an offset.
+        config.control.pitch_trim_deg = Some(30.0);
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
     }
 }

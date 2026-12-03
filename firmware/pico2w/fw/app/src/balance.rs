@@ -27,7 +27,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
         ticker.next().await;
         let (imu, feedback) = {
             let mut runtime = RUNTIME.lock().await;
-            runtime.drain_inputs()
+            runtime.drain_inputs(config.control.pitch_trim_deg)
         };
         let mut command = Command::disabled();
 

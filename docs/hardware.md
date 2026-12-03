@@ -282,7 +282,7 @@ reachable. The full command sequence is in [`getting-started.md`](getting-starte
 - [ ] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
 - [ ] Pico is flashed over USB BOOTSEL as UF2 and checked with `picotool verify` (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
 - [ ] Radio is bound on the same ELRS major version; channel map, arm gate and failsafe verified; `[radio]` in `robot.toml` updated from the channel monitor.
-- [ ] Gains measured and added to `[control]` in `robot.toml` before arming is enabled.
+- [ ] Equilibrium pitch recorded as `[control] pitch_trim_deg`, and gains measured into `[control]`, before arming is enabled.
 
 ### 10.3 Open powered-run tests
 

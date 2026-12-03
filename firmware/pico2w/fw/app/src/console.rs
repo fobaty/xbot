@@ -450,6 +450,7 @@ fn motor_rejection(rejection: MotorRejection) -> &'static str {
 fn arm_rejection(rejection: ArmRejection) -> &'static str {
     match rejection {
         ArmRejection::GainsAbsent => "balance gains are absent",
+        ArmRejection::HomeAbsent => "equilibrium pitch is not recorded",
         ArmRejection::NotArmed => "arm requires IDLE",
         ArmRejection::RadioArmed => "armed by the transmitter",
         ArmRejection::NoConsent => "operator consent required",

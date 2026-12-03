@@ -392,10 +392,13 @@ impl BenchCheck {
                     self.fail_now(text.clone());
                 }
             }
-            // Gains are checked before consent, so a gainless robot names the
-            // gains. Both answers prove the request was not granted.
+            // Gains and the recorded equilibrium are checked before consent,
+            // so a bare robot names those. Every accepted answer proves the
+            // request was not granted.
             (Expect::RejectedArm, Message::Rejected(text)) => {
-                if contains(text, "balance gains are absent") || contains(text, "operator consent")
+                if contains(text, "balance gains are absent")
+                    || contains(text, "equilibrium pitch")
+                    || contains(text, "operator consent")
                 {
                     self.complete(Outcome::Pass, text.clone());
                 } else {

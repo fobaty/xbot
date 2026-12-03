@@ -56,7 +56,8 @@ session also appends to `logs/xbot-events.log`.
 A **Bench check** panel runs a fixed script against the connected Pico and
 grades every step: `PING`/`PONG`, a parsed `STATUS`, all three structured
 telemetry sections, IMU and mainboard ages below 100 ms, `cmd1`/`cmd2` zero in
-`IDLE`, `SET` refused without consent, `ARM` refused without consent, out-of-range `SET`
+`IDLE`, `SET` refused without consent, `ARM` refused without gains, recorded home
+or consent, out-of-range `SET`
 refused, and a consented setpoint that appears in `TELEM CORE` and is cleared by
 `OPERATOR OFF`. It also fails if a fault counter grows during the run. It
 refuses to start unless the firmware reports `IDLE`, and on any failed step or

@@ -173,7 +173,7 @@ async fn main(spawner: Spawner) {
     );
 
     if !config::arming_permitted() {
-        xinfo!("gains absent: arming disabled");
+        xinfo!("gains or equilibrium pitch absent: arming disabled");
     }
     let console = async {
         loop {

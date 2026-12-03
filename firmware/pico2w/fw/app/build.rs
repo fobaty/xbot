@@ -169,6 +169,14 @@ fn main() {
     output.push_str(&format!(
         "pub const BALANCE_TORQUE_LIMIT: f32 = {balance_limit}f32;\n"
     ));
+    // The equilibrium pitch is optional: an absent key means "never measured",
+    // which keeps arming refused instead of silently assuming a level sensor.
+    match sections.get("control").and_then(|values| values.get("pitch_trim_deg")) {
+        Some(text) => output.push_str(&format!(
+            "pub const PITCH_TRIM_DEG: Option<f32> = Some({text}f32);\n"
+        )),
+        None => output.push_str("pub const PITCH_TRIM_DEG: Option<f32> = None;\n"),
+    }
     for (key, group) in [
         ("RADIO_CENTER", "center"),
         ("RADIO_HALF_SPAN", "half_span"),

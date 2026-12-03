@@ -56,6 +56,11 @@ arm_threshold = 1500
 # is preferred over invented tuning values.
 # Caps balance authority so a first powered run starts well below full torque.
 torque_limit = 0.20
+# Measured pitch of the chassis standing at its mechanical equilibrium, in
+# degrees, in the telemetry sign. Every IMU pitch is shifted by this value so
+# home reads zero and the tilt guards measure lean from vertical. Leave it
+# commented out until measured: an absent key keeps arming refused.
+# pitch_trim_deg = 0.0
 # Signed pitch reference at full forward throttle. Positive means the measured
 # pitch grows when the chassis leans toward the forward wheel direction; flip
 # the sign after the bench push test if the robot drives backwards.

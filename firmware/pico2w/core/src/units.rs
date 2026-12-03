@@ -47,6 +47,14 @@ pub fn radians_to_degrees(radians: f32) -> Result<f32, CoreError> {
     checked(radians).map(|value| value * 180.0 / core::f32::consts::PI)
 }
 
+/// Moves a measured pitch into the balance frame by removing the recorded
+/// equilibrium angle, so a level chassis reads zero.
+pub fn home_relative_pitch(pitch_rad: f32, trim_deg: f32) -> Result<f32, CoreError> {
+    let pitch = checked(pitch_rad)?;
+    let trim = degrees_to_radians(trim_deg)?;
+    checked(pitch - trim)
+}
+
 /// Converts revolutions per minute to radians per second.
 pub fn rpm_to_radians_per_second(rpm: f32) -> Result<f32, CoreError> {
     checked(rpm).map(|value| value * 2.0 * core::f32::consts::PI / 60.0)
@@ -142,6 +150,23 @@ mod tests {
         assert!((radians - core::f32::consts::PI).abs() < 1e-6);
         let degrees = radians_to_degrees(radians).unwrap();
         assert!((degrees - 180.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn home_relative_pitch_removes_the_recorded_equilibrium() {
+        let home = degrees_to_radians(3.0).unwrap();
+        assert_eq!(home_relative_pitch(home, 3.0).unwrap(), 0.0);
+        let below = degrees_to_radians(1.0).unwrap();
+        let relative = home_relative_pitch(below, 3.0).unwrap();
+        assert!((radians_to_degrees(relative).unwrap() + 2.0).abs() < 1e-4);
+        assert_eq!(
+            home_relative_pitch(f32::NAN, 0.0),
+            Err(CoreError::NonFiniteValue)
+        );
+        assert_eq!(
+            home_relative_pitch(0.0, f32::NAN),
+            Err(CoreError::NonFiniteValue)
+        );
     }
 
     #[test]

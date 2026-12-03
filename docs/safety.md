@@ -28,7 +28,12 @@ tilt cutoff override every setpoint source.
 ## Arming authorities
 
 Arming needs measured `[control]` gains; without them the firmware creates no
-balance controller and refuses every arm request.
+balance controller and refuses every arm request. It also needs
+`[control] pitch_trim_deg`, the pitch measured when the chassis stands at its
+mechanical equilibrium: the firmware subtracts it from every IMU pitch, so
+"home" reads zero and the tilt guard measures lean from vertical rather than
+from a mounting offset. Without the key the console answers
+`REJECTED: equilibrium pitch is not recorded`.
 
 - **Console** — `ARM` over USB. Accepted only in `IDLE`, with `OPERATOR ON`,
   fresh IMU and mainboard data, and a tilt inside `tilt_limit_deg`. It is a

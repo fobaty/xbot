@@ -42,6 +42,7 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
         },
         control: ControlConfig {
             torque_limit: BALANCE_TORQUE_LIMIT,
+            pitch_trim_deg: PITCH_TRIM_DEG,
         },
         links: LinkConfig {
             radio_baud: RADIO_BAUD,
@@ -54,10 +55,11 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
     Ok(config)
 }
 
-/// Gains are absent in `robot.toml` until measured on the bench; the firmware
-/// must then refuse arming instead of inventing tuning values.
+/// Gains and the equilibrium pitch are absent in `robot.toml` until measured on
+/// the bench; the firmware must then refuse arming instead of inventing a
+/// controller or assuming the sensor is level.
 pub fn arming_permitted() -> bool {
-    BALANCE_CONFIG.is_some()
+    BALANCE_CONFIG.is_some() && PITCH_TRIM_DEG.is_some()
 }
 
 /// Radio endpoints come only from `robot.toml` and the validated codec.
