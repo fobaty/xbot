@@ -20,6 +20,8 @@ pub enum ConsoleCommand {
     TelemetrySections(u8),
     LogStream(bool),
     LogDump,
+    /// Last raw feedback block, for bench diagnosis of the incoming wire.
+    Rxb,
     /// Explicit consent for debug setpoints; never grants arming.
     Operator(bool),
     Set {
@@ -100,6 +102,13 @@ pub fn parse_console(line: &str) -> Result<ConsoleCommand, CoreError> {
             .next()
             .is_none()
             .then_some(command)
+            .ok_or(CoreError::FramingError);
+    }
+    if verb.eq_ignore_ascii_case("RXB") {
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Rxb)
             .ok_or(CoreError::FramingError);
     }
     if verb.eq_ignore_ascii_case("OPERATOR") {
@@ -199,6 +208,8 @@ mod tests {
         assert_eq!(parse_console("LOG DUMP"), Ok(ConsoleCommand::LogDump));
         assert!(parse_console("LOG MAYBE").is_err());
         assert!(parse_console("TELEM WATCHDOG").is_err());
+        assert_eq!(parse_console("RXB"), Ok(ConsoleCommand::Rxb));
+        assert!(parse_console("RXB now").is_err());
     }
 
     #[test]

@@ -106,14 +106,27 @@ async fn handle_line(
             let runtime = RUNTIME.lock().await;
             let _ = write!(
                 answer,
-                "STATE {} FAULTS {} IMU_MS {} LINK_MS {} BRIDGE_BYTES {}",
+                "STATE {} FAULTS {} IMU_MS {} LINK_MS {} BRIDGE_BYTES {} LINK_ERRS {} CRC_ERRS {}",
                 state_name(runtime.state),
                 runtime.fault_count(),
                 now_ms().wrapping_sub(runtime.last_imu_ms),
                 now_ms().wrapping_sub(runtime.last_feedback_ms),
                 runtime.bridge_bytes(),
+                runtime.faults.counters.mainboard_link_lost,
+                runtime.faults.counters.crc_failure,
             );
         }
+        Ok(ConsoleCommand::Rxb) => match crate::mainboard::last_block().await {
+            None => {
+                let _ = answer.push_str("RXB none");
+            }
+            Some(bytes) => {
+                let _ = answer.push_str("RXB");
+                for byte in bytes {
+                    let _ = write!(answer, " {:02X}", byte);
+                }
+            }
+        },
         Ok(ConsoleCommand::Telemetry(enabled)) => {
             let mut runtime = RUNTIME.lock().await;
             runtime.telemetry_enabled = enabled;

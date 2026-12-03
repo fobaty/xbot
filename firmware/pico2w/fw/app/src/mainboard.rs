@@ -4,12 +4,22 @@
 //! reads. Both use the latest-value command queue; feedback frames may drop.
 
 use embassy_rp::uart::{self, Async, UartRx, UartTx};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::mutex::Mutex;
 use embassy_time::{with_timeout, Duration};
 use xbot_core::state::FaultCode;
 use xbot_fw_codec::mainboard::{FeedbackDecoder, COMMAND_LEN, FEEDBACK_LEN};
 
 use crate::config::MAINBOARD_UART_BAUD;
 use crate::shared::{COMMANDS, FEEDBACK_FRAMES, RUNTIME};
+
+/// Last block the UART delivered, kept so a bench probe can compare the wire
+/// bytes with `docs/protocol.md` even when the decoder rejects the frame.
+static LAST_BLOCK: Mutex<CriticalSectionRawMutex, Option<[u8; FEEDBACK_LEN]>> = Mutex::new(None);
+
+pub async fn last_block() -> Option<[u8; FEEDBACK_LEN]> {
+    *LAST_BLOCK.lock().await
+}
 
 pub fn uart_config() -> uart::Config {
     let mut config = uart::Config::default();
@@ -44,6 +54,7 @@ pub async fn feedback_rx(mut rx: UartRx<'static, Async>, timeout_ms: u32) -> ! {
         .await;
         match received {
             Ok(Ok(())) => {
+                *LAST_BLOCK.lock().await = Some(block);
                 let before = decoder.crc_errors();
                 for &byte in &block {
                     if let Some(frame) = decoder.feed(byte) {
