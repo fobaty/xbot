@@ -19,11 +19,11 @@ operator event log. The debug setpoint is driven by a spring-return joystick
 with fine trim sliders; releasing the stick sends zero.
 
 `ARM` requests console authority and then acts as a 10 Hz heartbeat: the
-firmware accepts it only with measured gains, consent and fresh sensors, and
-disarms once the window stops repeating it. The RC transmitter remains an
-optional second authority. STOP is always available: it sends `DISARM`, `SET 0
-0`, then `OPERATOR OFF`, and clears the local stick. `Esc` triggers the same
-stop.
+firmware accepts it only with the `[control]` gains and home present, consent and
+fresh sensors, and disarms once the window stops repeating it. The RC transmitter
+remains an optional second authority. STOP is always available: it sends
+`DISARM`, `SET 0 0`, then `OPERATOR OFF`, and clears the local stick. `Esc`
+triggers the same stop.
 
 ```sh
 cargo run -p xbot-console -- --list
@@ -71,10 +71,11 @@ The **Motor bench** panel holds an open-loop `MOTOR` demand down only while the
 button is pressed. It streams at 10 Hz, sends `MOTOR OFF` on release, consent
 change, **STOP** and disconnect, and shows the mainboard's echoed `cmd1`/`cmd2`
 plus wheel speed. The firmware scales the demand by
-`[bench] motor_torque_limit`, refuses it outside `IDLE`, requires operator
+`[bench] motor_speed_limit`, refuses it outside `IDLE`, requires operator
 consent and fresh IMU/mainboard data, and disables the drivers when a refresh is
 late. It is a wiring and feedback check, not arming: the balance controller is
-never involved and arming still needs measured gains plus a verified radio.
+never involved, and arming still needs the `[control]` gains and the recorded
+equilibrium pitch.
 
 Parsing, state and recording are pure and host-tested without a port or a
 window.
@@ -88,24 +89,32 @@ line; the PIO UART transport is added at build step 6.
 
 ## `xbot-sim`
 
-Designs the six `[control]` gains from one measured bench number and checks the
-result before anything is flashed. The plant is the inverted pendulum
+> **Torque-mode tool, not the current firmware path.** The mainboard build runs
+> `CTRL_MOD_REQ = SPD_MODE`, where the Pico commands wheel speed and the STM32
+> closes the speed loop. The firmware now uses the speed-mode cascade described
+> in `docs/getting-started.md` §9. `xbot-sim` still models the ideal
+> `TRQ_MODE` plant and prints torque-mode gains; **do not paste its block into
+> `robot.toml` while `SPD_MODE` is selected.** It is kept for a future
+> `TRQ_MODE` build.
+
+Designs torque-mode `[control]` gains from one measured bench number and checks
+the result before anything is flashed. The plant is the inverted pendulum
 `tilt'' = (g / h) * tilt - K * torque`, where `K` is the angular acceleration
 one unit of normalised torque produces, measured with the open-loop `MOTOR`
 step. The simulation uses the real `BalanceController` from `xbot-core`, so the
-printed gains and the simulated response cannot drift from the firmware.
+printed gains and the simulated response cannot drift from that controller.
 
 ```sh
 cargo run -p xbot-sim -- --accel 40 --height 0.20 --omega 7 --zeta 0.7 \
   --torque-limit 0.20 --drive-tilt-deg 6 --steering-gain 0.3 --integral-limit 0.1
 ```
 
-It prints a paste-ready `[control]` block plus a verdict (settles, oscillates,
-starved by `torque_limit`, or diverged) and exits non-zero unless the loop
-settles. It owns no robot numbers: every value comes from the command line,
-which keeps `robot.toml` the only source of truth. The ideal plant ignores
-friction, actuator delay and wheel slip, so a pass here is a precondition for a
-suspended bench run, not a substitute for it.
+It prints a block plus a verdict (settles, oscillates, starved by
+`--torque-limit`, or diverged) and exits non-zero unless the loop settles. It owns
+no robot numbers: every value comes from the command line, which keeps
+`robot.toml` the only source of truth. The ideal plant ignores friction,
+actuator delay and wheel slip, so a pass here is a precondition for a suspended
+bench run, not a substitute for it.
 
 `xbot-console` is self-contained; `xbot-node` and `xbot-sim` depend on
 `xbot-core` for shared types and validation. Run all host tests with

@@ -1,8 +1,8 @@
 # XBOT STM32F103 build tree
 
 This is the only STM32 firmware tree that XBOT builds and flashes. It is
-generated from `../eferu-foc/` by applying `../patches/0001` and
-`../patches/0002`; see `../SOURCES.md` for hashes and regeneration steps.
+generated from `../eferu-foc/` by applying `../patches/0001` through
+`../patches/0004`; see `../SOURCES.md` for hashes and regeneration steps.
 
 Configuration relevant to XBOT, all in `Inc/config.h`:
 

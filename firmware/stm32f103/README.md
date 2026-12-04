@@ -8,8 +8,10 @@ runs a patched third-party C firmware in speed/`SPD_MODE` configuration.
 Both trees are committed. `eferu-foc/` is the pristine upstream snapshot at
 `efb438b`; `xbot-fork/` is that tree plus the recorded patches under `patches/`.
 Provenance and regeneration steps are in `SOURCES.md`.
-`xbot-fork/` is the only tree that XBOT builds. It was flashed on 2026-11-30
-and verified by read-back, but has not been powered-tested on the bench.
+`xbot-fork/` is the only tree that XBOT builds. It was flashed and verified by
+read-back, and has since been powered on the bench: the serial link, wheel-speed
+feedback and motor enable cue work. The balance loop that runs on the Pico is
+not yet stable, which is a controller-tuning matter, not a mainboard fault.
 
 ## Build and flash procedure
 
@@ -46,6 +48,17 @@ when the DMA start races the previous completion. Either wedges the feedback
 link until a power cycle while the motor loop keeps running. `patches/0003`
 re-arms RX from `HAL_UART_ErrorCallback` and aborts a transmit that has not
 completed within 10 ms.
+
+## XBOT deltas in the main loop (patch 0004)
+
+- The motor-enable cue is timer driven (`beepPair()` / `beepService()`), not the
+  vendor `beepShort()` plus `HAL_Delay()`. The blocking cue stalled the main loop
+  for 100 ms on the exact edge where the Pico arms, which the Pico saw as a lost
+  mainboard link and turned into a fault.
+- A live control link suppresses the inactivity poweroff. The vendor timer counts
+  a wheel command as activity only above 50 counts, and a balance command sits
+  below that, so the board would otherwise cut power mid-run after
+  `INACTIVITY_TIMEOUT`.
 
 ## Reference only
 

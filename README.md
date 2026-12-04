@@ -50,11 +50,11 @@ are in [`docs/wiring.md`](docs/wiring.md).
 
 ## Authority model
 
-| Actor | May propose setpoints | May arm | May command torque |
+| Actor | May propose setpoints | May arm | May command the motors |
 |---|---|---|---|
-| RC transmitter (ExpressLRS) | yes | **yes (only source)** | via Pico |
+| RC transmitter (ExpressLRS) | yes | yes (optional, later) | via Pico |
 | Mission computer (RPi) | yes | no | no |
-| USB console (`xbot-console`) | yes, with explicit operator flag | no | no |
+| USB console (`xbot-console`) | yes, with explicit operator flag | yes, deadman heartbeat | via Pico (`SET`, bench `MOTOR`) |
 | STM32F103 mainboard | no | no | yes, bounded by Pico + its own limits |
 
 The latching kill switch is a hardware emergency stop independent of firmware.
@@ -84,11 +84,13 @@ flowchart TB
 ```
 
 The balance loop depends on neither external link: losing the radio or the
-mission computer zeroes setpoints, it does not cut motor torque. Only the radio
-can arm. The mainboard zeroes torque on its own after a command timeout even if
-the Pico watchdog fails. Rates, frame formats and limits are owned by
-[`robot.toml`](robot.toml) and [`docs/protocol.md`](docs/protocol.md); the state
-machine and watchdog chain are in [`docs/safety.md`](docs/safety.md).
+mission computer zeroes setpoints, it does not cut the motor command. The robot
+arms from the console (a 10 Hz `ARM` heartbeat that also acts as the deadman) or
+from the transmitter once that path is enabled. The mainboard zeroes its target
+on its own after a command timeout even if the Pico watchdog fails. Rates, frame
+formats and limits are owned by [`robot.toml`](robot.toml) and
+[`docs/protocol.md`](docs/protocol.md); the state machine and watchdog chain are
+in [`docs/safety.md`](docs/safety.md).
 
 ## Single source of truth
 
@@ -148,10 +150,10 @@ pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` holds the
 Embassy tasks (IMU, mainboard link, balance tick, USB console, watchdog, XR1
 radio and RPi mission link); the pure `core/` layer and its host tests are green.
 `app/xbot-console` opens the Pico's CDC-ACM port for live command/reply testing,
-telemetry capture and session recording. Arming needs measured gains; the
-console arms on a 10 Hz heartbeat, the RC transmitter is an optional second
-authority. `app/xbot-sim` turns the one bench-measured plant number into the
-`[control]` gains and simulates the loop before it is flashed.
+telemetry capture and session recording. Arming needs the `[control]` gains and
+the equilibrium pitch present; the console arms on a 10 Hz heartbeat, the RC
+transmitter is an optional second authority. `app/xbot-sim` designs
+`TRQ_MODE` gains, so it does not apply while the mainboard runs `SPD_MODE`.
 
 ## Quality gates
 

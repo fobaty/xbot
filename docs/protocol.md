@@ -29,10 +29,15 @@ Command, 9 bytes (`SerialCommand` in `Inc/util.h`):
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 2 | start, `0xABCD` little-endian (wire bytes CD AB) |
-| 2 | 2 | steer, `i16`, -1000..1000 |
-| 4 | 2 | speed, `i16`, -1000..1000 |
+| 2 | 2 | steer, `i16`, -1000..1000; left wheel speed setpoint under `TANK_STEERING` |
+| 4 | 2 | speed, `i16`, -1000..1000; right wheel speed setpoint under `TANK_STEERING` |
 | 6 | 1 | enable, `u8`; motors enable only when this is 1 and both inputs are near centre |
 | 7 | 2 | 16-bit XOR over little-endian words in bytes 0..6; the odd trailing byte goes into the low half |
+
+The STM32 build defines `TANK_STEERING`, so it does **not** mix these fields:
+`steer` reaches the left bridge and `speed` the right bridge directly. Both are
+wheel-speed setpoints because `CTRL_MOD_REQ = SPD_MODE`. The names survive from
+the upstream union layout; the Pico encoder treats them as left and right.
 
 Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
 
@@ -53,9 +58,9 @@ Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
 | 27 | 1 | isCharging, `u8` |
 | 28 | 2 | 16-bit XOR of the 16-bit fields; `statusCode` and `isCharging` are each folded into the low half |
 
-The mainboard zeroes torque after `command_timeout_ms` (`robot.toml`, 100 ms,
-implemented as 20 x 5 ms main-loop ticks) without a valid frame. That timeout
-is independent of the Pico watchdog. The XOR primitive is implemented and
+The mainboard zeroes the wheel command after `command_timeout_ms` (`robot.toml`,
+100 ms, implemented as 20 x 5 ms main-loop ticks) without a valid frame. That
+timeout is independent of the Pico watchdog. The XOR primitive is implemented and
 tested in `xbot-core`; the command encoder, feedback decoder and streaming
 resynchroniser are implemented in `firmware/pico2w/fw/codec/`.
 
@@ -193,10 +198,12 @@ line at 128 characters. Replies are one line each.
 | `LOG DUMP` | Emit every retained log line once; reply `OK` |
 | `OPERATOR ON` / `OPERATOR OFF` | Explicit consent for debug setpoints and console arming; `OFF` also disarms; reply `OK` |
 | `SET <throttle> <steer>` | Setpoints in `-1..=1`, accepted only while operator consent is active; reply `OK` or `REJECTED` |
-| `MOTOR <throttle> <steer>` | Open-loop bench demand in `-1..=1`, scaled by `[bench] motor_torque_limit`; accepted only in `IDLE` with consent and fresh IMU/mainboard data; reply `OK` or `REJECTED` |
+| `MOTOR <throttle> <steer>` | Open-loop bench demand in `-1..=1`, scaled by `[bench] motor_speed_limit`; accepted only in `IDLE` with consent and fresh IMU/mainboard data; reply `OK` or `REJECTED` |
 | `MOTOR OFF` | Stop the bench motor test immediately; reply `OK` |
 | `ARM` | Console arm start, then the heartbeat that keeps it alive; reply `OK` or `REJECTED: <reason>` |
 | `DISARM` | Drop console authority immediately; reply `OK` |
+| `CLEAR` | Clear a `FAULT` latch and return to `IDLE`; reply `OK` or `REJECTED: no fault latched` |
+| `FAULTS` | Reply `FAULTS IMU <n> LINK <n> TILT <n> WDOG <n> BATT <n> RADIO <n> CHG <n> CRC <n>` |
 
 Operator consent is session state on the Pico. `OPERATOR OFF` clears any stored
 setpoint, stops the bench motor test and drops console authority. Consent never
@@ -222,19 +229,26 @@ disarms. `STATUS` reports the union as `ARM` and the console source as
 `REJECTED: balance gains are absent` or
 `REJECTED: equilibrium pitch is not recorded`.
 
-Only a console-armed session turns `SET` into motion: throttle shifts the pitch
-reference by `[control] drive_tilt_limit_deg` and steering is differential.
-Balance torque is capped by `[control] torque_limit`. Arming from the radio
-keeps its own edge behaviour and is not cancelled by an idle transmitter while
-the console holds authority.
+Only an armed session turns `SET` into motion: the outer speed PID turns
+wheel-speed error into a tilt reference, the inner angle PID turns tilt error
+and gyro pitch rate into a common wheel-speed command, and steering adds a
+differential. Throttle sets the target speed. The common command is capped by
+`[control] speed_limit`. Arming from the radio keeps its own edge behaviour and
+is not cancelled by an idle transmitter while the console holds authority.
+
+Every balance session starts with both wheel commands held at zero for
+`[control] arm_settle_ms`: the mainboard enables its bridges only while both
+commanded speeds are below 50 units, so moving straight from `IDLE` to a live
+command would leave the motors disabled. Leaving `BALANCE` clears the
+controller state so a later session cannot inherit accumulated integral.
 
 `MOTOR` is a bench-only open-loop test, not arming: it is refused unless the
 firmware is `IDLE`, operator consent is on, an IMU sample newer than
 `command_timeout_ms` keeps the chassis inside `tilt_limit_deg`, and mainboard
-feedback is equally fresh. The demand is scaled by `[bench] motor_torque_limit`
+feedback is equally fresh. The demand is scaled by `[bench] motor_speed_limit`
 and must be refreshed at least every `motor_hold_ms`, otherwise the drivers are
 disabled. The first `motor_settle_ms` of a test enable the motors with zero
-torque, because the mainboard only enables while both inputs sit near centre.
+command, because the mainboard only enables while both inputs sit near centre.
 `MOTOR OFF`, `OPERATOR OFF`, leaving `IDLE` and a console disconnect all stop
 the test. The demands are deliberately not part of the setpoint arbitration and
 never reach the balance controller.
@@ -257,7 +271,11 @@ non-finite values before storing a sample.
 The compact line above stays for compatibility. For full inspection the
 firmware emits one section per tick, cycling through the enabled sections at
 the configured period. Every field is decimal ASCII; a missing value is never
-invented — a section is emitted only from data that has been received.
+invented — a section is emitted only from data that has been received. Emission
+runs on its own deadline, not on inbound traffic, so a 10–20 Hz command stream
+cannot starve it; with all three sections enabled each one arrives once per
+three periods, which is why bench diagnosis lowers
+`console_telemetry_period_ms`.
 
 ```
 TELEM CORE <state_tag> <fault_count> <imu_age_ms> <link_age_ms> <bridge_bytes> <arm_attempts> <operator> <has_setpoint> <throttle> <steer> <setpoint_age_ms>
@@ -291,22 +309,22 @@ a malformed or non-monotonic line.
 
 `xbot-console` is the host front end: it opens the CDC-ACM port, sends these
 commands, shows replies, keeps the full latest state of every section and the
-log ring, and records telemetry and operator actions as CSV. It never arms the
-robot.
+log ring, and records telemetry and operator actions as CSV.
 
 ## Command arbitration
 
 Latest value only; commands are never queued and stale setpoints are never
-replayed. Order of precedence:
+replayed. Order of precedence once the robot is armed by either authority:
 
-1. Radio disarmed → zero torque, no balancing.
+1. Not armed by the console or the radio → zero setpoints, balancing continues.
 2. Fresh valid mission frame within the authority window → mission setpoints,
    clamped by the Pico.
 3. Radio stick deflection above the deadband (`robot.toml`) → radio for
    `radio_reassert_ms` (`robot.toml`) after the last deflection.
-4. Valid USB debug command → setpoints only, explicit flag, no arming.
+4. Valid USB debug command → console setpoints, explicit operator flag.
 5. Radio link up → radio.
 6. Neither link → zero setpoints, keep balancing.
 
-Only the radio can arm. Tilt cutoff and charger interlock override every
-source.
+The console and the radio are the two arming authorities: the console needs a
+10 Hz `ARM` heartbeat, the radio uses its own switch edge. Tilt cutoff and
+charger interlock override every source.

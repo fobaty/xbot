@@ -27,13 +27,20 @@ tilt cutoff override every setpoint source.
 
 ## Arming authorities
 
-Arming needs measured `[control]` gains; without them the firmware creates no
-balance controller and refuses every arm request. It also needs
-`[control] pitch_trim_deg`, the pitch measured when the chassis stands at its
-mechanical equilibrium: the firmware subtracts it from every IMU pitch, so
+Arming needs the `[control]` gains to be present; without them the firmware
+creates no balance controller and refuses every arm request. The values in
+`robot.toml` are the reference cascade expressed per degree and per rpm, and they
+are a starting point to tune, not a measurement for this chassis. Arming also
+needs `[control] pitch_trim_deg`, the pitch measured when the chassis stands at
+its mechanical equilibrium: the firmware subtracts it from every IMU pitch, so
 "home" reads zero and the tilt guard measures lean from vertical rather than
 from a mounting offset. Without the key the console answers
 `REJECTED: equilibrium pitch is not recorded`.
+
+Gains alone do not make an arm safe. The loop's sign comes from three bench
+checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command
+direction and the measured speed sign — and a wrong sign turns the controller
+into positive feedback. Do those checks before the first armed run.
 
 - **Console** — `ARM` over USB. Accepted only in `IDLE`, with `OPERATOR ON`,
   fresh IMU and mainboard data, and a tilt inside `tilt_limit_deg`. It is a
@@ -48,12 +55,14 @@ open-loop way to energise the motors while disarmed.
 
 ## Watchdog chain
 
-1. Pico watchdog is fed only after a healthy balance step (period in
-   `robot.toml`), a fresh
-   BNO055 sample and a valid mainboard feedback frame in the same cycle.
-2. STM32F103 has an independent serial timeout that zeroes torque on missing
+1. The Pico watchdog starts on the first armed cycle and is fed only after a
+   healthy balance step (period in `robot.toml`), a fresh BNO055 sample and a
+   valid mainboard feedback frame in the same cycle. Outside `BALANCE` it stays
+   fed: a started RP2350 watchdog cannot be stopped, and a normal disarm must
+   not reset the board. `FAULT` already zeroes the command, so it is fed too.
+2. STM32F103 has an independent serial timeout that zeroes the wheel command on missing
    commands, plus its own IWDG.
-3. A missed feed drives `FAULT` and safe torque zero; it does not retry
+3. A missed feed drives `FAULT` and safe command zero; it does not retry
    silently.
 
 ## Faults
@@ -63,9 +72,9 @@ Rejected frames increment a counter instead of emitting repeated log entries.
 
 | Severity | Meaning | Example |
 |---|---|---|
-| `INFO` | Recoverable, no torque change | Rejected frame counted |
+| `INFO` | Recoverable, no command change | Rejected frame counted |
 | `WARN` | Degraded authority | Weak battery, stale mission frame |
-| `CRITICAL` | Torque must be zeroed | IMU timeout, mainboard link loss, tilt cutoff |
+| `CRITICAL` | Motor command must be zeroed | IMU timeout, mainboard link loss, tilt cutoff |
 | `LATCHED` | Requires explicit recovery | E-stop, watchdog bite, self-test failure |
 
 Fault codes are enumerated in `xbot-core` so both firmware and host tools use
@@ -82,8 +91,11 @@ are defined only in `robot.toml`. No firmware module may hard-code a copy.
 - No powered run without explicit approval.
 - Wheels lifted and kill switch reachable for every bench step.
 - Console arming is the bench path until the radio is bound; it requires
-  measured gains, `OPERATOR ON` and a live 10 Hz heartbeat, and every run starts
-  with `[control] torque_limit` well below full authority.
+  `[control]` gains and home in `robot.toml`, `OPERATOR ON` and a live 10 Hz
+  heartbeat, and every run starts with `[control] speed_limit` well below full
+  authority. Each session begins with `[control] arm_settle_ms` of zero wheel
+  command, because the mainboard enables its bridges only while both commands
+  are below 50 units.
 - A console-armed run keeps USB attached for the heartbeat, so it must not add a
   second ground path: use a USB isolator or a battery-powered host with no
   charger connected.
@@ -91,7 +103,7 @@ are defined only in `robot.toml`. No firmware module may hard-code a copy.
   while disarmed. It runs only in `IDLE`, only with `OPERATOR ON`, holds for at
   most `motor_hold_ms` without a refresh, stops on `MOTOR OFF`/`OPERATOR
   OFF`/leaving `IDLE`/disconnect, and its demand is capped by `[bench]
-  motor_torque_limit`. It never feeds the balance controller.
+  motor_speed_limit`. It never feeds the balance controller.
 - Regeneration is expected when leaning back; keep regen current limited and
   start runs near the configured charge limit.
 - Never introduce a second ground path through USB while powered.

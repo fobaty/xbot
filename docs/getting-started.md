@@ -6,16 +6,18 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (updated 2026-12-01).** The STM32F103 tree builds cleanly and
-was flashed and read-back-verified on 2026-11-30, but has not been powered-tested
-on the bench. The Pico `core/` and `fw/codec/` host tests are green, `xbot-fw`
-cross-builds, and the ELF was written to Pico flash over USB BOOTSEL and checked
-with `picotool verify`. The console smoke test was re-run on 2026-12-01: `PING`
-replies `PONG`, `STATUS` reports `IDLE`, and `TELEM CORE|IMU|MB` are populated.
-The mainboard link is healthy — `LINK_MS` stays in the low milliseconds and
-`TELEM MB` shows live position, current and battery values. Arming is disabled
-because `robot.toml` `[control]` has no measured gains yet. Every powered step
-requires explicit approval.
+**Current state (updated 2026-12-03).** The STM32F103 tree builds, is flashed and
+read-back-verified, and runs the patched `SPD_MODE` build with tank steering; its
+serial link, wheel feedback and non-blocking enable cue all work on the bench.
+The Pico `core/` and `fw/codec/` host tests are green, `xbot-fw` cross-builds,
+and the ELF was written over USB BOOTSEL and checked with `picotool verify`. The
+console smoke test passes: `PING`, `STATUS`, every telemetry section and the arm
+rejections. Console arming is implemented, and each session starts with
+`arm_settle_ms` of zero wheel command. `[control]` carries the reference cascade
+gains and the recorded home, but the balance loop is **not yet stable**: short
+armed hold runs oscillate with the command pinned at the cap, so the gains are
+being retuned and no powered run has been approved. The three sign checks in §9
+come first, and every powered step requires explicit approval.
 
 ## 1. Install the tools
 
@@ -38,9 +40,10 @@ in [`firmware/stm32f103/SOURCES.md`](../firmware/stm32f103/SOURCES.md).
 - [`docs/hardware.md` §10](hardware.md#10-bench-checklist) — the bench checklist, in the order it must be done.
 
 Non-negotiables: wheels lifted, kill switch reachable, no second ground path
-through USB, no powered run without explicit approval. Arming needs measured
-gains; the console arms on a heartbeat, the RC transmitter is an optional
-second authority, and the mission computer only proposes setpoints.
+through USB, no powered run without explicit approval. Arming needs the
+`[control]` gains and home; the console arms on a heartbeat, the RC transmitter
+is an optional second authority, and the mission computer only proposes
+setpoints.
 
 ## 3. Host checks (power off)
 
@@ -76,7 +79,8 @@ Nothing in this step is powered.
 ## 5. Flash the STM32F103 mainboard
 
 The only build tree is `firmware/stm32f103/xbot-fork/`. Its settings are derived
-from `robot.toml` through `patches/0002`; do not edit `Inc/config.h` in place.
+from `robot.toml` through `patches/0002`, and its main-loop deltas live in
+`patches/0004`; do not edit `Inc/config.h` or `Src/` in place.
 
 ```sh
 make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART
@@ -131,10 +135,10 @@ cargo run -p xbot-console -- --port /dev/cu.usbmodemXXXX   # macOS; Linux: /dev/
 
 Select the Pico port and press **Connect**, or start with `--demo` to inspect
 the window without hardware. `PING` must reply `PONG`; `STATUS` must report a
-state; `TELEM ALL` must show populated sections. `ARM` must reply
-`REJECTED: balance gains are absent` until step 9 fills `[control]`; with gains
-present it is accepted only with consent and fresh sensors. Console commands and
-replies are owned by
+state; `TELEM ALL` must show populated sections. `ARM` is refused until
+`OPERATOR ON` and fresh sensors, and a missing gains block or home names the
+missing piece; once steps 1–5 of §9 are done, `ARM` plus a 10 Hz heartbeat is
+accepted. Console commands and replies are owned by
 [`docs/protocol.md`](protocol.md#usb-console-text-protocol).
 
 With the link open and the firmware in `IDLE`, press **Run checks** in the
@@ -153,7 +157,7 @@ With the wheels in the air, connect, tick **Operator consent**, and hold
 **Hold to run** in the **Motor bench** panel. The console streams
 `MOTOR <throttle> <steer>` at 10 Hz while the button is down and sends
 `MOTOR OFF` on release, on consent change, on **STOP** and on disconnect. The
-firmware scales the demand by `[bench] motor_torque_limit`, refuses it outside
+firmware scales the demand by `[bench] motor_speed_limit`, refuses it outside
 `IDLE`, and disables the drivers when the demand is not refreshed within
 `motor_hold_ms`. Watch `cmd1`/`cmd2` and the wheel speeds in the same panel to
 confirm the command reached the mainboard and the encoders answer.
@@ -164,22 +168,27 @@ never runs the balance controller and never energises the motors outside
 
 ### Console arm (bench, before the radio)
 
-Once `[control]` records the equilibrium pitch and has measured gains, the
-console can arm without the radio:
+Once `[control]` records the equilibrium pitch and carries gains, the console can
+arm without the radio:
 
 1. Wheels on the ground, held by hand or on a stand, kill switch reachable, and
    a single ground path through USB (isolator or battery-powered host).
 2. Tick **Operator consent**, then press **ARM**. The firmware accepts only in
    `IDLE` with fresh IMU/mainboard data and a tilt inside `tilt_limit_deg`.
+   Both wheels are held at zero for `[control] arm_settle_ms` while the
+   mainboard enables its bridges (two short beeps); keep holding the chassis
+   still until then.
 3. Hold the joystick forward for a short push; the console keeps the arm alive
    with a 10 Hz `ARM` heartbeat and streams `SET` while the stick moves.
 4. Release the stick, then **STOP** (or `Esc`): `DISARM`, `SET 0 0`,
    `OPERATOR OFF`.
 
 Losing the window, the cable or the heartbeat disarms within
-`console_arm_timeout_ms`. The torque is capped by `[control] torque_limit`, and
-`[control] drive_tilt_limit_deg` sets the lean at full throttle; if the robot
-drives backwards, flip that sign rather than editing firmware.
+`console_arm_timeout_ms`. Throttle sets a target wheel speed capped by
+`[control] drive_speed_limit_rpm`, the common command is capped by
+`[control] speed_limit`, and `[control] drive_tilt_limit_deg` sets the lean the
+speed loop may request; if the robot drives backwards, follow the sign checks
+in §9 rather than editing firmware.
 
 ## 8. Bind and calibrate the radio
 
@@ -192,50 +201,80 @@ drives backwards, flip that sign rather than editing firmware.
 4. The radio stays out of the arm chain until this step is complete; console
    arming is the bench path meanwhile.
 
-## 9. Record home, measure gains, then enable arming
+## 9. Record home, check the mapping, then enable arming
 
-`robot.toml` `[control]` has no gains yet, so `xbot-fw` refuses every arm
-request, console or radio. Home and gains both come from bench measurements,
-not guesswork:
+The mainboard runs `SPD_MODE` with `TANK_STEERING`: the Pico commands each
+wheel's **speed**, and the STM32 closes the speed loop. That is not a torque
+interface, so a torque controller cannot work here. The firmware therefore uses
+the same cascade as the working hoverboard reference
+(`patoGarces/HoverRobot-ESP32`): an inner angle PID on pitch and gyro rate
+produces a common wheel-speed command, and an outer speed PID turns wheel-speed
+error into the tilt reference that the angle loop holds. Both loops are needed:
+a speed command proportional to tilt alone has no position stiffness, so the
+chassis would drift instead of settling.
 
 1. **Record home.** Put the chassis on its wheels at its mechanical
    equilibrium — the stance where it would balance — hold it steady, and read
-   `TELEM IMU` pitch. Uncomment `[control] pitch_trim_deg` and write that value
-   in degrees, with its sign. Rebuild and reflash: at the same stance pitch must
+   `TELEM IMU` pitch. Write that value, in degrees with its sign, into
+   `[control] pitch_trim_deg`. Rebuild and reflash: at the same stance pitch must
    now read `0.000`. If it does not, the value or sign is wrong, not the sensor.
    Every later angle, including the tilt guard, is relative to this home.
-2. **Suspend or rope-hold the chassis** so it can pitch freely but cannot
-   translate, kill switch reachable, one ground path. For the `K` measurement
-   the wheels should carry the weight, with the rope just catching a lurch.
-3. **Fix the sign.** Tilt the chassis forward by hand and watch
-   `TELEM IMU <roll> <pitch> <heading> <gyro_x> <gyro_y> <gyro_z>`. The loop
-   uses `pitch` and `gyro_y`; note which way each moves.
-4. **Measure `K`.** With `OPERATOR ON` and the robot in `IDLE`, send
-   `MOTOR 0.1 0`, wait half a second, `MOTOR 0 0`, then `MOTOR -0.1 0`. In the
-   recorded CSV take the first ~100 ms of each step and compute
-   `K = (Δgyro_y / Δt) / torque`, in `1/s²` per torque unit. Both wheels get the
-   same demand, so `gyro_y` is the pitch reaction. A positive demand must move
-   `gyro_y` **against** the pitch sign; if it moves with it, the pitch/gyro or
-   drive direction is inverted and that is a mapping fix, not a gain.
-5. **Measure `h`**, the centre of mass above the axle, in metres.
-6. **Design the loop** with `xbot-sim` (see `app/README.md`). Start with
-   `--omega 7 --zeta 0.7` and the current `torque_limit`,
-   `drive_tilt_limit_deg`, `steering_gain` and `integral_limit`. The tool prints
-   a paste-ready block and a verdict; a loop that oscillates, saturates or
-   diverges is not ready.
-7. **Paste the block** into `[control]`, rebuild and flash, and run
-   `cargo run -p xbot-console -- --check`. The ARM step must now answer
-   `REJECTED: operator consent required` (gains and home present, consent off).
-8. **First armed run on the rope**, with `torque_limit` temporarily halved, no
-   stick input: the chassis must chase the tilt back instead of oscillating.
-   Only then does §10 apply, and the first drive is a short push from the
-   console arm procedure above.
+2. **Check the pitch sign and the rate axis.** Tilt the chassis by hand toward
+   the direction you intend as forward and watch
+   `TELEM IMU <roll> <pitch> <heading> <gyro_x> <gyro_y> <gyro_z>`. Pitch must
+   grow **positive** when the chassis leans forward, and a clean rock must give
+   `d(pitch)/dt ≈ gyro_x`. `gyro_y` is roll and must not enter the pitch loop.
+   If a forward lean reads negative, negate `tilt_kp`, `tilt_ki`, `tilt_kd`
+   **and** `drive_tilt_limit_deg` together: the loop inherits the sensor sign,
+   and this is a mapping fix, not tuning.
+3. **Check the wheel command direction with the wheels off the ground.**
+   `OPERATOR ON`, then `MOTOR 1 0` applies `motor_speed_limit` to both wheels;
+   they must spin in the robot's forward direction. `MOTOR 0 1` adds a
+   differential. `TELEM MB` must show `cmd1`/`cmd2` reaching both wheels. If one
+   wheel is still, tank steering is wrong. If both spin backwards, swap the two
+   motor phases on each side: the loop derives its sign from "positive command
+   means forward", so this check comes before any armed run.
+4. **Check the measured speed sign.** With the wheels in the air, `MOTOR 0.6 0`
+   drives both wheels and `TELEM MB` must report `speedL − speedR` (what the
+   controller calls `forward_speed_rpm`) as positive; that is the sign
+   `calcAvgSpeed` uses inside the mainboard firmware. The motors are mounted
+   mirrored, so the two raw signs differ by design and a forward roll by hand
+   reads the same way. If the difference has the wrong sign, correct the
+   hall/motor phase wiring rather than negating gains. A wrong sign here makes
+   the outer loop command lean in the direction that accelerates the error.
+5. **Start from the reference gains.** `[control]` carries both loops converted
+   to per-degree and per-rpm units (`tilt_kp = 0.006`, `tilt_ki = 0.0015`,
+   `tilt_kd = 0.0012`; `speed_kp = 0.00586`, `speed_ki = 0.00128`,
+   `speed_kd = 0.00007`), `speed_limit = 0.15` (a 150 rpm command ceiling,
+   about 1.3 m/s at the wheel) and `drive_speed_limit_rpm = 20.0` (about
+   0.17 m/s at full stick).
+   Do not paste
+   torque-mode gains from `xbot-sim`: that tool models `TRQ_MODE`, while this
+   build is `SPD_MODE`. Expect to tune: the reference gains are a starting
+   point, not a guarantee for this chassis. The controller advances once per
+   fresh IMU sample (`imu_period_ms`), not once per balance tick, so the `ki`
+   terms are per second of real time whatever `balance_period_ms` is.
+6. **Rebuild and flash**, then run `cargo run -p xbot-console -- --check`. The
+   ARM step must answer `REJECTED: operator consent required` (gains and home
+   present, consent off).
+7. **First armed run on the rope**, wheels loaded, safety rope just catching a
+   lurch, no stick input. `ARM` first holds both wheels at zero for
+   `arm_settle_ms` while the mainboard enables its bridges (two short beeps),
+   then the chassis must drive under the lean and settle instead of oscillating
+   or running away. If the command saturates on every half-cycle, the authority
+   is too high: lower `speed_limit` and `tilt_kd` before touching `tilt_kp`. If
+   it accelerates away, reduce `speed_kp` or `tilt_ki`; if it is sluggish,
+   increase them. Only then does §10 apply, and the first drive
+   is a short push from the console arm procedure above.
 
-`tilt_kd` stays zero: rate damping lives in `tilt_rate_gain`, which the design
-step sets directly from `zeta`. Re-run the tool whenever `K`, `h` or the wheel
-set changes. Record the GP10 jitter evidence required by
-[`docs/architecture.md`](architecture.md#quality-gates) when the control path
-itself changes.
+`[control] speed_limit` caps the common wheel-speed command in both directions.
+It is recovery authority, not travel speed: the cap has to exceed what catching
+a lean needs, but it is also what bounds the loop's own excitation, so a run that
+pins the command should lower it rather than raise it. `[control]
+drive_speed_limit_rpm = 20.0` caps the requested speed at full stick (about
+0.17 m/s), so a short push stays short even if the loop overshoots.
+The reference `MAX_ANGLE_CONTROL` was 10°; this robot starts at
+`drive_tilt_limit_deg = 6.0`.
 
 ## 10. First powered run
 
@@ -249,7 +288,7 @@ the remaining items in [`docs/hardware.md` §10.3](hardware.md#103-open-powered-
 |---|---|
 | Periods, timeouts, limits, baud rates, voltage thresholds, radio endpoints, gains | `robot.toml` |
 | Pico firmware constants | generated from `robot.toml` by `firmware/pico2w/fw/app/build.rs` |
-| STM32 build-time settings | `firmware/stm32f103/xbot-fork/Inc/config.h`, derived from `robot.toml` via `firmware/stm32f103/patches/0002`; change only the patch |
+| STM32 build-time settings | `firmware/stm32f103/xbot-fork/Inc/config.h`, derived from `robot.toml` via `firmware/stm32f103/patches/0002`; main-loop deltas in `patches/0004`; change only the patch |
 | Bytes on every wire | `docs/protocol.md` |
 | Pins, cables, pads, voltages | `docs/wiring.md` |
 | State machine, watchdog chain, fault rules | `docs/safety.md` |

@@ -72,7 +72,7 @@ documentation; the authoritative XBOT pin map is in [`wiring.md`](wiring.md)):
 | Power control | Firmware-held latch on PA5; the button is only an input |
 | Charge detect | PA12 candidate interlock line |
 | Debug | SWD on PA13/PA14, 3.3 V logic, no NRST wire |
-| Firmware baseline | Pinned patched C firmware in speed/`SPD_MODE`; serial zero-torque timeout in `robot.toml` |
+| Firmware baseline | Pinned patched C firmware in speed/`SPD_MODE`; serial zero-command timeout in `robot.toml` |
 
 Timer topology, ADC/DMA alignment, dead time and hall/phase mapping stay owned by
 the pinned firmware. They become golden vectors for a later Rust FOC rewrite;
@@ -97,7 +97,7 @@ in [`wiring.md`](wiring.md).
 - The left cable carries the command and hall feedback frames described in
   [`protocol.md`](protocol.md), with an XOR checksum and no sequence field.
   The exact field offsets are frozen in [`protocol.md`](protocol.md) from the pinned firmware snapshot.
-- The mainboard zeroes torque after the command timeout in `robot.toml` even if
+- The mainboard zeroes the wheel command after the command timeout in `robot.toml` even if
   the Pico watchdog fails. This is the second safety layer.
 - I2C2 shares PB10/PB11 with USART3; only one function can be active. I2C1
   (PB8/PB9) and CAN are not routed.
@@ -239,8 +239,11 @@ as evidence.
 | Mounting | Rigidly fixed, low and centred between the wheels, axes aligned with the robot frame |
 | Calibration | Saved and restored at boot; re-run after any mechanical change |
 
-The BNO055 output is slower than the balance loop, so the Pico propagates gyro
-rate between fusion samples instead of waiting for a fresh angle each step.
+The BNO055 publishes one fused sample per `imu_period_ms`, which is slower than
+the balance tick, so the controller advances once per sample and takes its rate
+term from the raw X gyro instead of differencing the fused angle. `xbot-core::filter`
+implements gyro propagation between fusion samples; the shipped path does not use
+it.
 
 ## 8. Mission computer
 
@@ -250,13 +253,14 @@ rate between fusion samples instead of waiting for a fresh angle each step.
 | Selection | Raspberry Pi class computer |
 | Link | PIO UART on the Pico to RPi GPIO14/GPIO15, 8N1, rate in `robot.toml` |
 | Frame | Frozen COBS frame in [`protocol.md`](protocol.md) |
-| Authority | Setpoints only, inside the validity window in `robot.toml`; never arming, never motor torque |
+| Authority | Setpoints only, inside the validity window in `robot.toml`; never arming, never commanding the motors |
 
 ## 9. Host debug console
 
 `xbot-console` is a development-only desktop console for commands, monitoring,
-telemetry capture and logging. It is not part of the control path and cannot
-arm the robot. Its text line protocol is in [`protocol.md`](protocol.md).
+telemetry capture and logging. It is not in the balance path, but it is the bench
+arming authority: `ARM` repeated at 10 Hz with `OPERATOR ON` holds a session, and
+a stopped heartbeat disarms. Its text line protocol is in [`protocol.md`](protocol.md).
 
 ## 10. Bench checklist
 
@@ -281,11 +285,12 @@ reachable. The full command sequence is in [`getting-started.md`](getting-starte
 - [ ] STM32F103 is built and flashed from `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
 - [ ] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
 - [ ] Pico is flashed over USB BOOTSEL as UF2 and checked with `picotool verify` (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
-- [ ] Radio is bound on the same ELRS major version; channel map, arm gate and failsafe verified; `[radio]` in `robot.toml` updated from the channel monitor.
-- [ ] Equilibrium pitch recorded as `[control] pitch_trim_deg`, and gains measured into `[control]`, before arming is enabled.
+- [ ] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.
+- [ ] Radio is bound on the same ELRS major version; channel map, arm gate and failsafe verified; `[radio]` in `robot.toml` updated from the channel monitor. Optional for bench work: the console is the arming authority until this is done.
+- [ ] Equilibrium pitch recorded as `[control] pitch_trim_deg` and `[control]` gains present, before arming is enabled.
 
 ### 10.3 Open powered-run tests
 
 - [ ] Measure continuous and peak torque per wheel and MOSFET temperature under load.
 - [ ] Verify pack cutoff and BMS behaviour under regeneration.
-- [ ] Measure actuator delay and jitter with the GP10 marker before tuning gains.
+- [ ] Measure actuator delay and jitter with the GP10 marker, to interpret the gains rather than guess them.

@@ -1,8 +1,9 @@
 # Pico 2 W hardware tasks
 
 Steps 4–6 of the build order: Embassy tasks on RP2350, still on the bench with
-wheels lifted. Arming is possible only from the RC transmitter and only after
-gains are measured. Target `thumbv8m.main-none-eabihf`.
+wheels lifted. Arming is possible from the USB console (10 Hz `ARM` deadman) or
+from the RC transmitter once that path is enabled. Target
+`thumbv8m.main-none-eabihf`.
 
 ## Workspace
 
@@ -13,8 +14,9 @@ gains are measured. Target `thumbv8m.main-none-eabihf`.
 
 `codec/` mirrors the byte layouts in `docs/protocol.md`. Numeric limits are
 generated from `robot.toml` by `app/build.rs`; no firmware source duplicates a
-tunable value. Gains are absent in `robot.toml`, so arming is disabled until
-they are measured.
+tunable value. `robot.toml` carries the reference cascade gains and the recorded
+equilibrium pitch, so the firmware can arm once the operator consents; a missing
+key still keeps arming refused rather than inventing a value.
 
 ## Boot behaviour
 
@@ -39,8 +41,8 @@ Only these connections are populated on the bench so far:
 - USB CDC-ACM → host PC, `xbot-console` only. Flashing uses the USB BOOTSEL
   mass-storage interface, not CDC-ACM. The console accepts
   `OPERATOR ON/OFF` for debug setpoint consent, structured `TELEM CORE|IMU|MB`
-  sections and `LOG ON/OFF|DUMP` for the deferred log ring; none of these can
-  arm the robot.
+  sections and `LOG ON/OFF|DUMP` for the deferred log ring. `OPERATOR ON` plus
+  `ARM` is the console arming path; consent alone does not arm.
 
 - GP4 UART1 TX / GP5 UART1 RX ← XR1 CRSF at `radio_baud`: radio task with
   channel map, arming gate and failsafe. Endpoints come from `robot.toml`.
@@ -101,9 +103,10 @@ This is a separate target workspace, so the default target directory is
 `firmware/pico2w/fw/target/`; adjust the paths if `CARGO_TARGET_DIR` is set.
 
 After the application boots, verify over USB with `xbot-console`: `PING` replies
-`PONG`, `STATUS` reports a state and `ARM` replies `REJECTED` until gains are
-measured. Commands and replies are owned by `docs/protocol.md`; the full
-bring-up order is in `docs/getting-started.md`.
+`PONG`, `STATUS` reports a state and `ARM` replies `REJECTED: operator consent
+required` until `OPERATOR ON`, with the gains and home present. Commands and
+replies are owned by `docs/protocol.md`; the full bring-up order is in
+`docs/getting-started.md`.
 
 No flashing, powered run, or arming without explicit approval. Bench runs start
 with wheels lifted and the kill switch reachable.

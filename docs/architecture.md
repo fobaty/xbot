@@ -11,9 +11,11 @@ RPi ──PIO UART───────────────┘         │
 ```
 
 The Pico is the only real-time bridge and safety authority. It runs the
-balance loop, command arbitration and watchdog. The mission computer proposes
-setpoints only. The STM32F103 keeps the power stage and FOC/current loop; it is
-the only board that drives the motors.
+speed-mode balance cascade, command arbitration and watchdog, and it arms on a
+console heartbeat or, later, on a radio switch. The STM32F103 keeps the power
+stage and its own FOC/current and wheel-speed loops, so the Pico commands wheel
+speed rather than torque; it is the only board that drives the motors. The
+mission computer proposes setpoints only.
 
 ## Crate split
 
