@@ -301,6 +301,13 @@ Only after steps 1–9, and only with explicit approval: wheels lifted, kill
 switch reachable, no USB ground loop, and a clear record of what changed. Close
 the remaining items in [`docs/hardware.md` §10.3](hardware.md#103-open-powered-run-tests).
 
+The bench record so far, on the rope with the tether short: a settled hold keeps
+the chassis inside 1.3° rms and averages 19/1000 command; a console drive of
+throttle 0.30 for 1 s moves it about 4 cm and holds pitch within ±2.2° with the
+command peaking at 110/1000. `DISARM` is explicit — once the console stops
+sending `ARM`, the session disarms and the chassis falls, so disarm with a hand
+on the rope rather than by letting the heartbeat lapse.
+
 ## Where settings live
 
 | What you want to change | Where |
