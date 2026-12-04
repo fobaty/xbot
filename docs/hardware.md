@@ -281,13 +281,18 @@ reachable. The full command sequence is in [`getting-started.md`](getting-starte
 
 ### 10.2 Bring-up, wheels lifted
 
-- [ ] Host quality gates pass (`README.md`) and `xbot-fw` cross-builds (`firmware/pico2w/fw/README.md`).
-- [ ] STM32F103 is built and flashed from `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
-- [ ] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
-- [ ] Pico is flashed over USB BOOTSEL as UF2 and checked with `picotool verify` (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
-- [ ] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.
+- [x] Host quality gates pass (`README.md`) and `xbot-fw` cross-builds (`firmware/pico2w/fw/README.md`).
+- [x] STM32F103 is built and flashed from `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
+- [x] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
+- [x] Pico is flashed over USB BOOTSEL as UF2 and checked with `picotool verify` (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
+- [x] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.
 - [ ] Radio is bound on the same ELRS major version; channel map, arm gate and failsafe verified; `[radio]` in `robot.toml` updated from the channel monitor. Optional for bench work: the console is the arming authority until this is done.
-- [ ] Equilibrium pitch recorded as `[control] pitch_trim_deg` and `[control]` gains present, before arming is enabled.
+- [x] Equilibrium pitch recorded as `[control] pitch_trim_deg` and `[control]` gains present, before arming is enabled.
+
+On the rope, with the wheels loaded: a settled hold stays inside 1.3° rms, and
+the console joystick drives forward, backward and in both turn directions
+without a fall. The measured distances and the cable caveat are in
+[`getting-started.md` §10](getting-started.md#10-first-powered-run).
 
 ### 10.3 Open powered-run tests
 

@@ -6,18 +6,19 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (updated 2026-12-03).** The STM32F103 tree builds, is flashed and
-read-back-verified, and runs the patched `SPD_MODE` build with tank steering; its
-serial link, wheel feedback and non-blocking enable cue all work on the bench.
-The Pico `core/` and `fw/codec/` host tests are green, `xbot-fw` cross-builds,
-and the ELF was written over USB BOOTSEL and checked with `picotool verify`. The
-console smoke test passes: `PING`, `STATUS`, every telemetry section and the arm
-rejections. Console arming is implemented, and each session starts with
-`arm_settle_ms` of zero wheel command. `[control]` carries the reference cascade
-gains and the recorded home, but the balance loop is **not yet stable**: short
-armed hold runs oscillate with the command pinned at the cap, so the gains are
-being retuned and no powered run has been approved. The three sign checks in §9
-come first, and every powered step requires explicit approval.
+**Current state (updated 2026-12-04).** The robot balances and drives. The
+STM32F103 tree builds, is flashed and read-back-verified, and runs the patched
+`SPD_MODE` build with tank steering; its serial link, wheel feedback and
+non-blocking enable cue all work on the bench. The Pico `core/` and `fw/codec/`
+host tests are green, `xbot-fw` cross-builds, and the ELF was written over USB
+BOOTSEL and checked with `picotool verify`. The console smoke test passes:
+`PING`, `STATUS`, every telemetry section and the arm rejections. Console arming
+is implemented, and each session starts with `arm_settle_ms` of zero wheel
+command. A settled hold keeps the chassis inside 1.3° rms and averages 19/1000
+command; the console joystick drives it forward, backward and in both turn
+directions without a fall. The angle loop is a PI with `tilt_kd = 0.001` and the
+outer speed loop is proportional (`speed_kp = 0.01`, `speed_ki = 0`); §9 records
+why. Every powered step still requires explicit approval.
 
 ## 1. Install the tools
 
@@ -178,8 +179,9 @@ arm without the radio:
    Both wheels are held at zero for `[control] arm_settle_ms` while the
    mainboard enables its bridges (two short beeps); keep holding the chassis
    still until then.
-3. Hold the joystick forward for a short push; the console keeps the arm alive
-   with a 10 Hz `ARM` heartbeat and streams `SET` while the stick moves.
+3. Hold the joystick forward or back for a short push; the console keeps the arm
+   alive with a 10 Hz `ARM` heartbeat and re-sends `SET` at 20 Hz because the
+   setpoint lapses after `[timing] command_timeout_ms`.
 4. Release the stick, then **STOP** (or `Esc`): `DISARM`, `SET 0 0`,
    `OPERATOR OFF`.
 
@@ -208,10 +210,11 @@ wheel's **speed**, and the STM32 closes the speed loop. That is not a torque
 interface, so a torque controller cannot work here. The firmware therefore uses
 the same cascade as the working hoverboard reference
 (`patoGarces/HoverRobot-ESP32`): an inner angle PID on pitch and gyro rate
-produces a common wheel-speed command, and an outer speed PID turns wheel-speed
+produces a common wheel-speed command, and an outer speed loop turns wheel-speed
 error into the tilt reference that the angle loop holds. Both loops are needed:
 a speed command proportional to tilt alone has no position stiffness, so the
-chassis would drift instead of settling.
+chassis would drift instead of settling. The outer loop is proportional only;
+step 5 records why the integral is zero.
 
 1. **Record home.** Put the chassis on its wheels at its mechanical
    equilibrium — the stance where it would balance — hold it steady, and read

@@ -15,8 +15,12 @@ The window follows the JBOT console layout: a fixed safety rail with the state,
 arm authority and a large STOP button, a top link bar, a left control rail and
 a central instrument panel with an artificial horizon, compass, gauge cards,
 status chips, 60-second trend sparklines, detail grids, the firmware log and the
-operator event log. The debug setpoint is driven by a spring-return joystick
-with fine trim sliders; releasing the stick sends zero.
+operator event log. The drive setpoint comes from a spring-return joystick with
+fine trim sliders; releasing the stick sends zero. On the bench this is the
+drive control: forward, backward and both turn directions move the chassis, and
+releasing the stick leaves it balancing. Keep tether slack in the direction of
+travel, because a taut cable can hold the robot in place while the loop leans
+against it.
 
 `ARM` requests console authority and then acts as a 10 Hz heartbeat: the
 firmware accepts it only with the `[control]` gains and home present, consent and
