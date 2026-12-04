@@ -81,23 +81,31 @@ tilt_ki = 0.06
 # ~1.6 Hz sway left by the angle-loop delay. Bench: 0.001 cut the held pitch rms
 # from 3.98 to 2.14 degrees without touching the command ceiling.
 tilt_kd = 0.001
-# Outer speed loop. Both loops run: the angle loop holds the lean, this slower
-# loop turns wheel-speed error into that lean reference, so it is also what
-# gives the robot a speed equilibrium. Units: the reference measures forward
-# speed as (speedR - speedL)/20 and normalises by 100, i.e. v_rpm/1000; our
-# `forward_speed_rpm` is already v_rpm, so the reference 5.86 / 1.28 / 0.07
-# divide by 1000 here: tilt-reference fraction per rpm, per rpm-second and per
-# rpm/second. kp is halved from the reference: the outer loop adds phase lag
-# around the inner loop, and 0.00586 pushed the cascade into oscillation in the
-# velocity-plant model while 0.003 stayed stable. A /100 conversion (ten times
-# hotter) slammed the chassis over in the first armed hold. 0.0015 measured
-# slightly tighter on the bench once the angle loop carried tilt_kd = 0.001.
-speed_kp = 0.0015
-speed_ki = 0.00128
-speed_kd = 0.00007
-# Wheel speed requested at full throttle. 20 rpm is about 0.17 m/s at the
-# wheel, a first-run speed that covers 50 cm in roughly three seconds.
-drive_speed_limit_rpm = 20.0
+# Outer speed loop. The angle loop holds the lean; this loop turns wheel-speed
+# error into that lean reference, which is what gives the robot a speed
+# equilibrium. Units: the reference measures forward speed as (speedR - speedL)/20
+# and normalises by 100, i.e. v_rpm/1000; our `forward_speed_rpm` is already
+# v_rpm, so the reference 5.86 / 1.28 / 0.07 divide by 1000 here: tilt-reference
+# fraction per rpm, per rpm-second and per rpm/second.
+#
+# P-only on purpose. The bench runs on the tether showed the integral winding up
+# while the cable held the robot back: the error stayed positive, the stored
+# lean grew, and the moment the operator centred the stick the robot surged
+# forward instead of stopping. The mainboard speed estimate is also quantised to
+# whole rpm, so the integral was chasing steps. Without it the lean reference is
+# bounded by kp * drive_speed_limit_rpm, cannot build up over time, and the
+# release immediately commands the braking lean. 0.01 gives a 4 degree
+# reference at full stick: 1.5 s moved the chassis 21 cm with the wheel peaking
+# at 48 rpm, and the release braked it back to walking pace without a fall.
+speed_kp = 0.01
+speed_ki = 0.0
+speed_kd = 0.0
+# Wheel speed requested at full throttle. 40 rpm is about 0.34 m/s at the
+# wheel. The cap sets how hard the stick can push: a full-stick error turns
+# into speed_kp * 40 = 0.4 of the lean range, i.e. 4 degrees. At the earlier
+# 20 rpm with speed_kp = 0.0015 that was 0.3 degrees, below the residual sway,
+# so a full stick barely moved the chassis.
+drive_speed_limit_rpm = 40.0
 # Caps the normalised wheel-speed command, independent of the speed loop. This
 # is recovery authority, not travel speed: the speed loop sets travel from
 # `drive_speed_limit_rpm`, but catching a lean needs several times that at the

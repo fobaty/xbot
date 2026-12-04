@@ -252,13 +252,15 @@ chassis would drift instead of settling.
    0.014 (and the later 0.004) limit-cycled the chassis at ~6 Hz, while 0.001
    damps the ~1.6 Hz sway the loop delay leaves behind: a settled 30 s hold
    holds 1.3 degrees rms and averages 19/1000 command, against 4.0 degrees and
-   44/1000 before. The outer loop uses `speed_kp = 0.0015`,
-   `speed_ki = 0.00128`, `speed_kd = 0.00007`: the
-   reference measures forward speed as `(speedR - speedL)/20` and then
-   normalises by 100, i.e. `v_rpm/1000`, so the reference constants divide by
-   1000, and `speed_kp` is halved because the outer loop adds phase lag around
-   the inner loop. A `/100` conversion made the outer loop ten times too hot and
-   slammed the chassis over. `speed_limit = 0.5` bounds the command to ten times
+   44/1000 before. The outer loop uses `speed_kp = 0.01` with `speed_ki = 0`
+   and `speed_kd = 0`: the reference measures forward speed as
+   `(speedR - speedL)/20` and then normalises by 100, i.e. `v_rpm/1000`, so the
+   reference constants divide by 1000. The loop is P-only on purpose: on the
+   tether the integral wound up while the cable held the robot back and released
+   the stored lean as a surge the moment the stick centred, and the mainboard
+   speed estimate is quantised to whole rpm. Without it the lean is bounded by
+   `speed_kp × drive_speed_limit_rpm` and centring the stick commands the
+   braking lean at once. `speed_limit = 0.5` bounds the command to ten times
    the modelled recovery authority while a gain is still being proven;
    `drive_tilt_limit_deg = 10.0` matches `MAX_ANGLE_CONTROL`. The angle loop
    advances once per `angle_period_ms = 10.0`, i.e. at the 100 Hz IMU rate, and
@@ -280,8 +282,8 @@ chassis would drift instead of settling.
    then the chassis must drive under the lean and settle instead of oscillating
    or running away. If the command saturates on every half-cycle, the authority
    is too high: lower `speed_limit`, confirm `tilt_kd = 0`, and only then trim
-   `tilt_kp` or `tilt_ki`. If it accelerates away, reduce `speed_kp` or
-   `speed_ki`; if it is sluggish, raise `tilt_kp` for damping or `tilt_ki` for
+   `tilt_kp` or `tilt_ki`. If it accelerates away, reduce `speed_kp`; if it is
+   sluggish, raise `tilt_kp` for damping or `tilt_ki` for
    stiffness, but never below the `g/V` floor of about `0.05` per degree or the
    pendulum loses its stiffness and falls. Only then does §10 apply, and the
    first drive is a short push from the console arm procedure above.
@@ -290,8 +292,10 @@ chassis would drift instead of settling.
 It is recovery authority, not travel speed: the cap has to exceed what catching
 a lean needs, but it is also what bounds the loop's own excitation, so a run that
 pins the command should lower it rather than raise it. `[control]
-drive_speed_limit_rpm = 20.0` caps the requested speed at full stick (about
-0.17 m/s), so a short push stays short even if the loop overshoots.
+drive_speed_limit_rpm = 40.0` caps the requested speed at full stick (about
+0.34 m/s). The cap is also the drive gain: a full-stick error becomes
+`speed_kp × 40 = 0.4` of the lean range, i.e. 4°, so a smaller cap leaves the
+demand under the residual sway and the stick appears dead.
 The reference `MAX_ANGLE_CONTROL` was 10°; this robot uses
 `drive_tilt_limit_deg = 10.0`.
 
@@ -302,11 +306,15 @@ switch reachable, no USB ground loop, and a clear record of what changed. Close
 the remaining items in [`docs/hardware.md` §10.3](hardware.md#103-open-powered-run-tests).
 
 The bench record so far, on the rope with the tether short: a settled hold keeps
-the chassis inside 1.3° rms and averages 19/1000 command; a console drive of
-throttle 0.30 for 1 s moves it about 4 cm and holds pitch within ±2.2° with the
-command peaking at 110/1000. Steering at 0.30 adds a steady ±90 command
-differential (`steering_gain` 0.30 × 0.30) inside the same pitch envelope;
-positive `steer` slows the left wheel and turns the chassis left. `DISARM` is
+the chassis inside 1.3° rms and averages 19/1000 command. With the speed loop
+proportional (`speed_kp = 0.01`, `speed_ki = 0`) a full-stick console drive for
+1.5 s moves the chassis about 21 cm forward and 12 cm backward, with the wheel
+peaking near 48 rpm and pitch inside ±9° during the launch transient. Steering
+at 0.30 adds a steady ±90 command differential (`steering_gain` 0.30 × 0.30)
+inside the same envelope; positive `steer` speeds the left wheel and turns the
+chassis right. The tether is a real constraint: with the cable taut behind the
+robot a reverse command only rocks the chassis in place (pitch to −9°, no
+translation), so give the cable slack before judging a direction. `DISARM` is
 explicit — once the console stops sending `ARM`, the session disarms and the
 chassis falls, so disarm with a hand on the rope rather than by letting the
 heartbeat lapse.

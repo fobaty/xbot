@@ -231,10 +231,13 @@ disarms. `STATUS` reports the union as `ARM` and the console source as
 `REJECTED: balance gains are absent` or
 `REJECTED: equilibrium pitch is not recorded`.
 
-Only an armed session turns `SET` into motion: the outer speed PID turns
+Only an armed session turns `SET` into motion: the outer speed loop turns
 wheel-speed error into a tilt reference, the inner angle PID turns tilt error
 and gyro pitch rate into a common wheel-speed command, and steering adds a
-differential. Throttle sets the target speed. The common command is capped by
+differential: positive `steer` speeds the left wheel and turns the chassis
+right. Throttle sets the target speed; the outer loop is proportional only, so
+the lean it asks for is bounded and a centred stick commands the braking lean
+without stored integral. The common command is capped by
 `[control] speed_limit`. Arming from the radio keeps its own edge behaviour and
 is not cancelled by an idle transmitter while the console holds authority.
 
