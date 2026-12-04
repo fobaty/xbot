@@ -193,8 +193,8 @@ impl BalanceController {
         let damped = clamp(common + self.tilt_rate_gain * tilt_rate, -1.0, 1.0)?;
         let differential = clamp(steering * self.steering_gain, -1.0, 1.0)?;
         Ok(WheelOutput {
-            left: clamp(damped - differential, -limit, limit)?,
-            right: clamp(damped + differential, -limit, limit)?,
+            left: clamp(damped + differential, -limit, limit)?,
+            right: clamp(damped - differential, -limit, limit)?,
         })
     }
 
@@ -382,8 +382,8 @@ impl SpeedBalanceController {
         let differential = clamp(steering * self.steering_gain, -1.0, 1.0)?;
 
         Ok(WheelOutput {
-            left: clamp(common - differential, -limit, limit)?,
-            right: clamp(common + differential, -limit, limit)?,
+            left: clamp(common + differential, -limit, limit)?,
+            right: clamp(common - differential, -limit, limit)?,
         })
     }
 
@@ -454,11 +454,12 @@ mod tests {
 
     #[test]
     fn steering_produces_a_differential() {
+        // Positive steer is right: the left wheel speeds up, the right slows.
         let output = torque_controller()
             .update(0.0, 0.0, 0.0, 1.0, 0.005, 1.0)
             .unwrap();
-        assert!(output.right > 0.0);
-        assert!(output.left < 0.0);
+        assert!(output.left > 0.0);
+        assert!(output.right < 0.0);
     }
 
     #[test]
@@ -542,11 +543,12 @@ mod tests {
 
     #[test]
     fn speed_mode_steering_produces_a_differential() {
+        // Positive steer is right: the left wheel speeds up, the right slows.
         let output = speed_controller()
             .update(0.0, 0.0, 0.0, 1.0, 0.005, 1.0)
             .unwrap();
-        assert!(output.right > 0.0);
-        assert!(output.left < 0.0);
+        assert!(output.left > 0.0);
+        assert!(output.right < 0.0);
     }
 
     #[test]
