@@ -207,18 +207,25 @@ impl BalanceController {
 /// Gains for the `SPD_MODE` angle-to-wheel-speed cascade.
 ///
 /// The mainboard closes its own wheel-speed loop, so the Pico must command a
-/// speed, not a torque. A proportional-only tilt loop cannot stabilise an
-/// inverted pendulum in that architecture: the angle integral is what produces
-/// the wheel acceleration that catches the fall. The structure mirrors the
-/// working hoverboard reference (`patoGarces/HoverRobot-ESP32`, `SPD_MODE`
-/// gains): angle PID -> common wheel speed, speed PID -> tilt reference.
+/// speed, not a torque. That makes the plant a velocity source: the wheel
+/// acceleration the body feels is the derivative of the command, so the angle
+/// integral is the stiffness and a pitch-rate term reduces it. The structure
+/// mirrors the reference cascade (`patoGarces/HoverRobot-ESP32`, `SPD_MODE`
+/// gains): angle loop -> common wheel speed, speed loop -> tilt reference.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpeedBalanceConfig {
     /// Common wheel command per degree of tilt error, command units per degree.
     pub tilt_kp: f32,
     /// Integral term limit per degree-second, command units per degree-second.
+    ///
+    /// Must exceed `g / V` (about 0.05 per degree for this chassis) or the
+    /// velocity-source pendulum has no stiffness and falls.
     pub tilt_ki: f32,
     /// Command per degree per second of pitch rate.
+    ///
+    /// Normally zero: on a velocity-source plant the rate term divides the
+    /// effective stiffness and damping by `1 + V*kd/h`, so it destabilises.
+    /// Kept configurable only for a deliberate bench sweep.
     pub tilt_kd: f32,
     /// Tilt-reference fraction per rpm of speed error.
     pub speed_kp: f32,
@@ -236,11 +243,23 @@ pub struct SpeedBalanceConfig {
     pub drive_speed_limit_rpm: f32,
 }
 
+/// One tilt measurement: the fused angle and the rate that pairs with it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TiltSample {
+    /// Fused pitch, in radians.
+    pub angle_rad: f32,
+    /// Pitch rate, in radians per second. The gyro is the preferred source.
+    pub rate_rad_s: f32,
+}
+
 /// Cascade controller for the mainboard's speed mode.
 #[derive(Clone, Copy, Debug)]
 pub struct SpeedBalanceController {
     angle_pid: Pid,
     speed_pid: Pid,
+    /// Previous pitch, for the finite-difference rate. `None` until the first
+    /// update, so the derivative starts at zero instead of a step.
+    previous_tilt_rad: Option<f32>,
     steering_gain: f32,
     drive_tilt_limit_deg: f32,
     drive_speed_limit_rpm: f32,
@@ -270,10 +289,20 @@ impl SpeedBalanceController {
                 1.0,
                 config.integral_limit,
             )?,
+            previous_tilt_rad: None,
             steering_gain: checked(config.steering_gain)?,
             drive_tilt_limit_deg: checked(config.drive_tilt_limit_deg)?,
             drive_speed_limit_rpm,
         })
+    }
+
+    /// Replaces the loop gains and clears the controller state.
+    ///
+    /// The console `TUNE` command uses this to sweep gains without a reflash;
+    /// the next armed session picks the new set up from a clean state.
+    pub fn set_gains(&mut self, config: SpeedBalanceConfig) -> Result<(), CoreError> {
+        *self = Self::new(config)?;
+        Ok(())
     }
 
     /// Produces left and right wheel-speed commands for one balance step.
@@ -283,11 +312,13 @@ impl SpeedBalanceController {
     /// the outer speed loop turns speed error into that lean reference. There
     /// is no useful "inner loop only" configuration in speed mode — a speed
     /// command proportional to tilt has no stiffness, so the robot would drift.
-    #[allow(clippy::too_many_arguments)]
+    ///
+    /// The pitch rate is the finite difference of `tilt_rad` across `dt_s`.
+    /// Prefer [`SpeedBalanceController::update_with_rate`] when the IMU exposes
+    /// the gyro: differencing a quantised Euler angle is far noisier.
     pub fn update(
         &mut self,
         tilt_rad: f32,
-        tilt_rate_rad_s: f32,
         measured_speed_rpm: f32,
         throttle: f32,
         steering: f32,
@@ -295,24 +326,59 @@ impl SpeedBalanceController {
         command_limit: f32,
     ) -> Result<WheelOutput, CoreError> {
         let tilt = checked(tilt_rad)?;
-        let tilt_rate = checked(tilt_rate_rad_s)?;
+        let dt = checked(dt_s)?;
+        if dt <= 0.0 {
+            return Err(CoreError::OutOfRange);
+        }
+        let tilt_rate_rad_s = match self.previous_tilt_rad {
+            Some(previous) => (tilt - previous) / dt,
+            None => 0.0,
+        };
+        self.update_with_rate(
+            TiltSample {
+                angle_rad: tilt,
+                rate_rad_s: tilt_rate_rad_s,
+            },
+            measured_speed_rpm,
+            throttle,
+            steering,
+            dt,
+            command_limit,
+        )
+    }
+
+    /// Produces the wheel commands using an externally measured pitch rate.
+    ///
+    /// The balance task feeds the gyro here, so a future nonzero `tilt_kd`
+    /// cannot amplify the quantisation noise of the fused angle.
+    pub fn update_with_rate(
+        &mut self,
+        tilt: TiltSample,
+        measured_speed_rpm: f32,
+        throttle: f32,
+        steering: f32,
+        dt_s: f32,
+        command_limit: f32,
+    ) -> Result<WheelOutput, CoreError> {
+        let tilt_angle = checked(tilt.angle_rad)?;
+        let tilt_rate = checked(tilt.rate_rad_s)?;
         let measured_speed = checked(measured_speed_rpm)?;
         let throttle = setpoint_axis(throttle)?;
         let steering = setpoint_axis(steering)?;
         let limit = checked(command_limit)?;
-        if limit < 0.0 {
+        let dt = checked(dt_s)?;
+        if limit < 0.0 || dt <= 0.0 {
             return Err(CoreError::OutOfRange);
         }
+        self.previous_tilt_rad = Some(tilt_angle);
 
         let target_speed = throttle * self.drive_speed_limit_rpm;
-        let lean_fraction = self.speed_pid.update(target_speed - measured_speed, dt_s)?;
+        let lean_fraction = self.speed_pid.update(target_speed - measured_speed, dt)?;
         let reference_deg = self.drive_tilt_limit_deg * lean_fraction;
-        let tilt_deg = tilt.to_degrees();
+        let tilt_deg = tilt_angle.to_degrees();
         let rate_deg_s = tilt_rate.to_degrees();
         let error_deg = tilt_deg - reference_deg;
-        let common = self
-            .angle_pid
-            .update_with_rate(error_deg, rate_deg_s, dt_s)?;
+        let common = self.angle_pid.update_with_rate(error_deg, rate_deg_s, dt)?;
         let differential = clamp(steering * self.steering_gain, -1.0, 1.0)?;
 
         Ok(WheelOutput {
@@ -325,6 +391,7 @@ impl SpeedBalanceController {
     pub fn reset(&mut self) {
         self.angle_pid.reset();
         self.speed_pid.reset();
+        self.previous_tilt_rad = None;
     }
 }
 
@@ -443,7 +510,7 @@ mod tests {
     #[test]
     fn speed_mode_level_robot_and_no_throttle_stay_idle() {
         let output = speed_controller()
-            .update(0.0, 0.0, 0.0, 0.0, 0.0, 0.005, 1.0)
+            .update(0.0, 0.0, 0.0, 0.0, 0.005, 1.0)
             .unwrap();
         assert_eq!(output.left, 0.0);
         assert_eq!(output.right, 0.0);
@@ -452,7 +519,7 @@ mod tests {
     #[test]
     fn speed_mode_forward_tilt_drives_both_wheels_forward() {
         let output = speed_controller()
-            .update(0.1, 0.0, 0.0, 0.0, 0.0, 0.005, 1.0)
+            .update(0.1, 0.0, 0.0, 0.0, 0.005, 1.0)
             .unwrap();
         assert!(output.left > 0.0);
         assert!(output.right > 0.0);
@@ -466,7 +533,7 @@ mod tests {
         // command: the wheels move back, the chassis tips forward, and the
         // angle loop catches it.
         let output = speed_controller()
-            .update(0.0, 0.0, 0.0, 1.0, 0.0, 0.005, 1.0)
+            .update(0.0, 0.0, 1.0, 0.0, 0.005, 1.0)
             .unwrap();
         assert!(output.left < 0.0);
         assert!(output.right < 0.0);
@@ -476,7 +543,7 @@ mod tests {
     #[test]
     fn speed_mode_steering_produces_a_differential() {
         let output = speed_controller()
-            .update(0.0, 0.0, 0.0, 0.0, 1.0, 0.005, 1.0)
+            .update(0.0, 0.0, 0.0, 1.0, 0.005, 1.0)
             .unwrap();
         assert!(output.right > 0.0);
         assert!(output.left < 0.0);
@@ -485,16 +552,108 @@ mod tests {
     #[test]
     fn speed_mode_command_limit_is_respected() {
         let output = speed_controller()
-            .update(1.0, 1.0, 0.0, 1.0, 1.0, 0.005, 0.25)
+            .update(1.0, 0.0, 1.0, 1.0, 0.005, 0.25)
             .unwrap();
         assert!(output.left >= -0.25 && output.left <= 0.25);
         assert!(output.right >= -0.25 && output.right <= 0.25);
     }
 
     #[test]
+    fn pitch_rate_is_the_finite_difference_of_tilt() {
+        // Only the rate gain is active, so the command is `kd * rate`. The
+        // first update seeds the difference with a zero rate; a step of 0.1 rad
+        // over 0.1 s is 1 rad/s; a held pitch is a zero rate again.
+        let mut config = speed_config();
+        config.tilt_kp = 0.0;
+        config.tilt_ki = 0.0;
+        config.tilt_kd = 0.001;
+        config.speed_kp = 0.0;
+        config.speed_ki = 0.0;
+        config.speed_kd = 0.0;
+        let mut controller = SpeedBalanceController::new(config).unwrap();
+
+        let seed = controller.update(0.0, 0.0, 0.0, 0.0, 0.1, 1.0).unwrap();
+        assert_eq!(seed.left, 0.0);
+
+        let step = controller.update(0.1, 0.0, 0.0, 0.0, 0.1, 1.0).unwrap();
+        let expected = 0.001 * 1.0_f32.to_degrees();
+        assert!((step.left - expected).abs() < 1e-5, "{}", step.left);
+
+        let held = controller.update(0.1, 0.0, 0.0, 0.0, 0.1, 1.0).unwrap();
+        assert_eq!(held.left, 0.0);
+    }
+
+    #[test]
+    fn update_with_rate_uses_the_supplied_gyro_rate() {
+        // The balance task feeds the gyro, so a steady pitch with a nonzero
+        // measured rate must still drive the derivative term. The
+        // finite-difference path would read zero here.
+        let mut config = speed_config();
+        config.tilt_kp = 0.0;
+        config.tilt_ki = 0.0;
+        config.tilt_kd = 0.001;
+        config.speed_kp = 0.0;
+        config.speed_ki = 0.0;
+        config.speed_kd = 0.0;
+        let mut controller = SpeedBalanceController::new(config).unwrap();
+
+        let output = controller
+            .update_with_rate(
+                TiltSample {
+                    angle_rad: 0.0,
+                    rate_rad_s: 1.0,
+                },
+                0.0,
+                0.0,
+                0.0,
+                0.1,
+                1.0,
+            )
+            .unwrap();
+        let expected = 0.001 * 1.0_f32.to_degrees();
+        assert!((output.left - expected).abs() < 1e-5, "{}", output.left);
+        assert_eq!(
+            controller.update_with_rate(
+                TiltSample {
+                    angle_rad: 0.0,
+                    rate_rad_s: f32::NAN,
+                },
+                0.0,
+                0.0,
+                0.0,
+                0.1,
+                1.0,
+            ),
+            Err(CoreError::NonFiniteValue)
+        );
+    }
+
+    #[test]
+    fn set_gains_rebuilds_the_controller_from_a_clean_state() {
+        // Run the default controller first so it accumulates integral and rate
+        // state; the new gains must not inherit either.
+        let mut controller = speed_controller();
+        let _ = controller.update(0.2, 0.0, 0.0, 0.0, 0.1, 1.0).unwrap();
+        let _ = controller.update(0.3, 0.0, 0.0, 0.0, 0.1, 1.0).unwrap();
+
+        let mut config = speed_config();
+        config.tilt_kp = 0.0;
+        config.tilt_ki = 1.0;
+        config.tilt_kd = 0.0;
+        config.speed_kp = 0.0;
+        config.speed_ki = 0.0;
+        config.speed_kd = 0.0;
+        controller.set_gains(config).unwrap();
+
+        let output = controller.update(0.01, 0.0, 0.0, 0.0, 0.1, 1.0).unwrap();
+        let expected = 1.0 * 0.01_f32.to_degrees() * 0.1;
+        assert!((output.left - expected).abs() < 1e-5, "{}", output.left);
+    }
+
+    #[test]
     fn speed_loop_leans_when_wheels_are_slow() {
         let output = speed_controller()
-            .update(0.0, 0.0, 0.0, 1.0, 0.0, 0.005, 1.0)
+            .update(0.0, 0.0, 1.0, 0.0, 0.005, 1.0)
             .unwrap();
         assert!(output.left < 0.0 && output.right < 0.0);
     }
@@ -502,7 +661,7 @@ mod tests {
     #[test]
     fn speed_loop_brakes_when_wheels_are_fast() {
         let output = speed_controller()
-            .update(0.0, 0.0, 200.0, 0.0, 0.0, 0.005, 1.0)
+            .update(0.0, 200.0, 0.0, 0.0, 0.005, 1.0)
             .unwrap();
         assert!(output.left > 0.0 && output.right > 0.0);
     }
@@ -521,9 +680,9 @@ mod tests {
     #[test]
     fn speed_mode_non_finite_inputs_are_rejected() {
         for result in [
-            speed_controller().update(f32::NAN, 0.0, 0.0, 0.0, 0.0, 0.005, 1.0),
-            speed_controller().update(0.0, f32::NAN, 0.0, 0.0, 0.0, 0.005, 1.0),
-            speed_controller().update(0.0, 0.0, f32::NAN, 0.0, 0.0, 0.005, 1.0),
+            speed_controller().update(f32::NAN, 0.0, 0.0, 0.0, 0.005, 1.0),
+            speed_controller().update(0.0, f32::NAN, 0.0, 0.0, 0.005, 1.0),
+            speed_controller().update(0.0, 0.0, f32::NAN, 0.0, 0.005, 1.0),
         ] {
             assert_eq!(result, Err(CoreError::NonFiniteValue));
         }

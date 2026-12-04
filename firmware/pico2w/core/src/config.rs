@@ -24,6 +24,12 @@ fn nonnegative(value: f32) -> Result<(), CoreError> {
 pub struct TimingConfig {
     pub balance_period_ms: f32,
     pub imu_period_ms: f32,
+    /// Period of the angle-loop update, in milliseconds.
+    ///
+    /// The reference differentiates a 10 Hz fused angle. This firmware decimates
+    /// its faster IMU to the same period before each balance update; running the
+    /// angle loop at the IMU rate excited the 4-8 Hz chassis mode.
+    pub angle_period_ms: f32,
     pub command_timeout_ms: f32,
     pub mission_authority_window_ms: f32,
     pub radio_reassert_ms: f32,
@@ -95,12 +101,16 @@ impl RobotConfig {
         let timing = &self.timing;
         positive(timing.balance_period_ms)?;
         positive(timing.imu_period_ms)?;
+        positive(timing.angle_period_ms)?;
         positive(timing.command_timeout_ms)?;
         positive(timing.mission_authority_window_ms)?;
         positive(timing.radio_reassert_ms)?;
         positive(timing.console_telemetry_period_ms)?;
         positive(timing.console_arm_timeout_ms)?;
         if timing.balance_period_ms >= timing.imu_period_ms {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        if timing.angle_period_ms < timing.imu_period_ms {
             return Err(CoreError::InvalidConfiguration);
         }
         if timing.command_timeout_ms <= timing.imu_period_ms
@@ -173,6 +183,7 @@ mod tests {
             timing: TimingConfig {
                 balance_period_ms: 5.0,
                 imu_period_ms: 10.0,
+                angle_period_ms: 100.0,
                 command_timeout_ms: 100.0,
                 mission_authority_window_ms: 300.0,
                 radio_reassert_ms: 2000.0,

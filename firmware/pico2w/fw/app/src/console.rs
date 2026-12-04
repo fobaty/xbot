@@ -15,13 +15,14 @@ use embassy_usb::class::cdc_acm::CdcAcmClass;
 use embassy_usb::driver::EndpointError;
 use heapless::{String, Vec as HeaplessVec};
 use xbot_core::config::RobotConfig;
+use xbot_core::control::{SpeedBalanceConfig, SpeedBalanceController};
 use xbot_core::error::CoreError;
 use xbot_core::state::State;
 use xbot_fw_codec::console::{
     parse_console, ConsoleCommand, SECTION_CORE, SECTION_IMU, SECTION_MB,
 };
 
-use crate::config::arming_permitted;
+use crate::config::{arming_permitted, BALANCE_CONFIG};
 use crate::shared::{
     now_ms, with_logs, LogRing, MotorRejection, SetpointRejection, LOG_CAPACITY, RUNTIME,
 };
@@ -296,6 +297,60 @@ async fn handle_line(
         Ok(ConsoleCommand::MotorOff) => {
             RUNTIME.lock().await.clear_motor_test();
             xinfo!("bench motor test stopped");
+            let _ = answer.push_str("OK");
+        }
+        Ok(ConsoleCommand::Tune {
+            tilt_kp,
+            tilt_ki,
+            tilt_kd,
+            speed_kp,
+            speed_ki,
+            speed_kd,
+        }) => {
+            let mut runtime = RUNTIME.lock().await;
+            if !runtime.operator_enabled {
+                drop(runtime);
+                xwarn!("console tune rejected: no operator consent");
+                let _ = answer.push_str("REJECTED: operator consent required");
+            } else if let Some(base) = runtime.tune.or(BALANCE_CONFIG) {
+                let gains = SpeedBalanceConfig {
+                    tilt_kp,
+                    tilt_ki,
+                    tilt_kd,
+                    speed_kp,
+                    speed_ki,
+                    speed_kd,
+                    ..base
+                };
+                match SpeedBalanceController::new(gains) {
+                    Ok(_) => {
+                        runtime.set_tune(gains);
+                        drop(runtime);
+                        xinfo!(
+                            "console tune {} {} {} / {} {} {}",
+                            tilt_kp,
+                            tilt_ki,
+                            tilt_kd,
+                            speed_kp,
+                            speed_ki,
+                            speed_kd
+                        );
+                        let _ = answer.push_str("OK");
+                    }
+                    Err(_) => {
+                        drop(runtime);
+                        xwarn!("console tune rejected: invalid gains");
+                        let _ = answer.push_str("REJECTED: invalid gains");
+                    }
+                }
+            } else {
+                drop(runtime);
+                let _ = answer.push_str("REJECTED: no compiled gains");
+            }
+        }
+        Ok(ConsoleCommand::TuneOff) => {
+            RUNTIME.lock().await.clear_tune();
+            xinfo!("console tune cleared");
             let _ = answer.push_str("OK");
         }
         Err(CoreError::OutOfRange) => {

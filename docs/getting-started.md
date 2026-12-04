@@ -242,18 +242,32 @@ chassis would drift instead of settling.
    reads the same way. If the difference has the wrong sign, correct the
    hall/motor phase wiring rather than negating gains. A wrong sign here makes
    the outer loop command lean in the direction that accelerates the error.
-5. **Start from the reference gains.** `[control]` carries both loops converted
-   to per-degree and per-rpm units (`tilt_kp = 0.006`, `tilt_ki = 0.0015`,
-   `tilt_kd = 0.0012`; `speed_kp = 0.00586`, `speed_ki = 0.00128`,
-   `speed_kd = 0.00007`), `speed_limit = 0.15` (a 150 rpm command ceiling,
-   about 1.3 m/s at the wheel) and `drive_speed_limit_rpm = 20.0` (about
-   0.17 m/s at full stick).
-   Do not paste
-   torque-mode gains from `xbot-sim`: that tool models `TRQ_MODE`, while this
-   build is `SPD_MODE`. Expect to tune: the reference gains are a starting
-   point, not a guarantee for this chassis. The controller advances once per
-   fresh IMU sample (`imu_period_ms`), not once per balance tick, so the `ki`
-   terms are per second of real time whatever `balance_period_ms` is.
+5. **Start from the velocity-plant gains.** The mainboard runs `SPD_MODE`, so
+   the Pico commands a wheel *speed* and the body feels the derivative of that
+   command. The angle loop is therefore a PI, not a PID: stability requires
+   `V·tilt_ki > g`, with `V` the wheel speed at full command (~3.45 m/s at
+   400 rpm), so `tilt_ki` must exceed about `0.05` per degree. `[control]`
+   carries `tilt_kp = 0.012`, `tilt_ki = 0.06`, `tilt_kd = 0.0`; a pitch-rate
+   gain divides the effective stiffness by `1 + V·tilt_kd/h` and the reference
+   0.014 (and the later 0.004) limit-cycled the chassis at ~6 Hz. The outer loop
+   uses `speed_kp = 0.003`, `speed_ki = 0.00128`, `speed_kd = 0.00007`: the
+   reference measures forward speed as `(speedR - speedL)/20` and then
+   normalises by 100, i.e. `v_rpm/1000`, so the reference constants divide by
+   1000, and `speed_kp` is halved because the outer loop adds phase lag around
+   the inner loop. A `/100` conversion made the outer loop ten times too hot and
+   slammed the chassis over. `speed_limit = 0.5` bounds the command to ten times
+   the modelled recovery authority while a gain is still being proven;
+   `drive_tilt_limit_deg = 10.0` matches `MAX_ANGLE_CONTROL`. The angle loop
+   advances once per `angle_period_ms = 10.0`, i.e. at the 100 Hz IMU rate, and
+   feeds the gyro rate (`pitch_rate_rad_s`) instead of differencing the fused
+   angle. Do not decimate it to the reference's 10 Hz: that phase lag made every
+   decimated hold fall in under a second. Do not paste torque-mode gains from
+   `xbot-sim`: that tool models `TRQ_MODE`, while this build is `SPD_MODE`.
+   Expect to tune: these gains are a starting point, not a guarantee for this
+   chassis. The `ki` terms are per second of real time whatever the loop periods
+   are. On the bench, `TUNE` overrides the six loop gains for the next arm
+   without a reflash (`TUNE OFF` restores the compiled set), which is the
+   fastest way to sweep a gain after a hold.
 6. **Rebuild and flash**, then run `cargo run -p xbot-console -- --check`. The
    ARM step must answer `REJECTED: operator consent required` (gains and home
    present, consent off).
@@ -262,10 +276,12 @@ chassis would drift instead of settling.
    `arm_settle_ms` while the mainboard enables its bridges (two short beeps),
    then the chassis must drive under the lean and settle instead of oscillating
    or running away. If the command saturates on every half-cycle, the authority
-   is too high: lower `speed_limit` and `tilt_kd` before touching `tilt_kp`. If
-   it accelerates away, reduce `speed_kp` or `tilt_ki`; if it is sluggish,
-   increase them. Only then does §10 apply, and the first drive
-   is a short push from the console arm procedure above.
+   is too high: lower `speed_limit`, confirm `tilt_kd = 0`, and only then trim
+   `tilt_kp` or `tilt_ki`. If it accelerates away, reduce `speed_kp` or
+   `speed_ki`; if it is sluggish, raise `tilt_kp` for damping or `tilt_ki` for
+   stiffness, but never below the `g/V` floor of about `0.05` per degree or the
+   pendulum loses its stiffness and falls. Only then does §10 apply, and the
+   first drive is a short push from the console arm procedure above.
 
 `[control] speed_limit` caps the common wheel-speed command in both directions.
 It is recovery authority, not travel speed: the cap has to exceed what catching
@@ -273,8 +289,8 @@ a lean needs, but it is also what bounds the loop's own excitation, so a run tha
 pins the command should lower it rather than raise it. `[control]
 drive_speed_limit_rpm = 20.0` caps the requested speed at full stick (about
 0.17 m/s), so a short push stays short even if the loop overshoots.
-The reference `MAX_ANGLE_CONTROL` was 10°; this robot starts at
-`drive_tilt_limit_deg = 6.0`.
+The reference `MAX_ANGLE_CONTROL` was 10°; this robot uses
+`drive_tilt_limit_deg = 10.0`.
 
 ## 10. First powered run
 

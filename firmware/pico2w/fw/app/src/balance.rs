@@ -6,7 +6,7 @@
 
 use embassy_time::{Duration, Ticker};
 use xbot_core::config::RobotConfig;
-use xbot_core::control::SpeedBalanceController;
+use xbot_core::control::{SpeedBalanceController, TiltSample};
 use xbot_core::error::CoreError;
 use xbot_core::state::{Event, State};
 use xbot_core::units::radians_to_degrees;
@@ -19,7 +19,6 @@ use crate::xwarn;
 #[embassy_executor::task]
 pub async fn balance_task(config: RobotConfig) -> ! {
     let period_us = (config.timing.balance_period_ms * 1000.0) as u64;
-    let dt_s = period_us as f32 / 1_000_000.0;
     let mut ticker = Ticker::every(Duration::from_micros(period_us));
     let mut controller = BALANCE_CONFIG.and_then(|gains| SpeedBalanceController::new(gains).ok());
     // Set on entry to BALANCE, cleared on exit; drives the zero-command settle.
@@ -72,9 +71,12 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 if session_started_ms.is_none() {
                     session_started_ms = Some(now_ms());
                     last_update_ms = None;
-                    if let Some(active) = controller.as_mut() {
-                        active.reset();
-                    }
+                    // Rebuild from the active gains so a bench `TUNE` takes
+                    // effect and every session starts from a clean state.
+                    controller = runtime
+                        .tune
+                        .or(BALANCE_CONFIG)
+                        .and_then(|gains| SpeedBalanceController::new(gains).ok());
                 }
                 // Freshness is an age question, not "did this tick deliver a
                 // frame": the IMU runs at `imu_period_ms` and the mainboard
@@ -112,40 +114,50 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                     runtime.note_healthy_cycle();
                 } else if let (Some(sample), Some(active)) = (imu, controller.as_mut()) {
                     let now = now_ms();
-                    // Clamped so a stalled loop or a burst of queued samples
-                    // cannot turn one step into a large integral jump.
-                    let step_s = last_update_ms.map_or(dt_s, |previous| {
-                        (now.wrapping_sub(previous) as f32 / 1000.0).clamp(0.001, 0.05)
-                    });
-                    last_update_ms = Some(now);
-                    let (throttle, steering) =
-                        runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
-                    let measured_speed_rpm = runtime
-                        .last_feedback
-                        .map(|frame| frame.forward_speed_rpm())
-                        .unwrap_or(0.0);
-                    let output = active.update(
-                        sample.pitch_rad,
-                        sample.pitch_rate_rad_s(),
-                        measured_speed_rpm,
-                        throttle,
-                        steering,
-                        step_s,
-                        config.control.speed_limit,
-                    );
-                    match output {
-                        Ok(wheels) if runtime.state == State::Balance => {
-                            command = command_from_wheels(wheels.left, wheels.right, true)
-                                .unwrap_or_else(|_| Command::disabled());
-                            if command.enable {
-                                runtime.note_healthy_cycle();
+                    // Advance the angle loop at `angle_period_ms`, i.e. at the
+                    // IMU rate. Decimating to the reference's 10 Hz added too
+                    // much phase lag and every decimated hold fell.
+                    let elapsed_ms =
+                        last_update_ms.map_or(config.timing.angle_period_ms, |previous| {
+                            now.wrapping_sub(previous) as f32
+                        });
+                    if elapsed_ms >= config.timing.angle_period_ms {
+                        // Clamped so a stalled loop cannot turn one step into a
+                        // large integral jump; the ceiling allows the configured
+                        // angle period.
+                        let step_s = (elapsed_ms / 1000.0).clamp(0.001, 0.2);
+                        last_update_ms = Some(now);
+                        let (throttle, steering) =
+                            runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
+                        let measured_speed_rpm = runtime
+                            .last_feedback
+                            .map(|frame| frame.forward_speed_rpm())
+                            .unwrap_or(0.0);
+                        let output = active.update_with_rate(
+                            TiltSample {
+                                angle_rad: sample.pitch_rad,
+                                rate_rad_s: sample.pitch_rate_rad_s(),
+                            },
+                            measured_speed_rpm,
+                            throttle,
+                            steering,
+                            step_s,
+                            config.control.speed_limit,
+                        );
+                        match output {
+                            Ok(wheels) if runtime.state == State::Balance => {
+                                command = command_from_wheels(wheels.left, wheels.right, true)
+                                    .unwrap_or_else(|_| Command::disabled());
+                                if command.enable {
+                                    runtime.note_healthy_cycle();
+                                }
                             }
+                            Ok(_) => {}
+                            Err(CoreError::NonFiniteValue) | Err(CoreError::OutOfRange) => {
+                                runtime.record(xbot_core::state::FaultCode::CrcFailure);
+                            }
+                            Err(_) => {}
                         }
-                        Ok(_) => {}
-                        Err(CoreError::NonFiniteValue) | Err(CoreError::OutOfRange) => {
-                            runtime.record(xbot_core::state::FaultCode::CrcFailure);
-                        }
-                        Err(_) => {}
                     }
                 }
             } else if session_started_ms.take().is_some() {

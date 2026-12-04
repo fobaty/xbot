@@ -200,6 +200,8 @@ line at 128 characters. Replies are one line each.
 | `SET <throttle> <steer>` | Setpoints in `-1..=1`, accepted only while operator consent is active; reply `OK` or `REJECTED` |
 | `MOTOR <throttle> <steer>` | Open-loop bench demand in `-1..=1`, scaled by `[bench] motor_speed_limit`; accepted only in `IDLE` with consent and fresh IMU/mainboard data; reply `OK` or `REJECTED` |
 | `MOTOR OFF` | Stop the bench motor test immediately; reply `OK` |
+| `TUNE <tilt_kp> <tilt_ki> <tilt_kd> <speed_kp> <speed_ki> <speed_kd>` | Bench-only gain override in `0..=1`, accepted only with operator consent; it takes effect at the next arm and leaves the other `[control]` values unchanged; reply `OK` or `REJECTED` |
+| `TUNE OFF` | Drop the bench gain override and return to the compiled `robot.toml` gains; reply `OK` |
 | `ARM` | Console arm start, then the heartbeat that keeps it alive; reply `OK` or `REJECTED: <reason>` |
 | `DISARM` | Drop console authority immediately; reply `OK` |
 | `CLEAR` | Clear a `FAULT` latch and return to `IDLE`; reply `OK` or `REJECTED: no fault latched` |

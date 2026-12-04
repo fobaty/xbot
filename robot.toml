@@ -10,6 +10,11 @@ schema_version = 1
 [time]
 balance_period_ms = 5.0
 imu_period_ms = 10.0
+# Period of the angle-loop update. The 100 Hz IMU feeds this loop directly: the
+# earlier 100 ms decimation (copying the reference's 10 Hz DMP) left too much
+# phase lag for this chassis and every 10 Hz hold fell in under a second. The
+# rate term is small enough that the 4-8 Hz chassis mode no longer saturates it.
+angle_period_ms = 10.0
 command_timeout_ms = 100.0
 mission_authority_window_ms = 300.0
 radio_reassert_ms = 2000.0
@@ -54,24 +59,37 @@ half_span = 819
 arm_threshold = 1500
 
 [control]
-# Inner angle loop: pitch error and pitch rate to a common wheel-speed
-# command. Its integral is required: a proportional-only speed command cannot
-# hold a standing lean.
-tilt_kp = 0.006
-tilt_ki = 0.0015
-# Rate gain per deg/s. The reference expresses the derivative in rad/s, so its
-# value divides by the same 57.3 as the angle; 0.014 was a degree/rad mixup and
-# drove the command to the limit on every direction change (the first armed
-# hold test oscillated at ~580 deg/s with the wheels reversing at the cap).
-# 0.0012 is the reference 0.11 expressed per deg/s, raised slightly because
-# this loop sees the raw gyro at 100 Hz instead of a 10 Hz differenced angle.
-tilt_kd = 0.0012
+# Inner angle loop: pitch error to a common wheel-speed command. The mainboard
+# closes the wheel-speed loop, so this loop commands a speed, not a torque.
+# That makes the plant a velocity source: the wheel acceleration the body feels
+# is the *derivative* of the command, so
+#
+#     pitch'' = (g - V*ki)/h * pitch - (V*kp)/h * pitch'
+#
+# for command = kp*pitch + ki*integral(pitch). Stability therefore needs
+# V*ki > g, where V is the wheel speed at command 1.0 (400 rpm ~ 3.45 m/s), so
+# ki > g/V ~ 2.8 /rad/s ~ 0.05 per degree. 0.06 gives ~20 % margin; the
+# reference's 0.0014 was far below the threshold, which is why every armed hold
+# fell. kp sets the damping of that same pair and stays near the reference.
+tilt_kp = 0.012
+tilt_ki = 0.06
+# No derivative term. On a velocity-source plant a pitch-rate gain adds a
+# command proportional to angular speed, i.e. it *reduces* the effective
+# stiffness (the (h + V*kd) denominator above). The reference 0.014 and the
+# later 0.004 both limit-cycled the chassis at ~6 Hz and shook the battery
+# mount off; TUNE can reintroduce a small value only after a hold is stable.
+tilt_kd = 0.0
 # Outer speed loop. Both loops run: the angle loop holds the lean, this slower
 # loop turns wheel-speed error into that lean reference, so it is also what
-# gives the robot a speed equilibrium. Units: the reference runs this PID on
-# speed/1000, so its 5.86 / 1.28 / 0.07 divide by 1000 here: tilt-reference
-# fraction per rpm, per rpm-second and per rpm/second.
-speed_kp = 0.00586
+# gives the robot a speed equilibrium. Units: the reference measures forward
+# speed as (speedR - speedL)/20 and normalises by 100, i.e. v_rpm/1000; our
+# `forward_speed_rpm` is already v_rpm, so the reference 5.86 / 1.28 / 0.07
+# divide by 1000 here: tilt-reference fraction per rpm, per rpm-second and per
+# rpm/second. kp is halved from the reference: the outer loop adds phase lag
+# around the inner loop, and 0.00586 pushed the cascade into oscillation in the
+# velocity-plant model while 0.003 stayed stable. A /100 conversion (ten times
+# hotter) slammed the chassis over in the first armed hold.
+speed_kp = 0.003
 speed_ki = 0.00128
 speed_kd = 0.00007
 # Wheel speed requested at full throttle. 20 rpm is about 0.17 m/s at the
@@ -80,11 +98,12 @@ drive_speed_limit_rpm = 20.0
 # Caps the normalised wheel-speed command, independent of the speed loop. This
 # is recovery authority, not travel speed: the speed loop sets travel from
 # `drive_speed_limit_rpm`, but catching a lean needs several times that at the
-# wheel. Command units are rpm, so 0.15 is a 150 rpm target, about 1.3 m/s,
-# which is the `MAX_VELOCITY_MPS_CONTROL` ceiling of the reference. The first
-# hold test saturated 0.40 (400 rpm) at every half-cycle and shook the chassis
-# at 400 deg/s, so the cap is also what bounds the loop's own excitation.
-speed_limit = 0.15
+# wheel. The mainboard maps 1000 command units to about 380 rpm at the wheel
+# (the bench measured 100 units -> 38 rpm). The velocity-plant model needs only
+# ~0.05 for a 1 degree start plus a hard push, so 0.5 is ten times the required
+# authority and also bounds the damage if a gain is still wrong: the first
+# armed hold at 1.0 limit-cycled at ~6 Hz and tore the battery mount off.
+speed_limit = 0.5
 # Zero-command hold at the start of a balance session. The mainboard enables
 # its bridges only while both commanded speeds are below 50 units, so the
 # wheels stay at zero for this long before the loop takes over.
@@ -104,7 +123,7 @@ pitch_trim_deg = -5.4
 # degrees. Positive means the measured pitch grows when the chassis leans toward
 # the forward wheel direction; flip the sign after the bench push test if the
 # robot drives backwards.
-drive_tilt_limit_deg = 6.0
+drive_tilt_limit_deg = 10.0
 
 [bench]
 # Open-loop motor test driven from the console. The demand is normalised

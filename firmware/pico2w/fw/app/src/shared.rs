@@ -15,6 +15,7 @@ use heapless::{String, Vec as HeaplessVec};
 use xbot_core::arm::{check_start, heartbeat_expired, ArmEvidence, ArmRejection};
 use xbot_core::bench::{self, MotorDemand, MotorOutput};
 use xbot_core::config::RobotConfig;
+use xbot_core::control::SpeedBalanceConfig;
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
 use xbot_core::units::{home_relative_pitch, radians_to_degrees, setpoint_axis};
@@ -198,6 +199,9 @@ pub struct RuntimeState {
     pub console_arm_ms: u32,
     /// Explicit consent for debug setpoints from the USB console.
     pub operator_enabled: bool,
+    /// Bench-only gain override from the console `TUNE` command. It replaces
+    /// the gains compiled from `robot.toml` for the next armed session.
+    pub tune: Option<SpeedBalanceConfig>,
     /// Latest accepted debug setpoint as (throttle, steer).
     pub debug_setpoint: Option<(f32, f32)>,
     pub last_setpoint_ms: u32,
@@ -235,6 +239,7 @@ impl RuntimeState {
             console_armed: false,
             console_arm_ms: 0,
             operator_enabled: false,
+            tune: None,
             debug_setpoint: None,
             last_setpoint_ms: 0,
             motor_demand: None,
@@ -272,6 +277,16 @@ impl RuntimeState {
     /// Rejected frames are counted without emitting a log entry per frame.
     pub fn record_counter(&mut self, code: FaultCode) {
         self.faults.counters.record(code);
+    }
+
+    /// Installs a bench gain override; it takes effect at the next arm.
+    pub fn set_tune(&mut self, config: SpeedBalanceConfig) {
+        self.tune = Some(config);
+    }
+
+    /// Drops the bench override and returns to the compiled gains.
+    pub fn clear_tune(&mut self) {
+        self.tune = None;
     }
 
     /// Latest IMU and feedback values, dropping anything older in the queue.

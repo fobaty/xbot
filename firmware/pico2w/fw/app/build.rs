@@ -81,6 +81,7 @@ fn main() {
     for (key, group) in [
         ("BALANCE_PERIOD_MS", "balance_period_ms"),
         ("IMU_PERIOD_MS", "imu_period_ms"),
+        ("ANGLE_PERIOD_MS", "angle_period_ms"),
         ("COMMAND_TIMEOUT_MS", "command_timeout_ms"),
         ("MISSION_AUTHORITY_WINDOW_MS", "mission_authority_window_ms"),
         ("RADIO_REASSERT_MS", "radio_reassert_ms"),

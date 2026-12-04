@@ -44,6 +44,31 @@ pub enum ConsoleCommand {
     },
     /// Stops the bench motor test immediately.
     MotorOff,
+    /// Replaces the balance-loop gains for the next arm; bench tuning only.
+    Tune {
+        tilt_kp: f32,
+        tilt_ki: f32,
+        tilt_kd: f32,
+        speed_kp: f32,
+        speed_ki: f32,
+        speed_kd: f32,
+    },
+    /// Restores the gains compiled from `robot.toml`.
+    TuneOff,
+}
+
+/// Parses one non-negative gain. Bench tuning keeps every gain in `[0, 1]`:
+/// the reference set lives near 1e-2, and a negative gain would invert a loop.
+fn gain(word: Option<&str>) -> Result<f32, CoreError> {
+    let value = checked(
+        word.ok_or(CoreError::InvalidLength)?
+            .parse::<f32>()
+            .map_err(|_| CoreError::OutOfRange)?,
+    )?;
+    if !(0.0..=1.0).contains(&value) {
+        return Err(CoreError::OutOfRange);
+    }
+    Ok(value)
 }
 
 fn section_mask(name: &str) -> Option<u8> {
@@ -206,6 +231,34 @@ pub fn parse_console(line: &str) -> Result<ConsoleCommand, CoreError> {
             .then_some(ConsoleCommand::Set { throttle, steer })
             .ok_or(CoreError::FramingError);
     }
+    if verb.eq_ignore_ascii_case("TUNE") {
+        let first = words.next().ok_or(CoreError::InvalidLength)?;
+        if first.eq_ignore_ascii_case("OFF") {
+            return words
+                .next()
+                .is_none()
+                .then_some(ConsoleCommand::TuneOff)
+                .ok_or(CoreError::FramingError);
+        }
+        let tilt_kp = gain(Some(first))?;
+        let tilt_ki = gain(words.next())?;
+        let tilt_kd = gain(words.next())?;
+        let speed_kp = gain(words.next())?;
+        let speed_ki = gain(words.next())?;
+        let speed_kd = gain(words.next())?;
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Tune {
+                tilt_kp,
+                tilt_ki,
+                tilt_kd,
+                speed_kp,
+                speed_ki,
+                speed_kd,
+            })
+            .ok_or(CoreError::FramingError);
+    }
     Err(CoreError::FramingError)
 }
 
@@ -304,6 +357,28 @@ mod tests {
         assert!(parse_console("MOTOR 0.5 0.2 extra").is_err());
         assert!(parse_console("MOTOR inf 0.0").is_err());
         assert!(parse_console("MOTOR OFF 0.0").is_err());
+    }
+
+    #[test]
+    fn tune_commands_parse() {
+        assert_eq!(
+            parse_console("TUNE 0.010 0.0014 0.014 0.0586 0.0128 0.0007"),
+            Ok(ConsoleCommand::Tune {
+                tilt_kp: 0.010,
+                tilt_ki: 0.0014,
+                tilt_kd: 0.014,
+                speed_kp: 0.0586,
+                speed_ki: 0.0128,
+                speed_kd: 0.0007,
+            })
+        );
+        assert_eq!(parse_console("tune off"), Ok(ConsoleCommand::TuneOff));
+        assert!(parse_console("TUNE").is_err());
+        assert!(parse_console("TUNE 0.01 0.0014 0.014 0.0586 0.0128").is_err());
+        assert!(parse_console("TUNE 0.01 0.0014 0.014 0.0586 0.0128 0.0007 x").is_err());
+        assert!(parse_console("TUNE 1.5 0.0014 0.014 0.0586 0.0128 0.0007").is_err());
+        assert!(parse_console("TUNE nan 0.0014 0.014 0.0586 0.0128 0.0007").is_err());
+        assert!(parse_console("TUNE OFF 0.1").is_err());
     }
 
     #[test]

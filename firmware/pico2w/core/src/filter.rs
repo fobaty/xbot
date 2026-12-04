@@ -27,9 +27,22 @@ impl AlphaFilter {
 
     /// Applies one sample and returns the current filtered value.
     pub fn update(&mut self, sample: f32) -> Result<f32, CoreError> {
+        self.update_with_alpha(sample, self.alpha)
+    }
+
+    /// Applies one sample with a coefficient for this step.
+    ///
+    /// The balance loop advances on fresh IMU samples, so its step is close to
+    /// but not exactly the nominal period. Deriving the coefficient from the
+    /// measured `dt` keeps the cutoff independent of that jitter.
+    pub fn update_with_alpha(&mut self, sample: f32, alpha: f32) -> Result<f32, CoreError> {
         let sample = checked(sample)?;
+        let coefficient = checked(alpha)?;
+        if !(0.0..=1.0).contains(&coefficient) {
+            return Err(CoreError::OutOfRange);
+        }
         if self.initialised {
-            self.value += self.alpha * (sample - self.value);
+            self.value += coefficient * (sample - self.value);
         } else {
             self.value = sample;
             self.initialised = true;
@@ -110,6 +123,17 @@ mod tests {
         assert_eq!(filter.update(8.0), Ok(5.0));
         filter.reset();
         assert_eq!(filter.update(2.0), Ok(2.0));
+    }
+
+    #[test]
+    fn alpha_filter_accepts_a_per_step_coefficient() {
+        let mut filter = AlphaFilter::new(1.0).unwrap();
+        assert_eq!(filter.update_with_alpha(4.0, 0.5), Ok(4.0));
+        assert_eq!(filter.update_with_alpha(8.0, 0.5), Ok(6.0));
+        assert_eq!(
+            filter.update_with_alpha(0.0, 1.1),
+            Err(CoreError::OutOfRange)
+        );
     }
 
     #[test]

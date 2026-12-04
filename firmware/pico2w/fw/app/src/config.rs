@@ -20,6 +20,7 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
         timing: TimingConfig {
             balance_period_ms: BALANCE_PERIOD_MS,
             imu_period_ms: IMU_PERIOD_MS,
+            angle_period_ms: ANGLE_PERIOD_MS,
             command_timeout_ms: COMMAND_TIMEOUT_MS,
             mission_authority_window_ms: MISSION_AUTHORITY_WINDOW_MS,
             radio_reassert_ms: RADIO_REASSERT_MS,
