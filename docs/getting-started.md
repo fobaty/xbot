@@ -247,10 +247,13 @@ chassis would drift instead of settling.
    command. The angle loop is therefore a PI, not a PID: stability requires
    `V·tilt_ki > g`, with `V` the wheel speed at full command (~3.45 m/s at
    400 rpm), so `tilt_ki` must exceed about `0.05` per degree. `[control]`
-   carries `tilt_kp = 0.012`, `tilt_ki = 0.06`, `tilt_kd = 0.0`; a pitch-rate
+   carries `tilt_kp = 0.012`, `tilt_ki = 0.06`, `tilt_kd = 0.001`; a pitch-rate
    gain divides the effective stiffness by `1 + V·tilt_kd/h` and the reference
-   0.014 (and the later 0.004) limit-cycled the chassis at ~6 Hz. The outer loop
-   uses `speed_kp = 0.003`, `speed_ki = 0.00128`, `speed_kd = 0.00007`: the
+   0.014 (and the later 0.004) limit-cycled the chassis at ~6 Hz, while 0.001
+   damps the ~1.6 Hz sway the loop delay leaves behind: a settled 30 s hold
+   holds 1.3 degrees rms and averages 19/1000 command, against 4.0 degrees and
+   44/1000 before. The outer loop uses `speed_kp = 0.0015`,
+   `speed_ki = 0.00128`, `speed_kd = 0.00007`: the
    reference measures forward speed as `(speedR - speedL)/20` and then
    normalises by 100, i.e. `v_rpm/1000`, so the reference constants divide by
    1000, and `speed_kp` is halved because the outer loop adds phase lag around

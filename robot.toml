@@ -73,12 +73,14 @@ arm_threshold = 1500
 # fell. kp sets the damping of that same pair and stays near the reference.
 tilt_kp = 0.012
 tilt_ki = 0.06
-# No derivative term. On a velocity-source plant a pitch-rate gain adds a
+# Small derivative term. On a velocity-source plant a pitch-rate gain adds a
 # command proportional to angular speed, i.e. it *reduces* the effective
-# stiffness (the (h + V*kd) denominator above). The reference 0.014 and the
-# later 0.004 both limit-cycled the chassis at ~6 Hz and shook the battery
-# mount off; TUNE can reintroduce a small value only after a hold is stable.
-tilt_kd = 0.0
+# stiffness (the (h + V*kd) denominator above), so the reference 0.014 and the
+# later 0.004 both limit-cycled the chassis at ~6 Hz and shook the battery mount
+# off. A value two orders below that does the opposite: it damps the residual
+# ~1.6 Hz sway left by the angle-loop delay. Bench: 0.001 cut the held pitch rms
+# from 3.98 to 2.14 degrees without touching the command ceiling.
+tilt_kd = 0.001
 # Outer speed loop. Both loops run: the angle loop holds the lean, this slower
 # loop turns wheel-speed error into that lean reference, so it is also what
 # gives the robot a speed equilibrium. Units: the reference measures forward
@@ -88,8 +90,9 @@ tilt_kd = 0.0
 # rpm/second. kp is halved from the reference: the outer loop adds phase lag
 # around the inner loop, and 0.00586 pushed the cascade into oscillation in the
 # velocity-plant model while 0.003 stayed stable. A /100 conversion (ten times
-# hotter) slammed the chassis over in the first armed hold.
-speed_kp = 0.003
+# hotter) slammed the chassis over in the first armed hold. 0.0015 measured
+# slightly tighter on the bench once the angle loop carried tilt_kd = 0.001.
+speed_kp = 0.0015
 speed_ki = 0.00128
 speed_kd = 0.00007
 # Wheel speed requested at full throttle. 20 rpm is about 0.17 m/s at the
@@ -118,7 +121,11 @@ steering_gain = 0.30
 # degrees, in the telemetry sign. Every IMU pitch is shifted by this value so
 # home reads zero and the tilt guards measure lean from vertical. Leave it
 # commented out until measured: an absent key keeps arming refused.
-pitch_trim_deg = -5.4
+# Held plumb, the sensor read +4 degrees with the old -5.4, i.e. the loop kept
+# correcting a lean that was not there: the held command averaged 0.046, which
+# is tilt_kp * 4 degrees, and the wheels rolled forward while the body was
+# pushed backwards. -1.4 removes that bias.
+pitch_trim_deg = -1.4
 # Signed pitch reference at full speed-loop output, i.e. at full throttle, in
 # degrees. Positive means the measured pitch grows when the chassis leans toward
 # the forward wheel direction; flip the sign after the bench push test if the
