@@ -33,6 +33,10 @@ pub enum ConsoleCommand {
     Arm,
     /// Immediate console disarm; the transmitter authority is untouched.
     Disarm,
+    /// Clears a latched fault; refused when nothing is latched.
+    Clear,
+    /// Per-counter fault breakdown, for bench diagnosis.
+    Faults,
     /// Open-loop bench demand in normalised units, scaled by the bench limit.
     Motor {
         throttle: f32,
@@ -144,6 +148,20 @@ pub fn parse_console(line: &str) -> Result<ConsoleCommand, CoreError> {
             .then_some(ConsoleCommand::Disarm)
             .ok_or(CoreError::FramingError);
     }
+    if verb.eq_ignore_ascii_case("CLEAR") {
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Clear)
+            .ok_or(CoreError::FramingError);
+    }
+    if verb.eq_ignore_ascii_case("FAULTS") {
+        return words
+            .next()
+            .is_none()
+            .then_some(ConsoleCommand::Faults)
+            .ok_or(CoreError::FramingError);
+    }
     if verb.eq_ignore_ascii_case("MOTOR") {
         let first = words.next().ok_or(CoreError::InvalidLength)?;
         if first.eq_ignore_ascii_case("OFF") {
@@ -247,6 +265,14 @@ mod tests {
         assert_eq!(parse_console("disarm"), Ok(ConsoleCommand::Disarm));
         assert!(parse_console("ARM now").is_err());
         assert!(parse_console("DISARM now").is_err());
+    }
+
+    #[test]
+    fn fault_commands_parse() {
+        assert_eq!(parse_console("CLEAR"), Ok(ConsoleCommand::Clear));
+        assert_eq!(parse_console("FAULTS"), Ok(ConsoleCommand::Faults));
+        assert!(parse_console("CLEAR all").is_err());
+        assert!(parse_console("FAULTS now").is_err());
     }
 
     #[test]

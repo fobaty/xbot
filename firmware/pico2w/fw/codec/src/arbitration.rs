@@ -5,7 +5,7 @@
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SetpointSource {
-    /// Radio disarmed or nothing fresh: zero torque, balancing continues.
+    /// Not armed or nothing fresh: zero setpoint, balancing continues.
     None,
     Radio,
     Mission,

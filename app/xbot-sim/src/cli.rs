@@ -65,6 +65,9 @@ Usage: xbot-sim --accel K --height H --omega W --zeta Z --torque-limit T \
 Designs the six [control] gains for a measured plant and simulates the ideal
 inverted pendulum with the real balance controller.
 
+TORQUE MODE ONLY: the current mainboard build is SPD_MODE, which commands wheel
+speed. Do not paste this tool's gains while SPD_MODE is selected.
+
 Required, all from the bench or from robot.toml:
   --accel K             Angular acceleration per torque unit, 1/s² (MOTOR step)
   --height H            Centre of mass above the axle, metres

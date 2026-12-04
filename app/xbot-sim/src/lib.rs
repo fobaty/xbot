@@ -238,7 +238,11 @@ pub const SETTLE_BAND_DEG: f32 = 0.5;
 
 /// Renders a complete, paste-ready `[control]` table.
 pub fn render_control_block(config: &BalanceConfig, torque_limit: f32) -> String {
-    let mut text = String::from("[control]\n");
+    let mut text = String::from(
+        "# TORQUE MODE ONLY: the current mainboard build is SPD_MODE.\n\
+         # Do not paste this block while CTRL_MOD_REQ = SPD_MODE.\n\
+         [control]\n",
+    );
     text.push_str(&format!("torque_limit = {torque_limit:.2}\n"));
     text.push_str(&format!(
         "drive_tilt_limit_deg = {:.1}\n",

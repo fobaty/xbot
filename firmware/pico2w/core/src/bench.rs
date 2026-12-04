@@ -22,7 +22,7 @@ pub struct MotorDemand {
     pub started_ms: u32,
 }
 
-/// Mainboard-ready bench command in normalised torque.
+/// Mainboard-ready bench command in normalised wheel-speed units.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MotorOutput {
     pub enable: bool,
@@ -57,10 +57,10 @@ impl MotorDemand {
     }
 }
 
-/// Scales a fresh demand into per-wheel torque.
+/// Scales a fresh demand into per-wheel commands.
 ///
 /// The mainboard only enables its motors while both inputs sit near centre,
-/// so the first `settle_ms` of a test enable the drivers with zero torque.
+/// so the first `settle_ms` of a test enable the drivers with zero command.
 /// A demand older than `hold_ms` disables the drivers instead of holding the
 /// last value.
 pub fn output(
@@ -87,8 +87,8 @@ pub fn output(
             right: 0.0,
         };
     }
-    // `command_from_torque` averages the wheels into speed and halves their
-    // difference into steer, so this is its exact inverse before scaling.
+    // The mainboard runs tank steering, so the two fields are the two wheels
+    // directly: throttle drives both, steer adds the differential.
     let left = ((demand.throttle - demand.steer) * limit).clamp(-limit, limit);
     let right = ((demand.throttle + demand.steer) * limit).clamp(-limit, limit);
     MotorOutput {
@@ -119,7 +119,7 @@ mod tests {
     }
 
     #[test]
-    fn settle_window_enables_with_zero_torque() {
+    fn settle_window_enables_with_zero_command() {
         let demand = demand(1.0, 0.0, 1_000);
         assert_eq!(
             output(Some(demand), 1_000, LIMIT, HOLD_MS, SETTLE_MS),
@@ -140,7 +140,7 @@ mod tests {
     }
 
     #[test]
-    fn torque_starts_after_the_settle_window() {
+    fn command_starts_after_the_settle_window() {
         let demand = demand(1.0, 0.0, 1_000);
         assert_eq!(
             output(Some(demand), 1_200, LIMIT, HOLD_MS, SETTLE_MS),

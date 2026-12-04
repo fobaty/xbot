@@ -25,8 +25,8 @@ use crate::config::arming_permitted;
 use crate::shared::{
     now_ms, with_logs, LogRing, MotorRejection, SetpointRejection, LOG_CAPACITY, RUNTIME,
 };
-use xbot_core::arm::ArmRejection;
 use crate::{xdebug, xerror, xinfo, xwarn};
+use xbot_core::arm::ArmRejection;
 
 pub type UsbDriver = Driver<'static, USB>;
 pub type UsbDevice = embassy_usb::UsbDevice<'static, UsbDriver>;
@@ -66,21 +66,37 @@ pub async fn console_loop(
 ) -> Result<(), Disconnected> {
     let mut packet = [0u8; MAX_PACKET];
     let mut line = String::<LINE_CAPACITY>::new();
+    let mut last_line = String::<LINE_CAPACITY>::new();
     let mut section_cursor: u8 = 0;
     let mut last_log_seq: u32 = 0;
-    let period = Duration::from_millis(telemetry_period_ms as u64);
+    let period_ms = (telemetry_period_ms as u32).max(1);
+    let mut next_emit_ms = now_ms().wrapping_add(period_ms);
     loop {
-        let count = match with_timeout(period, class.read_packet(&mut packet)).await {
+        // Wake exactly at the telemetry deadline, not one full period after the
+        // last packet: with a 10 Hz host stream the naive timeout halves the
+        // cadence.
+        let remaining = next_emit_ms.wrapping_sub(now_ms());
+        let wait_ms = remaining.min(period_ms).max(1);
+        let count = match with_timeout(
+            Duration::from_millis(u64::from(wait_ms)),
+            class.read_packet(&mut packet),
+        )
+        .await
+        {
             Ok(Ok(count)) => count,
             Ok(Err(error)) => return Err(error.into()),
-            Err(_) => {
-                emit_periodic(class, &mut section_cursor, &mut last_log_seq).await?;
-                continue;
-            }
+            Err(_) => 0,
         };
         for &byte in &packet[..count] {
             if byte == b'\n' || byte == b'\r' {
                 if !line.is_empty() {
+                    // Heartbeats repeat the same line every 100 ms; tracing only
+                    // changes keeps the deferred log ring useful on the bench.
+                    if line.as_str() != last_line.as_str() {
+                        xdebug!("console command {}", line.as_str());
+                        last_line.clear();
+                        let _ = last_line.push_str(line.as_str());
+                    }
                     handle_line(class, line.as_str(), config).await?;
                     line.clear();
                 }
@@ -91,6 +107,13 @@ pub async fn console_loop(
                 let _ = line.push(character);
             }
         }
+        // The period is a schedule, not a read timeout: a host that streams
+        // heartbeats and setpoints must not starve the telemetry it needs to
+        // watch the run.
+        if now_ms().wrapping_sub(next_emit_ms) < 0x8000_0000 {
+            emit_periodic(class, &mut section_cursor, &mut last_log_seq).await?;
+            next_emit_ms = now_ms().wrapping_add(period_ms);
+        }
     }
 }
 
@@ -99,7 +122,6 @@ async fn handle_line(
     line: &str,
     config: &RobotConfig,
 ) -> Result<(), Disconnected> {
-    xdebug!("console command {}", line);
     let mut answer = String::<LINE_CAPACITY>::new();
     let mut dumped: Option<HeaplessVec<String<LINE_CAPACITY>, LOG_CAPACITY>> = None;
     match parse_console(line) {
@@ -187,29 +209,69 @@ async fn handle_line(
             }
         }
         Ok(ConsoleCommand::Arm) => {
-            let outcome = RUNTIME
-                .lock()
-                .await
-                .console_arm(config, arming_permitted());
+            let was_armed = RUNTIME.lock().await.console_armed;
+            let outcome = RUNTIME.lock().await.console_arm(config, arming_permitted());
             match outcome {
                 Ok(()) => {
-                    xinfo!("console arm accepted");
+                    let mut runtime = RUNTIME.lock().await;
+                    runtime.last_arm_rejection = None;
+                    drop(runtime);
+                    // The heartbeat repeats every 100 ms; log the edge only.
+                    if !was_armed {
+                        xinfo!("console arm accepted");
+                    }
                     let _ = answer.push_str("OK");
                 }
                 Err(rejection) => {
+                    let text = arm_rejection(rejection);
                     let mut runtime = RUNTIME.lock().await;
                     runtime.console_arm_attempts = runtime.console_arm_attempts.saturating_add(1);
+                    // The heartbeat repeats every 100 ms, so log a reason only
+                    // when it changes; otherwise the ring holds nothing else.
+                    let repeated = runtime.last_arm_rejection == Some(text);
+                    runtime.last_arm_rejection = Some(text);
                     drop(runtime);
-                    xwarn!("console arm rejected: {}", arm_rejection(rejection));
+                    if !repeated {
+                        xwarn!("console arm rejected: {}", text);
+                    }
                     let _ = answer.push_str("REJECTED: ");
-                    let _ = answer.push_str(arm_rejection(rejection));
+                    let _ = answer.push_str(text);
                 }
             }
         }
         Ok(ConsoleCommand::Disarm) => {
-            RUNTIME.lock().await.console_disarm();
+            let mut runtime = RUNTIME.lock().await;
+            runtime.console_disarm();
+            runtime.last_arm_rejection = None;
+            drop(runtime);
             xinfo!("console disarm");
             let _ = answer.push_str("OK");
+        }
+        Ok(ConsoleCommand::Clear) => {
+            let mut runtime = RUNTIME.lock().await;
+            if runtime.state == State::Fault {
+                runtime.apply(xbot_core::state::Event::FaultCleared);
+                xinfo!("latched fault cleared");
+                let _ = answer.push_str("OK");
+            } else {
+                let _ = answer.push_str("REJECTED: no fault latched");
+            }
+        }
+        Ok(ConsoleCommand::Faults) => {
+            let runtime = RUNTIME.lock().await;
+            let counters = runtime.faults.counters;
+            let _ = write!(
+                answer,
+                "FAULTS IMU {} LINK {} TILT {} WDOG {} BATT {} RADIO {} CHG {} CRC {}",
+                counters.imu_timeout,
+                counters.mainboard_link_lost,
+                counters.tilt_cutoff,
+                counters.watchdog_bite,
+                counters.battery_critical,
+                counters.radio_failsafe,
+                counters.charger_interlock,
+                counters.crc_failure,
+            );
         }
         Ok(ConsoleCommand::Motor { throttle, steer }) => {
             let outcome = RUNTIME
@@ -240,6 +302,9 @@ async fn handle_line(
             let _ = answer.push_str("REJECTED");
         }
         Err(_) => {
+            // Name the offending line: a truncated or interleaved command is a
+            // bench wiring symptom, not something the operator can guess.
+            xwarn!("console parse error: {}", line);
             let _ = answer.push_str("ERR");
         }
     }

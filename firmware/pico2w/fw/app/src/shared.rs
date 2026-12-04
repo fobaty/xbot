@@ -22,7 +22,7 @@ use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::imu::ImuSample;
 use xbot_fw_codec::mainboard::{Command, Feedback};
 
-use crate::config::{BENCH_HOLD_MS, BENCH_SETTLE_MS, BENCH_TORQUE_LIMIT};
+use crate::config::{BENCH_HOLD_MS, BENCH_SETTLE_MS, BENCH_SPEED_LIMIT};
 
 pub const FAULT_LOG_CAPACITY: usize = 16;
 pub const LOG_CAPACITY: usize = 32;
@@ -190,6 +190,9 @@ pub struct RuntimeState {
     pub last_feedback_ms: u32,
     pub telemetry_enabled: bool,
     pub console_arm_attempts: u32,
+    /// Last rejection reason reported to the log, so a 10 Hz heartbeat that
+    /// keeps failing does not drown the deferred ring.
+    pub last_arm_rejection: Option<&'static str>,
     /// True while the console holds a fresh arming heartbeat.
     pub console_armed: bool,
     pub console_arm_ms: u32,
@@ -228,6 +231,7 @@ impl RuntimeState {
             last_feedback_ms: 0,
             telemetry_enabled: false,
             console_arm_attempts: 0,
+            last_arm_rejection: None,
             console_armed: false,
             console_arm_ms: 0,
             operator_enabled: false,
@@ -258,6 +262,9 @@ impl RuntimeState {
         if xbot_core::state::severity(code) == xbot_core::state::Severity::Critical
             && self.state == State::Balance
         {
+            // The state machine zeroes the command on the next step; the log
+            // entry is what tells the bench operator which guard fired.
+            crate::xwarn!("critical fault: {}", code.label());
             self.state = State::Fault;
         }
     }
@@ -411,6 +418,10 @@ impl RuntimeState {
         now_ms().wrapping_sub(self.last_imu_ms)
     }
 
+    pub fn mainboard_age_ms(&self) -> u32 {
+        now_ms().wrapping_sub(self.last_feedback_ms)
+    }
+
     /// Starts or refreshes the open-loop bench motor test.
     ///
     /// The test is not arming and never feeds the balance path, so it is
@@ -451,12 +462,12 @@ impl RuntimeState {
 
     /// Mainboard command for the active bench demand. An expired or unusable
     /// demand disables the drivers and forgets the test, so a lost console can
-    /// never leave torque applied.
+    /// never leave the wheels energised.
     pub fn motor_output(&mut self) -> MotorOutput {
         let output = bench::output(
             self.motor_demand,
             now_ms(),
-            BENCH_TORQUE_LIMIT,
+            BENCH_SPEED_LIMIT,
             BENCH_HOLD_MS,
             BENCH_SETTLE_MS,
         );

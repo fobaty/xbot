@@ -41,7 +41,8 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
             regen_soc_limit_percent: REGEN_SOC_LIMIT_PERCENT,
         },
         control: ControlConfig {
-            torque_limit: BALANCE_TORQUE_LIMIT,
+            speed_limit: BALANCE_SPEED_LIMIT,
+            arm_settle_ms: BALANCE_SETTLE_MS,
             pitch_trim_deg: PITCH_TRIM_DEG,
         },
         links: LinkConfig {

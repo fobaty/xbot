@@ -20,20 +20,36 @@ pub async fn watchdog_task(mut watchdog: Watchdog, config: RobotConfig) -> ! {
     let mut started = false;
 
     loop {
+        let mut feed = false;
         {
             let mut runtime = RUNTIME.lock().await;
             if runtime.state == State::Balance {
                 if !started {
+                    // Arming already required a fresh IMU sample, a valid
+                    // mainboard frame and a tilt inside the limit, so the first
+                    // feed may follow the arm itself. Without this the first
+                    // poll could judge a timestamp left over from the last
+                    // disarmed session and bite immediately.
                     watchdog.start(deadline);
                     started = true;
-                }
-                if now_ms().wrapping_sub(runtime.last_healthy_ms) <= timeout_ms {
-                    watchdog.feed(deadline);
+                    feed = true;
+                } else if now_ms().wrapping_sub(runtime.last_healthy_ms) <= timeout_ms {
+                    feed = true;
                 } else {
+                    crate::xwarn!("watchdog bite: no healthy cycle for {} ms", timeout_ms);
                     runtime.record(FaultCode::WatchdogBite);
                     runtime.apply(Event::WatchdogBite);
                 }
+            } else {
+                // A started RP2350 watchdog cannot be stopped, so keep feeding
+                // outside BALANCE; otherwise every normal disarm would reset
+                // the board. The Fault state already zeroes the command, which
+                // is why it is fed too.
+                feed = true;
             }
+        }
+        if started && feed {
+            watchdog.feed(deadline);
         }
         Timer::after(poll).await;
     }

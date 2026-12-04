@@ -55,9 +55,14 @@ pub struct LimitConfig {
 /// Balance authority and drive mapping from `robot.toml`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ControlConfig {
-    /// Hard cap on the normalised balance torque, so a bench run starts well
-    /// below full authority.
-    pub torque_limit: f32,
+    /// Hard cap on the normalised wheel-speed command, so a bench run starts
+    /// well below full authority.
+    pub speed_limit: f32,
+    /// Zero-command hold at the start of a balance session, in milliseconds.
+    ///
+    /// The mainboard enables its bridges only while both commanded speeds are
+    /// below 50 units, so a session must begin with the wheels held at zero.
+    pub arm_settle_ms: u32,
     /// Measured pitch at mechanical equilibrium, degrees.
     ///
     /// Subtracted from every IMU pitch so "home" reads zero. Absent means the
@@ -132,8 +137,11 @@ impl RobotConfig {
         }
         positive(self.wheel_radius_m)?;
 
-        positive(self.control.torque_limit)?;
-        if self.control.torque_limit > 1.0 {
+        positive(self.control.speed_limit)?;
+        if self.control.speed_limit > 1.0 {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        if self.control.arm_settle_ms == 0 {
             return Err(CoreError::InvalidConfiguration);
         }
         if let Some(trim) = self.control.pitch_trim_deg {
@@ -186,7 +194,8 @@ mod tests {
                 regen_soc_limit_percent: 90.0,
             },
             control: ControlConfig {
-                torque_limit: 0.2,
+                speed_limit: 0.2,
+                arm_settle_ms: 300,
                 pitch_trim_deg: Some(0.0),
             },
             links: LinkConfig {
@@ -228,12 +237,19 @@ mod tests {
     }
 
     #[test]
-    fn balance_torque_limit_is_bounded() {
+    fn balance_speed_limit_is_bounded() {
         let mut config = valid_config();
-        config.control.torque_limit = 0.0;
+        config.control.speed_limit = 0.0;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         let mut config = valid_config();
-        config.control.torque_limit = 1.5;
+        config.control.speed_limit = 1.5;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn arm_settle_must_be_nonzero() {
+        let mut config = valid_config();
+        config.control.arm_settle_ms = 0;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
     }
 

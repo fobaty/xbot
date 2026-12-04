@@ -13,7 +13,9 @@ imu_period_ms = 10.0
 command_timeout_ms = 100.0
 mission_authority_window_ms = 300.0
 radio_reassert_ms = 2000.0
-console_telemetry_period_ms = 100.0
+# Bench diagnosis needs the angle and the rate at better than the 3 Hz each
+# section gets from a 100 ms period, or a 2 Hz oscillation aliases into noise.
+console_telemetry_period_ms = 20.0
 # A console-armed session must repeat ARM at least this often. The window is
 # also the deadman: losing the USB link, the app or the heartbeat disarms.
 console_arm_timeout_ms = 300.0
@@ -52,28 +54,66 @@ half_span = 819
 arm_threshold = 1500
 
 [control]
-# Gains are intentionally absent until measured on the bench. An empty table
-# is preferred over invented tuning values.
-# Caps balance authority so a first powered run starts well below full torque.
-torque_limit = 0.20
+# Inner angle loop: pitch error and pitch rate to a common wheel-speed
+# command. Its integral is required: a proportional-only speed command cannot
+# hold a standing lean.
+tilt_kp = 0.006
+tilt_ki = 0.0015
+# Rate gain per deg/s. The reference expresses the derivative in rad/s, so its
+# value divides by the same 57.3 as the angle; 0.014 was a degree/rad mixup and
+# drove the command to the limit on every direction change (the first armed
+# hold test oscillated at ~580 deg/s with the wheels reversing at the cap).
+# 0.0012 is the reference 0.11 expressed per deg/s, raised slightly because
+# this loop sees the raw gyro at 100 Hz instead of a 10 Hz differenced angle.
+tilt_kd = 0.0012
+# Outer speed loop. Both loops run: the angle loop holds the lean, this slower
+# loop turns wheel-speed error into that lean reference, so it is also what
+# gives the robot a speed equilibrium. Units: the reference runs this PID on
+# speed/1000, so its 5.86 / 1.28 / 0.07 divide by 1000 here: tilt-reference
+# fraction per rpm, per rpm-second and per rpm/second.
+speed_kp = 0.00586
+speed_ki = 0.00128
+speed_kd = 0.00007
+# Wheel speed requested at full throttle. 20 rpm is about 0.17 m/s at the
+# wheel, a first-run speed that covers 50 cm in roughly three seconds.
+drive_speed_limit_rpm = 20.0
+# Caps the normalised wheel-speed command, independent of the speed loop. This
+# is recovery authority, not travel speed: the speed loop sets travel from
+# `drive_speed_limit_rpm`, but catching a lean needs several times that at the
+# wheel. Command units are rpm, so 0.15 is a 150 rpm target, about 1.3 m/s,
+# which is the `MAX_VELOCITY_MPS_CONTROL` ceiling of the reference. The first
+# hold test saturated 0.40 (400 rpm) at every half-cycle and shook the chassis
+# at 400 deg/s, so the cap is also what bounds the loop's own excitation.
+speed_limit = 0.15
+# Zero-command hold at the start of a balance session. The mainboard enables
+# its bridges only while both commanded speeds are below 50 units, so the
+# wheels stay at zero for this long before the loop takes over.
+arm_settle_ms = 300
+# Bound on each PID integral term, in command units. 0.25 keeps a wound-up
+# integral from commanding more than a quarter of the wheel-speed scale on its
+# own, which is what turned a hand-restrained hold into a lurch.
+integral_limit = 0.25
+# Differential command per unit of steering stick.
+steering_gain = 0.30
 # Measured pitch of the chassis standing at its mechanical equilibrium, in
 # degrees, in the telemetry sign. Every IMU pitch is shifted by this value so
 # home reads zero and the tilt guards measure lean from vertical. Leave it
 # commented out until measured: an absent key keeps arming refused.
-pitch_trim_deg = -3.1875
-# Signed pitch reference at full forward throttle. Positive means the measured
-# pitch grows when the chassis leans toward the forward wheel direction; flip
-# the sign after the bench push test if the robot drives backwards.
+pitch_trim_deg = -5.4
+# Signed pitch reference at full speed-loop output, i.e. at full throttle, in
+# degrees. Positive means the measured pitch grows when the chassis leans toward
+# the forward wheel direction; flip the sign after the bench push test if the
+# robot drives backwards.
 drive_tilt_limit_deg = 6.0
 
 [bench]
 # Open-loop motor test driven from the console. The demand is normalised
-# -1..=1 and scaled by this limit, so the app cannot ask for more torque than
-# the bench allows. It never arms or balances and only runs in IDLE.
-motor_torque_limit = 0.10
+# -1..=1 and scaled by this limit, so the app cannot ask for more wheel speed
+# than the bench allows. It never arms or balances and only runs in IDLE.
+motor_speed_limit = 0.10
 # A demand must be refreshed at least this often, otherwise the drivers are
 # disabled. The console streams at 10 Hz while the hold button is down.
 motor_hold_ms = 500
 # The mainboard enables its motors only while both inputs are near centre, so
-# every test starts with this much zero-torque enable time.
+# every test starts with this much zero-command enable time.
 motor_settle_ms = 200

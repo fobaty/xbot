@@ -70,6 +70,18 @@ pub struct ImuSample {
     pub temperature_c: f32,
 }
 
+impl ImuSample {
+    /// Angular rate that pairs with `pitch_rad`, in rad/s.
+    ///
+    /// The BNO055 reports Euler pitch as a rotation about its X axis, so the
+    /// matching rate is the X gyro. The Y gyro is the roll axis: feeding it to
+    /// the pitch loop damps the wrong motion. Bench measurement on this chassis
+    /// confirmed `d(pitch)/dt = 0.97 * gyro_x` with an `r` of 0.998.
+    pub const fn pitch_rate_rad_s(&self) -> f32 {
+        self.gyro_x_rad_s
+    }
+}
+
 /// Two-bit calibration levels from `CALIB_STAT`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Calibration {

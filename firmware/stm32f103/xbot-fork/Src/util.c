@@ -397,6 +397,35 @@ void beepShortMany(uint8_t cnt, int8_t dir) {
     }
 }
 
+/* Non-blocking two-tone cue. Each beepShort() blocks for 100 ms, and the motor
+   enable edge runs while the host is arming on the feedback stream: a blocking
+   beep silences the link for 200 ms and makes the host drop the command. */
+static uint8_t  beepPairStep = 0;
+static uint32_t beepPairTick = 0;
+
+void beepPair(void) {
+    beepCount(0, 6, 0);
+    beepPairStep = 1;
+    beepPairTick = HAL_GetTick() + 80;
+}
+
+void beepService(void) {
+    if (beepPairStep == 0) {
+      return;
+    }
+    if ((int32_t)(HAL_GetTick() - beepPairTick) < 0) {
+      return;
+    }
+    if (beepPairStep == 1) {
+      beepCount(0, 4, 0);
+      beepPairStep = 2;
+      beepPairTick = HAL_GetTick() + 80;
+    } else {
+      buzzerFreq = 0;
+      beepPairStep = 0;
+    }
+}
+
 void calcAvgSpeed(void) {
     // Calculate measured average speed. The minus sign (-) is because motors spin in opposite directions
     speedAvg = 0;

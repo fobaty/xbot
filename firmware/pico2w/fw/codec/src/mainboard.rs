@@ -44,7 +44,12 @@ fn feedback_checksum(frame: &[u8]) -> u16 {
     sum
 }
 
-/// Latest-value command. Torque is zero unless `enable` is set.
+/// Latest-value command. The motors stay disabled unless `enable` is set.
+///
+/// The STM32 build defines `TANK_STEERING`, so it does not mix these fields:
+/// `steer` is the left wheel command and `speed` is the right wheel command,
+/// each in `-1000..=1000`. Both are wheel-speed setpoints because the
+/// mainboard runs `SPD_MODE`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Command {
     pub steer: i16,
@@ -53,12 +58,25 @@ pub struct Command {
 }
 
 impl Command {
-    /// Safe command: both axes centred and motor enable cleared.
+    /// Safe command: both wheel commands zero and motor enable cleared.
     pub const fn disabled() -> Self {
         Self {
             steer: 0,
             speed: 0,
             enable: false,
+        }
+    }
+
+    /// Zero wheel commands with the bridges enabled.
+    ///
+    /// The mainboard enables its bridges only while both commanded speeds are
+    /// below 50 units, so every balance session starts with this command for
+    /// `[control] arm_settle_ms`.
+    pub const fn zero_enabled() -> Self {
+        Self {
+            steer: 0,
+            speed: 0,
+            enable: true,
         }
     }
 
@@ -122,6 +140,17 @@ impl Feedback {
             status_code: frame[26],
             charging: frame[27],
         })
+    }
+
+    /// Mean forward wheel speed, in rpm.
+    ///
+    /// The two motors are mounted mirrored, so a forward roll reports opposite
+    /// signs in `speed_r_rpm` and `speed_l_rpm`. `calcAvgSpeed` in the mainboard
+    /// firmware averages `speed_l - speed_r` and calls a positive value forward,
+    /// so the sign here must match it: an inverted estimate turns the outer
+    /// speed loop into positive feedback.
+    pub fn forward_speed_rpm(&self) -> f32 {
+        (f32::from(self.speed_l_rpm) - f32::from(self.speed_r_rpm)) * 0.5
     }
 }
 
@@ -194,15 +223,20 @@ impl Default for FeedbackDecoder {
     }
 }
 
-/// Converts bounded balance torque into the left-cable command fields.
-/// `steer` is the differential half and `speed` the common-mode half.
-pub fn command_from_torque(left: f32, right: f32, enable: bool) -> Result<Command, CoreError> {
+/// Converts bounded per-wheel commands into the left-cable fields.
+///
+/// The STM32 defines `TANK_STEERING`, so there is no mixer on either side:
+/// the `steer` field drives the left wheel and `speed` drives the right wheel.
+/// Both values are wheel-speed setpoints (`SPD_MODE`), normalised to
+/// `-1000..=1000`. Feeding them through a differential/common-mode mixer would
+/// leave one wheel still while the other spins.
+pub fn command_from_wheels(left: f32, right: f32, enable: bool) -> Result<Command, CoreError> {
     let to_i16 = |value: f32| -> Result<i16, CoreError> {
         Ok((clamp(value, -1.0, 1.0)? * COMMAND_SCALE) as i16)
     };
     Ok(Command {
-        steer: to_i16((right - left) * 0.5)?,
-        speed: to_i16((right + left) * 0.5)?,
+        steer: to_i16(left)?,
+        speed: to_i16(right)?,
         enable,
     })
 }
@@ -363,14 +397,40 @@ mod tests {
     }
 
     #[test]
-    fn torque_mapping_is_bounded_and_signed() {
-        let forward = command_from_torque(0.5, 0.5, true).unwrap();
+    fn wheel_mapping_is_bounded_and_tank_steered() {
+        let forward = command_from_wheels(0.5, 0.5, true).unwrap();
+        assert_eq!(forward.steer, 500);
         assert_eq!(forward.speed, 500);
-        assert_eq!(forward.steer, 0);
-        let turn = command_from_torque(-1.0, 1.0, true).unwrap();
-        assert_eq!(turn.steer, 1000);
-        assert_eq!(turn.speed, 0);
-        assert!(command_from_torque(f32::NAN, 0.0, true).is_err());
-        assert_eq!(command_from_torque(4.0, -4.0, false).unwrap().steer, -1000);
+        let turn = command_from_wheels(-1.0, 1.0, true).unwrap();
+        assert_eq!(turn.steer, -1000);
+        assert_eq!(turn.speed, 1000);
+        assert!(command_from_wheels(f32::NAN, 0.0, true).is_err());
+        assert_eq!(
+            command_from_wheels(4.0, -4.0, false).unwrap(),
+            Command {
+                steer: 1000,
+                speed: -1000,
+                enable: false,
+            }
+        );
+    }
+
+    #[test]
+    fn forward_speed_uses_the_mirrored_wheel_difference() {
+        let feedback = Feedback {
+            cmd1: 0,
+            cmd2: 0,
+            speed_r_rpm: -40,
+            speed_l_rpm: 40,
+            pos_r: 0,
+            pos_l: 0,
+            current_r_centi_a: 0,
+            current_l_centi_a: 0,
+            battery_centi_v: 4000,
+            board_temp_deci_c: 250,
+            status_code: 0,
+            charging: 0,
+        };
+        assert_eq!(feedback.forward_speed_rpm(), 40.0);
     }
 }

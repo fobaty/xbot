@@ -128,13 +128,13 @@ fn main() {
             integer("links", group)
         ));
     }
-    let bench_limit = number("bench", "motor_torque_limit");
+    let bench_limit = number("bench", "motor_speed_limit");
     let parsed_limit: f32 = bench_limit
         .parse()
-        .unwrap_or_else(|_| panic!("robot.toml: [bench] motor_torque_limit is not f32"));
+        .unwrap_or_else(|_| panic!("robot.toml: [bench] motor_speed_limit is not f32"));
     assert!(
         parsed_limit > 0.0 && parsed_limit <= 1.0,
-        "robot.toml: [bench] motor_torque_limit must be in (0, 1]"
+        "robot.toml: [bench] motor_speed_limit must be in (0, 1]"
     );
     let bench_hold: u32 = integer("bench", "motor_hold_ms")
         .parse()
@@ -147,7 +147,7 @@ fn main() {
         "robot.toml: [bench] motor_settle_ms must be in 1..=motor_hold_ms"
     );
     output.push_str(&format!(
-        "pub const BENCH_TORQUE_LIMIT: f32 = {bench_limit}f32;\n"
+        "pub const BENCH_SPEED_LIMIT: f32 = {bench_limit}f32;\n"
     ));
     output.push_str(&format!(
         "pub const BENCH_HOLD_MS: u32 = {bench_hold}u32;\n"
@@ -157,21 +157,34 @@ fn main() {
     ));
 
     // Balance authority is capped in `robot.toml` so a first powered run can
-    // start well below full torque without touching the firmware.
-    let balance_limit = number("control", "torque_limit");
+    // start well below full wheel speed without touching the firmware.
+    let balance_limit = number("control", "speed_limit");
     let parsed_balance_limit: f32 = balance_limit
         .parse()
-        .unwrap_or_else(|_| panic!("robot.toml: [control] torque_limit is not f32"));
+        .unwrap_or_else(|_| panic!("robot.toml: [control] speed_limit is not f32"));
     assert!(
         parsed_balance_limit > 0.0 && parsed_balance_limit <= 1.0,
-        "robot.toml: [control] torque_limit must be in (0, 1]"
+        "robot.toml: [control] speed_limit must be in (0, 1]"
     );
     output.push_str(&format!(
-        "pub const BALANCE_TORQUE_LIMIT: f32 = {balance_limit}f32;\n"
+        "pub const BALANCE_SPEED_LIMIT: f32 = {balance_limit}f32;\n"
+    ));
+    let balance_settle: u32 = integer("control", "arm_settle_ms")
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [control] arm_settle_ms is not u32"));
+    assert!(
+        balance_settle > 0,
+        "robot.toml: [control] arm_settle_ms must be positive"
+    );
+    output.push_str(&format!(
+        "pub const BALANCE_SETTLE_MS: u32 = {balance_settle}u32;\n"
     ));
     // The equilibrium pitch is optional: an absent key means "never measured",
     // which keeps arming refused instead of silently assuming a level sensor.
-    match sections.get("control").and_then(|values| values.get("pitch_trim_deg")) {
+    match sections
+        .get("control")
+        .and_then(|values| values.get("pitch_trim_deg"))
+    {
         Some(text) => output.push_str(&format!(
             "pub const PITCH_TRIM_DEG: Option<f32> = Some({text}f32);\n"
         )),
@@ -190,37 +203,50 @@ fn main() {
     }
 
     let control = sections.get("control");
-    let gain_keys = [
-        "tilt_kp",
-        "tilt_ki",
-        "tilt_kd",
-        "tilt_rate_gain",
-        "steering_gain",
-        "integral_limit",
-    ];
-    let present = gain_keys
+    let angle_keys = ["tilt_kp", "tilt_ki", "tilt_kd"];
+    let angle_present = angle_keys
         .iter()
         .all(|key| control.and_then(|values| values.get(*key)).is_some());
-    let any_present = gain_keys
+    let angle_any = angle_keys
         .iter()
         .any(|key| control.and_then(|values| values.get(*key)).is_some());
     assert!(
-        !any_present || present,
-        "robot.toml: [control] must define all six gains or none"
+        !angle_any || angle_present,
+        "robot.toml: [control] must define tilt_kp, tilt_ki and tilt_kd together"
     );
-    if present {
-        output.push_str("pub const BALANCE_CONFIG: Option<xbot_core::control::BalanceConfig> = Some(xbot_core::control::BalanceConfig {\n");
-        for key in gain_keys {
+    // The speed loop is not optional: a wheel-speed command proportional to
+    // tilt has no stiffness, so the mainboard's SPD_MODE needs the outer loop to
+    // define a speed equilibrium. The firmware refuses to build a half cascade.
+    let speed_keys = ["speed_kp", "speed_ki", "speed_kd"];
+    let speed_present = speed_keys
+        .iter()
+        .all(|key| control.and_then(|values| values.get(*key)).is_some());
+    let speed_any = speed_keys
+        .iter()
+        .any(|key| control.and_then(|values| values.get(*key)).is_some());
+    assert!(
+        !speed_any || speed_present,
+        "robot.toml: [control] must define speed_kp, speed_ki and speed_kd together"
+    );
+    assert!(
+        angle_present == speed_present,
+        "robot.toml: [control] must define the angle and speed gains together"
+    );
+    if angle_present {
+        output.push_str("pub const BALANCE_CONFIG: Option<xbot_core::control::SpeedBalanceConfig> = Some(xbot_core::control::SpeedBalanceConfig {\n");
+        for key in angle_keys.iter().chain(speed_keys.iter()) {
             output.push_str(&format!("    {key}: {}f32,\n", number("control", key)));
         }
-        output.push_str(&format!(
-            "    drive_tilt_limit_deg: {}f32,\n",
-            number("control", "drive_tilt_limit_deg")
-        ));
+        for key in ["steering_gain", "integral_limit"] {
+            output.push_str(&format!("    {key}: {}f32,\n", number("control", key)));
+        }
+        for key in ["drive_tilt_limit_deg", "drive_speed_limit_rpm"] {
+            output.push_str(&format!("    {key}: {}f32,\n", number("control", key)));
+        }
         output.push_str("});\n");
     } else {
         output.push_str(
-            "pub const BALANCE_CONFIG: Option<xbot_core::control::BalanceConfig> = None;\n",
+            "pub const BALANCE_CONFIG: Option<xbot_core::control::SpeedBalanceConfig> = None;\n",
         );
     }
 

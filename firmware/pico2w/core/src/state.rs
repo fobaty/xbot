@@ -91,6 +91,22 @@ pub enum FaultCode {
     CrcFailure,
 }
 
+impl FaultCode {
+    /// Stable short label used by the console log and bench diagnostics.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::ImuTimeout => "imu_timeout",
+            Self::MainboardLinkLost => "mainboard_link_lost",
+            Self::TiltCutoff => "tilt_cutoff",
+            Self::WatchdogBite => "watchdog_bite",
+            Self::BatteryCritical => "battery_critical",
+            Self::RadioFailsafe => "radio_failsafe",
+            Self::ChargerInterlock => "charger_interlock",
+            Self::CrcFailure => "crc_failure",
+        }
+    }
+}
+
 /// Severity assigned to each fault identifier.
 pub const fn severity(code: FaultCode) -> Severity {
     match code {

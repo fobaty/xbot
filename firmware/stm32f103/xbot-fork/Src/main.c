@@ -193,12 +193,14 @@ int main(void) {
 
     readCommand();                        // Read Command: input1[inIdx].cmd, input2[inIdx].cmd
     calcAvgSpeed();                       // Calculate average measured speed: speedAvg, speedAvgAbs
+    beepService();                        // Stop a non-blocking beep cue when due
 
     // ####### MOTOR ENABLING: Only if the initial input is very small (for SAFETY) #######
     if (enable == 0 && !rtY_Left.z_errCode && !rtY_Right.z_errCode && 
         ABS(input1[inIdx].cmd) < 50 && ABS(input2[inIdx].cmd) < 50 && inputEnable){
-      beepShort(6);                     // make 2 beeps indicating the motor enable
-      beepShort(4); HAL_Delay(100);
+      beepPair();                       // two short beeps, timer driven: a
+                                        // blocking beep would silence the
+                                        // feedback link while the host arms
       steerFixdt = speedFixdt = 0;      // reset filters
       enable = 1;                       // enable motors
       #if defined(DEBUG_SERIAL_USART2) || defined(DEBUG_SERIAL_USART3)
@@ -393,6 +395,16 @@ int main(void) {
     if (abs(cmdL) > 50 || abs(cmdR) > 50) {
       inactivity_timeout_counter = 0;
     }
+
+    #if defined(CONTROL_SERIAL_USART2) || defined(CONTROL_SERIAL_USART3)
+      /* A live serial link owns the robot: the Pico refreshes its command every
+         20 ms, and a balance command stays well below the 50-count threshold
+         above. Without this the board would power off mid-run after
+         INACTIVITY_TIMEOUT and drop the robot. */
+      if (!timeoutFlgSerial) {
+        inactivity_timeout_counter = 0;
+      }
+    #endif
 
     #if defined(STANDSTILL_HOLD_ENABLE)
       if ((abs(rtP_Left.n_cruiseMotTgt)  > 50 && rtP_Left.b_cruiseCtrlEna) || 

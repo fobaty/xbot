@@ -1,19 +1,19 @@
 //! Fixed-period balance step and safety overrides.
 //!
 //! No logging, blocking I/O or allocation happens here. The balance period is
-//! generated from `robot.toml`; torque stays zero while disarmed or while the
-//! measured gains in `robot.toml` are absent.
+//! generated from `robot.toml`; the wheel command stays zero while disarmed or
+//! while the measured gains in `robot.toml` are absent.
 
 use embassy_time::{Duration, Ticker};
 use xbot_core::config::RobotConfig;
-use xbot_core::control::BalanceController;
+use xbot_core::control::SpeedBalanceController;
 use xbot_core::error::CoreError;
 use xbot_core::state::{Event, State};
 use xbot_core::units::radians_to_degrees;
-use xbot_fw_codec::mainboard::{command_from_torque, Command};
+use xbot_fw_codec::mainboard::{command_from_wheels, Command};
 
 use crate::config::BALANCE_CONFIG;
-use crate::shared::{RuntimeState, COMMANDS, RUNTIME};
+use crate::shared::{now_ms, RuntimeState, COMMANDS, RUNTIME};
 use crate::xwarn;
 
 #[embassy_executor::task]
@@ -21,7 +21,18 @@ pub async fn balance_task(config: RobotConfig) -> ! {
     let period_us = (config.timing.balance_period_ms * 1000.0) as u64;
     let dt_s = period_us as f32 / 1_000_000.0;
     let mut ticker = Ticker::every(Duration::from_micros(period_us));
-    let mut controller = BALANCE_CONFIG.and_then(|gains| BalanceController::new(gains).ok());
+    let mut controller = BALANCE_CONFIG.and_then(|gains| SpeedBalanceController::new(gains).ok());
+    // Set on entry to BALANCE, cleared on exit; drives the zero-command settle.
+    let mut session_started_ms: Option<u32> = None;
+    // Last command actually sent. The IMU reports at `imu_period_ms` while this
+    // loop ticks faster, so a tick without a new sample must not blink the
+    // bridges off; the staleness guard above ends motion instead.
+    let mut held = Command::disabled();
+    // The controller advances only on a fresh IMU sample, so the step is the
+    // time since the previous update, not `balance_period_ms`: the IMU runs at
+    // 10 ms while this loop ticks every 5 ms, and feeding the nominal 5 ms
+    // halved every integral gain relative to the reference.
+    let mut last_update_ms: Option<u32> = None;
 
     loop {
         ticker.next().await;
@@ -29,7 +40,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             let mut runtime = RUNTIME.lock().await;
             runtime.drain_inputs(config.control.pitch_trim_deg)
         };
-        let mut command = Command::disabled();
+        let mut command = held;
 
         {
             let mut runtime = RUNTIME.lock().await;
@@ -44,8 +55,12 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 // controller and expires on its own hold timeout.
                 let output = runtime.motor_output();
                 if output.enable {
-                    command = command_from_torque(output.left, output.right, true)
+                    command = command_from_wheels(output.left, output.right, true)
                         .unwrap_or_else(|_| Command::disabled());
+                } else {
+                    // No live demand: the held balance command must not survive
+                    // into IDLE.
+                    command = Command::disabled();
                 }
             } else {
                 // Leaving IDLE cancels any bench demand, so a fault or an arm
@@ -54,10 +69,23 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             }
 
             if runtime.state == State::Balance {
-                if imu.is_none() {
+                if session_started_ms.is_none() {
+                    session_started_ms = Some(now_ms());
+                    last_update_ms = None;
+                    if let Some(active) = controller.as_mut() {
+                        active.reset();
+                    }
+                }
+                // Freshness is an age question, not "did this tick deliver a
+                // frame": the IMU runs at `imu_period_ms` and the mainboard
+                // reports about every 20 ms while this loop ticks every 5 ms, so
+                // a tick without a frame is normal. Recording a loss per tick
+                // tripped FAULT the instant the robot armed.
+                let stale_ms = config.timing.command_timeout_ms as u32;
+                if runtime.imu_age_ms() > stale_ms {
                     runtime.record(xbot_core::state::FaultCode::ImuTimeout);
                 }
-                if feedback.is_none() {
+                if runtime.mainboard_age_ms() > stale_ms {
                     runtime.record(xbot_core::state::FaultCode::MainboardLinkLost);
                 }
                 if let Some(frame) = feedback {
@@ -69,21 +97,45 @@ pub async fn balance_task(config: RobotConfig) -> ! {
 
                 // Latest-value arbitration: fresh mission > stick reassert >
                 // console debug > radio > zero. Both axes reach the controller:
-                // throttle shifts the pitch reference, steering is differential.
-                if let (Some(sample), Some(active)) = (imu, controller.as_mut()) {
+                // speed error shifts the lean reference, steering is
+                // differential.
+                let settling = session_started_ms.is_some_and(|started| {
+                    now_ms().wrapping_sub(started) < config.control.arm_settle_ms
+                });
+                if settling {
+                    // The mainboard refuses to enable while either command is at
+                    // or above 50 units, so hold both wheels at zero until the
+                    // bridges are up. This must not wait for an IMU sample, or
+                    // the enable gate would flap at the IMU rate. The controller
+                    // state stays fresh because it was reset on entry.
+                    command = Command::zero_enabled();
+                    runtime.note_healthy_cycle();
+                } else if let (Some(sample), Some(active)) = (imu, controller.as_mut()) {
+                    let now = now_ms();
+                    // Clamped so a stalled loop or a burst of queued samples
+                    // cannot turn one step into a large integral jump.
+                    let step_s = last_update_ms.map_or(dt_s, |previous| {
+                        (now.wrapping_sub(previous) as f32 / 1000.0).clamp(0.001, 0.05)
+                    });
+                    last_update_ms = Some(now);
                     let (throttle, steering) =
                         runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
+                    let measured_speed_rpm = runtime
+                        .last_feedback
+                        .map(|frame| frame.forward_speed_rpm())
+                        .unwrap_or(0.0);
                     let output = active.update(
                         sample.pitch_rad,
-                        sample.gyro_y_rad_s,
+                        sample.pitch_rate_rad_s(),
+                        measured_speed_rpm,
                         throttle,
                         steering,
-                        dt_s,
-                        config.control.torque_limit,
+                        step_s,
+                        config.control.speed_limit,
                     );
                     match output {
-                        Ok(torque) if runtime.state == State::Balance => {
-                            command = command_from_torque(torque.left, torque.right, true)
+                        Ok(wheels) if runtime.state == State::Balance => {
+                            command = command_from_wheels(wheels.left, wheels.right, true)
                                 .unwrap_or_else(|_| Command::disabled());
                             if command.enable {
                                 runtime.note_healthy_cycle();
@@ -96,11 +148,22 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                         Err(_) => {}
                     }
                 }
+            } else if session_started_ms.take().is_some() {
+                last_update_ms = None;
+                if let Some(active) = controller.as_mut() {
+                    active.reset();
+                }
+            }
+
+            // Only BALANCE and a live bench test may keep the bridges on.
+            if runtime.state != State::Idle && runtime.state != State::Balance {
+                command = Command::disabled();
             }
         }
 
         // Latest value only: a full queue means an older command was superseded.
         let _ = COMMANDS.try_send(command);
+        held = command;
     }
 }
 
@@ -113,6 +176,7 @@ fn apply_tilt_override(runtime: &mut RuntimeState, pitch_rad: Option<f32>, confi
     };
     match runtime.state {
         State::Balance if degrees.abs() > config.limits.tilt_cutoff_max_deg => {
+            crate::xwarn!("tilt cutoff at {} deg", degrees);
             runtime.apply(Event::TiltCutoff);
             runtime.record(xbot_core::state::FaultCode::TiltCutoff);
         }
