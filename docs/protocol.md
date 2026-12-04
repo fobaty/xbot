@@ -197,7 +197,7 @@ line at 128 characters. Replies are one line each.
 | `LOG ON` / `LOG OFF` | Stream the deferred console log; reply `OK` |
 | `LOG DUMP` | Emit every retained log line once; reply `OK` |
 | `OPERATOR ON` / `OPERATOR OFF` | Explicit consent for debug setpoints and console arming; `OFF` also disarms; reply `OK` |
-| `SET <throttle> <steer>` | Setpoints in `-1..=1`, accepted only while operator consent is active; reply `OK` or `REJECTED` |
+| `SET <throttle> <steer>` | Setpoints in `-1..=1`, accepted only while operator consent is active; the setpoint lapses after `[timing] command_timeout_ms`, so a driver re-sends it; reply `OK` or `REJECTED` |
 | `MOTOR <throttle> <steer>` | Open-loop bench demand in `-1..=1`, scaled by `[bench] motor_speed_limit`; accepted only in `IDLE` with consent and fresh IMU/mainboard data; reply `OK` or `REJECTED` |
 | `MOTOR OFF` | Stop the bench motor test immediately; reply `OK` |
 | `TUNE <tilt_kp> <tilt_ki> <tilt_kd> <speed_kp> <speed_ki> <speed_kd>` | Bench-only gain override in `0..=1`, accepted only with operator consent; it takes effect at the next arm and leaves the other `[control]` values unchanged; reply `OK` or `REJECTED` |
