@@ -43,6 +43,11 @@ else
   fi
 
   linker_var="CARGO_TARGET_$(printf '%s' "${TARGET}" | tr '[:lower:]-' '[:upper:]_')_LINKER"
+  # Zig supplies the musl startup objects, so rustc's self-contained set would
+  # duplicate crt1.o at link time.
+  if [[ ${linker} == *zig* ]]; then
+    export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-self-contained=no"
+  fi
   echo "cross build for ${TARGET} with ${linker}"
   export "${linker_var}=${linker}"
   cargo build -p xbot-mission --release --target "${TARGET}"
