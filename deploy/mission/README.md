@@ -164,10 +164,6 @@ the interface: optional PMF only for an AP on `wlan0`, never on `uap0`. A failed
 activation recycles the radio (Wi-Fi off/on) and retries once, because brcmfmac
 can stay wedged in station mode otherwise.
 
-The security suite is pinned to WPA2-AES (RSN with CCMP pairwise and group).
-NetworkManager's default advertises a WPA/WPA2 TKIP mix, which iOS reports as
-"Weak Security" and drops.
-
 Every transition is logged:
 
 ```sh

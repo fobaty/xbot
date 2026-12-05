@@ -94,7 +94,6 @@ bring_up_ap() {
     # shellcheck disable=SC2086 # $pmf_arg is an intentionally split key/value pair
     nmcli connection modify "$SSID" wifi.mode ap wifi.band bg wifi.channel "$CHAN" \
         wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" $pmf_arg \
-        wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp \
         ipv4.addresses "$GATEWAY/24" ipv4.method shared ipv6.method ignore \
         connection.autoconnect no >> "$log_file" 2>&1
     sleep 1
