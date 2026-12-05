@@ -1,0 +1,17 @@
+# Example mission-service configuration.
+#
+# install.sh writes the real file to /etc/xbot/mission.toml with mode 0600 and
+# a generated password. This example is documentation only.
+
+[server]
+# Reachable on the local AP, the uplink LAN and a direct Ethernet link.
+bind = "0.0.0.0:8080"
+password = "replace-with-at-least-8-characters"
+
+[link]
+# Raspberry Pi primary UART: GPIO14 TX / GPIO15 RX, with the Bluetooth overlay
+# disabled so /dev/serial0 is the reliable PL011 UART.
+device = "/dev/serial0"
+
+[ui]
+name = "XBOT"

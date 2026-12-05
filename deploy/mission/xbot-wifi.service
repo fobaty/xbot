@@ -1,0 +1,13 @@
+[Unit]
+Description=XBOT Wi-Fi AP/STA manager
+After=NetworkManager.service
+Requires=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/xbot/wifi_hotspot_manager.sh
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

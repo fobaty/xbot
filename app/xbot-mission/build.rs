@@ -1,0 +1,152 @@
+//! Generates mission-service constants from `robot.toml`, the only numeric
+//! source. The service must not duplicate a limit that the firmware also uses.
+
+use std::collections::BTreeMap;
+use std::env;
+use std::fs;
+use std::path::PathBuf;
+
+fn main() {
+    println!("cargo:rerun-if-changed=../../robot.toml");
+
+    let root = PathBuf::from(env::var("CARGO_MANIFEST_DIR").expect("manifest dir"));
+    let source = root.join("../../robot.toml");
+    let text = fs::read_to_string(&source).unwrap_or_else(|error| {
+        panic!("cannot read {}: {error}", source.display());
+    });
+
+    let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
+    let mut section = String::new();
+    for (line_number, line) in text.lines().enumerate() {
+        let line = line.split('#').next().unwrap_or_default().trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(name) = line
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        {
+            section = name.trim().to_owned();
+            sections.entry(section.clone()).or_default();
+            continue;
+        }
+        let (key, value) = line.split_once('=').unwrap_or_else(|| {
+            panic!("robot.toml:{}: expected key = value", line_number + 1);
+        });
+        let previous = sections
+            .entry(section.clone())
+            .or_default()
+            .insert(key.trim().to_owned(), value.trim().to_owned());
+        assert!(previous.is_none(), "robot.toml: duplicate key {key}");
+    }
+
+    let get = |group: &str, key: &str| -> String {
+        sections
+            .get(group)
+            .and_then(|values| values.get(key))
+            .unwrap_or_else(|| panic!("robot.toml: missing [{group}] {key}"))
+            .clone()
+    };
+    let number = |group: &str, key: &str| -> f64 {
+        let value = get(group, key);
+        value.parse().unwrap_or_else(|_| {
+            panic!("robot.toml: [{group}] {key} is not a number: {value}");
+        })
+    };
+    let finite = |group: &str, key: &str| -> f64 {
+        let value = number(group, key);
+        assert!(
+            value.is_finite(),
+            "robot.toml: [{group}] {key} is not finite"
+        );
+        value
+    };
+    let integer = |group: &str, key: &str| -> u32 {
+        let value = get(group, key);
+        value.parse().unwrap_or_else(|_| {
+            panic!("robot.toml: [{group}] {key} is not u32: {value}");
+        })
+    };
+
+    let mut output = String::from("// Generated from robot.toml by build.rs. Do not edit.\n");
+    let mission_baud = integer("links", "mission_baud");
+    output.push_str(&format!(
+        "pub const MISSION_BAUD: u32 = {mission_baud}u32;\n"
+    ));
+
+    let authority_window = finite("time", "mission_authority_window_ms");
+    let command_timeout = finite("time", "command_timeout_ms");
+    assert!(authority_window > 0.0);
+    assert!(command_timeout > 0.0);
+    output.push_str(&format!(
+        "pub const MISSION_AUTHORITY_WINDOW_MS: f32 = {authority_window}f32;\n"
+    ));
+    output.push_str(&format!(
+        "pub const COMMAND_TIMEOUT_MS: f32 = {command_timeout}f32;\n"
+    ));
+    // The page must be told why an ARM request did not take. Four authority
+    // windows leave room for a telemetry cycle without masking a refusal.
+    output.push_str(&format!(
+        "pub const MISSION_ARM_ACK_MS: u64 = {}u64;\n",
+        (authority_window * 4.0).ceil() as u64
+    ));
+
+    for (key, group) in [
+        ("VOLTAGE_WARN_V", "warn_v"),
+        ("VOLTAGE_DERATE_V", "derate_v"),
+        ("VOLTAGE_STOP_V", "stop_v"),
+        ("WHEEL_SPEED_LIMIT_RPM", "wheel_speed_limit_rpm"),
+        ("TILT_LIMIT_DEG", "tilt_limit_deg"),
+    ] {
+        let group_name = if key.starts_with("VOLTAGE") {
+            "voltage"
+        } else {
+            "limits"
+        };
+        output.push_str(&format!(
+            "pub const {key}: f32 = {}f32;\n",
+            finite(group_name, group)
+        ));
+    }
+    output.push_str(&format!(
+        "pub const WHEEL_RADIUS_M: f32 = {}f32;\n",
+        finite("geometry", "wheel_radius_m")
+    ));
+    output.push_str(&format!(
+        "pub const DRIVE_SPEED_LIMIT_RPM: f32 = {}f32;\n",
+        finite("control", "drive_speed_limit_rpm")
+    ));
+
+    let deadband = finite("mission", "deadband_fraction");
+    assert!(
+        (0.0..1.0).contains(&deadband),
+        "robot.toml: [mission] deadband_fraction must be in 0..1"
+    );
+    output.push_str(&format!(
+        "pub const MISSION_DEADBAND_FRACTION: f32 = {deadband}f32;\n"
+    ));
+
+    let control_period = finite("mission", "control_period_ms");
+    assert!(
+        control_period > 0.0 && control_period < authority_window,
+        "robot.toml: [mission] control_period_ms must be positive and shorter than \
+         [time] mission_authority_window_ms"
+    );
+    output.push_str(&format!(
+        "pub const MISSION_CONTROL_PERIOD_MS: u64 = {}u64;\n",
+        control_period.round() as u64
+    ));
+
+    let telemetry_timeout = finite("mission", "telemetry_timeout_ms");
+    assert!(
+        telemetry_timeout > command_timeout,
+        "robot.toml: [mission] telemetry_timeout_ms must exceed [time] command_timeout_ms"
+    );
+    output.push_str(&format!(
+        "pub const MISSION_TELEMETRY_TIMEOUT_MS: u64 = {}u64;\n",
+        telemetry_timeout.round() as u64
+    ));
+
+    let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
+    fs::write(out.join("mission_config.rs"), output).expect("write mission config");
+}

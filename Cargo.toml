@@ -2,6 +2,7 @@
 resolver = "2"
 members = [
     "app/xbot-console",
+    "app/xbot-mission",
     "app/xbot-node",
     "app/xbot-sim",
     "firmware/pico2w/core",

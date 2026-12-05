@@ -1,0 +1,171 @@
+# Mission computer deployment
+
+Runs the XBOT web UI and the Raspberry Pi side of the mission UART on a
+Raspberry Pi Zero 2 W. The Pico remains the safety authority: this service
+requests mission arming, holds a browser deadman and stops sending torque the
+moment the page or the link is lost.
+
+## What gets installed
+
+| Path | Purpose |
+|---|---|
+| `/usr/local/bin/xbot-mission` | Rust web service and mission-link transport |
+| `/usr/local/lib/xbot/wifi_hotspot_manager.sh` | AP/STA NetworkManager manager |
+| `/etc/systemd/system/xbot-mission.service` | Web service unit |
+| `/etc/systemd/system/xbot-wifi.service` | Network manager unit |
+| `/etc/xbot/mission.toml` | Bind address, web password, serial device (0600) |
+| `/etc/xbot/network.conf` | AP SSID/password and optional uplink profile (0600) |
+| `/opt/xbot` | Reserved for logs and future mission assets |
+
+The service binds `0.0.0.0:8080` by default. It has no TLS because it runs on a
+local AP or a trusted bench LAN; do not expose the port to the internet.
+
+## Prerequisites
+
+- Raspberry Pi OS Lite, 64-bit, Bookworm or later. Bookworm ships
+  NetworkManager, which both the network script and the UI require.
+- A user created by Raspberry Pi Imager (the scripts run as root and do not
+  create a login account).
+- Wired mission link: Pico GP6 TX → Pi GPIO15 RX, Pico GP7 RX → Pi GPIO14 TX,
+  common ground. See [`docs/wiring.md`](../../docs/wiring.md).
+- Wi-Fi country code if required by local regulation.
+
+## Build on the workstation
+
+```sh
+./deploy/mission/build.sh
+```
+
+Produces `deploy/mission/bundle/` and
+`deploy/mission/dist/xbot-mission-<version>-aarch64.tar.gz`. The default target
+is `aarch64-unknown-linux-musl`, so the binary has no runtime library
+dependencies. The script uses `aarch64-linux-gnu-gcc` when present, otherwise
+Zig's C compiler through `zig-linker.sh`. Set `XBOT_LINKER` to override.
+
+On an aarch64 Linux host the script builds natively and skips the cross linker.
+
+## Provision a card
+
+Flash Raspberry Pi OS Lite with Raspberry Pi Imager, mount the boot partition
+and run:
+
+```sh
+sudo ./deploy/mission/provision-sd.sh /Volumes/bootfs
+```
+
+Use `--boot-path /boot` for Bullseye, whose boot files live at `/boot` on the
+device. Add `--ssh` if you want the SSH marker file. The script:
+
+1. copies the bundle to `xbot-mission/` on the boot partition;
+2. copies `firstrun.sh` next to `config.txt`;
+3. appends a one-shot `systemd.run=/boot/firmware/firstrun.sh` hook to
+   `cmdline.txt`.
+
+On first boot `firstrun.sh` installs everything, generates the web password and
+AP credentials, enables the UART (`enable_uart=1`, `dtoverlay=disable-bt`),
+removes the serial console from the kernel command line, deletes the one-shot
+hook and reboots. The second boot starts the web service and the network
+manager.
+
+Retrieve the generated credentials from the Pi:
+
+```sh
+sudo grep '^password' /etc/xbot/mission.toml
+sudo grep '^AP_' /etc/xbot/network.conf
+```
+
+They are also printed by `install.sh` on the serial console during first boot.
+
+## Install on an existing Pi
+
+Copy the `deploy/mission/bundle/` directory to the Pi and run:
+
+```sh
+sudo ./install.sh
+```
+
+The installer is idempotent: existing `/etc/xbot/mission.toml` and
+`/etc/xbot/network.conf` are preserved. It enables both units and restarts
+them. Reboot after the first install so the UART overlay takes effect.
+
+## Network behaviour
+
+`wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and:
+
+1. waits for `wlan0` and enables the radio;
+2. checks `iw list` for a valid AP + managed combination on the same PHY;
+3. when concurrent operation is supported, creates `uap0` as the AP interface
+   and keeps a saved uplink on `wlan0`;
+4. otherwise prefers a saved uplink and falls back to AP-only on `wlan0`;
+5. uses `ipv4.method shared`, so NetworkManager owns DHCP, DNS and NAT for AP
+   clients. The AP subnet is NetworkManager's default `10.42.0.0/24`.
+
+The Zero 2 W radio commonly rejects AP+STA concurrency. The fallback is
+intentional and is reported in the journal:
+
+```sh
+journalctl -u xbot-wifi -f
+```
+
+Set `STA_CONNECTION` to a profile name to force a specific uplink. Leave it
+empty to try the first saved Wi-Fi profile. Adding an uplink is easiest through
+the Network panel while connected to the robot's AP.
+
+## Service operations
+
+```sh
+systemctl status xbot-mission xbot-wifi
+journalctl -u xbot-mission -f
+curl -s http://127.0.0.1:8080/healthz
+```
+
+`xbot-mission.service` runs as root because `nmcli` needs to manage
+NetworkManager profiles, but it keeps `ProtectSystem=strict`,
+`NoNewPrivileges=yes`, `PrivateTmp=yes` and a single writable path for
+NetworkManager profiles. The serial device and `/etc/xbot/mission.toml` are
+read-only inputs.
+
+The unit restarts on crash. Uptime, link counters, CRC errors, reconnects and
+the last error are visible in the web UI. `/healthz` is a small probe: it
+returns 200 with `ok`, `linkOpen` and `telemetryAgeMs`, where `ok` requires both
+an open mission link and fresh telemetry.
+
+## Safety contract
+
+- The UI sends a SETPOINT frame every `[mission] control_period_ms`, including
+  while disarmed, so the Pico keeps producing telemetry.
+- ARM asks the Pico for mission authority. The Pico refuses unless the robot is
+  idle, the gains and home are present, the sensors are fresh and no other
+  authority is armed. The refusal reason is shown in the page.
+- The browser refreshes the control lease while the page is visible. Hiding the
+  tab, closing it, losing the network or a service crash expires the lease and
+  zeroes the mission setpoints. The Pico also expires mission authority on its
+  own after `[time] mission_authority_window_ms`.
+- STOP clears the web lease and latches web ARM off. It is not the emergency
+  stop; the hardware kill switch remains the emergency path.
+- A lost UART, stale telemetry or a Pico disarm clears the web request. The
+  service never retries an arm automatically.
+
+## Bench test matrix
+
+Run with the wheels lifted and the kill switch reachable.
+
+| Case | Expected |
+|---|---|
+| No uplink, no saved profile | `XBOT-XXXX` AP appears; page loads at the AP address |
+| Saved uplink reachable | Robot joins the LAN; AP appears only if the radio supports AP+STA |
+| Wrong uplink password | AP fallback stays reachable; journal names the failed profile |
+| Uplink lost after boot | AP fallback starts within one manager interval |
+| Browser hidden or closed while armed | Mission lease expires; Pico disarms mission authority |
+| UART unplugged while armed | Link error, web ARM latched off, zero setpoints sent |
+| Pico refuses ARM | Page names the rejection (gains, home, tilt, stale sensor, other authority) |
+| Service restart | Page reconnects; robot is not armed automatically |
+
+## Limitations
+
+- One radio means AP+STA concurrency is best-effort and driver-dependent.
+- The page is served over plain HTTP on a local network. Anyone with the
+  password can drive while the robot is mission-armed; keep the AP password and
+  web password secret and use the kill switch for emergencies.
+- Camera, LiDAR, mission power switching and sleep/wake are not part of this
+  deployment.

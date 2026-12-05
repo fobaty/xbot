@@ -10,6 +10,10 @@ Cargo.lock
 # Console session recordings
 /csv/
 
+# Mission deployment outputs
+deploy/mission/bundle/
+deploy/mission/dist/
+
 # Traces, logs and probe captures
 *.log
 *.profraw
@@ -20,8 +24,8 @@ Cargo.lock
 .DS_Store
 *.swp
 
-# Scratch directory used for vendor regeneration and verification
-.opencode-tmp/
+# Scratch files for vendor regeneration and verification live under
+# target/opencode-tmp/, which the build-output rules above already ignore.
 
 # Vendored third-party documentation and prebuilt CMSIS binaries are not
 # required by the STM32 build. Keep only the source trees under version control.

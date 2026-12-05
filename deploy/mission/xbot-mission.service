@@ -1,0 +1,24 @@
+[Unit]
+Description=XBOT mission web service
+Documentation=file:/opt/xbot/README.md
+After=network.target xbot-wifi.service
+Wants=xbot-wifi.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/xbot-mission --config /etc/xbot/mission.toml
+Restart=always
+RestartSec=2
+Environment=RUST_LOG=info
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+# `nmcli` writes new Wi-Fi profiles through NetworkManager; everything else
+# stays read-only for this service.
+ReadWritePaths=-/etc/NetworkManager/system-connections
+
+[Install]
+WantedBy=multi-user.target

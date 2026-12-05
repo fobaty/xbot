@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0b0f14">
+  <title>XBOT mission</title>
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <div id="login" class="login">
+    <form id="login-form" autocomplete="on">
+      <h1>XBOT <span>mission</span></h1>
+      <p class="muted">Local operator console. The kill switch stays the emergency stop.</p>
+      <label for="password">Web password</label>
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button type="submit" class="primary">Sign in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </div>
+
+  <div id="app" class="app hidden">
+    <header class="topbar">
+      <div class="brand">
+        <strong id="robot-name">XBOT</strong>
+        <span id="version" class="muted"></span>
+      </div>
+      <div class="chips">
+        <span id="state-chip" class="chip">--</span>
+        <span id="link-chip" class="chip">LINK</span>
+        <span id="telemetry-chip" class="chip">TELEM</span>
+        <span id="arm-chip" class="chip">DISARMED</span>
+      </div>
+      <div class="top-actions">
+        <button id="logout" class="ghost" type="button">Log out</button>
+        <button id="stop" class="danger" type="button">STOP</button>
+      </div>
+    </header>
+
+    <p class="safety-note">
+      Mission STOP zeroes web setpoints and releases web ARM. It is <strong>not</strong>
+      the emergency stop: use the hardware kill switch.
+    </p>
+
+    <main class="grid">
+      <section class="card control-card">
+        <div class="card-head">
+          <h2>Drive</h2>
+          <span id="lease" class="muted">no lease</span>
+        </div>
+        <div class="arm-row">
+          <button id="arm" class="primary" type="button">ARM</button>
+          <button id="disarm" class="ghost" type="button">DISARM</button>
+        </div>
+        <div id="rejection" class="rejection hidden"></div>
+        <div class="stick-wrap">
+          <canvas id="stick" width="360" height="360" aria-label="Drive joystick"></canvas>
+          <div class="stick-readout">
+            <span>throttle <b id="throttle">0.00</b></span>
+            <span>steer <b id="steer">0.00</b></span>
+          </div>
+        </div>
+        <p class="muted small">
+          Drag to drive; release, hide the tab or lose the network and the mission
+          lease expires. Keyboard: W/S/A/D or arrows.
+        </p>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Chassis</h2><span id="age" class="muted">--</span></div>
+        <div class="stats">
+          <div class="stat"><span>State</span><b id="state">--</b></div>
+          <div class="stat"><span>Battery</span><b id="battery">--</b></div>
+          <div class="stat"><span>Forward</span><b id="forward">--</b></div>
+          <div class="stat"><span>Faults</span><b id="faults">--</b></div>
+        </div>
+        <canvas id="horizon" width="440" height="180" aria-label="Attitude"></canvas>
+        <div class="stats">
+          <div class="stat"><span>Pitch</span><b id="pitch">--</b></div>
+          <div class="stat"><span>Roll</span><b id="roll">--</b></div>
+          <div class="stat"><span>Wheel R</span><b id="wheel-r">--</b></div>
+          <div class="stat"><span>Wheel L</span><b id="wheel-l">--</b></div>
+        </div>
+        <div class="authority">
+          <span class="muted">Arm authority</span>
+          <span id="auth-console" class="badge">console</span>
+          <span id="auth-radio" class="badge">radio</span>
+          <span id="auth-mission" class="badge">mission</span>
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head"><h2>Trends</h2><span class="muted">60 s</span></div>
+        <canvas id="trend" width="440" height="200" aria-label="Telemetry trends"></canvas>
+        <div class="legend">
+          <span class="dot pitch"></span> pitch
+          <span class="dot roll"></span> roll
+          <span class="dot battery"></span> battery
+        </div>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
+          <h2>Network</h2>
+          <button id="net-refresh" class="ghost small" type="button">Refresh</button>
+        </div>
+        <div id="interfaces" class="interfaces"></div>
+        <div class="net-connect">
+          <select id="net-list"><option value="">Scan for networks…</option></select>
+          <button id="net-scan" class="ghost" type="button">Scan</button>
+          <input id="net-ssid" type="text" placeholder="SSID" maxlength="32">
+          <input id="net-password" type="password" placeholder="Password (8+ chars)" maxlength="63">
+          <button id="net-connect" class="primary" type="button">Connect</button>
+        </div>
+        <p id="net-status" class="muted small"></p>
+      </section>
+
+      <section class="card log-card">
+        <div class="card-head"><h2>Events</h2><span class="muted">service log</span></div>
+        <ol id="events" class="events"></ol>
+      </section>
+    </main>
+  </div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

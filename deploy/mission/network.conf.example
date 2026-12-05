@@ -1,0 +1,17 @@
+# Example Wi-Fi configuration.
+#
+# install.sh writes the real file to /etc/xbot/network.conf with mode 0600.
+# AP_PASSWORD must contain 8..=63 characters for WPA-PSK.
+
+# Access point used when no uplink is available, or alongside an uplink when
+# the radio supports AP+STA concurrency.
+AP_SSID=XBOT-0000
+AP_PASSWORD=replace-with-a-long-password
+
+# Regulatory domain. 00 leaves the driver default in place; set your country
+# code (for example DE) to allow the correct channels and transmit power.
+WIFI_COUNTRY=00
+
+# Optional NetworkManager profile name to prefer as the uplink. Empty means
+# "first saved Wi-Fi profile".
+STA_CONNECTION=
