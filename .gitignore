@@ -24,8 +24,10 @@ deploy/mission/dist/
 .DS_Store
 *.swp
 
-# Scratch files for vendor regeneration and verification live under
-# target/opencode-tmp/, which the build-output rules above already ignore.
+# Legacy bench scratch (probe scripts and captured runs) stays ignored at the
+# repository root; new scratch belongs under target/opencode-tmp/, which the
+# build-output rules above already ignore.
+.opencode-tmp/
 
 # Vendored third-party documentation and prebuilt CMSIS binaries are not
 # required by the STM32 build. Keep only the source trees under version control.
