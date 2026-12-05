@@ -23,11 +23,13 @@ pub fn select_source(
     if !radio_armed {
         return SetpointSource::None;
     }
-    if mission_fresh {
-        return SetpointSource::Mission;
-    }
+    // A human stick deflection takes over from an always-fresh mission stream
+    // for `radio_reassert_ms`; autonomy must never lock the operator out.
     if radio_reassert_active {
         return SetpointSource::Radio;
+    }
+    if mission_fresh {
+        return SetpointSource::Mission;
     }
     if console_setpoint_valid {
         return SetpointSource::Console;
@@ -53,8 +55,12 @@ mod tests {
     #[test]
     fn precedence_matches_the_protocol() {
         assert_eq!(
-            select_source(true, true, true, true, true),
+            select_source(true, true, false, true, true),
             SetpointSource::Mission
+        );
+        assert_eq!(
+            select_source(true, true, true, true, true),
+            SetpointSource::Radio
         );
         assert_eq!(
             select_source(true, false, true, true, true),

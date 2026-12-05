@@ -16,8 +16,12 @@ pub enum ArmRejection {
     HomeAbsent,
     /// The state machine is not `IDLE` and not already console-armed.
     NotArmed,
-    /// The console is armed by the transmitter, which owns the disarming edge.
+    /// The robot is already armed by the transmitter, which owns the disarming edge.
     RadioArmed,
+    /// The robot is already armed by the web mission computer.
+    MissionArmed,
+    /// The robot is already armed by the USB console.
+    ConsoleArmed,
     /// `OPERATOR ON` has not been sent.
     NoConsent,
     /// No fresh IMU sample for the tilt guard.
@@ -26,6 +30,41 @@ pub enum ArmRejection {
     MainboardStale,
     /// The chassis is leaning beyond the tilt limit.
     TiltLimit,
+}
+
+impl ArmRejection {
+    /// Stable code carried in mission telemetry so the web UI can name the
+    /// missing precondition. Zero means no rejection.
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::GainsAbsent => 1,
+            Self::HomeAbsent => 2,
+            Self::NotArmed => 3,
+            Self::RadioArmed => 4,
+            Self::NoConsent => 5,
+            Self::ImuStale => 6,
+            Self::MainboardStale => 7,
+            Self::TiltLimit => 8,
+            Self::MissionArmed => 9,
+            Self::ConsoleArmed => 10,
+        }
+    }
+
+    /// Stable code-name used by the mission telemetry decoder and event log.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::GainsAbsent => "balance gains are absent",
+            Self::HomeAbsent => "equilibrium pitch is not recorded",
+            Self::NotArmed => "state is not idle",
+            Self::RadioArmed => "radio already armed",
+            Self::MissionArmed => "mission computer already armed",
+            Self::ConsoleArmed => "console already armed",
+            Self::NoConsent => "operator consent required",
+            Self::ImuStale => "IMU data is stale",
+            Self::MainboardStale => "mainboard data is stale",
+            Self::TiltLimit => "tilt limit exceeded",
+        }
+    }
 }
 
 /// Evidence read from runtime state at the moment of the request.
@@ -39,6 +78,8 @@ pub struct ArmEvidence {
     pub mainboard_age_ms: u32,
     pub tilt_deg: f32,
     pub radio_armed: bool,
+    pub mission_armed: bool,
+    pub console_armed: bool,
 }
 
 /// Decides a console arm start. A running console session refreshes on its
@@ -56,6 +97,12 @@ pub fn check_start(
     }
     if evidence.radio_armed {
         return Err(ArmRejection::RadioArmed);
+    }
+    if evidence.mission_armed {
+        return Err(ArmRejection::MissionArmed);
+    }
+    if evidence.console_armed {
+        return Err(ArmRejection::ConsoleArmed);
     }
     if evidence.state != State::Idle {
         return Err(ArmRejection::NotArmed);
@@ -94,6 +141,8 @@ mod tests {
             mainboard_age_ms: 20,
             tilt_deg: 1.0,
             radio_armed: false,
+            mission_armed: false,
+            console_armed: false,
         }
     }
 
@@ -125,6 +174,20 @@ mod tests {
                     ..evidence()
                 },
                 ArmRejection::RadioArmed,
+            ),
+            (
+                ArmEvidence {
+                    mission_armed: true,
+                    ..evidence()
+                },
+                ArmRejection::MissionArmed,
+            ),
+            (
+                ArmEvidence {
+                    console_armed: true,
+                    ..evidence()
+                },
+                ArmRejection::ConsoleArmed,
             ),
             (
                 ArmEvidence {
@@ -171,6 +234,26 @@ mod tests {
         ];
         for (evidence, expected) in cases {
             assert_eq!(check_start(&evidence, 100, 30.0), Err(expected));
+        }
+    }
+
+    #[test]
+    fn rejection_codes_are_stable_and_unique() {
+        let cases = [
+            (ArmRejection::GainsAbsent, 1),
+            (ArmRejection::HomeAbsent, 2),
+            (ArmRejection::NotArmed, 3),
+            (ArmRejection::RadioArmed, 4),
+            (ArmRejection::NoConsent, 5),
+            (ArmRejection::ImuStale, 6),
+            (ArmRejection::MainboardStale, 7),
+            (ArmRejection::TiltLimit, 8),
+            (ArmRejection::MissionArmed, 9),
+            (ArmRejection::ConsoleArmed, 10),
+        ];
+        for (rejection, code) in cases {
+            assert_eq!(rejection.code(), code);
+            assert!(!rejection.label().is_empty());
         }
     }
 

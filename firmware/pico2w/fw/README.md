@@ -1,9 +1,9 @@
 # Pico 2 W hardware tasks
 
 Steps 4–6 of the build order: Embassy tasks on RP2350, still on the bench with
-wheels lifted. Arming is possible from the USB console (10 Hz `ARM` deadman) or
-from the RC transmitter once that path is enabled. Target
-`thumbv8m.main-none-eabihf`.
+wheels lifted. Arming is possible from the USB console (10 Hz `ARM` deadman),
+from the RC transmitter once that path is enabled, or from the web mission
+service (arm-flagged SETPOINT deadman). Target `thumbv8m.main-none-eabihf`.
 
 ## Workspace
 
@@ -47,11 +47,13 @@ Only these connections are populated on the bench so far:
 - GP4 UART1 TX / GP5 UART1 RX ← XR1 CRSF at `radio_baud`: radio task with
   channel map, arming gate and failsafe. Endpoints come from `robot.toml`.
 - GP6 PIO UART TX / GP7 PIO UART RX ← RPi at `mission_baud`: COBS + CRC-16
-  SETPOINT ingest, sequence/age/range validation and deferred TELEMETRY output.
+  SETPOINT ingest with the arm-flag heartbeat, sequence/age/range validation and
+  deferred TELEMETRY output carrying state, authority bits and the last arm
+  rejection. Telemetry does not require a fresh setpoint.
 
 GP10 timing marker and GP11 charge detect remain reserved, as recorded in
-`docs/wiring.md`. The RPi-side access point, web API and automation scripts are
-host-side work and are not part of this firmware.
+`docs/wiring.md`. The RPi-side access point, web API and deployment scripts live
+in `app/xbot-mission/` and `deploy/mission/` and are not part of this firmware.
 
 ## Verification commands
 

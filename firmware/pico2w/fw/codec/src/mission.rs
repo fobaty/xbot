@@ -7,8 +7,14 @@ use xbot_core::error::CoreError;
 use xbot_core::units::{checked, clamp};
 
 pub const SETPOINT_PAYLOAD_LEN: usize = 4;
-pub const TELEMETRY_PAYLOAD_LEN: usize = 15;
+pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const COMMAND_SCALE: f32 = 1000.0;
+
+/// TELEMETRY authority bits. The mission service reports each source
+/// independently so the page can show which heartbeat keeps the robot armed.
+pub const AUTHORITY_CONSOLE: u8 = 0x01;
+pub const AUTHORITY_RADIO: u8 = 0x02;
+pub const AUTHORITY_MISSION: u8 = 0x04;
 
 /// SETPOINT payload: little-endian `i16` throttle and steer in -1000..1000.
 pub fn decode_setpoint_payload(payload: &[u8]) -> Result<(f32, f32), CoreError> {
@@ -42,6 +48,8 @@ pub struct TelemetrySnapshot {
     pub speed_l_rpm: i16,
     pub battery_centi_v: i16,
     pub faults: u32,
+    pub authority: u8,
+    pub rejection: u8,
 }
 
 /// TELEMETRY payload per `docs/protocol.md`. All inputs come from the latest
@@ -57,6 +65,8 @@ pub fn encode_telemetry_payload(
     output[7..9].copy_from_slice(&snapshot.speed_l_rpm.to_le_bytes());
     output[9..11].copy_from_slice(&snapshot.battery_centi_v.to_le_bytes());
     output[11..15].copy_from_slice(&snapshot.faults.to_le_bytes());
+    output[15] = snapshot.authority;
+    output[16] = snapshot.rejection;
     Ok(())
 }
 
@@ -89,6 +99,8 @@ mod tests {
             speed_l_rpm: -7,
             battery_centi_v: 4200,
             faults: 9,
+            authority: AUTHORITY_MISSION,
+            rejection: 0,
         };
         encode_telemetry_payload(&snapshot, &mut output).unwrap();
         assert_eq!(output[0], 3);
@@ -101,6 +113,8 @@ mod tests {
             u32::from_le_bytes([output[11], output[12], output[13], output[14]]),
             9
         );
+        assert_eq!(output[15], AUTHORITY_MISSION);
+        assert_eq!(output[16], 0);
     }
 
     #[test]
@@ -114,6 +128,8 @@ mod tests {
             speed_l_rpm: 0,
             battery_centi_v: 0,
             faults: 0,
+            authority: 0,
+            rejection: 0,
         };
         assert!(encode_telemetry_payload(&snapshot, &mut output).is_err());
     }

@@ -573,6 +573,8 @@ fn arm_rejection(rejection: ArmRejection) -> &'static str {
         ArmRejection::HomeAbsent => "equilibrium pitch is not recorded",
         ArmRejection::NotArmed => "arm requires IDLE",
         ArmRejection::RadioArmed => "armed by the transmitter",
+        ArmRejection::MissionArmed => "armed by the mission computer",
+        ArmRejection::ConsoleArmed => "armed by the console",
         ArmRejection::NoConsent => "operator consent required",
         ArmRejection::ImuStale => "imu data stale",
         ArmRejection::MainboardStale => "mainboard data stale",

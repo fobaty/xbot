@@ -7,21 +7,27 @@ use embassy_rp::peripherals::PIO0;
 use embassy_rp::pio_programs::uart::{PioUartRx, PioUartTx};
 use embassy_time::{Duration, Instant, Timer};
 use xbot_core::config::RobotConfig;
-use xbot_core::protocol::{encode_mission, MissionHeader, TYPE_SETPOINT, TYPE_TELEMETRY};
+use xbot_core::protocol::{
+    encode_mission, MissionHeader, MISSION_FLAG_ARM, TYPE_SETPOINT, TYPE_TELEMETRY,
+};
 use xbot_core::state::FaultCode;
 use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
     decode_setpoint_payload, encode_telemetry_payload, TelemetrySnapshot, TELEMETRY_PAYLOAD_LEN,
 };
 
-use crate::shared::{now_ms, RUNTIME, TELEMETRY_TX};
+use crate::shared::{RUNTIME, TELEMETRY_TX};
 
 const ENCODED_CAPACITY: usize = 128;
 const SCRATCH_CAPACITY: usize = 64;
 
 /// Driven from `main` with `join3`: the PIO programs borrow `common` and are
 /// therefore not `'static`, so these two futures cannot be spawned.
-pub async fn mission_rx(mut rx: PioUartRx<'static, PIO0, 0>) -> ! {
+pub async fn mission_rx(
+    mut rx: PioUartRx<'static, PIO0, 0>,
+    config: RobotConfig,
+    gains_present: bool,
+) -> ! {
     let mut encoded = [0u8; ENCODED_CAPACITY];
     let mut scratch = [0u8; SCRATCH_CAPACITY];
     let mut filled = 0usize;
@@ -31,15 +37,27 @@ pub async fn mission_rx(mut rx: PioUartRx<'static, PIO0, 0>) -> ! {
             if filled > 0 {
                 match xbot_core::protocol::decode_mission(&encoded[..filled], &mut scratch) {
                     Ok(frame) if frame.header.kind == TYPE_SETPOINT => {
-                        match decode_setpoint_payload(frame.payload) {
-                            Ok((throttle, steer)) => {
-                                let mut runtime = RUNTIME.lock().await;
-                                if !runtime.note_mission(throttle, steer, frame.header.seq) {
-                                    runtime.record_counter(FaultCode::CrcFailure);
+                        if frame.header.flags & !MISSION_FLAG_ARM != 0 {
+                            RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                        } else {
+                            match decode_setpoint_payload(frame.payload) {
+                                Ok((throttle, steer)) => {
+                                    let arm_request = frame.header.flags & MISSION_FLAG_ARM != 0;
+                                    let mut runtime = RUNTIME.lock().await;
+                                    if !runtime.note_mission(
+                                        throttle,
+                                        steer,
+                                        frame.header.seq,
+                                        arm_request,
+                                        &config,
+                                        gains_present,
+                                    ) {
+                                        runtime.record_counter(FaultCode::CrcFailure);
+                                    }
                                 }
-                            }
-                            Err(_) => {
-                                RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                                Err(_) => {
+                                    RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                                }
                             }
                         }
                     }
@@ -72,15 +90,13 @@ pub async fn mission_tx(mut tx: PioUartTx<'static, PIO0, 1>) -> ! {
 #[embassy_executor::task]
 pub async fn telemetry_task(config: RobotConfig) -> ! {
     let period = Duration::from_millis(u64::from(config.timing.console_telemetry_period_ms as u32));
-    let window_ms = config.timing.mission_authority_window_ms as u32;
     let mut sequence = 0u16;
     loop {
         Timer::after(period).await;
+        // Telemetry is independent of setpoint freshness: the web page must be
+        // able to show state and arm rejection before it sends its first frame.
         let snapshot = {
             let runtime = RUNTIME.lock().await;
-            if now_ms().wrapping_sub(runtime.mission_ms) > window_ms {
-                continue;
-            }
             let pitch = runtime
                 .last_imu
                 .and_then(|sample| radians_to_degrees(sample.pitch_rad).ok())
@@ -100,6 +116,10 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 speed_l_rpm: speed_l,
                 battery_centi_v: voltage,
                 faults: runtime.fault_count(),
+                authority: runtime.authority_bits(),
+                rejection: runtime
+                    .mission_arm_rejection
+                    .map_or(0, xbot_core::arm::ArmRejection::code),
             }
         };
         let mut payload = [0u8; TELEMETRY_PAYLOAD_LEN];

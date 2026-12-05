@@ -28,6 +28,22 @@ impl State {
             Self::EStop => 7,
         }
     }
+
+    /// Decodes the stable telemetry tag. Unknown values are rejected rather
+    /// than mapped to a safe-looking state.
+    pub const fn from_tag(tag: u8) -> Option<Self> {
+        match tag {
+            0 => Some(Self::Boot),
+            1 => Some(Self::SelfTest),
+            2 => Some(Self::Idle),
+            3 => Some(Self::Balance),
+            4 => Some(Self::Damping),
+            5 => Some(Self::Fault),
+            6 => Some(Self::Shutdown),
+            7 => Some(Self::EStop),
+            _ => None,
+        }
+    }
 }
 
 /// Events accepted by the state machine.
@@ -267,6 +283,23 @@ mod tests {
             State::EStop.tag(),
         ];
         assert_eq!(tags, [0, 1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[test]
+    fn telemetry_tags_round_trip_and_unknown_tags_fail() {
+        for state in [
+            State::Boot,
+            State::SelfTest,
+            State::Idle,
+            State::Balance,
+            State::Damping,
+            State::Fault,
+            State::Shutdown,
+            State::EStop,
+        ] {
+            assert_eq!(State::from_tag(state.tag()), Some(state));
+        }
+        assert_eq!(State::from_tag(8), None);
     }
 
     #[test]

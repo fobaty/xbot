@@ -196,7 +196,7 @@ async fn main(spawner: Spawner) {
         }
     };
     join3(
-        mission::mission_rx(mission_rx),
+        mission::mission_rx(mission_rx, config, config::arming_permitted()),
         mission::mission_tx(mission_tx),
         console,
     )

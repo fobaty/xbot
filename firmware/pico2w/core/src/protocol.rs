@@ -3,7 +3,7 @@
 use crate::error::CoreError;
 use crate::units::clamp;
 
-pub const MISSION_VERSION: u8 = 1;
+pub const MISSION_VERSION: u8 = 2;
 pub const MISSION_HEADER_LEN: usize = 9;
 pub const MISSION_MAX_PAYLOAD: usize = 53;
 pub const MISSION_MAX_FRAME: usize = 64;
@@ -12,6 +12,10 @@ pub const MISSION_CRC_LEN: usize = 2;
 pub const TYPE_SETPOINT: u8 = 0x01;
 pub const TYPE_TELEMETRY: u8 = 0x02;
 pub const TYPE_PING: u8 = 0x03;
+
+/// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
+/// Clearing it releases the mission authority on the next accepted frame.
+pub const MISSION_FLAG_ARM: u8 = 0x01;
 
 pub const CRSF_SYNC: u8 = 0xC8;
 pub const CRSF_RC_TYPE: u8 = 0x16;
@@ -328,7 +332,7 @@ mod tests {
     #[test]
     fn mission_frame_matches_golden_vector() {
         let header = MissionHeader {
-            version: 1,
+            version: MISSION_VERSION,
             kind: TYPE_SETPOINT,
             flags: 0,
             seq: 1,
@@ -338,7 +342,7 @@ mod tests {
         let len = encode_mission(&header, &[], &mut encoded).unwrap();
         assert_eq!(
             &encoded[..len],
-            &[0x03, 0x01, 0x01, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x03, 0x22, 0xF1, 0x00]
+            &[0x03, 0x02, 0x01, 0x02, 0x01, 0x01, 0x01, 0x01, 0x01, 0x03, 0x66, 0xDC, 0x00]
         );
         let mut scratch = [0u8; MISSION_MAX_FRAME];
         let decoded = decode_mission(&encoded[..len], &mut scratch).unwrap();
@@ -349,7 +353,7 @@ mod tests {
     #[test]
     fn mission_frame_rejects_corruption_and_bad_versions() {
         let header = MissionHeader {
-            version: 1,
+            version: MISSION_VERSION,
             kind: TYPE_PING,
             flags: 0,
             seq: 7,
@@ -365,7 +369,7 @@ mod tests {
         );
 
         let bad = MissionHeader {
-            version: 2,
+            version: 1,
             ..header
         };
         let mut encoded = [0u8; 128];
@@ -383,7 +387,7 @@ mod tests {
     #[test]
     fn mission_frame_rejects_oversized_payload() {
         let header = MissionHeader {
-            version: 1,
+            version: MISSION_VERSION,
             kind: TYPE_SETPOINT,
             flags: 0,
             seq: 0,

@@ -46,6 +46,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             if runtime.expire_console_arm(config.timing.console_arm_timeout_ms as u32) {
                 xwarn!("console arm heartbeat lost: disarmed");
             }
+            if runtime.expire_mission_arm(config.timing.mission_authority_window_ms as u32) {
+                xwarn!("mission arm heartbeat lost: disarmed");
+            }
             apply_tilt_override(&mut runtime, imu.map(|sample| sample.pitch_rad), &config);
 
             if runtime.state == State::Idle {

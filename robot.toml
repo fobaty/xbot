@@ -25,6 +25,17 @@ console_telemetry_period_ms = 20.0
 # also the deadman: losing the USB link, the app or the heartbeat disarms.
 console_arm_timeout_ms = 300.0
 
+[mission]
+# Web joystick deadband as a fraction of full scale. The mission service applies
+# it before sending; the Pico still clamps every axis to -1..=1.
+deadband_fraction = 0.05
+# Mission service command period. The browser tick refreshes the web lease; the
+# Pico expires mission authority after mission_authority_window_ms without a new
+# arm-flagged SETPOINT frame.
+control_period_ms = 50.0
+# Telemetry older than this is shown as stale in the web dashboard.
+telemetry_timeout_ms = 500.0
+
 [voltage]
 warn_v = 36.0
 derate_v = 33.0

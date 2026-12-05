@@ -49,9 +49,25 @@ into positive feedback. Do those checks before the first armed run.
   disconnect, a critical fault or `E_STOP` stop it immediately.
 - **Radio (optional, later)** — the transmitter arms with its own switch edge;
   an idle transmitter does not cancel a console session.
+- **Mission computer (web)** — the Raspberry Pi service asks for mission
+  authority with flag bit 0 on each SETPOINT frame. The Pico applies exactly the
+  same gains, home, fresh-sensor and tilt gate as the console, and additionally
+  refuses while the radio or the console already holds authority. The web login
+  plus the explicit ARM click is the consent evidence. Arming is a deadman twice
+  over: the browser refreshes the service lease while the page is visible, and
+  the service sends a new arm-flagged frame every control period; the Pico
+  expires mission authority after `mission_authority_window_ms` without one.
+  A closed tab, a hidden tab, a lost network, a service crash or a UART loss
+  zeroes the mission setpoints and releases mission authority.
+
+Releasing one authority only disarms when no other authority still holds the
+robot; a console `DISARM` must not cut a radio session, and vice versa. A Pico
+fault or `E_STOP` always wins and clears every source.
 
 A disarmed robot still reports telemetry, and `MOTOR` remains the only
-open-loop way to energise the motors while disarmed.
+open-loop way to energise the motors while disarmed. The web STOP is not an
+emergency stop: it zeroes mission setpoints and latches web ARM off, while the
+hardware kill switch remains the emergency path.
 
 ## Watchdog chain
 
@@ -90,12 +106,12 @@ are defined only in `robot.toml`. No firmware module may hard-code a copy.
 
 - No powered run without explicit approval.
 - Wheels lifted and kill switch reachable for every bench step.
-- Console arming is the bench path until the radio is bound; it requires
-  `[control]` gains and home in `robot.toml`, `OPERATOR ON` and a live 10 Hz
-  heartbeat, and every run starts with `[control] speed_limit` well below full
-  authority. Each session begins with `[control] arm_settle_ms` of zero wheel
-  command, because the mainboard enables its bridges only while both commands
-  are below 50 units.
+- Console arming is the bench path until the radio is bound; the web mission
+  authority is an equivalent third path and still needs `[control]` gains and
+  home in `robot.toml`, fresh sensors and the explicit ARM click. Every run
+  starts with `[control] speed_limit` well below full authority. Each session
+  begins with `[control] arm_settle_ms` of zero wheel command, because the
+  mainboard enables its bridges only while both commands are below 50 units.
 - A console-armed run keeps USB attached for the heartbeat, so it must not add a
   second ground path: use a USB isolator or a battery-powered host with no
   charger connected.

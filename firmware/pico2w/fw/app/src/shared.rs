@@ -197,6 +197,12 @@ pub struct RuntimeState {
     /// True while the console holds a fresh arming heartbeat.
     pub console_armed: bool,
     pub console_arm_ms: u32,
+    /// True while the mission computer holds a fresh arming heartbeat.
+    pub mission_armed: bool,
+    pub mission_arm_ms: u32,
+    /// Last refusal seen by the mission arm gate, reported in telemetry so the
+    /// web page can name the missing precondition.
+    pub mission_arm_rejection: Option<ArmRejection>,
     /// Explicit consent for debug setpoints from the USB console.
     pub operator_enabled: bool,
     /// Bench-only gain override from the console `TUNE` command. It replaces
@@ -238,6 +244,9 @@ impl RuntimeState {
             last_arm_rejection: None,
             console_armed: false,
             console_arm_ms: 0,
+            mission_armed: false,
+            mission_arm_ms: 0,
+            mission_arm_rejection: None,
             operator_enabled: false,
             tune: None,
             debug_setpoint: None,
@@ -379,6 +388,8 @@ impl RuntimeState {
                 .and_then(|sample| radians_to_degrees(sample.pitch_rad).ok())
                 .unwrap_or(f32::NAN),
             radio_armed: self.radio_armed,
+            mission_armed: self.mission_armed,
+            console_armed: false,
         };
         check_start(
             &evidence,
@@ -391,11 +402,21 @@ impl RuntimeState {
         Ok(())
     }
 
-    /// Explicit console disarm. Radio authority is untouched.
+    /// Disarms only when the released authority was the last one. A console
+    /// or web release must not cut a radio-armed session, and vice versa.
+    fn disarm_if_no_authority(&mut self) {
+        if !self.radio_armed && !self.console_armed && !self.mission_armed {
+            if matches!(self.state, State::Balance | State::Damping) {
+                self.apply(Event::Disarm);
+            }
+        }
+    }
+
+    /// Explicit console disarm. Other authorities are untouched.
     pub fn console_disarm(&mut self) {
         if self.console_armed {
             self.console_armed = false;
-            self.apply(Event::Disarm);
+            self.disarm_if_no_authority();
         }
     }
 
@@ -407,7 +428,7 @@ impl RuntimeState {
         }
         if heartbeat_expired(now_ms(), self.console_arm_ms, timeout_ms) {
             self.console_armed = false;
-            self.apply(Event::Disarm);
+            self.disarm_if_no_authority();
             return true;
         }
         false
@@ -416,17 +437,92 @@ impl RuntimeState {
     /// Losing the USB link drops every console-granted privilege at once.
     pub fn console_link_lost(&mut self) {
         self.console_armed = false;
-        if matches!(self.state, State::Balance | State::Damping) {
-            self.apply(Event::Disarm);
-        }
+        self.disarm_if_no_authority();
         self.operator_enabled = false;
         self.debug_setpoint = None;
         self.motor_demand = None;
     }
 
-    /// True when either authority holds the robot armed.
+    /// Starts or refreshes the web mission-computer arm session. The same
+    /// gains, home, fresh-sensor and tilt evidence as the console applies;
+    /// the explicit web login plus ARM click is the operator consent.
+    pub fn mission_arm(
+        &mut self,
+        config: &RobotConfig,
+        gains_present: bool,
+    ) -> Result<(), ArmRejection> {
+        if self.mission_armed {
+            self.mission_arm_ms = now_ms();
+            return Ok(());
+        }
+        let now = now_ms();
+        let evidence = ArmEvidence {
+            state: self.state,
+            consent: true,
+            gains_present,
+            home_present: config.control.pitch_trim_deg.is_some(),
+            imu_age_ms: self.imu_age_ms(),
+            mainboard_age_ms: now.wrapping_sub(self.last_feedback_ms),
+            tilt_deg: self
+                .last_imu
+                .and_then(|sample| radians_to_degrees(sample.pitch_rad).ok())
+                .unwrap_or(f32::NAN),
+            radio_armed: self.radio_armed,
+            mission_armed: false,
+            console_armed: self.console_armed,
+        };
+        check_start(
+            &evidence,
+            config.timing.mission_authority_window_ms as u32,
+            config.limits.tilt_limit_deg,
+        )?;
+        self.mission_armed = true;
+        self.mission_arm_ms = now;
+        self.mission_arm_rejection = None;
+        self.apply(Event::ArmRequest);
+        Ok(())
+    }
+
+    /// Releases mission authority. The robot keeps balancing if the radio or
+    /// the console still holds it.
+    pub fn release_mission_arm(&mut self) {
+        if self.mission_armed {
+            self.mission_armed = false;
+            self.disarm_if_no_authority();
+        }
+    }
+
+    /// Disarms when the mission computer stopped refreshing its arm heartbeat.
+    pub fn expire_mission_arm(&mut self, timeout_ms: u32) -> bool {
+        if !self.mission_armed {
+            return false;
+        }
+        if heartbeat_expired(now_ms(), self.mission_arm_ms, timeout_ms) {
+            self.mission_armed = false;
+            self.disarm_if_no_authority();
+            return true;
+        }
+        false
+    }
+
+    /// True when any authority holds the robot armed.
     pub fn armed(&self) -> bool {
-        self.radio_armed || self.console_armed
+        self.radio_armed || self.console_armed || self.mission_armed
+    }
+
+    /// Authority bits carried in mission telemetry.
+    pub fn authority_bits(&self) -> u8 {
+        let mut bits = 0u8;
+        if self.console_armed {
+            bits |= 0x01;
+        }
+        if self.radio_armed {
+            bits |= 0x02;
+        }
+        if self.mission_armed {
+            bits |= 0x04;
+        }
+        bits
     }
 
     pub fn imu_age_ms(&self) -> u32 {
@@ -508,17 +604,45 @@ impl RuntimeState {
         }
     }
 
-    /// Accepts a mission setpoint only when its sequence number is newer.
-    pub fn note_mission(&mut self, throttle: f32, steer: f32, sequence: u16) -> bool {
-        if self
-            .mission_seq
-            .is_some_and(|last| !sequence_is_newer(sequence, last))
+    /// Accepts a mission setpoint and arm heartbeat only when the sequence
+    /// number is newer. The arm flag is level-triggered: a frame without it
+    /// releases mission authority immediately.
+    pub fn note_mission(
+        &mut self,
+        throttle: f32,
+        steer: f32,
+        sequence: u16,
+        arm_request: bool,
+        config: &RobotConfig,
+        gains_present: bool,
+    ) -> bool {
+        let now = now_ms();
+        // After a gap longer than the authority window the host is a new
+        // session and may restart its sequence at zero; without this reset a
+        // service restart would have its frames rejected for up to 65536
+        // periods. Frames inside the window still have to advance the sequence.
+        let new_session =
+            now.wrapping_sub(self.mission_ms) > config.timing.mission_authority_window_ms as u32;
+        if !new_session
+            && self
+                .mission_seq
+                .is_some_and(|last| !sequence_is_newer(sequence, last))
         {
             return false;
         }
         self.mission_seq = Some(sequence);
         self.mission_setpoint = Some((throttle, steer));
-        self.mission_ms = now_ms();
+        self.mission_ms = now;
+        if arm_request {
+            match self.mission_arm(config, gains_present) {
+                Ok(()) => self.mission_arm_rejection = None,
+                Err(rejection) => self.mission_arm_rejection = Some(rejection),
+            }
+        } else {
+            self.mission_arm_rejection = None;
+            self.release_mission_arm();
+            self.mission_setpoint = None;
+        }
         true
     }
 
@@ -534,7 +658,7 @@ impl RuntimeState {
             .filter(|_| now.wrapping_sub(self.radio_ms) <= timeout);
         let mission = self
             .mission_setpoint
-            .filter(|_| now.wrapping_sub(self.mission_ms) <= window);
+            .filter(|_| self.mission_armed && now.wrapping_sub(self.mission_ms) <= window);
         let console = self
             .debug_setpoint
             .filter(|_| now.wrapping_sub(self.last_setpoint_ms) <= timeout);

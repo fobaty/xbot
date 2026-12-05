@@ -128,7 +128,7 @@ Payload before COBS framing, all little-endian:
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 1 | version (`u8`) |
+| 0 | 1 | version (`u8`), currently `2` |
 | 1 | 1 | type (`u8`) |
 | 2 | 1 | flags (`u8`) |
 | 3 | 2 | seq (`u16`) |
@@ -145,9 +145,16 @@ Message types:
 
 | Type | Name | Payload |
 |---|---|---|
-| `0x01` | SETPOINT | throttle `i16`, steer `i16`, little-endian, -1000..1000 |
-| `0x02` | TELEMETRY | state `u8`, pitch/roll `i16` centideg, speedR/L `i16` rpm, battery `i16` centivolt, faults `u32` |
+| `0x01` | SETPOINT | throttle `i16`, steer `i16`, little-endian, -1000..1000; flag bit 0 requests mission arming |
+| `0x02` | TELEMETRY | state, attitude, wheel speeds, battery, faults, authority and rejection (17 bytes) |
 | `0x03` | PING | Empty |
+
+SETPOINT flags:
+
+| Bit | Name | Meaning |
+|---|---|---|
+| 0 | `MISSION_FLAG_ARM` | The mission computer requests and refreshes its arm heartbeat. The flag is level-triggered: the next accepted frame without it releases mission authority. |
+| 1..7 | reserved | Must be zero; a non-zero reserved bit rejects the frame. |
 
 SETPOINT payload, offsets relative to the payload start:
 
@@ -167,19 +174,56 @@ TELEMETRY payload, offsets relative to the payload start:
 | 7 | 2 | speedL, `i16`, rpm |
 | 9 | 2 | battery, `i16`, V * 100 |
 | 11 | 4 | total fault count, `u32` |
+| 15 | 1 | authority bits: bit 0 console, bit 1 radio, bit 2 mission |
+| 16 | 1 | last mission arm rejection code, 0 when none |
+
+Mission arm rejection codes:
+
+| Code | Meaning |
+|---|---|
+| 0 | none |
+| 1 | balance gains are absent |
+| 2 | equilibrium pitch is not recorded |
+| 3 | state is not idle |
+| 4 | radio already armed |
+| 5 | operator consent required |
+| 6 | IMU data is stale |
+| 7 | mainboard data is stale |
+| 8 | tilt limit exceeded |
+| 9 | mission computer already armed |
+| 10 | console already armed |
 
 Validation order is mandatory and must not be reordered: length → version →
-CRC → sequence → age → range. A frame older than the mission authority window
-(`robot.toml`) is rejected. `NaN` and infinity are rejected before any value is
-applied. Rejected frames are counted, not logged per frame.
+CRC → sequence → flags → age → range. Age is the receiver's own clock since
+the last accepted frame; `timestamp_us` is the sender's uptime and is diagnostic
+only, so mismatched Raspberry Pi and Pico clocks cannot extend a frame's life.
+A frame older than the mission authority window (`robot.toml`) is not applied.
+`NaN` and infinity are rejected before any value is applied. Rejected frames are
+counted, not logged per frame.
 
-Golden vector (version 1, SETPOINT, flags 0, seq 1, timestamp 0, empty payload):
+The service and the serial link both restart their 16-bit sequence at zero, so
+the "newer than the last" rule applies only inside a session: a frame that
+arrives after the authority window has elapsed with no accepted frame starts a
+new session and is accepted at any sequence. Inside the window the sequence must
+still advance, which keeps duplicated or reordered arm frames out.
+
+Golden vector (version 2, SETPOINT, flags 0, seq 1, timestamp 0, empty payload):
 
 ```
-header: 01 01 00 01 00 00 00 00 00
-crc16:  22 f1
-frame:  01 01 00 01 00 00 00 00 00 22 f1
-cobs:   03 01 01 02 01 01 01 01 01 03 22 f1 00
+header: 02 01 00 01 00 00 00 00 00
+crc16:  66 dc
+frame:  02 01 00 01 00 00 00 00 00 66 dc
+cobs:   03 02 01 02 01 01 01 01 01 03 66 dc 00
+```
+
+Golden vector (version 2, SETPOINT, flags 1, seq 1, timestamp 0, throttle 1000,
+steer -250):
+
+```
+header: 02 01 01 01 00 00 00 00 00
+payload: e8 03 06 ff
+crc16:  d5 22
+cobs:   03 02 01 02 01 01 01 01 01 07 e8 03 06 ff d5 22 00
 ```
 
 ## USB console text protocol
@@ -321,15 +365,21 @@ log ring, and records telemetry and operator actions as CSV.
 Latest value only; commands are never queued and stale setpoints are never
 replayed. Order of precedence once the robot is armed by either authority:
 
-1. Not armed by the console or the radio → zero setpoints, balancing continues.
-2. Fresh valid mission frame within the authority window → mission setpoints,
-   clamped by the Pico.
-3. Radio stick deflection above the deadband (`robot.toml`) → radio for
-   `radio_reassert_ms` (`robot.toml`) after the last deflection.
+1. Not armed by the console, the radio or the mission computer → zero
+   setpoints, balancing continues.
+2. Radio stick deflection above the deadband (`robot.toml`) → radio for
+   `radio_reassert_ms` (`robot.toml`) after the last deflection. A human stick
+   always wins over the always-fresh mission stream.
+3. Fresh valid arm-flagged mission frame within the authority window → mission
+   setpoints, clamped by the Pico.
 4. Valid USB debug command → console setpoints, explicit operator flag.
 5. Radio link up → radio.
 6. Neither link → zero setpoints, keep balancing.
 
-The console and the radio are the two arming authorities: the console needs a
-10 Hz `ARM` heartbeat, the radio uses its own switch edge. Tilt cutoff and
-charger interlock override every source.
+The console, the radio and the mission computer are the three arming
+authorities. The console needs a 10 Hz `ARM` heartbeat, the radio uses its own
+switch edge, and the mission computer needs an arm-flagged SETPOINT frame inside
+`mission_authority_window_ms`. The mission arm still passes the same gains,
+home, sensor and tilt gate as the console, and refuses while another authority
+is already armed. Releasing one authority only disarms when no other authority
+still holds the robot. Tilt cutoff and charger interlock override every source.
