@@ -3,42 +3,126 @@
 The STM32F103 keeps the power stage and FOC/current loop. During bring-up it
 runs a patched third-party C firmware in speed/`SPD_MODE` configuration.
 
-## Status
+## Split
 
-Both trees are committed. `eferu-foc/` is the pristine upstream snapshot at
-`efb438b`; `xbot-fork/` is that tree plus the recorded patches under `patches/`.
-Provenance and regeneration steps are in `SOURCES.md`.
-`xbot-fork/` is the only tree that XBOT builds. It was flashed and verified by
-read-back, and has since been powered on the bench: the serial link, wheel-speed
-feedback and motor enable cue work. The balance loop that runs on the Pico is
-not yet stable, which is a controller-tuning matter, not a mainboard fault.
+- `eferu-foc/`: pristine upstream snapshot at `efb438b`. Reference only; do not
+  build or edit it.
+- `xbot-fork/`: the only tree XBOT builds. It is `eferu-foc/` plus the recorded
+  patches in `patches/`.
+- `patches/`: applied on top of a pristine copy to regenerate `xbot-fork/`.
+  Provenance and regeneration steps are in [`SOURCES.md`](SOURCES.md).
 
-## Build and flash procedure
+Numeric settings reach this tree from [`robot.toml`](../../robot.toml) through
+patch `0002`. Pins and cables are owned by
+[`docs/wiring.md`](../../docs/wiring.md); wire bytes by
+[`docs/protocol.md`](../../docs/protocol.md).
 
-1. Build from the repository root:
+## Current state
 
-   ```sh
-   make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART
-   ```
+The first frozen pair, `v0.01`, is built from this tree and runs on the bench:
+`SPD_MODE` with tank steering, the 230400 baud command/feedback link, motor
+enable cue and the patch `0003`/`0004` fixes. The Pico balance loop is stable in
+that release. The frozen image is
+[`releases/stm32f103/v0.01/MANIFEST.md`](../../releases/stm32f103/v0.01/MANIFEST.md);
+it must be flashed together with the matching Pico image.
 
-   Recorded on 2026-11-29: zero warnings, `build/hover.bin` (32 KB),
-   `build/hover.elf`, `text 32024 / data 460 / bss 3152`. Build output is ignored
-   by git.
-2. Flash with ST-Link, holding the power button during write because no NRST
-   wire is connected:
+## Build
 
-   ```sh
-   make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART flash
-   ```
+From the repository root:
 
-   This runs `st-flash --reset write build/hover.bin 0x8000000`. Executed on
-   2026-11-30 with the power button held during the write; st-link verification
-   and a separate read-back both matched `build/hover.bin`.
-3. Speed/`SPD_MODE`, the 230400 baud rate, the 100 ms command timeout and the
-   XBOT current/speed limits are already set in the build tree from
-   `robot.toml`. Do not change pins or the byte layout without updating their owners: `docs/wiring.md` and `docs/protocol.md`.
-4. Exercise speed commands and hall feedback with wheels lifted and the kill
-   switch reachable.
+```sh
+make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART
+```
+
+Output:
+
+```text
+firmware/stm32f103/xbot-fork/build/hover.bin
+firmware/stm32f103/xbot-fork/build/hover.elf
+```
+
+The build is ignored by git. Do not edit `Inc/config.h` or `Src/` in place:
+settings come from `robot.toml` through the recorded patches. A change to
+`robot.toml` requires regenerating the tree, not editing the generated file.
+
+The frozen `v0.01` build recorded `text 32408 / data 460 / bss 3160` and a
+32868-byte `hover.bin`. The size and symbols of a local build can differ; the
+frozen manifest records the released numbers.
+
+## Flash
+
+Flashing needs explicit approval. Wheels lifted, kill switch reachable, and the
+Pico USB disconnected so the ST-Link is the only host ground path. The board has
+no NRST wire: hold the mainboard power button through the entire write.
+
+### 1. Connect the probe
+
+Wire the ST-Link to SWDIO (PA13), SWCLK (PA14) and GND only. Do not power the
+board from the probe's 3.3 V pin and do not connect the 12/15 V conductor.
+Power the board and hold the power button, then check the probe:
+
+```sh
+st-info --probe
+```
+
+### 2. Pick the image
+
+Frozen release:
+
+```sh
+st-flash --reset write releases/stm32f103/v0.01/hover-v0.01.bin 0x8000000
+```
+
+Local build:
+
+```sh
+make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART flash
+```
+
+The make target runs exactly `st-flash --reset write build/hover.bin
+0x8000000`; it does not replace the power-button hold.
+
+### 3. Write
+
+1. Connect the battery through the kill switch and power the board.
+2. Press and hold the power button.
+3. Run one of the write commands above.
+4. Keep holding until `st-flash` reports success.
+5. Release the button and power-cycle the board.
+
+### 4. Verify
+
+Read the same range back and compare the hash with the frozen BIN or the local
+build:
+
+```sh
+mkdir -p .opencode-tmp
+st-flash read .opencode-tmp/hover-readback.bin 0x8000000 0x10000
+head -c 32868 .opencode-tmp/hover-readback.bin | shasum -a 256
+```
+
+The frozen `hover-v0.01.bin` hash is in
+[`releases/stm32f103/v0.01/SHA256SUMS`](../../releases/stm32f103/v0.01/SHA256SUMS).
+For a local build, compare with
+`shasum -a 256 firmware/stm32f103/xbot-fork/build/hover.bin`. Remove the scratch
+directory when done.
+
+After the power cycle the board must answer on the serial link and report hall
+feedback. With wheels lifted, exercise commands before any balance run.
+
+## Troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `st-info --probe` finds nothing | Battery and kill switch on, power button state, SWDIO/SWCLK not swapped, common GND, ST-Link driver |
+| Probe works, write fails | Disconnect Pico USB and other USB devices, retry with the button held, check the BIN path and `0x8000000` |
+| Write succeeds, no feedback | Power-cycle, confirm `VARIANT_USART`, check UART pins against `wiring.md` |
+| Board resets during write | The power button was released early; repeat holding it through the whole write |
+| Old behaviour returns | Wrong BIN or nothing written; compare the read-back hash |
+| Feedback link wedges until power cycle | Patch `0003` is missing; rebuild from `xbot-fork/`, not `eferu-foc/` |
+
+The full cross-target procedure, including the Pico and the rollback order, is
+in [`docs/flashing.md`](../../docs/flashing.md#4-flash-the-stm32f103).
 
 ## UART recovery (patch 0003)
 

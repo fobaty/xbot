@@ -20,6 +20,10 @@ directions without a fall. The angle loop is a PI with `tilt_kd = 0.001` and the
 outer speed loop is proportional (`speed_kp = 0.01`, `speed_ki = 0`); §9 records
 why. Every powered step still requires explicit approval.
 
+The first frozen pair is `v0.01`; use it for rollback and reproduction. Images,
+hashes and the exact flash procedure are in [`releases/`](../releases/README.md)
+and [`flashing.md`](flashing.md).
+
 ## 1. Install the tools
 
 | Tool | Used for | Notes |

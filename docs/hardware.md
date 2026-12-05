@@ -218,8 +218,8 @@ holds the latch on PA5, while the hardware kill switch is the real safety path.
 | Transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels |
 | Receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output |
 | Link | CRSF on Pico UART1, rate in `robot.toml`, 3.3 V logic |
-| Arming | Radio only; neither the mission computer nor the host console can arm |
-| Failsafe | Set on the transmitter; loss of frames zeroes setpoints and keeps balancing |
+| Arming | USB console heartbeat (`OPERATOR ON` + `ARM`) or radio arm switch; the mission computer cannot arm |
+| Failsafe | Set on the transmitter; loss of frames zeroes radio setpoints. Whether an armed robot holds or enters `DAMPING`/`FAULT` on link loss is open in [`plan.md`](plan.md) D7 |
 
 Both ends are bound on the same ExpressLRS major version; the channel map and
 failsafe are in [`protocol.md`](protocol.md). The TX/RX pad assignment of the

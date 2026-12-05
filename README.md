@@ -179,6 +179,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/protocol.md`](docs/protocol.md) | Every byte on every link |
 | [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |
 | [`docs/architecture.md`](docs/architecture.md) | Components, crate split, build order |
+| [`docs/flashing.md`](docs/flashing.md) | Detailed STM32 and Pico flash, verify and recovery procedure |
 | [`docs/plan.md`](docs/plan.md) | Task plan, milestones, open decisions |
 | [`releases/README.md`](releases/README.md) | Frozen firmware pairs, hashes and rollback |
 | [`robot.toml`](robot.toml) | The only owner of tunable numbers |
