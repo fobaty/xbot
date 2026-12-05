@@ -21,7 +21,8 @@ inventory in [`hardware.md`](hardware.md), the safety model in
 
 ## Baseline v0.01
 
-The pair in [`releases/v0.01/`](../releases/v0.01/MANIFEST.md) is the first
+The pair in [`releases/pico2w/v0.01/`](../releases/pico2w/v0.01/MANIFEST.md) and
+[`releases/stm32f103/v0.01/`](../releases/stm32f103/v0.01/MANIFEST.md) is the first
 minimally working release. The robot balances and drives from the USB console.
 The Pico image already contains the CRSF radio task and the mission-link codec,
 but neither has been verified against hardware. The Raspberry Pi, camera, LiDAR,
@@ -29,7 +30,7 @@ web UI and power management do not exist yet.
 
 | Area | State at v0.01 | Evidence |
 |---|---|---|
-| Balance and console drive | Working on the bench | [release manifest](../releases/v0.01/MANIFEST.md), `getting-started.md` |
+| Balance and console drive | Working on the bench | [Pico manifest](../releases/pico2w/v0.01/MANIFEST.md), [STM32 manifest](../releases/stm32f103/v0.01/MANIFEST.md) |
 | Radio / CRSF | Code present, hardware unverified | `firmware/pico2w/fw/app/src/radio.rs`, `fw/codec/src/crsf.rs` |
 | Pico ↔ RPi mission link | Codec and Pico task present; host transport missing | `fw/app/src/mission.rs`, `app/xbot-node/` |
 | Mission computer | Not integrated | no RPi image or deploy scripts |
@@ -156,7 +157,7 @@ safety margins.
 
 | ID | Task | Status | Done when |
 |---|---|---|---|
-| V1 | Freeze the first working pair | done | `fw-v0.01` tag and [`releases/v0.01/`](../releases/v0.01/MANIFEST.md) contain both images, hashes and manifest |
+| V1 | Freeze the first working pair | done | `fw-v0.01` tag and `releases/pico2w/v0.01/` plus `releases/stm32f103/v0.01/` contain both images, hashes and manifests |
 | V2 | Embed a version string in each image and report it over the console | planned | `STATUS` or a dedicated command identifies the flashed version; tests cover it |
 | V3 | Add a release checklist and automated artifact hashing | planned | A release cannot be tagged without both targets, checksums and test evidence |
 
