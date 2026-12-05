@@ -85,14 +85,11 @@ write_network_config() {
   suffix=${suffix: -4}
   suffix=${suffix^^}
   cat >"${CONFIG_DIR}/network.conf" <<EOF
-# XBOT network settings. The Wi-Fi manager serves the access point in router
-# mode (Ethernet WAN) and in standalone hotspot mode.
+# XBOT network settings. The Wi-Fi manager serves the access point on a virtual
+# interface beside the uplink and falls back to the primary interface alone.
 SSID=XBOT_${suffix}
 PASS=xBot54321
 GATEWAY=192.168.10.1
-# router        - access point, NAT for its clients
-# station_ether - Wi-Fi uplink, Ethernet serves the clients
-NETWORK_MODE=router
 EOF
   chmod 0600 "${CONFIG_DIR}/network.conf"
   log "created ${CONFIG_DIR}/network.conf"

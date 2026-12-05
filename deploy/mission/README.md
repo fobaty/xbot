@@ -14,7 +14,7 @@ moment the page or the link is lost.
 | `/etc/systemd/system/xbot-mission.service` | Web service unit |
 | `/etc/systemd/system/xbot-wifi.service` | Network manager unit |
 | `/etc/xbot/mission.toml` | Bind address, web password, serial device (0600) |
-| `/etc/xbot/network.conf` | AP SSID/password, gateway and `NETWORK_MODE` (0600) |
+| `/etc/xbot/network.conf` | AP SSID/password and gateway (0600) |
 | `/opt/xbot` | Reserved for logs and future mission assets |
 
 The service binds `0.0.0.0:8080` by default. It has no TLS because it runs on a
@@ -133,35 +133,36 @@ them. Reboot after the first install so the UART overlay takes effect.
 
 ## Network behaviour
 
-`wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and follows the
-LogicGate network policy:
+`wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and runs the manager as
+it runs on the reference LogicGate unit:
 
-1. waits for an Ethernet address and decides between router mode and
-   station-ether mode;
-2. in router mode (Ethernet uplink) it serves the access point on `wlan0`;
-3. when only a Wi-Fi uplink is available it connects the saved profile and
-   switches to station-ether mode: the Wi-Fi is the WAN and the Ethernet port
-   serves clients at `192.168.20.1/24`;
-4. on a radio that supports it (`SINGLE_VIF=false`, i.e. not the Zero 2 W
-   SDIO `02D0:A9A6` module) the access point runs on `uap0` beside the uplink;
-5. with no uplink at all it serves the standalone hotspot on `wlan0`;
-6. masquerades `192.168.10.0/24` out of the WAN interface through `iptables`
-   (or `nft`) and enables `ip_forward`, so access-point clients get internet.
+1. joins the most recently used saved uplink, then any other saved network that
+   is currently in range;
+2. with the uplink up, it creates `uap0` and serves the access point beside it
+   on the station's channel — this is a capability probe, not an assumption:
+   the Zero 2 W holds both interfaces, older single-interface chips fail the
+   probe and keep the uplink alone;
+3. with no uplink it serves the hotspot on `uap0`, falling back to `wlan0` when
+   the virtual interface is unavailable;
+4. sets `ip_forward`, masquerades `192.168.10.0/24` out of the default-route
+   interface and inserts `FORWARD` accept rules in both directions, so AP
+   clients get internet even when another firewall owns the `FORWARD` policy.
 
-The access point channel follows the channel the station is tuned to, and
-defaults to `7` when the station is down. `--force-ap` serves the hotspot
-without an uplink; `--force` reconnects the uplink before the decision.
+The access point channel follows the channel the station is tuned to and
+defaults to `7` when the station is down. `--force-ap` starts the hotspot
+regardless of saved networks; `--force` reconnects the uplink first.
 
 ```sh
 # /etc/xbot/network.conf
 SSID=XBOT_C15D            # access point name
 PASS=xBot54321            # WPA2-PSK passphrase (8..=63 characters)
 GATEWAY=192.168.10.1      # AP subnet and gateway
-NETWORK_MODE=router       # router | station_ether
 ```
 
-The access point profile is rebuilt on every run, so a change to `SSID`, `PASS`
-or `GATEWAY` takes effect after `sudo systemctl restart xbot-wifi`.
+The access point profile is rebuilt on every run, and its PMF setting depends on
+the interface: optional PMF only for an AP on `wlan0`, never on `uap0`. A failed
+activation recycles the radio (Wi-Fi off/on) and retries once, because brcmfmac
+can stay wedged in station mode otherwise.
 
 Every transition is logged:
 
@@ -172,10 +173,6 @@ journalctl -u xbot-wifi -b
 `xbot-wifi.service` is a oneshot unit: it configures the network once at boot
 and leaves the result in place. Restart it after changing the configuration or
 after moving the robot to another router.
-
-On the Zero 2 W the access point and the uplink cannot share the radio, which
-is why the manager does not create `uap0` there: the Wi-Fi uplink and the access
-point are mutually exclusive, and the Ethernet port is the way to have both.
 
 ## Service operations
 
@@ -219,10 +216,10 @@ Run with the wheels lifted and the kill switch reachable.
 | Case | Expected |
 |---|---|
 | No uplink, no saved profile | `XBOT_XXXX` AP appears at `192.168.10.1`; page loads |
-| Saved uplink reachable, no Ethernet | Station-ether mode: robot joins the LAN, no AP on the Zero 2 W |
-| Saved uplink reachable, Ethernet has an address | Router mode: AP on `wlan0`, clients get internet via the Ethernet WAN |
-| Wrong uplink password | Standalone hotspot stays reachable; journal names the failed profile |
-| Ethernet unplugged after boot | Nothing changes until `systemctl restart xbot-wifi` |
+| Saved uplink reachable | Robot joins the LAN and serves the AP on `uap0`, same channel |
+| Wrong uplink password | Standalone hotspot appears; journal names the failed profile |
+| AP activation fails | Radio is power-cycled once and retried; journal shows the retry |
+| Uplink lost after boot | Nothing changes until `systemctl restart xbot-wifi` |
 | Browser hidden or closed while armed | Mission lease expires; Pico disarms mission authority |
 | UART unplugged while armed | Link error, web ARM latched off, zero setpoints sent |
 | Pico refuses ARM | Page names the rejection (gains, home, tilt, stale sensor, other authority) |
@@ -230,8 +227,8 @@ Run with the wheels lifted and the kill switch reachable.
 
 ## Limitations
 
-- One radio means the AP and a Wi-Fi uplink are mutually exclusive on the
-  Zero 2 W; the Ethernet port is the way to have both, as in LogicGate.
+- The AP runs on a virtual interface while the uplink is up. If that interface
+  cannot be created, the robot keeps the uplink and has no hotspot.
 - `xbot-wifi.service` is a oneshot unit: it applies the configuration once at
   boot. Restart it after moving the robot to another network.
 - The page is served over plain HTTP on a local network. Anyone with the

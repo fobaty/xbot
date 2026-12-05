@@ -103,15 +103,16 @@ release its own setpoints on tab hide, blur, network loss or service loss, and
 must not present STOP as an emergency stop; the kill switch remains the
 emergency path.
 
-Network policy: the manager is a port of the LogicGate manager and keeps its
-modes — router (Ethernet WAN, access point on `wlan0`), station-ether (Wi-Fi
-uplink, Ethernet serves clients), standalone hotspot, and `--force-ap`. On the
-Zero 2 W radio (`SDIO 02D0:A9A6`) the access point and a station interface
-cannot run together, which the manager detects and never attempts; the Ethernet
-port is the supported way to have an uplink and an access point at once. NAT and
-forwarding are explicit (`iptables` or `nft`) with `ip_forward=1`; the AP subnet
-is `192.168.10.0/24`. The implementation is independent and no sibling project
-is a build dependency.
+Network policy: the manager is a port of the LogicGate manager as it runs on the
+reference unit. It joins the last saved uplink, probes a virtual `uap0`
+interface and serves the access point there beside the uplink on the station's
+channel; if the probe fails it keeps the uplink alone. With no uplink it serves
+the hotspot on `uap0`, falling back to `wlan0`. A failed AP activation recycles
+the radio once and retries. NAT and forwarding are explicit
+(`iptables`/`nft`, `ip_forward=1`, `FORWARD` accept rules) so AP clients keep
+internet when another firewall owns the policy; the AP subnet is
+`192.168.10.0/24`. The implementation is independent and no sibling project is a
+build dependency.
 
 ## W — Power, sleep and wake
 
@@ -194,7 +195,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D1 | Human radio stick vs mission setpoint precedence | Radio deflection overrides mission for `radio_reassert_ms`; this is the safer default |
 | D2 | Keep Zero 2 W for v1? | Yes for dashboard, camera and LiDAR driver; revisit for full SLAM |
 | D3 | Camera and LiDAR models | Select only after power/interface budget; add to BOM only when owned |
-| D4 | AP+STA support on the built-in radio | Not supported on the Zero 2 W (`SDIO 02D0:A9A6`); AP and uplink are exclusive, Ethernet adds both |
+| D4 | AP+STA support on the built-in radio | Works on the Zero 2 W: AP on `uap0` beside the uplink; capability is confirmed by probing `uap0` |
 | D5 | Web auth model | Per-robot password plus session token over the local link; no cloud |
 | D6 | Mission sleep | Rail cut with cold boot; wake from console, radio or button; never sleep while armed |
 | D7 | Lost radio link while armed | Keep balancing with zero setpoints, or enter `DAMPING`/`FAULT` after a timeout |
