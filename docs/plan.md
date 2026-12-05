@@ -9,9 +9,12 @@ inventory in [`hardware.md`](hardware.md), the safety model in
 ## Guardrails
 
 - The Pico 2 W is the real-time and safety authority. The mission computer
-  proposes setpoints only and never arms or commands motors.
-- Arming comes from the USB console heartbeat or the RC transmitter. A web page,
-  camera, LiDAR or navigation process must not gain arming authority.
+  proposes setpoints and requests mission arming; it never commands the motors
+  and never bypasses a Pico safety gate.
+- Arming comes from the USB console heartbeat, the RC transmitter or the web
+  mission service. The web path needs an explicit ARM click, a browser deadman
+  and the same gains/home/fresh-sensor/tilt evidence as the console. A camera,
+  LiDAR or navigation process must not gain arming authority on its own.
 - No powered run, flash, push, publish or deploy without explicit approval. Bench
   work starts with wheels lifted and the kill switch reachable.
 - A task is done only when its code, tests and source-of-truth documents are
@@ -84,25 +87,28 @@ the only arming and motor authority.
 | ID | Task | Status | Done when |
 |---|---|---|---|
 | M1 | Define the RPi ↔ Pico harness: UART cross-connect, ground, power-enable and shutdown handshake pins | planned | Pins are recorded in `wiring.md` before wiring; the RPi cannot backfeed the Pico |
-| M2 | Build a reproducible headless Raspberry Pi OS image with read-only root or overlayfs, SSH keys only, no default password | planned | Cold boot reaches the service; repeated power cuts do not corrupt the card; image build is documented |
-| M3 | Implement the mission transport in `xbot-node`: COBS + CRC-16, UART, sequence/age/range validation, reconnect and systemd unit | planned | 30-minute soak has no CRC errors; unplug/replug recovers; stale frames are rejected |
-| M4 | Extend mission telemetry for the dashboard and navigation | planned | Pico sends continuous telemetry even without a fresh setpoint; fields and golden vectors are in `protocol.md` |
-| M5 | Network script/service: AP and STA concurrently, DHCP/DNS, mDNS, NAT/firewall, fallback when either side fails | planned | Test matrix passes: no network, known router, AP client, both, wrong password, router loss |
-| M6 | Web server in Rust with embedded assets, authentication, SSE/WebSocket telemetry and a deadman setpoint API | planned | No control path; loss of the page or service zeroes mission setpoints; endpoints documented |
-| M7 | Responsive dashboard and control UI | planned | Works at phone and desktop widths; touch targets, reconnect and release-on-blur are tested; "not an emergency stop" is visible |
-| M8 | Service operations: logs, health, restart policy, bounded storage, firewall review | planned | Service survives reboot and crash; open ports and credentials are documented |
+| M2 | Build a reproducible headless Raspberry Pi OS image with read-only root or overlayfs, SSH keys only, no default password | in progress | Provisioning and first-boot scripts exist; cold-boot and power-cut durability still need an image-level test |
+| M3 | Implement the mission transport in `xbot-mission`: COBS + CRC-16, UART, sequence/age/range validation, reconnect and systemd unit | implemented, bench soak pending | 30-minute soak has no CRC errors; unplug/replug recovers; stale frames are rejected |
+| M4 | Extend mission telemetry for the dashboard and navigation | implemented, hardware check pending | Pico sends continuous telemetry even without a fresh setpoint; fields and golden vectors are in `protocol.md` |
+| M5 | Network script/service: AP and STA concurrently, DHCP/DNS, NAT/firewall, fallback when either side fails | implemented, driver matrix pending | Test matrix passes: no network, known router, AP client, both, wrong password, router loss |
+| M6 | Web server in Rust with embedded assets, cookie authentication, polling telemetry and a deadman setpoint API | implemented, bench check pending | Loss of the page or service zeroes mission setpoints; endpoints are documented |
+| M7 | Responsive dashboard and control UI | implemented, device check pending | Works at phone and desktop widths; touch targets, reconnect and release-on-blur are tested; "not an emergency stop" is visible |
+| M8 | Service operations: logs, health, restart policy, bounded storage, firewall review | implemented, firewall review pending | Service survives reboot and crash; open ports and credentials are documented |
 
-Authority rule for M6/M7: the web UI may propose drive setpoints only while the
-robot is already armed by the console or radio. It may release its own setpoints
-and request a mission-computer shutdown. It must not arm, and it must not present
-itself as an emergency stop; the kill switch remains the emergency path.
+Authority rule for M6/M7: the web UI may request mission authority with an
+explicit ARM click, but the Pico applies the same gains, home, fresh-sensor and
+tilt gate as the console and refuses while another authority is armed. The web
+lease and the Pico authority window are independent deadmen. The web UI must
+release its own setpoints on tab hide, blur, network loss or service loss, and
+must not present STOP as an emergency stop; the kill switch remains the
+emergency path.
 
-Network constraint: the Zero 2 W has one radio. AP+STA concurrency must be
-verified with `iw list` and the driver's interface combinations. If the built-in
-radio cannot do both, the fallback is AP-only, STA-only, or a USB Wi-Fi dongle;
-the chosen fallback is recorded before M5 is considered done. The LogicGate
-project is reference behaviour only; no code is copied and no sibling project is
-inspected from this workspace.
+Network constraint: the Zero 2 W has one radio. AP+STA concurrency is detected
+with `iw list` and the driver's interface combinations. When the radio rejects
+it, the manager prefers a saved uplink and falls back to AP-only on `wlan0`; a
+USB dongle remains the upgrade path. The LogicGate network manager informed the
+fallback behaviour; this implementation is independent and no sibling project is
+a build dependency.
 
 ## W — Power, sleep and wake
 

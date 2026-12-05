@@ -7,6 +7,7 @@ RC TX ──CRSF──> XR1 ──UART1──┐
 BNO055 ──I2C1───────────────┤
 USB ──CDC-ACM────────────────┼──> Pico 2 W ──USART2──> STM32F103 ──> hub motors
 RPi ──PIO UART───────────────┘         │
+  │ web UI / AP+STA                     │
                                        └──> telemetry / blackbox / defmt
 ```
 
@@ -15,7 +16,9 @@ speed-mode balance cascade, command arbitration and watchdog, and it arms on a
 console heartbeat or, later, on a radio switch. The STM32F103 keeps the power
 stage and its own FOC/current and wheel-speed loops, so the Pico commands wheel
 speed rather than torque; it is the only board that drives the motors. The
-mission computer proposes setpoints only.
+mission computer owns the web UI, the UART transport and the browser deadman;
+it proposes setpoints and requests mission arming, and the Pico decides whether
+that request passes the shared safety gate.
 
 ## Crate split
 
@@ -24,7 +27,14 @@ mission computer proposes setpoints only.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
-| `xbot-node` | `app/xbot-node/` | Host RPi service glue and setpoint mapping |
+| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission arm deadman |
+| `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
+
+`xbot-mission` serves an embedded single-page UI, keeps a session cookie and
+streams SETPOINT frames at the configured control period. The browser sends a
+small tick body while the page is visible; the service expires its own lease and
+the Pico expires mission authority independently. Deployment scripts, systemd
+units and the NetworkManager AP/STA manager live in `deploy/mission/`.
 
 `core/` owns units, filters, controllers, protocol codecs, the state machine
 and the config schema. `fw/` owns IMU, mainboard link, balance tick, USB
@@ -59,7 +69,7 @@ commands, is [`getting-started.md`](getting-started.md).
 3. Pico `core/` with host tests and green quality gates.
 4. Pico `fw/` and USB console, still wheels lifted, no arming.
 5. Radio ingest, channel map, arming gate and failsafe, with approval.
-6. Mission computer link and `xbot-node` services.
+6. Mission computer link, `xbot-mission` web service and deployment scripts.
 7. Rust FOC replacement only after stable balance, using measured golden vectors.
 
 ## Quality gates

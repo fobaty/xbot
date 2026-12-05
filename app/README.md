@@ -84,12 +84,43 @@ equilibrium pitch.
 Parsing, state and recording are pure and host-tested without a port or a
 window.
 
+## `xbot-mission`
+
+Raspberry Pi web service and mission-link transport. It serves an embedded
+single-page UI, opens `/dev/serial0` at `[links] mission_baud`, sends a SETPOINT
+frame every `[mission] control_period_ms` and decodes continuous TELEMETRY into
+one JSON snapshot.
+
+- **ARM** asks for mission authority with flag bit 0. The Pico applies the same
+  gains, home, fresh-sensor and tilt gate as the console, and refuses while the
+  radio or console already holds authority. The page shows the rejection code.
+- The browser refreshes a control lease while the page is visible; hiding the
+  tab, closing it, losing the network or losing the service zeroes the mission
+  setpoints. The Pico also expires mission authority on its own.
+- **STOP** clears the lease and latches web ARM off. It is not the emergency
+  stop; the kill switch remains the emergency path.
+- The Network panel lists interfaces, scans and connects through `nmcli`.
+- Sessions use an `HttpOnly`, `SameSite=Strict` cookie and a constant-time
+  password check. The service is intended for a local AP or trusted bench LAN,
+  not for internet exposure.
+
+```sh
+cargo run -p xbot-mission -- --config deploy/mission/mission.toml.example
+# local test with the example password; open http://127.0.0.1:8080
+```
+
+The example config is documentation only: `install.sh` generates the real
+password and writes `/etc/xbot/mission.toml` with mode 0600. Deployment,
+first-boot provisioning and the AP/STA fallback are in
+[`deploy/mission/README.md`](../deploy/mission/README.md).
+
 ## `xbot-node`
 
-Raspberry Pi mission-computer service. It maps received channel values to
-normalised setpoints with a deadband. It never arms and never emits motor
+Early Raspberry Pi mission-computer prototype. It maps received channel values
+to normalised setpoints with a deadband. It never arms and never emits motor
 torque. The binary demonstrates the mapping with values supplied on the command
-line; the PIO UART transport is added at build step 6.
+line. The production transport now lives in `xbot-mission`; `xbot-node` remains
+as a host-tested mapping reference.
 
 ## `xbot-sim`
 
@@ -120,6 +151,6 @@ no robot numbers: every value comes from the command line, which keeps
 actuator delay and wheel slip, so a pass here is a precondition for a suspended
 bench run, not a substitute for it.
 
-`xbot-console` is self-contained; `xbot-node` and `xbot-sim` depend on
-`xbot-core` for shared types and validation. Run all host tests with
+`xbot-console` is self-contained; `xbot-mission`, `xbot-node` and `xbot-sim`
+depend on `xbot-core` for shared types and validation. Run all host tests with
 `cargo test --workspace`.

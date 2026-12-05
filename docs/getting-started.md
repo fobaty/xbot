@@ -47,8 +47,8 @@ in [`firmware/stm32f103/SOURCES.md`](../firmware/stm32f103/SOURCES.md).
 Non-negotiables: wheels lifted, kill switch reachable, no second ground path
 through USB, no powered run without explicit approval. Arming needs the
 `[control]` gains and home; the console arms on a heartbeat, the RC transmitter
-is an optional second authority, and the mission computer only proposes
-setpoints.
+is an optional second authority, and the web mission service requests arming
+with its own heartbeat and the same Pico safety gate.
 
 ## 3. Host checks (power off)
 

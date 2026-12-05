@@ -22,6 +22,6 @@ physically owned.
 | 14 | ST-Link compatible probe | 1 | Owned | SWD, no NRST wire |
 | 15 | Logic analyser | 1 | Owned | GP10 jitter measurement |
 | 16 | Multimeter | 1 | Owned | Required for `docs/wiring.md` verification |
-| 17 | Raspberry Pi class mission computer | 1 | Owned | Setpoints only, never arms |
+| 17 | Raspberry Pi Zero 2 W mission computer | 1 | Owned | Web UI and arm-flagged setpoint heartbeat; the Pico decides |
 
 Excluded: both donor sideboards, deck and plastic covers.

@@ -17,11 +17,11 @@ document points to the owner instead of copying a limit or a frame layout.
 > **Baseline decisions.** The STM32F103 keeps the power stage and FOC/current
 > loop and runs the pinned third-party C firmware in speed/`SPD_MODE`
 > configuration; it is not a torque actuator node. The Pico 2 W owns the
-> balance loop and safety authority. Arming comes from the console heartbeat or
-> the radio (optional). The
-> mission computer proposes setpoints only. Link rates and frame formats are
-> those in `robot.toml` and `protocol.md`, not the torque-mode baseline from the
-> reference project.
+> balance loop and safety authority. Arming comes from the console heartbeat,
+> the radio (optional) or the web mission service. The mission computer requests
+> arming and proposes setpoints, but the Pico applies the same safety gate to
+> every source. Link rates and frame formats are those in `robot.toml` and
+> `protocol.md`, not the torque-mode baseline from the reference project.
 
 ## 1. Where the hardware comes from
 
@@ -218,7 +218,7 @@ holds the latch on PA5, while the hardware kill switch is the real safety path.
 | Transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels |
 | Receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output |
 | Link | CRSF on Pico UART1, rate in `robot.toml`, 3.3 V logic |
-| Arming | USB console heartbeat (`OPERATOR ON` + `ARM`) or radio arm switch; the mission computer cannot arm |
+| Arming | USB console heartbeat (`OPERATOR ON` + `ARM`), radio arm switch, or the web mission heartbeat with its explicit ARM click |
 | Failsafe | Set on the transmitter; loss of frames zeroes radio setpoints. Whether an armed robot holds or enters `DAMPING`/`FAULT` on link loss is open in [`plan.md`](plan.md) D7 |
 
 Both ends are bound on the same ExpressLRS major version; the channel map and
@@ -249,11 +249,13 @@ it.
 
 | Parameter | Value |
 |---|---|
-| Role | Proposes setpoints, telemetry, navigation glue |
-| Selection | Raspberry Pi class computer |
+| Role | Web UI, mission transport, telemetry and mission-arm heartbeat |
+| Selection | Raspberry Pi Zero 2 W, Raspberry Pi OS Lite 64-bit |
 | Link | PIO UART on the Pico to RPi GPIO14/GPIO15, 8N1, rate in `robot.toml` |
 | Frame | Frozen COBS frame in [`protocol.md`](protocol.md) |
-| Authority | Setpoints only, inside the validity window in `robot.toml`; never arming, never commanding the motors |
+| Authority | May request mission arming and propose setpoints inside the validity window in `robot.toml`; the Pico applies the safety gate; never commands the motors |
+| Network | AP fallback and optional uplink through NetworkManager; web UI on port 8080 |
+| Deployment | [`deploy/mission/`](../deploy/mission/README.md): first-boot install, systemd units, provisioning |
 
 ## 9. Host debug console
 
