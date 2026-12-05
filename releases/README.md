@@ -1,6 +1,7 @@
-# Firmware releases
+# Releases
 
-This directory owns the frozen firmware images used for rollback. A release is a
+This directory owns the frozen firmware images used for rollback and the frozen
+Raspberry Pi mission bundle. A firmware release is a
 **matched pair** of the Pico 2 W and STM32F103 images built from one repository
 commit. Flashing one target from one release and the other target from another
 is not supported: the two images share the command/feedback contract and the
@@ -83,3 +84,35 @@ each image into `releases/<target>/vX.YY/`, write the per-target manifest and
 checksums, then create an annotated tag pointing at the release commit. Do not
 edit an existing release directory in place: a frozen image and its hash must
 never change.
+
+## Mission computer releases
+
+The Raspberry Pi service is released separately from the matched firmware pair.
+It is not flashed onto a board and does not share the `fw-` tags:
+
+```
+releases/
+└── mission/
+    └── v0.1.0/
+        ├── MANIFEST.md
+        ├── SHA256SUMS
+        └── xbot-mission-0.1.0-aarch64.tar.gz
+```
+
+`v0.1.0` follows the `xbot-mission` package version and the `mission-v0.1.0` tag.
+The tarball holds the `bundle/` directory consumed by `install.sh`: the static
+aarch64 binary, systemd units, the AP/STA manager and the example configs. It is
+built with `deploy/mission/build.sh`; the Pi never compiles it.
+
+`deploy/mission/bootstrap.sh` reads the same directory, so a clean Raspberry Pi
+OS installs a named version without a checkout or a build:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fobaty/xbot/main/deploy/mission/bootstrap.sh \
+  | sudo bash -s -- --version 0.1.0
+```
+
+The bootstrap script verifies `SHA256SUMS` before running the installer and has
+no licence step. Adding a mission version means: build the bundle, copy it here,
+write the manifest and checksums, tag `mission-vX.Y.Z`, and leave the previous
+directory untouched.

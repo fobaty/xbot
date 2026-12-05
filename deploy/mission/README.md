@@ -44,6 +44,47 @@ Zig's C compiler through `zig-linker.sh`. Set `XBOT_LINKER` to override.
 
 On an aarch64 Linux host the script builds natively and skips the cross linker.
 
+## Install on a clean Raspberry Pi OS
+
+A freshly flashed 64-bit Raspberry Pi OS Lite (Bookworm or later) needs one
+command. It downloads the frozen bundle from this repository, verifies it and
+runs the installer:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fobaty/xbot/main/deploy/mission/bootstrap.sh | sudo bash
+```
+
+Pin a version or use a mirror:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/fobaty/xbot/main/deploy/mission/bootstrap.sh \
+  | sudo bash -s -- --version 0.1.0
+curl -fsSL https://raw.githubusercontent.com/fobaty/xbot/main/deploy/mission/bootstrap.sh \
+  | sudo bash -s -- --url https://example.invalid/xbot/mission
+```
+
+The repository is private at the time of writing, so the anonymous one-liner
+returns 404. Pass a fine-grained token with read access to it, or copy the
+release directory over and use `--archive`:
+
+```sh
+curl -fsSL -H "Authorization: Bearer ${XBOT_MISSION_TOKEN}" \
+  https://raw.githubusercontent.com/fobaty/xbot/main/deploy/mission/bootstrap.sh \
+  | sudo XBOT_MISSION_TOKEN="${XBOT_MISSION_TOKEN}" bash
+```
+
+```sh
+# from the workstation, with releases/mission/v0.1.0/ already copied over
+sudo ./bootstrap.sh --archive ./xbot-mission-0.1.0-aarch64.tar.gz
+```
+
+The bootstrap script requires an aarch64 OS with NetworkManager, fetches
+`xbot-mission-<version>-aarch64.tar.gz` and `SHA256SUMS` from
+`releases/mission/v<version>/`, verifies the hash, runs `install.sh` and asks for
+one reboot so the UART overlay takes effect. It has no licence step, no account
+and no interactive prompt; the generated credentials are printed at the end.
+Release artifacts are stored in the repository, so no build happens on the Pi.
+
 ## Provision a card
 
 Flash Raspberry Pi OS Lite with Raspberry Pi Imager, mount the boot partition
