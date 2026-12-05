@@ -133,24 +133,23 @@ them. Reboot after the first install so the UART overlay takes effect.
 
 ## Network behaviour
 
-`wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and runs the manager as
-it runs on the reference LogicGate unit:
+`wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and uses the radio in
+one of two exclusive modes:
 
-1. joins the most recently used saved uplink, then any other saved network that
-   is currently in range;
-2. with the uplink up, it creates `uap0` and serves the access point beside it
-   on the station's channel — this is a capability probe, not an assumption:
-   the Zero 2 W holds both interfaces, older single-interface chips fail the
-   probe and keep the uplink alone;
-3. with no uplink it serves the hotspot on `uap0`, falling back to `wlan0` when
-   the virtual interface is unavailable;
-4. sets `ip_forward`, masquerades `192.168.10.0/24` out of the default-route
-   interface and inserts `FORWARD` accept rules in both directions, so AP
-   clients get internet even when another firewall owns the `FORWARD` policy.
+1. it joins the most recently used saved uplink, then any other saved network
+   that is currently in range, and keeps that station link;
+2. if no saved network answers, it serves the access point on `wlan0` at
+   `GATEWAY` with DHCP and DNS from NetworkManager's shared mode;
+3. with an uplink it sets `ip_forward`, masquerades `192.168.10.0/24` out of the
+   default-route interface and inserts `FORWARD` accept rules in both
+   directions, so AP clients get internet even when another firewall owns the
+   `FORWARD` policy.
 
-The access point channel follows the channel the station is tuned to and
-defaults to `7` when the station is down. `--force-ap` starts the hotspot
-regardless of saved networks; `--force` reconnects the uplink first.
+The mode is decided once at start: the access point does not appear while an
+uplink is connected, and the uplink is not retried while the access point is up.
+Restart the unit after the network changes. `--force-ap` disconnects the station
+and serves the hotspot regardless of saved networks; `--force` reconnects a
+saved uplink from scratch.
 
 ```sh
 # /etc/xbot/network.conf
@@ -159,10 +158,11 @@ PASS=xBot54321            # WPA2-PSK passphrase (8..=63 characters)
 GATEWAY=192.168.10.1      # AP subnet and gateway
 ```
 
-The access point profile is rebuilt on every run, and its PMF setting depends on
-the interface: optional PMF only for an AP on `wlan0`, never on `uap0`. A failed
-activation recycles the radio (Wi-Fi off/on) and retries once, because brcmfmac
-can stay wedged in station mode otherwise.
+The access point profile is rebuilt on every run on channel `7`, with WPA2-PSK
+and 802.11w (PMF) explicitly disabled: the brcmfmac firmware rejects the group
+key install when PMF is negotiated, after which clients associate but receive no
+unicast traffic. A failed activation recycles the radio (Wi-Fi off/on) and
+retries once, because brcmfmac can stay wedged in station mode otherwise.
 
 Every transition is logged:
 
@@ -216,8 +216,8 @@ Run with the wheels lifted and the kill switch reachable.
 | Case | Expected |
 |---|---|
 | No uplink, no saved profile | `XBOT_XXXX` AP appears at `192.168.10.1`; page loads |
-| Saved uplink reachable | Robot joins the LAN and serves the AP on `uap0`, same channel |
-| Wrong uplink password | Standalone hotspot appears; journal names the failed profile |
+| Saved uplink reachable | Robot joins the LAN; no access point is served |
+| Wrong uplink password | Hotspot appears; journal names the failed profile |
 | AP activation fails | Radio is power-cycled once and retried; journal shows the retry |
 | Uplink lost after boot | Nothing changes until `systemctl restart xbot-wifi` |
 | Browser hidden or closed while armed | Mission lease expires; Pico disarms mission authority |
@@ -227,8 +227,14 @@ Run with the wheels lifted and the kill switch reachable.
 
 ## Limitations
 
-- The AP runs on a virtual interface while the uplink is up. If that interface
-  cannot be created, the robot keeps the uplink and has no hotspot.
+- The access point and a Wi-Fi uplink are exclusive: with a reachable saved
+  network the robot has no hotspot. Restart the unit with `--force-ap` to serve
+  the hotspot instead.
+- On the Zero 2 W the access point is still unreliable: clients associate and
+  receive a DHCP lease, then unicast from the AP stops. A `hostapd` access point
+  with 802.11n disabled held a client for 12 seconds in a bench test but was not
+  verified further; use the station mode or an external access point until that
+  is resolved.
 - `xbot-wifi.service` is a oneshot unit: it applies the configuration once at
   boot. Restart it after moving the robot to another network.
 - The page is served over plain HTTP on a local network. Anyone with the

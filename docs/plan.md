@@ -103,16 +103,16 @@ release its own setpoints on tab hide, blur, network loss or service loss, and
 must not present STOP as an emergency stop; the kill switch remains the
 emergency path.
 
-Network policy: the manager is a port of the LogicGate manager as it runs on the
-reference unit. It joins the last saved uplink, probes a virtual `uap0`
-interface and serves the access point there beside the uplink on the station's
-channel; if the probe fails it keeps the uplink alone. With no uplink it serves
-the hotspot on `uap0`, falling back to `wlan0`. A failed AP activation recycles
-the radio once and retries. NAT and forwarding are explicit
-(`iptables`/`nft`, `ip_forward=1`, `FORWARD` accept rules) so AP clients keep
-internet when another firewall owns the policy; the AP subnet is
-`192.168.10.0/24`. The implementation is independent and no sibling project is a
-build dependency.
+Network policy: the manager joins the last saved uplink, then any other saved
+network in range, and keeps that station link; only when none answers does it
+serve the access point on `wlan0`. The two modes never run together, because on
+the Zero 2 W radio an access point beside a station link drops every client. The
+AP is pinned to channel 7 with WPA2-PSK and PMF disabled, which the brcmfmac
+firmware requires; a failed activation recycles the radio once and retries. NAT
+and forwarding are explicit (`iptables`/`nft`, `ip_forward=1`, `FORWARD` accept
+rules) so AP clients keep internet when another firewall owns the policy; the AP
+subnet is `192.168.10.0/24`. The implementation is independent and no sibling
+project is a build dependency.
 
 ## W — Power, sleep and wake
 
@@ -195,7 +195,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D1 | Human radio stick vs mission setpoint precedence | Radio deflection overrides mission for `radio_reassert_ms`; this is the safer default |
 | D2 | Keep Zero 2 W for v1? | Yes for dashboard, camera and LiDAR driver; revisit for full SLAM |
 | D3 | Camera and LiDAR models | Select only after power/interface budget; add to BOM only when owned |
-| D4 | AP+STA support on the built-in radio | Works on the Zero 2 W: AP on `uap0` beside the uplink; capability is confirmed by probing `uap0` |
+| D4 | AP+STA support on the built-in radio | Not usable on the Zero 2 W: a client beside the station link drops within seconds; the manager runs station or AP, never both |
 | D5 | Web auth model | Per-robot password plus session token over the local link; no cloud |
 | D6 | Mission sleep | Rail cut with cold boot; wake from console, radio or button; never sleep while armed |
 | D7 | Lost radio link while armed | Keep balancing with zero setpoints, or enter `DAMPING`/`FAULT` after a timeout |

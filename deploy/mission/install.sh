@@ -85,8 +85,8 @@ write_network_config() {
   suffix=${suffix: -4}
   suffix=${suffix^^}
   cat >"${CONFIG_DIR}/network.conf" <<EOF
-# XBOT network settings. The Wi-Fi manager serves the access point on a virtual
-# interface beside the uplink and falls back to the primary interface alone.
+# XBOT network settings. The Wi-Fi manager joins a saved uplink when one is in
+# range and serves the access point below only when none answers.
 SSID=XBOT_${suffix}
 PASS=xBot54321
 GATEWAY=192.168.10.1

@@ -1,11 +1,12 @@
 #!/bin/bash
 # XBOT Wi-Fi and network manager.
 #
-# Port of the LogicGate manager as it runs on the reference unit: the access
-# point is served on the virtual uap0 interface while wlan0 stays connected to
-# the router, and the AP falls back to wlan0 only when the radio cannot hold
-# both. The virtual-interface attempt is the capability test, because the SDIO
-# ID of the Zero 2 W is shared with older single-vif chips.
+# Wi-Fi is used in one of two exclusive modes. The manager first tries the saved
+# uplinks, newest first and then any other saved network in range, and keeps the
+# station link when one answers. When none answers it serves the access point on
+# wlan0 instead. Both modes never run together: on the Zero 2 W radio an access
+# point beside a station link drops every client, regardless of the encryption
+# settings.
 #
 # NAT and forwarding for AP clients are applied explicitly: NetworkManager's
 # shared mode is not enough when another firewall (Docker) owns the FORWARD
@@ -50,10 +51,9 @@ if ! [[ "$GATEWAY" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]
     GATEWAY="192.168.10.1"
 fi
 
-# 1.5 Self-heal: uap0 is a virtual AP-only interface. Any *client*
-# (infrastructure) connection bound to it must be rebound to wlan0,
-# otherwise NetworkManager tries to associate uap0 with the saved
-# client network and the AP activation fails (802.1X timeout).
+# 1.5 Cleanup: earlier versions served the access point on the virtual uap0
+# interface. This manager never creates it, so rebind any client profile that
+# was pinned to it and remove a leftover interface.
 nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep -i "wireless" | cut -d: -f1 | while read -r name; do
     mode=$(nmcli -g 802-11-wireless.mode connection show "$name" 2>/dev/null)
     iface=$(nmcli -g connection.interface-name connection show "$name" 2>/dev/null)
@@ -62,6 +62,12 @@ nmcli -t -f NAME,TYPE connection show 2>/dev/null | grep -i "wireless" | cut -d:
         nmcli connection modify "$name" connection.interface-name wlan0 || echo "WARN: failed to rebind '$name'"
     fi
 done
+if ip link show uap0 >/dev/null 2>&1; then
+    echo "Removing leftover uap0 interface."
+    nmcli device disconnect uap0 >/dev/null 2>&1 || true
+    ip link set uap0 down 2>/dev/null || true
+    iw dev uap0 del 2>/dev/null || true
+fi
 
 wlan0_connected() {
     local state ip
@@ -78,38 +84,24 @@ saved_profiles() {
 
 bring_up_ap() {
     local iface="$1"
-    local may_recycle="${2:-true}"
     local log_file="/tmp/xbot_ap.log"
-    local pmf_arg=""
     : > "$log_file"
     nmcli connection add type wifi con-name "$SSID" ifname "$iface" ssid "$SSID" >> "$log_file" 2>&1
-    # pmf 1 (optional 802.11w) is only needed for APs hosted directly on wlan0
-    # of single-vif brcmfmac radios, whose firmware rejects the GTK install when
-    # PMF is negotiated. uap0 never needs it. The sysfs SDIO ID alone cannot tell
-    # a Zero 2 W (dual-vif capable BCM43436) from a Pi 3B / Zero W, so the actual
-    # interface is the decision factor here, not the chip model.
-    if [ "$iface" = "wlan0" ]; then
-        pmf_arg="wifi-sec.pmf 1"
-    fi
-    # shellcheck disable=SC2086 # $pmf_arg is an intentionally split key/value pair
+    # PMF is explicitly disabled. The brcmfmac firmware on the Zero 2 W rejects
+    # the group-key install when 802.11w is negotiated, and clients then associate
+    # but receive no unicast traffic.
+    # shellcheck disable=SC2086 # the key/value pair is intentionally split
     nmcli connection modify "$SSID" wifi.mode ap wifi.band bg wifi.channel "$CHAN" \
-        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" $pmf_arg \
+        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" wifi-sec.pmf 1 \
         ipv4.addresses "$GATEWAY/24" ipv4.method shared ipv6.method ignore \
         connection.autoconnect no >> "$log_file" 2>&1
     sleep 1
     if nmcli connection up "$SSID" >> "$log_file" 2>&1; then
         return 0
     fi
-    if [ "$may_recycle" != true ]; then
-        # Probing path (client already connected): never power-cycle the radio,
-        # that would drop the live client link. A uap0 activation failure here
-        # just means the radio is single-vif; leave the client untouched.
-        echo "WARN: AP activation failed on $iface (probe, client link preserved)."
-        return 1
-    fi
-    # A failed station attempt leaves brcmfmac single-vif radios wedged: the
-    # firmware refuses the switch back to AP mode until the radio is fully
-    # recycled. Drop the profile, disconnect and power-cycle the radio.
+    # A failed activation leaves brcmfmac wedged in station mode: the firmware
+    # refuses the switch back to AP mode until the radio is fully recycled. Drop
+    # the profile, disconnect and power-cycle the radio.
     echo "WARN: AP activation failed, recycling radio and retrying (see $log_file)."
     nmcli connection down "$SSID" >/dev/null 2>&1
     nmcli device disconnect "$iface" >/dev/null 2>&1
@@ -119,31 +111,6 @@ bring_up_ap() {
     sleep 3
     nmcli connection up "$SSID" >> "$log_file" 2>&1
     return $?
-}
-
-try_uap0_ap() {
-    if ip link show uap0 > /dev/null 2>&1; then
-        sudo ip link set uap0 down
-        sudo iw dev uap0 del
-        sleep 1
-    fi
-    sleep 1
-    if sudo iw dev wlan0 interface add uap0 type __ap 2>/tmp/xbot_uap0.err; then
-        sudo ip link set uap0 up
-        sleep 2
-        bring_up_ap uap0 "${1:-true}"
-    else
-        echo "WARN: uap0 unavailable: $(cat /tmp/xbot_uap0.err)"
-        false
-    fi
-}
-
-drop_uap0() {
-    nmcli connection delete "$SSID" >/dev/null 2>&1
-    if ip link show uap0 > /dev/null 2>&1; then
-        sudo ip link set uap0 down
-        sudo iw dev uap0 del
-    fi
 }
 
 # 2. Pick the network to join.
@@ -186,62 +153,35 @@ if [ "$CONNECTED" != true ]; then
 fi
 wlan0_connected && CONNECTED=true
 
-# 3. Determine channel (critical for uap0 stability: the AP must sit on the
-# channel the station is tuned to).
-sleep 2
-CHAN=$(nmcli -f IN-USE,CHAN device wifi | grep -F '*' | awk '{print $2}' | head -n 1)
-[ -z "$CHAN" ] && CHAN="7"
+# 3. Channel for the access point. AP mode has no station to follow, so a fixed
+# channel keeps the profile stable; 7 avoids the usual router channels 1 and 11.
+CHAN="7"
 
-# 4. Hotspot. Dual-vif radios (Pi 4/5, Zero 2 W) can serve the AP on a virtual
-# uap0 interface while wlan0 stays connected as a client. Single-vif radios
-# (BCM43430/43438 on Pi 3B / Zero W) cannot run both modes at once; there the AP
-# is only brought up on wlan0 when no client link is available.
+# 4. Hotspot or uplink, never both. A reachable saved network is the uplink and
+# no access point is served; otherwise the access point is the only network.
 nmcli -t -f NAME connection show | grep -Fx "${SSID}" | xargs -I{} nmcli connection delete "{}" >/dev/null 2>&1
 
 if [ "$FORCE_AP" = true ]; then
-    echo "Forced AP: starting hotspot regardless of saved networks."
-    if try_uap0_ap; then
-        AP_IFACE="uap0"
-    else
-        drop_uap0
-        if ! bring_up_ap wlan0; then
-            echo "ERROR: AP activation failed on wlan0."
-            exit 1
-        fi
-        AP_IFACE="wlan0"
+    echo "Forced AP: starting the hotspot regardless of saved networks."
+    nmcli device disconnect wlan0 >/dev/null 2>&1 || true
+    if ! bring_up_ap wlan0; then
+        echo "ERROR: AP activation failed on wlan0."
+        exit 1
     fi
+    AP_IFACE="wlan0"
 elif [ "$CONNECTED" = true ]; then
-    # Try the virtual uap0 interface first: dual-vif radios (Pi Zero 2 W, Pi 4/5)
-    # can serve the AP alongside a live client link. The uap0 probe fails on true
-    # single-vif chips (BCM43438 on Pi 3B / Zero W), which is the reliable test -
-    # their SDIO ID (02D0:A9A6) is shared with the newer chip, so a sysfs-based
-    # check alone misclassifies the Zero 2 W. The probe runs with the radio
-    # recycle disabled so a failed probe never drops the client link.
-    if try_uap0_ap false; then
-        AP_IFACE="uap0"
-        echo "Hotspot $SSID active on uap0 alongside the client link."
-    else
-        drop_uap0
-        echo "Radio cannot serve the hotspot alongside the client link; keeping the client, no hotspot."
-        exit 0
-    fi
+    echo "Wi-Fi uplink is up; the access point stays off."
+    exit 0
 else
-    if try_uap0_ap; then
-        AP_IFACE="uap0"
-        echo "Hotspot $SSID active on uap0."
-    else
-        drop_uap0
-        AP_IFACE="wlan0"
-        echo "No saved Wi-Fi in range; starting hotspot on wlan0."
-        if ! bring_up_ap "$AP_IFACE"; then
-            drop_uap0
-            echo "ERROR: AP activation failed on wlan0."
-            exit 1
-        fi
+    echo "No saved Wi-Fi reachable; starting the hotspot on wlan0."
+    if ! bring_up_ap wlan0; then
+        echo "ERROR: AP activation failed on wlan0."
+        exit 1
     fi
+    AP_IFACE="wlan0"
 fi
 
-# 7. Forced NAT for AP clients. Another firewall (Docker) can suppress the
+# 5. Forced NAT for AP clients. Another firewall (Docker) can suppress the
 # MASQUERADE rule that NetworkManager 'shared' would add, so client internet
 # through the AP silently breaks. Ensure forwarding and add the rule for the
 # default-route (WAN) interface explicitly. Debian trixie ships nftables
@@ -260,10 +200,14 @@ if [ -n "$WAN_IFACE" ] && [ "$WAN_IFACE" != "$AP_IFACE" ]; then
     fi
 fi
 
-# 8. Allow FORWARD between the AP interface and the WAN interface. Docker sets
+# 6. Allow FORWARD between the AP interface and the WAN interface. Docker sets
 # the FORWARD chain policy to DROP, silently killing client traffic from the AP.
 # Inject ACCEPT rules at the top of the built-in chains so DOCKER-USER cannot
-# shadow them.
+# shadow them. Without a WAN there is nothing to forward, so skip the rules.
+if [ -z "$WAN_IFACE" ] || [ "$WAN_IFACE" = "$AP_IFACE" ]; then
+    echo "No WAN interface behind the access point; forwarding rules skipped."
+    exit 0
+fi
 if command -v iptables >/dev/null 2>&1; then
     sudo iptables -I FORWARD 1 -i "$AP_IFACE" -o "$WAN_IFACE" -j ACCEPT
     sudo iptables -I FORWARD 1 -i "$WAN_IFACE" -o "$AP_IFACE" -m state --state RELATED,ESTABLISHED -j ACCEPT
