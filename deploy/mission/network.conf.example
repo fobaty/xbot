@@ -3,10 +3,14 @@
 # install.sh writes the real file to /etc/xbot/network.conf with mode 0600.
 # AP_PASSWORD must contain 8..=63 characters for WPA-PSK.
 
-# Access point used when no uplink is available, or alongside an uplink when
-# the radio supports AP+STA concurrency.
+# Access point served alongside the uplink (and on its own when the uplink is
+# unavailable).
 AP_SSID=XBOT-0000
 AP_PASSWORD=replace-with-a-long-password
+
+# Gateway and subnet the access point serves. NetworkManager's shared IPv4 mode
+# provides DHCP, DNS and NAT for it.
+AP_GATEWAY=10.42.0.1
 
 # Regulatory domain. 00 leaves the driver default in place; set your country
 # code (for example DE) to allow the correct channels and transmit power.
@@ -16,10 +20,9 @@ WIFI_COUNTRY=00
 # "first saved Wi-Fi profile".
 STA_CONNECTION=
 
-# auto   - AP+STA when the radio really supports two channels, otherwise the
-#          uplink alone (hotspot starts when no uplink is reachable).
-# ap     - hotspot only; the uplink profile is disconnected while the AP runs.
+# auto   - uplink plus the access point on uap0, on the uplink channel. Falls
+#          back to AP-only on wlan0 when no saved uplink is in range.
+# ap     - hotspot only on wlan0; the uplink profile is disconnected.
 # sta    - uplink only; the hotspot stays down.
-# ap+sta - force both interfaces (channel-aligned). Not reliable on the Zero
-#          2 W radio: AP clients lose unicast traffic within seconds.
+# ap+sta - same as auto, but never falls back to the uplink-only/AP-only split.
 WIFI_MODE=auto

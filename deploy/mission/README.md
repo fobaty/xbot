@@ -134,38 +134,41 @@ them. Reboot after the first install so the UART overlay takes effect.
 `wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and:
 
 1. waits for `wlan0` and enables the radio;
-2. detects the radio: the Zero 2 W module (SDIO `02D0:A9A6`) and any driver
-   whose AP + managed combination allows only one channel are single-radio;
-3. in `WIFI_MODE=auto`, runs AP+STA only when the radio really supports two
-   channels; on a single radio it prefers a saved uplink and falls back to
-   AP-only on `wlan0`;
-4. aligns the AP channel with the uplink channel whenever both interfaces run;
+2. joins a saved uplink profile, preferring one whose SSID is currently visible;
+3. with the uplink up, creates `uap0` and serves the access point beside it,
+   always on the uplink channel — the BCM43430 AP + station combination is
+   single-channel, and a mismatch tears the AP down as soon as the station
+   tunes away;
+4. when no uplink is in range, serves the AP on `wlan0` instead, so the robot
+   stays reachable without a router;
 5. uses `ipv4.method shared`, so NetworkManager owns DHCP, DNS and NAT for AP
-   clients. The AP subnet is NetworkManager's default `10.42.0.0/24`.
+   clients. The AP subnet is `10.42.0.0/24` (`AP_GATEWAY`).
 
-On the Zero 2 W the firmware accepts AP+STA association and DHCP, then drops
-AP clients within a few seconds and never passes unicast traffic to them. The
-same restriction is encoded in LogicGate's `is_single_vif_radio()`, which also
-refuses `uap0` on this module. `WIFI_MODE=ap` is therefore the way to keep the
-hotspot up: it disconnects the uplink and serves the AP on `wlan0`.
+AP activation is idempotent: a healthy AP on the right interface and channel is
+left alone, and the uplink profile is only re-activated when it is down, so
+clients are not dropped by the manager's own polling.
 
 ```sh
 # /etc/xbot/network.conf
-WIFI_MODE=auto    # default: uplink, AP when the uplink is unreachable
-WIFI_MODE=ap      # hotspot only (stable management path in the field)
-WIFI_MODE=sta     # uplink only
-WIFI_MODE=ap+sta  # force both; not reliable on the Zero 2 W
+WIFI_MODE=auto    # default: uplink + AP beside it, AP-only when no uplink
+WIFI_MODE=ap      # hotspot only on wlan0; the uplink is disconnected
+WIFI_MODE=sta     # uplink only; no hotspot
+WIFI_MODE=ap+sta  # same as auto, but never falls back to AP-only
 ```
 
-The selected mode is logged:
+Verified on the Zero 2 W with an iPhone: station stays associated and unicast
+traffic flows while the robot is also connected to the router. Earlier reports
+of clients dropping after a few seconds came from the manager restarting the
+uplink connection on every poll, not from the radio.
+
+The selected mode and every AP transition are logged:
 
 ```sh
 journalctl -u xbot-wifi -f
 ```
 
-In `auto`, the five-minute uplink probe is skipped while a client is associated,
-so the UI does not drop during a run. Delete the saved uplink profiles to keep
-the AP up permanently.
+In `auto`, the uplink probe is skipped while a client is attached to an AP that
+runs on `wlan0` (no uplink), so the UI does not drop during a run.
 
 Set `STA_CONNECTION` to a profile name to force a specific uplink. Leave it
 empty to try the first saved Wi-Fi profile. Adding an uplink is easiest through

@@ -85,11 +85,13 @@ if [[ ! -f ${CONFIG_DIR}/network.conf ]]; then
   suffix=${suffix^^}
   ap_password=$(random_secret 16)
   cat >"${CONFIG_DIR}/network.conf" <<EOF
-# XBOT network settings. AP_SSID and AP_PASSWORD are used when no uplink is
-# available. Set STA_CONNECTION to a NetworkManager profile name to prefer it.
+# XBOT network settings. The access point is served alongside the uplink when
+# one is available, otherwise on its own. Set STA_CONNECTION to a
+# NetworkManager profile name to prefer it.
 # WIFI_MODE: auto (default), ap (hotspot only), sta (uplink only) or ap+sta.
 AP_SSID=XBOT-${suffix}
 AP_PASSWORD=${ap_password}
+AP_GATEWAY=10.42.0.1
 WIFI_COUNTRY=00
 STA_CONNECTION=
 WIFI_MODE=auto
