@@ -359,6 +359,9 @@ function drawTrend() {
   const dpr = window.devicePixelRatio || 1;
   fitCanvas(canvas, dpr);
   const ctx = canvas.getContext("2d");
+  // The bitmap is sized in device pixels; draw in CSS pixels so the artwork
+  // matches the element box on every display scale.
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const width = canvas.width / dpr;
   const height = canvas.height / dpr;
   ctx.clearRect(0, 0, width, height);
@@ -403,6 +406,7 @@ function drawHorizon(telemetry) {
   const dpr = window.devicePixelRatio || 1;
   fitCanvas(canvas, dpr);
   const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const width = canvas.width / dpr;
   const height = canvas.height / dpr;
   ctx.clearRect(0, 0, width, height);
@@ -455,6 +459,7 @@ function drawStick() {
   const dpr = window.devicePixelRatio || 1;
   fitCanvas(canvas, dpr);
   const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   const width = canvas.width / dpr;
   const height = canvas.height / dpr;
   const radius = Math.min(width, height) / 2 - 22;
@@ -501,7 +506,14 @@ function pointToStick(event) {
   let x = dx / radius;
   let y = -dy / radius;
   const length = Math.hypot(x, y);
-  if (length > 1) {
+  // Snap to centre inside the configured deadband, like the desktop console.
+  // The service applies the same deadband before sending, so this only keeps
+  // the knob from jumping on a near-centre press.
+  const deadband = snapshot?.limits?.deadbandFraction ?? 0;
+  if (length <= deadband) {
+    x = 0;
+    y = 0;
+  } else if (length > 1) {
     x /= length;
     y /= length;
   }
