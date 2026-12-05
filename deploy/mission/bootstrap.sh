@@ -104,6 +104,7 @@ fetch() {
 
 if [[ -n ${ARCHIVE_PATH} ]]; then
   [[ -f ${ARCHIVE_PATH} ]] || die "no such archive: ${ARCHIVE_PATH}"
+  ARCHIVE=$(basename -- "${ARCHIVE_PATH}")
   sums="$(dirname -- "${ARCHIVE_PATH}")/SHA256SUMS"
   [[ -f ${sums} ]] || die "missing SHA256SUMS next to ${ARCHIVE_PATH}"
   cp -- "${ARCHIVE_PATH}" "${WORK}/${ARCHIVE}"
