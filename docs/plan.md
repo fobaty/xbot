@@ -103,12 +103,14 @@ release its own setpoints on tab hide, blur, network loss or service loss, and
 must not present STOP as an emergency stop; the kill switch remains the
 emergency path.
 
-Network constraint: the Zero 2 W has one radio. AP+STA concurrency is detected
-with `iw list` and the driver's interface combinations. When the radio rejects
-it, the manager prefers a saved uplink and falls back to AP-only on `wlan0`; a
-USB dongle remains the upgrade path. The LogicGate network manager informed the
-fallback behaviour; this implementation is independent and no sibling project is
-a build dependency.
+Network constraint: the Zero 2 W has one radio. The manager detects it by SDIO
+id (`02D0:A9A6`) and by `iw list` interface combinations; on that module AP+STA
+association works but AP clients lose unicast within seconds, so `WIFI_MODE=auto`
+runs the uplink alone and falls back to AP-only on `wlan0`. `WIFI_MODE=ap|sta|ap+sta`
+is available for deliberate overrides; `ap+sta` aligns the AP to the uplink
+channel. A USB dongle remains the upgrade path. The LogicGate network manager
+uses the same single-radio split; this implementation is independent and no
+sibling project is a build dependency.
 
 ## W — Power, sleep and wake
 

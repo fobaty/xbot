@@ -87,10 +87,12 @@ if [[ ! -f ${CONFIG_DIR}/network.conf ]]; then
   cat >"${CONFIG_DIR}/network.conf" <<EOF
 # XBOT network settings. AP_SSID and AP_PASSWORD are used when no uplink is
 # available. Set STA_CONNECTION to a NetworkManager profile name to prefer it.
+# WIFI_MODE: auto (default), ap (hotspot only), sta (uplink only) or ap+sta.
 AP_SSID=XBOT-${suffix}
 AP_PASSWORD=${ap_password}
 WIFI_COUNTRY=00
 STA_CONNECTION=
+WIFI_MODE=auto
 EOF
   chmod 0600 "${CONFIG_DIR}/network.conf"
   log "created ${CONFIG_DIR}/network.conf"

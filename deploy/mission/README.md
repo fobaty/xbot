@@ -134,19 +134,38 @@ them. Reboot after the first install so the UART overlay takes effect.
 `wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and:
 
 1. waits for `wlan0` and enables the radio;
-2. checks `iw list` for a valid AP + managed combination on the same PHY;
-3. when concurrent operation is supported, creates `uap0` as the AP interface
-   and keeps a saved uplink on `wlan0`;
-4. otherwise prefers a saved uplink and falls back to AP-only on `wlan0`;
+2. detects the radio: the Zero 2 W module (SDIO `02D0:A9A6`) and any driver
+   whose AP + managed combination allows only one channel are single-radio;
+3. in `WIFI_MODE=auto`, runs AP+STA only when the radio really supports two
+   channels; on a single radio it prefers a saved uplink and falls back to
+   AP-only on `wlan0`;
+4. aligns the AP channel with the uplink channel whenever both interfaces run;
 5. uses `ipv4.method shared`, so NetworkManager owns DHCP, DNS and NAT for AP
    clients. The AP subnet is NetworkManager's default `10.42.0.0/24`.
 
-The Zero 2 W radio commonly rejects AP+STA concurrency. The fallback is
-intentional and is reported in the journal:
+On the Zero 2 W the firmware accepts AP+STA association and DHCP, then drops
+AP clients within a few seconds and never passes unicast traffic to them. The
+same restriction is encoded in LogicGate's `is_single_vif_radio()`, which also
+refuses `uap0` on this module. `WIFI_MODE=ap` is therefore the way to keep the
+hotspot up: it disconnects the uplink and serves the AP on `wlan0`.
+
+```sh
+# /etc/xbot/network.conf
+WIFI_MODE=auto    # default: uplink, AP when the uplink is unreachable
+WIFI_MODE=ap      # hotspot only (stable management path in the field)
+WIFI_MODE=sta     # uplink only
+WIFI_MODE=ap+sta  # force both; not reliable on the Zero 2 W
+```
+
+The selected mode is logged:
 
 ```sh
 journalctl -u xbot-wifi -f
 ```
+
+In `auto`, the five-minute uplink probe is skipped while a client is associated,
+so the UI does not drop during a run. Delete the saved uplink profiles to keep
+the AP up permanently.
 
 Set `STA_CONNECTION` to a profile name to force a specific uplink. Leave it
 empty to try the first saved Wi-Fi profile. Adding an uplink is easiest through

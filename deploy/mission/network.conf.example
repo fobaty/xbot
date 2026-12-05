@@ -15,3 +15,11 @@ WIFI_COUNTRY=00
 # Optional NetworkManager profile name to prefer as the uplink. Empty means
 # "first saved Wi-Fi profile".
 STA_CONNECTION=
+
+# auto   - AP+STA when the radio really supports two channels, otherwise the
+#          uplink alone (hotspot starts when no uplink is reachable).
+# ap     - hotspot only; the uplink profile is disconnected while the AP runs.
+# sta    - uplink only; the hotspot stays down.
+# ap+sta - force both interfaces (channel-aligned). Not reliable on the Zero
+#          2 W radio: AP clients lose unicast traffic within seconds.
+WIFI_MODE=auto
