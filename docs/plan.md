@@ -1,0 +1,199 @@
+# Task plan and backlog
+
+This file owns the task list, milestone order and open decisions. It is not a
+fact owner: pins live in [`wiring.md`](wiring.md), numbers in
+[`robot.toml`](../robot.toml), wire bytes in [`protocol.md`](protocol.md),
+inventory in [`hardware.md`](hardware.md), the safety model in
+[`safety.md`](safety.md), and frozen images in [`releases/`](../releases/README.md).
+
+## Guardrails
+
+- The Pico 2 W is the real-time and safety authority. The mission computer
+  proposes setpoints only and never arms or commands motors.
+- Arming comes from the USB console heartbeat or the RC transmitter. A web page,
+  camera, LiDAR or navigation process must not gain arming authority.
+- No powered run, flash, push, publish or deploy without explicit approval. Bench
+  work starts with wheels lifted and the kill switch reachable.
+- A task is done only when its code, tests and source-of-truth documents are
+  updated together. No stubs presented as implemented.
+- Every task that changes bytes, pins or numbers updates the owning document in
+  the same change.
+
+## Baseline v0.01
+
+The pair in [`releases/v0.01/`](../releases/v0.01/MANIFEST.md) is the first
+minimally working release. The robot balances and drives from the USB console.
+The Pico image already contains the CRSF radio task and the mission-link codec,
+but neither has been verified against hardware. The Raspberry Pi, camera, LiDAR,
+web UI and power management do not exist yet.
+
+| Area | State at v0.01 | Evidence |
+|---|---|---|
+| Balance and console drive | Working on the bench | [release manifest](../releases/v0.01/MANIFEST.md), `getting-started.md` |
+| Radio / CRSF | Code present, hardware unverified | `firmware/pico2w/fw/app/src/radio.rs`, `fw/codec/src/crsf.rs` |
+| Pico ↔ RPi mission link | Codec and Pico task present; host transport missing | `fw/app/src/mission.rs`, `app/xbot-node/` |
+| Mission computer | Not integrated | no RPi image or deploy scripts |
+| Network, web UI | Not started | — |
+| Camera, LiDAR | Not selected or owned | [`bom.md`](bom.md) |
+| Power for mission hardware | Single 5 V rail; no mission switch | [`hardware.md`](hardware.md) §5 |
+| Firmware release process | Frozen pair v0.01 | [`releases/README.md`](../releases/README.md) |
+
+## Milestones
+
+| Milestone | Outcome | Depends on |
+|---|---|---|
+| G0 | Decisions below are closed | — |
+| G1 | Radio controls the robot without the USB console, failsafe verified | R1–R8 |
+| G2 | RPi runs the mission service on a dedicated power rail | W1–W3, M1–M4 |
+| G3 | AP+STA network and responsive web dashboard/control | M5–M8 |
+| G4 | Camera stream integrated in the dashboard | C1–C4 |
+| G5 | LiDAR mapping and waypoint navigation with manual takeover | L1–L7 |
+| G6 | Mission sleep/wake and power-cut resilience | W4–W6 |
+| G7 | Compute upgrade decision if Zero 2 W is saturated | L7 |
+
+## R — Radio control
+
+Goal: the transmitter drives and arms the robot with a verified channel map and
+failsafe, without the USB console. The code path already exists; most tasks are
+hardware verification, configuration and safety proof.
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| R1 | Bind the LiteRadio 3 Pro and XR1 on the same ELRS major version; record firmware versions and binding method | planned | Link is bound, `FAULTS RADIO` does not grow with the TX on, and CRSF frames decode |
+| R2 | Move channel indices out of the codec constants or explicitly justify a compile-time map; validate unique, in-range channels | planned | Channel assignment is owned by `protocol.md` and editable without a source edit, or the exception is recorded |
+| R3 | Calibrate `[radio]` endpoints and arm threshold from the TX channel monitor | planned | Centre, half-span and arm threshold are measured; a missing/wrong map is rejected at boot |
+| R4 | Add arm-switch edge semantics and a rearm inhibit | planned | A held arm switch cannot rearm after a fault; low→high is required; tests cover it |
+| R5 | Configure and test the transmitter failsafe | planned | TX power-off zeroes setpoints, balancing continues, and the fault counter records the loss once |
+| R6 | Decide radio-vs-mission precedence and update arbitration | decision | Radio stick deflection can interrupt an autonomous setpoint within `radio_reassert_ms`, or the opposite choice is documented and tested |
+| R7 | Verify drive directions, deadband, neutral and arm/disarm on wheels-lifted, tether and open runs | planned | Both axes, both directions, neutral braking and disarm are recorded in `getting-started.md` |
+| R8 | Range, antenna placement and EMC check | planned | Usable range is recorded; CRC/link faults do not rise at the expected distance |
+| R9 | CRSF telemetry back to the transmitter (battery, state, link quality) | backlog | Optional; must not delay R1–R8 |
+
+Open radio question: a lost transmitter while radio-armed currently leaves the
+robot balancing with zero setpoints. Decide whether that remains the intended
+behaviour or a link-loss timer should enter `DAMPING`/`FAULT`; the answer belongs
+in `safety.md` before R5 is signed off.
+
+## M — Mission computer
+
+Goal: a Raspberry Pi Zero 2 W runs a local mission service, network and web UI,
+and proposes setpoints inside the existing authority window. The Pico remains
+the only arming and motor authority.
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| M1 | Define the RPi ↔ Pico harness: UART cross-connect, ground, power-enable and shutdown handshake pins | planned | Pins are recorded in `wiring.md` before wiring; the RPi cannot backfeed the Pico |
+| M2 | Build a reproducible headless Raspberry Pi OS image with read-only root or overlayfs, SSH keys only, no default password | planned | Cold boot reaches the service; repeated power cuts do not corrupt the card; image build is documented |
+| M3 | Implement the mission transport in `xbot-node`: COBS + CRC-16, UART, sequence/age/range validation, reconnect and systemd unit | planned | 30-minute soak has no CRC errors; unplug/replug recovers; stale frames are rejected |
+| M4 | Extend mission telemetry for the dashboard and navigation | planned | Pico sends continuous telemetry even without a fresh setpoint; fields and golden vectors are in `protocol.md` |
+| M5 | Network script/service: AP and STA concurrently, DHCP/DNS, mDNS, NAT/firewall, fallback when either side fails | planned | Test matrix passes: no network, known router, AP client, both, wrong password, router loss |
+| M6 | Web server in Rust with embedded assets, authentication, SSE/WebSocket telemetry and a deadman setpoint API | planned | No control path; loss of the page or service zeroes mission setpoints; endpoints documented |
+| M7 | Responsive dashboard and control UI | planned | Works at phone and desktop widths; touch targets, reconnect and release-on-blur are tested; "not an emergency stop" is visible |
+| M8 | Service operations: logs, health, restart policy, bounded storage, firewall review | planned | Service survives reboot and crash; open ports and credentials are documented |
+
+Authority rule for M6/M7: the web UI may propose drive setpoints only while the
+robot is already armed by the console or radio. It may release its own setpoints
+and request a mission-computer shutdown. It must not arm, and it must not present
+itself as an emergency stop; the kill switch remains the emergency path.
+
+Network constraint: the Zero 2 W has one radio. AP+STA concurrency must be
+verified with `iw list` and the driver's interface combinations. If the built-in
+radio cannot do both, the fallback is AP-only, STA-only, or a USB Wi-Fi dongle;
+the chosen fallback is recorded before M5 is considered done. The LogicGate
+project is reference behaviour only; no code is copied and no sibling project is
+inspected from this workspace.
+
+## W — Power, sleep and wake
+
+Goal: every module has a measured, protected rail; the mission computer can be
+powered down and woken without risking the balance authority or the SD card.
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| W1 | Measure idle and peak current for Pico, XR1, BNO055, RPi, camera, LiDAR and hub | planned | Budget is recorded in `hardware.md`/`bom.md`; peak has margin |
+| W2 | Design and build a dedicated fused 5 V mission rail, separate from the Pico safety rail; add load switch, TVS and reverse-polarity protection | planned | RPi boots from the pack; Wi-Fi/camera/LiDAR peaks do not brown out the Pico |
+| W3 | Implement the mission power handshake: Pico enables the rail, RPi reports alive and requests shutdown, Pico cuts after a grace timeout | planned | 100 power cycles without SD corruption; a hung RPi can be cut; the Pico is unaffected |
+| W4 | Define sleep policy and wake sources | planned | Armed state never sleeps; idle timeout, wake latency and false-wake behaviour are documented |
+| W5 | Battery and thermal policy: warning, derate, graceful mission shutdown, quiescent drain and storage procedure | planned | Mission shuts down before the BMS cutoff; temperatures and drain are measured |
+| W6 | EMC and grounding check with the full mission load | planned | No new CRC faults, brownouts or ground loops; antenna placement is recorded |
+
+The Zero 2 W has no suspend-to-RAM. The practical low-power state is a rail cut
+with a cold boot on wake. Wake sources are the console, radio activity, a
+physical button or a schedule; a sleeping RPi cannot wake itself from the web.
+Do not sleep the Pico while armed. Pico dormant mode is a later optimisation and
+needs measurement, not an assumption.
+
+## C — Camera
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| C1 | Select the CSI camera and mount it rigidly with vibration isolation | planned | Part is owned and in `bom.md`; FOV and focus are recorded |
+| C2 | Capture and stream pipeline on Zero 2 W: hardware H.264/WebRTC with MJPEG fallback | planned | 720p at a usable frame rate with measured CPU and temperature |
+| C3 | Dashboard tile, snapshot and optional explicit recording with a storage cap | planned | Stream reconnects; no recording by default; storage is bounded |
+| C4 | CPU/thermal/latency verification with the mission service and LiDAR running | planned | Camera does not starve telemetry or navigation; latency and throttle behaviour are recorded |
+
+Camera is read-only perception. It must never feed the balance loop or hold
+arming authority.
+
+## L — LiDAR and navigation
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| L1 | Select a 5 V 2D LiDAR with a documented protocol and a usable indoor range | planned | Part is owned and in `bom.md`; interface and power are recorded |
+| L2 | Connect it without consuming the only USB data port unmanaged | planned | Powered hub or bridge is documented; 5 V rail is fused and filtered |
+| L3 | Rust driver with timestamping, health counters and golden-frame tests | planned | Driver recovers from unplug/replug and never blocks the mission loop |
+| L4 | Calibrate the LiDAR-to-base transform, angular offset and range bias | planned | Calibration procedure and stored values are documented |
+| L5 | Fuse wheel odometry, IMU yaw rate and scan matching into a pose estimate | planned | Pose drift is measured on a known path; slip and time sync are handled |
+| L6 | Build a map, localize in it and plan a path | planned | A room map is saved/loaded and the robot follows waypoints |
+| L7 | Navigation supervisor: speed limits, obstacle stop, manual takeover, CPU guard | planned | Stick deflection or console command takes over; low CPU/RAM degrades safely |
+
+The Zero 2 W has 512 MB RAM and no PCIe. A full ROS 2 Nav2/SLAM stack is not a
+safe assumption. The first implementation is a lightweight Rust stack; if it
+saturates the board, G7 chooses a larger Pi or compute module instead of removing
+safety margins.
+
+## V — Firmware versions and rollback
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| V1 | Freeze the first working pair | done | `fw-v0.01` tag and [`releases/v0.01/`](../releases/v0.01/MANIFEST.md) contain both images, hashes and manifest |
+| V2 | Embed a version string in each image and report it over the console | planned | `STATUS` or a dedicated command identifies the flashed version; tests cover it |
+| V3 | Add a release checklist and automated artifact hashing | planned | A release cannot be tagged without both targets, checksums and test evidence |
+
+Until V2 lands, identify a board by the release tag and image hash, not by
+`STATUS`.
+
+## Cross-cutting
+
+- Update `wiring.md`, `robot.toml`, `protocol.md`, `hardware.md`, `bom.md` and
+  `safety.md` in the same change as the code they govern.
+- Host gates: `cargo fmt --all -- --check`,
+  `cargo check --workspace --all-targets`, `cargo test --workspace`,
+  `cargo clippy --workspace --all-targets -- -D warnings`.
+- Firmware gates: the Pico target workspace tests, host and target clippy, and
+  the cross-build; the STM32 build is recorded with its size and provenance.
+- A change to the control path needs before/after jitter evidence from GP10 or a
+  statement that the path is unchanged.
+- Security: local-only services, no default credentials, no secrets in git,
+  bounded logs and a minimal open-port list.
+
+## Open decisions
+
+| # | Decision | Recommendation |
+|---|---|---|
+| D1 | Human radio stick vs mission setpoint precedence | Radio deflection overrides mission for `radio_reassert_ms`; this is the safer default |
+| D2 | Keep Zero 2 W for v1? | Yes for dashboard, camera and LiDAR driver; revisit for full SLAM |
+| D3 | Camera and LiDAR models | Select only after power/interface budget; add to BOM only when owned |
+| D4 | AP+STA support on the built-in radio | Verify with `iw list`; fall back to AP-only or a USB dongle |
+| D5 | Web auth model | Per-robot password plus session token over the local link; no cloud |
+| D6 | Mission sleep | Rail cut with cold boot; wake from console, radio or button; never sleep while armed |
+| D7 | Lost radio link while armed | Keep balancing with zero setpoints, or enter `DAMPING`/`FAULT` after a timeout |
+| D8 | Navigation stack | Lightweight Rust first; ROS 2 only after a compute upgrade |
+
+## Out of scope for now
+
+- Arming or direct motor control from the mission computer or web UI.
+- Full autonomous operation without a human arm authority and a hardware kill
+  switch.
+- Cloud connectivity, remote internet control or OTA updates.
+- Replacing the STM32 FOC loop before the balance and mission paths are stable.
