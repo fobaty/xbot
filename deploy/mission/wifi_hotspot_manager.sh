@@ -1,320 +1,313 @@
 #!/usr/bin/env bash
-# Keeps the mission computer reachable on Wi-Fi.
+# Wi-Fi and network manager for the XBOT mission computer.
 #
-# The robot joins a saved uplink profile and, on the same radio, serves a local
-# access point on a virtual interface (`uap0`) so a phone can reach the UI even
-# while the uplink is up. NetworkManager's shared IPv4 mode provides DHCP, DNS
-# and NAT for the AP subnet, so no extra daemon is required.
+# Ported from the LogicGate manager and kept behaviour-compatible: the same
+# router / station-ether / hotspot policy, the same NetworkManager profile
+# layout and the same NAT rules. Only the identity (SSID, password, paths) is
+# XBOT's.
 #
-# The AP channel always follows the uplink channel: the BCM43430 supports the
-# AP+STA combination only on a single channel, and a mismatch tears the AP down
-# as soon as the station tunes away.
+# The radio revision used on the Zero 2 W (SDIO 02D0:A9A6) cannot serve an
+# access point beside a station interface, so on that module the access point
+# runs on the primary interface and no virtual interface is created.
 #
-# `WIFI_MODE` selects the policy when the radio cannot hold both interfaces
-# (uplink missing, or the virtual interface fails to appear): the robot then
-# falls back to AP-only on the primary interface instead of becoming unreachable.
+# Usage:
+#   wifi_hotspot_manager.sh [--force] [--force-ap] [SSID]
+#
+#   --force     reconnect the uplink even if it looks healthy
+#   --force-ap  serve the access point only (no uplink)
+#   SSID        override the access point name for this run
 
 set -uo pipefail
 
 CONFIG=${XBOT_NETWORK_CONF:-/etc/xbot/network.conf}
-IFACE=${WIFI_IFACE:-wlan0}
+IFACE=${XBOT_WIFI_IFACE:-wlan0}
 AP_IF=uap0
-AP_PROFILE=xbot-ap
-RETRY_SECONDS=15
-UPLINK_RETRY_SECONDS=60
-FALLBACK_AFTER_FAILURES=3
+ETH_IF=eth0
+STORED_FILE=/opt/xbot/.system_wifi_conn
 
 log() { printf 'xbot-wifi: %s\n' "$*"; }
 
-if [[ ! -r ${CONFIG} ]]; then
-  log "missing ${CONFIG}"
-  exit 1
-fi
-# shellcheck source=/dev/null
-. "${CONFIG}"
+FORCE_RECONNECT=false
+FORCE_AP=false
+DEVICE_ID=$(tr -d ':\n' <"/sys/class/net/${IFACE}/address" 2>/dev/null | tail -c 4 \
+  | tr '[:lower:]' '[:upper:]')
+[[ -n ${DEVICE_ID} ]] || DEVICE_ID=UNIT
 
-: "${AP_SSID:?AP_SSID is required}"
-: "${AP_PASSWORD:?AP_PASSWORD is required}"
-WIFI_COUNTRY=${WIFI_COUNTRY:-00}
-STA_CONNECTION=${STA_CONNECTION:-}
-AP_GATEWAY=${AP_GATEWAY:-10.42.0.1}
-WIFI_MODE=${WIFI_MODE:-auto}
-case ${WIFI_MODE} in
-  auto | ap | sta | ap+sta) ;;
+SSID="XBOT_${DEVICE_ID}"
+PASS=xBot54321
+GATEWAY=192.168.10.1
+NETWORK_MODE=router
+
+for arg in "$@"; do
+  case ${arg} in
+    --force) FORCE_RECONNECT=true ;;
+    --force-ap) FORCE_AP=true ;;
+    -*)
+      log "unknown option ${arg}"
+      exit 2
+      ;;
+    *) SSID=${arg} ;;
+  esac
+done
+
+if [[ -r ${CONFIG} ]]; then
+  # shellcheck source=/dev/null
+  . "${CONFIG}"
+else
+  log "missing ${CONFIG}; using defaults"
+fi
+
+case ${NETWORK_MODE} in
+  router | station_ether) ;;
   *)
-    log "unknown WIFI_MODE=${WIFI_MODE}; using auto"
-    WIFI_MODE=auto
+    log "unknown NETWORK_MODE=${NETWORK_MODE}; using router"
+    NETWORK_MODE=router
     ;;
 esac
 
 if ! command -v nmcli >/dev/null 2>&1; then
-  log "NetworkManager is not installed; network control is unavailable"
+  log "NetworkManager is not installed"
   exit 1
 fi
 
-if [[ ${WIFI_COUNTRY} != 00 ]] && command -v iw >/dev/null 2>&1; then
-  iw reg set "${WIFI_COUNTRY}" 2>/dev/null || true
-fi
+active_profile_on_primary() {
+  nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null \
+    | grep ":${IFACE}$" | cut -d: -f1 | head -n 1
+}
 
-wait_for_interface() {
-  local tries=0
-  while [[ ${tries} -lt 60 ]]; do
-    if nmcli -t -f DEVICE,TYPE device status 2>/dev/null | grep -qx "${IFACE}:wifi"; then
+wlan0_connected() {
+  local state ip
+  state=$(nmcli -t -g GENERAL.STATE device show "${IFACE}" 2>/dev/null)
+  ip=$(nmcli -t -g IP4.ADDRESS device show "${IFACE}" 2>/dev/null)
+  [[ -n ${state} && -n ${ip} ]] && grep -qi connected <<<"${state}"
+}
+
+# Saved uplink profiles, most recently used first.
+saved_profiles() {
+  nmcli -t -f NAME,TYPE,TIMESTAMP connection show 2>/dev/null \
+    | sort -t: -k3 -nr \
+    | grep '802-11-wireless' \
+    | grep -v "^${SSID}:" \
+    | cut -d: -f1
+}
+
+# Radios that cannot hold an access point and a station interface at once.
+is_single_vif_radio() {
+  local uevent
+  for uevent in "/sys/class/net/${IFACE}/phy80211/device/uevent" \
+    "/sys/class/net/${IFACE}/device/uevent"; do
+    if [[ -f ${uevent} ]] && grep -q 'SDIO_ID=02D0:A9A6' "${uevent}" 2>/dev/null; then
       return 0
     fi
-    sleep 1
-    tries=$((tries + 1))
   done
   return 1
 }
 
-nmcli radio wifi on >/dev/null 2>&1 || true
-if ! wait_for_interface; then
-  log "interface ${IFACE} did not appear; retrying in ${RETRY_SECONDS}s"
-  sleep "${RETRY_SECONDS}"
-  exec "$0" "$@"
-fi
-
-ap_uuid() {
-  nmcli -t -f UUID,NAME connection show 2>/dev/null \
-    | awk -F: -v name="${AP_PROFILE}" '$2 == name { print $1; exit }'
-}
-
-ap_bound_interface() {
-  nmcli -g connection.interface-name connection show "${AP_PROFILE}" 2>/dev/null | head -n 1
-}
-
-ap_channel() {
-  nmcli -g 802-11-wireless.channel connection show "${AP_PROFILE}" 2>/dev/null | head -n 1
-}
-
-ap_active() {
-  local uuid
-  uuid=$(ap_uuid)
-  [[ -n ${uuid} ]] && nmcli -t -f UUID connection show --active 2>/dev/null | grep -qx "${uuid}"
-}
-
-ap_has_clients() {
-  command -v iw >/dev/null 2>&1 || return 1
-  iw dev "${AP_IF}" station dump 2>/dev/null | grep -q '^Station '
-}
-
-# The uplink is any active Wi-Fi profile on the primary interface that is not the
-# robot's own access point.
-uplink_uuid() {
-  nmcli -t -f UUID,TYPE,NAME,DEVICE connection show --active 2>/dev/null \
-    | awk -F: -v dev="${IFACE}" -v ap="${AP_PROFILE}" \
-      '$2 == "802-11-wireless" && $4 == dev && $3 != ap { print $1; exit }'
-}
-
-uplink_channel() {
-  local channel
-  if command -v iw >/dev/null 2>&1; then
-    channel=$(iw dev "${IFACE}" info 2>/dev/null \
-      | sed -n 's/.*channel \([0-9][0-9]*\).*/\1/p')
+# The profile is rebuilt from scratch so a stale SSID, password or channel from
+# an earlier run never survives.
+bring_up_ap() {
+  local iface=$1
+  local -a pmf_arg=()
+  nmcli connection delete "${SSID}" >/dev/null 2>&1 || true
+  nmcli connection add type wifi con-name "${SSID}" ifname "${iface}" \
+    ssid "${SSID}" >/dev/null 2>&1 || return 1
+  if [[ ${iface} == "${IFACE}" ]]; then
+    pmf_arg=(wifi-sec.pmf 1)
   fi
-  if [[ -z ${channel} ]]; then
-    channel=$(nmcli -f IN-USE,CHAN device wifi list ifname "${IFACE}" 2>/dev/null \
-      | awk '$1 == "*" { print $2; exit }')
-  fi
-  [[ ${channel} =~ ^[0-9]+$ ]] || return 1
-  printf '%s\n' "${channel}"
+  nmcli connection modify "${SSID}" \
+    wifi.mode ap wifi.band bg wifi.channel "${CHAN}" \
+    wifi-sec.key-mgmt wpa-psk wifi-sec.psk "${PASS}" "${pmf_arg[@]}" \
+    ipv4.addresses "${GATEWAY}/24" ipv4.method shared ipv6.method ignore \
+    connection.autoconnect no >/dev/null 2>&1 || return 1
+  sleep 1
+  nmcli -w 15 connection up "${SSID}" >/dev/null 2>&1
 }
 
-ensure_ap_interface() {
+try_uap0_ap() {
   if ip link show "${AP_IF}" >/dev/null 2>&1; then
-    return 0
-  fi
-  iw dev "${IFACE}" interface add "${AP_IF}" type __ap 2>/dev/null || return 1
-  nmcli device set "${AP_IF}" managed yes >/dev/null 2>&1 || true
-  # NetworkManager picks the new device up asynchronously; the AP profile needs
-  # it to be present before activation.
-  local tries=0
-  while [[ ${tries} -lt 20 ]]; do
-    nmcli -t -f DEVICE,TYPE device status 2>/dev/null | grep -qx "${AP_IF}:wifi" && return 0
+    ip link set "${AP_IF}" down 2>/dev/null || true
+    iw dev "${AP_IF}" del 2>/dev/null || true
     sleep 1
-    tries=$((tries + 1))
-  done
-  return 1
+  fi
+  sleep 1
+  iw dev "${IFACE}" interface add "${AP_IF}" type __ap 2>/dev/null || return 1
+  ip link set "${AP_IF}" up 2>/dev/null || true
+  sleep 2
+  bring_up_ap "${AP_IF}"
 }
 
-drop_ap_interface() {
-  nmcli device set "${AP_IF}" managed yes >/dev/null 2>&1 || true
+drop_uap0() {
+  nmcli connection delete "${SSID}" >/dev/null 2>&1 || true
   if ip link show "${AP_IF}" >/dev/null 2>&1; then
     ip link set "${AP_IF}" down 2>/dev/null || true
     iw dev "${AP_IF}" del 2>/dev/null || true
   fi
-  return 0
 }
 
-stop_ap() {
-  local uuid
-  uuid=$(ap_uuid)
-  [[ -n ${uuid} ]] || return 0
-  if nmcli -t -f UUID connection show --active 2>/dev/null | grep -qx "${uuid}"; then
-    nmcli connection down uuid "${uuid}" >/dev/null 2>&1 || true
-  fi
-  return 0
-}
-
-# Writes the whole AP profile every time: SSID, password, channel and interface
-# are all driven by the config file and the current uplink, so a stale value from
-# an earlier run never survives.
-write_ap_profile() {
-  local iface=$1 channel=$2
-  if ! nmcli -t -f NAME connection show 2>/dev/null | grep -qx "${AP_PROFILE}"; then
-    nmcli connection add type wifi ifname "${iface}" con-name "${AP_PROFILE}" \
-      ssid "${AP_SSID}" >/dev/null 2>&1 || return 1
-  fi
-  nmcli connection modify "${AP_PROFILE}" \
-    connection.interface-name "${iface}" \
-    connection.autoconnect no \
-    802-11-wireless.ssid "${AP_SSID}" \
-    802-11-wireless.mode ap \
-    802-11-wireless.band bg \
-    802-11-wireless.channel "${channel}" \
-    802-11-wireless-security.key-mgmt wpa-psk \
-    802-11-wireless-security.psk "${AP_PASSWORD}" \
-    ipv4.method shared \
-    ipv4.addresses "${AP_GATEWAY}/24" \
-    ipv6.method ignore >/dev/null 2>&1 || return 1
-  return 0
-}
-
-start_ap() {
-  local iface=$1 channel=$2
-  if ap_active && [[ $(ap_bound_interface) == "${iface}" ]] \
-    && [[ $(ap_channel) == "${channel}" ]]; then
-    return 0
-  fi
-  stop_ap
-  write_ap_profile "${iface}" "${channel}" \
-    || { log "cannot write the AP profile"; return 1; }
-  nmcli --wait 20 connection up "${AP_PROFILE}" >/dev/null 2>&1 \
-    || { log "AP did not start on ${iface} channel ${channel}"; return 1; }
-  log "AP ${AP_SSID} up on ${iface} channel ${channel}"
-  return 0
-}
-
-# Saved uplink profiles as "uuid<TAB>ssid", so a reconnect attempt can skip
-# networks that are not in range instead of waiting out a full association
-# timeout for each one.
-saved_sta_profiles() {
-  local name uuid type ssid
-  while IFS=: read -r name uuid type; do
-    [[ ${type} == 802-11-wireless ]] || continue
-    [[ ${name} == "${AP_PROFILE}" ]] && continue
-    [[ -n ${STA_CONNECTION} && ${name} != "${STA_CONNECTION}" ]] && continue
-    ssid=$(nmcli -g 802-11-wireless.ssid connection show uuid "${uuid}" 2>/dev/null | head -n 1)
-    printf '%s\t%s\n' "${uuid}" "${ssid}"
-  done < <(nmcli -t -f NAME,UUID,TYPE connection show 2>/dev/null)
-}
-
-available_sta_uuid() {
-  local visible uuid ssid
-  visible=$(nmcli -g SSID device wifi list ifname "${IFACE}" 2>/dev/null | sed '/^$/d')
-  while IFS=$'\t' read -r uuid ssid; do
-    [[ -z ${uuid} ]] && continue
-    # Without scan results (hidden SSID or a busy radio) try the first profile.
-    if [[ -z ${visible} || -z ${ssid} ]] || grep -qxF "${ssid}" <<<"${visible}"; then
-      printf '%s\n' "${uuid}"
-      return 0
-    fi
-  done < <(saved_sta_profiles)
-  return 1
-}
-
-start_uplink() {
-  local uuid=$1
-  [[ -n ${uuid} ]] || return 1
-  nmcli --wait 20 connection up uuid "${uuid}" >/dev/null 2>&1 \
-    || { log "uplink profile ${uuid} did not connect"; return 1; }
-  log "uplink connected on ${IFACE}"
-  return 0
-}
-
-# AP-only on the primary interface, used when there is no uplink. An AP already
-# running there is left untouched; only a virtual-interface AP is moved.
-serve_ap_alone() {
-  local channel=${1:-6}
-  if ap_active && [[ $(ap_bound_interface) == "${AP_IF}" ]]; then
-    stop_ap
-  fi
-  drop_ap_interface
-  start_ap "${IFACE}" "${channel}" || true
-}
-
-log "starting on ${IFACE}; AP ${AP_SSID}; mode ${WIFI_MODE}"
-uplink_retry_at=0
-ap_if_failures=0
-
-while true; do
-  uplink=$(uplink_uuid)
-  now=$(date +%s)
-
-  if [[ ${WIFI_MODE} == ap ]]; then
-    if [[ -n ${uplink} ]]; then
-      # One radio: the AP replaces the uplink instead of sharing it.
-      stop_ap
-      nmcli connection down uuid "${uplink}" >/dev/null 2>&1 || true
-    fi
-    serve_ap_alone 6
-
-  elif [[ ${WIFI_MODE} == sta ]]; then
-    stop_ap
-    drop_ap_interface
-    if [[ -z ${uplink} && ${now} -ge ${uplink_retry_at} ]]; then
-      candidate=$(available_sta_uuid) || candidate=
-      if [[ -n ${candidate} ]] && ! start_uplink "${candidate}"; then
-        uplink_retry_at=$((now + UPLINK_RETRY_SECONDS))
-      fi
-    fi
-
+# Masquerade and forwarding for access-point clients. Rules are inserted once;
+# a re-run of the oneshot unit does not stack duplicates.
+apply_nat() {
+  local wan=$1 lan=$2
+  [[ -n ${wan} && -n ${lan} && ${wan} != "${lan}" ]] || return 0
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+  if command -v iptables >/dev/null 2>&1; then
+    iptables -t nat -C POSTROUTING -s "${GATEWAY}/24" -o "${wan}" -j MASQUERADE 2>/dev/null \
+      || iptables -t nat -A POSTROUTING -s "${GATEWAY}/24" -o "${wan}" -j MASQUERADE
+    iptables -C FORWARD -i "${lan}" -o "${wan}" -j ACCEPT 2>/dev/null \
+      || iptables -I FORWARD 1 -i "${lan}" -o "${wan}" -j ACCEPT
+    iptables -C FORWARD -i "${wan}" -o "${lan}" -m state --state RELATED,ESTABLISHED -j ACCEPT 2>/dev/null \
+      || iptables -I FORWARD 1 -i "${wan}" -o "${lan}" -m state --state RELATED,ESTABLISHED -j ACCEPT
   else
-    # auto and ap+sta: the uplink is preferred and the AP runs beside it.
-    if [[ -z ${uplink} && ${now} -ge ${uplink_retry_at} ]]; then
-      if [[ ${WIFI_MODE} == auto ]] && ap_active && ap_has_clients; then
-        # Keep the UI reachable; the probe would take the AP down.
-        :
-      else
-        if [[ ${WIFI_MODE} == auto ]]; then
-          stop_ap
-          drop_ap_interface
-        fi
-        candidate=$(available_sta_uuid) || candidate=
-        if [[ -n ${candidate} ]]; then
-          start_uplink "${candidate}" && uplink=$(uplink_uuid)
-        fi
-        if [[ -z ${uplink} ]]; then
-          uplink_retry_at=$((now + UPLINK_RETRY_SECONDS))
-        fi
-      fi
-    fi
+    nft add table ip xbot_nat 2>/dev/null || true
+    nft flush chain ip xbot_nat postrouting 2>/dev/null || true
+    nft add chain ip xbot_nat postrouting '{ type nat hook postrouting priority 100; }' 2>/dev/null || true
+    nft add rule ip xbot_nat postrouting ip saddr "${GATEWAY}/24" oifname "${wan}" masquerade 2>/dev/null || true
+    nft add chain ip xbot_nat forward '{ type filter hook forward priority 0; policy accept; }' 2>/dev/null || true
+    nft flush chain ip xbot_nat forward 2>/dev/null || true
+    nft add rule ip xbot_nat forward iifname "${lan}" oifname "${wan}" accept 2>/dev/null || true
+    nft add rule ip xbot_nat forward iifname "${wan}" oifname "${lan}" \
+      ct state established,related accept 2>/dev/null || true
+  fi
+}
 
-    if [[ -n ${uplink} ]]; then
-      channel=$(uplink_channel) || channel=6
-      if ensure_ap_interface; then
-        ap_if_failures=0
-        start_ap "${AP_IF}" "${channel}" \
-          || log "retrying the AP on ${AP_IF} channel ${channel}"
-      else
-        ap_if_failures=$((ap_if_failures + 1))
-        if [[ ${ap_if_failures} -ge ${FALLBACK_AFTER_FAILURES} ]]; then
-          # The virtual interface never appeared: give up the uplink rather than
-          # leave the robot without a local way in.
-          log "cannot create ${AP_IF}; falling back to AP-only on ${IFACE}"
-          nmcli connection down uuid "${uplink}" >/dev/null 2>&1 || true
-          serve_ap_alone "${channel}"
-        else
-          log "cannot create ${AP_IF} (attempt ${ap_if_failures})"
-        fi
-      fi
-    else
-      channel=$(ap_channel)
-      [[ ${channel} =~ ^[0-9]+$ ]] || channel=6
-      serve_ap_alone "${channel}"
-    fi
+# Profiles bound to uap0 in infrastructure mode never come back after the
+# virtual interface disappears; move them onto the primary interface.
+while IFS= read -r profile; do
+  [[ -n ${profile} ]] || continue
+  mode=$(nmcli -g 802-11-wireless.mode connection show "${profile}" 2>/dev/null)
+  iface=$(nmcli -g connection.interface-name connection show "${profile}" 2>/dev/null)
+  if [[ ${mode} == infrastructure && ${iface} == "${AP_IF}" ]]; then
+    nmcli connection modify "${profile}" connection.interface-name "${IFACE}" || true
+  fi
+done < <(nmcli -t -f NAME,TYPE connection show 2>/dev/null \
+  | grep -i wireless | cut -d: -f1)
+
+SINGLE_VIF=false
+is_single_vif_radio && SINGLE_VIF=true
+
+# Give Ethernet a chance to get an address before the uplink decision.
+for _try in 1 2 3 4 5 6; do
+  if ip -4 addr show "${ETH_IF}" 2>/dev/null | grep -q 'inet ' \
+    && ! ip -4 addr show "${ETH_IF}" 2>/dev/null | grep -q 'inet 169\.254\.'; then
+    break
+  fi
+  sleep 1
+done
+
+ETHERNET_ACTIVE=false
+if ip -4 addr show "${ETH_IF}" 2>/dev/null | grep -q 'inet ' \
+  && ! ip -4 addr show "${ETH_IF}" 2>/dev/null | grep -q 'inet 169\.254\.'; then
+  ETHERNET_ACTIVE=true
+fi
+
+if [[ ${FORCE_RECONNECT} == true ]]; then
+  nmcli connection down id "$(active_profile_on_primary)" >/dev/null 2>&1 || true
+fi
+
+CONNECTED=false
+
+if [[ ${SINGLE_VIF} == true && ${ETHERNET_ACTIVE} == true ]]; then
+  log "single-vif radio with Ethernet: the radio serves the access point"
+  nmcli connection down id "$(active_profile_on_primary)" >/dev/null 2>&1 || true
+elif [[ ${ETHERNET_ACTIVE} == false ]]; then
+  target=$(saved_profiles | head -n 1)
+  if [[ -n ${target} ]] \
+    && nmcli -w 15 connection up "${target}" ifname "${IFACE}" >/dev/null 2>&1; then
+    printf '%s\n' "${target}" >"${STORED_FILE}"
+    CONNECTED=true
   fi
 
-  sleep "${RETRY_SECONDS}"
-done
+  if [[ ${CONNECTED} != true && ${SINGLE_VIF} == true ]]; then
+    available=$(nmcli -g SSID device wifi list ifname "${IFACE}" 2>/dev/null | sed '/^$/d' | sort -u)
+    while IFS= read -r name; do
+      [[ -n ${name} && ${name} != "${target}" ]] || continue
+      ssid=$(nmcli -g 802-11-wireless.ssid connection show "${name}" 2>/dev/null)
+      if [[ -n ${available} && -n ${ssid} ]] && grep -qxF "${ssid}" <<<"${available}"; then
+        if nmcli -w 15 connection up "${name}" ifname "${IFACE}" >/dev/null 2>&1; then
+          printf '%s\n' "${name}" >"${STORED_FILE}"
+          CONNECTED=true
+          break
+        fi
+      fi
+    done < <(saved_profiles)
+  fi
+
+  wlan0_connected && CONNECTED=true
+fi
+
+# The access point always follows the channel the station is tuned to.
+CHAN=7
+ACTIVE_CHAN=$(nmcli -f IN-USE,CHAN device wifi ifname "${IFACE}" 2>/dev/null \
+  | awk '$1 == "*" { print $2; exit }')
+[[ -n ${ACTIVE_CHAN} ]] && CHAN=${ACTIVE_CHAN}
+
+AP_IFACE=""
+
+if [[ ${FORCE_AP} == true ]]; then
+  log "forced access point mode"
+  # The access point needs the radio: release the station connection first,
+  # otherwise NetworkManager cannot activate the AP profile on wlan0.
+  nmcli connection down id "$(active_profile_on_primary)" >/dev/null 2>&1 || true
+  if [[ ${SINGLE_VIF} == true ]]; then
+    drop_uap0
+    bring_up_ap "${IFACE}" || exit 1
+    AP_IFACE=${IFACE}
+  elif try_uap0_ap; then
+    AP_IFACE=${AP_IF}
+  else
+    drop_uap0
+    bring_up_ap "${IFACE}" || exit 1
+    AP_IFACE=${IFACE}
+  fi
+elif [[ ${ETHERNET_ACTIVE} == true ]]; then
+  log "router mode: Ethernet uplink, Wi-Fi serves the access point"
+  if [[ ${SINGLE_VIF} == true ]]; then
+    drop_uap0
+    bring_up_ap "${IFACE}" || { drop_uap0; exit 1; }
+    AP_IFACE=${IFACE}
+  elif try_uap0_ap; then
+    AP_IFACE=${AP_IF}
+  else
+    drop_uap0
+    bring_up_ap "${IFACE}" || exit 1
+    AP_IFACE=${IFACE}
+  fi
+elif [[ ${CONNECTED} == true ]]; then
+  log "station-ether mode: Wi-Fi uplink, Ethernet serves the clients"
+  drop_uap0
+  ip addr add 192.168.20.1/24 dev "${ETH_IF}" 2>/dev/null || true
+  ip link set "${ETH_IF}" up 2>/dev/null || true
+  sysctl -w net.ipv4.ip_forward=1 >/dev/null 2>&1 || true
+  apply_nat "${IFACE}" "${ETH_IF}"
+  if [[ ${SINGLE_VIF} != true ]]; then
+    try_uap0_ap || true
+  fi
+  exit 0
+else
+  log "no uplink: standalone hotspot"
+  if [[ ${SINGLE_VIF} == true ]]; then
+    drop_uap0
+    bring_up_ap "${IFACE}" || { drop_uap0; exit 1; }
+    AP_IFACE=${IFACE}
+  elif try_uap0_ap; then
+    AP_IFACE=${AP_IF}
+  else
+    drop_uap0
+    bring_up_ap "${IFACE}" || exit 1
+    AP_IFACE=${IFACE}
+  fi
+fi
+
+# NAT for access-point clients in router mode.
+WAN_IFACE=""
+if [[ ${ETHERNET_ACTIVE} == true ]]; then
+  WAN_IFACE=${ETH_IF}
+else
+  WAN_IFACE=$(ip route show default | awk '{ print $5; exit }')
+fi
+
+if [[ -n ${WAN_IFACE} && -n ${AP_IFACE} ]]; then
+  apply_nat "${WAN_IFACE}" "${AP_IFACE}"
+fi
+
+log "AP ${SSID} on ${AP_IFACE} channel ${CHAN}; uplink ${WAN_IFACE:-none}"

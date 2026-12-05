@@ -1,28 +1,19 @@
 # Example Wi-Fi configuration.
 #
 # install.sh writes the real file to /etc/xbot/network.conf with mode 0600.
-# AP_PASSWORD must contain 8..=63 characters for WPA-PSK.
+# The Wi-Fi manager rebuilds the access point profile from these values on
+# every run, so an edit takes effect after `sudo systemctl restart xbot-wifi`.
+# PASS must contain 8..=63 characters for WPA-PSK.
 
-# Access point served alongside the uplink (and on its own when the uplink is
-# unavailable).
-AP_SSID=XBOT-0000
-AP_PASSWORD=replace-with-a-long-password
+# Access point name and password. install.sh provisions XBOT_<last 4 MAC
+# digits> and xBot54321; replace both for a field deployment.
+SSID=XBOT_0000
+PASS=replace-with-a-long-password
 
-# Gateway and subnet the access point serves. NetworkManager's shared IPv4 mode
-# provides DHCP, DNS and NAT for it.
-AP_GATEWAY=10.42.0.1
+# Gateway and subnet served to access-point clients. NetworkManager's shared
+# IPv4 mode provides DHCP, DNS and NAT for it.
+GATEWAY=192.168.10.1
 
-# Regulatory domain. 00 leaves the driver default in place; set your country
-# code (for example DE) to allow the correct channels and transmit power.
-WIFI_COUNTRY=00
-
-# Optional NetworkManager profile name to prefer as the uplink. Empty means
-# "first saved Wi-Fi profile".
-STA_CONNECTION=
-
-# auto   - uplink plus the access point on uap0, on the uplink channel. Falls
-#          back to AP-only on wlan0 when no saved uplink is in range.
-# ap     - hotspot only on wlan0; the uplink profile is disconnected.
-# sta    - uplink only; the hotspot stays down.
-# ap+sta - same as auto, but never falls back to the uplink-only/AP-only split.
-WIFI_MODE=auto
+# router        - access point plus NAT for its clients (Ethernet uplink, if any)
+# station_ether - Wi-Fi uplink, Ethernet port serves the clients
+NETWORK_MODE=router

@@ -78,26 +78,35 @@ fi
 install -m 0644 "${SOURCE_DIR}/xbot-mission.service" "${SYSTEMD_DIR}/xbot-mission.service"
 install -m 0644 "${SOURCE_DIR}/xbot-wifi.service" "${SYSTEMD_DIR}/xbot-wifi.service"
 
-if [[ ! -f ${CONFIG_DIR}/network.conf ]]; then
+write_network_config() {
+  local mac suffix
   mac=$(cat /sys/class/net/wlan0/address 2>/dev/null || printf '000000000000')
   suffix=${mac//:/}
   suffix=${suffix: -4}
   suffix=${suffix^^}
-  ap_password=$(random_secret 16)
   cat >"${CONFIG_DIR}/network.conf" <<EOF
-# XBOT network settings. The access point is served alongside the uplink when
-# one is available, otherwise on its own. Set STA_CONNECTION to a
-# NetworkManager profile name to prefer it.
-# WIFI_MODE: auto (default), ap (hotspot only), sta (uplink only) or ap+sta.
-AP_SSID=XBOT-${suffix}
-AP_PASSWORD=${ap_password}
-AP_GATEWAY=10.42.0.1
-WIFI_COUNTRY=00
-STA_CONNECTION=
-WIFI_MODE=auto
+# XBOT network settings. The Wi-Fi manager serves the access point in router
+# mode (Ethernet WAN) and in standalone hotspot mode.
+SSID=XBOT_${suffix}
+PASS=xBot54321
+GATEWAY=192.168.10.1
+# router        - access point, NAT for its clients
+# station_ether - Wi-Fi uplink, Ethernet serves the clients
+NETWORK_MODE=router
 EOF
   chmod 0600 "${CONFIG_DIR}/network.conf"
   log "created ${CONFIG_DIR}/network.conf"
+}
+
+# The pre-clone configuration used AP_SSID/AP_PASSWORD/AP_GATEWAY and a
+# WIFI_MODE that the manager no longer reads; keep it as a backup.
+if [[ -f ${CONFIG_DIR}/network.conf ]] && ! grep -q '^SSID=' "${CONFIG_DIR}/network.conf"; then
+  mv "${CONFIG_DIR}/network.conf" "${CONFIG_DIR}/network.conf.pre-clone"
+  write_network_config
+fi
+
+if [[ ! -f ${CONFIG_DIR}/network.conf ]]; then
+  write_network_config
 fi
 
 if [[ ! -f ${CONFIG_DIR}/mission.toml ]]; then
@@ -130,12 +139,12 @@ if command -v systemctl >/dev/null 2>&1; then
 fi
 
 password=$(sed -n 's/^password = "\(.*\)"$/\1/p' "${CONFIG_DIR}/mission.toml" | head -n 1)
-ssid=$(sed -n 's/^AP_SSID=\(.*\)$/\1/p' "${CONFIG_DIR}/network.conf" | head -n 1)
-ap_password=$(sed -n 's/^AP_PASSWORD=\(.*\)$/\1/p' "${CONFIG_DIR}/network.conf" | head -n 1)
+ap_ssid=$(sed -n 's/^SSID=\(.*\)$/\1/p' "${CONFIG_DIR}/network.conf" | head -n 1)
+ap_password=$(sed -n 's/^PASS=\(.*\)$/\1/p' "${CONFIG_DIR}/network.conf" | head -n 1)
 
 log "installed. Web UI: http://<robot-ip>:8080"
 log "web password:   ${password}"
-log "AP fallback:    ${ssid} / ${ap_password}"
+log "AP:             ${ap_ssid} / ${ap_password}"
 log "config:         ${CONFIG_DIR}/mission.toml (mode 0600)"
 if [[ ${XBOT_FIRSTRUN:-0} != 1 ]]; then
   log "if the UART was just enabled, reboot before starting a powered run"

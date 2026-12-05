@@ -10,11 +10,11 @@ moment the page or the link is lost.
 | Path | Purpose |
 |---|---|
 | `/usr/local/bin/xbot-mission` | Rust web service and mission-link transport |
-| `/usr/local/lib/xbot/wifi_hotspot_manager.sh` | AP/STA NetworkManager manager |
+| `/usr/local/lib/xbot/wifi_hotspot_manager.sh` | Wi-Fi/network manager (LogicGate-compatible) |
 | `/etc/systemd/system/xbot-mission.service` | Web service unit |
 | `/etc/systemd/system/xbot-wifi.service` | Network manager unit |
 | `/etc/xbot/mission.toml` | Bind address, web password, serial device (0600) |
-| `/etc/xbot/network.conf` | AP SSID/password and optional uplink profile (0600) |
+| `/etc/xbot/network.conf` | AP SSID/password, gateway and `NETWORK_MODE` (0600) |
 | `/opt/xbot` | Reserved for logs and future mission assets |
 
 The service binds `0.0.0.0:8080` by default. It has no TLS because it runs on a
@@ -23,7 +23,9 @@ local AP or a trusted bench LAN; do not expose the port to the internet.
 ## Prerequisites
 
 - Raspberry Pi OS Lite, 64-bit, Bookworm or later. Bookworm ships
-  NetworkManager, which both the network script and the UI require.
+  NetworkManager, which both the network script and the UI require. `iw`,
+  `nftables` (or `iptables`) and a `dnsmasq` binary for shared-mode DHCP are
+  part of the base image.
 - A user created by Raspberry Pi Imager (the scripts run as root and do not
   create a login account).
 - Wired mission link: Pico GP6 TX → Pi GPIO15 RX, Pico GP7 RX → Pi GPIO14 TX,
@@ -131,48 +133,49 @@ them. Reboot after the first install so the UART overlay takes effect.
 
 ## Network behaviour
 
-`wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and:
+`wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and follows the
+LogicGate network policy:
 
-1. waits for `wlan0` and enables the radio;
-2. joins a saved uplink profile, preferring one whose SSID is currently visible;
-3. with the uplink up, creates `uap0` and serves the access point beside it,
-   always on the uplink channel — the BCM43430 AP + station combination is
-   single-channel, and a mismatch tears the AP down as soon as the station
-   tunes away;
-4. when no uplink is in range, serves the AP on `wlan0` instead, so the robot
-   stays reachable without a router;
-5. uses `ipv4.method shared`, so NetworkManager owns DHCP, DNS and NAT for AP
-   clients. The AP subnet is `10.42.0.0/24` (`AP_GATEWAY`).
+1. waits for an Ethernet address and decides between router mode and
+   station-ether mode;
+2. in router mode (Ethernet uplink) it serves the access point on `wlan0`;
+3. when only a Wi-Fi uplink is available it connects the saved profile and
+   switches to station-ether mode: the Wi-Fi is the WAN and the Ethernet port
+   serves clients at `192.168.20.1/24`;
+4. on a radio that supports it (`SINGLE_VIF=false`, i.e. not the Zero 2 W
+   SDIO `02D0:A9A6` module) the access point runs on `uap0` beside the uplink;
+5. with no uplink at all it serves the standalone hotspot on `wlan0`;
+6. masquerades `192.168.10.0/24` out of the WAN interface through `iptables`
+   (or `nft`) and enables `ip_forward`, so access-point clients get internet.
 
-AP activation is idempotent: a healthy AP on the right interface and channel is
-left alone, and the uplink profile is only re-activated when it is down, so
-clients are not dropped by the manager's own polling.
+The access point channel follows the channel the station is tuned to, and
+defaults to `7` when the station is down. `--force-ap` serves the hotspot
+without an uplink; `--force` reconnects the uplink before the decision.
 
 ```sh
 # /etc/xbot/network.conf
-WIFI_MODE=auto    # default: uplink + AP beside it, AP-only when no uplink
-WIFI_MODE=ap      # hotspot only on wlan0; the uplink is disconnected
-WIFI_MODE=sta     # uplink only; no hotspot
-WIFI_MODE=ap+sta  # same as auto, but never falls back to AP-only
+SSID=XBOT_C15D            # access point name
+PASS=xBot54321            # WPA2-PSK passphrase (8..=63 characters)
+GATEWAY=192.168.10.1      # AP subnet and gateway
+NETWORK_MODE=router       # router | station_ether
 ```
 
-Verified on the Zero 2 W with an iPhone: station stays associated and unicast
-traffic flows while the robot is also connected to the router. Earlier reports
-of clients dropping after a few seconds came from the manager restarting the
-uplink connection on every poll, not from the radio.
+The access point profile is rebuilt on every run, so a change to `SSID`, `PASS`
+or `GATEWAY` takes effect after `sudo systemctl restart xbot-wifi`.
 
-The selected mode and every AP transition are logged:
+Every transition is logged:
 
 ```sh
-journalctl -u xbot-wifi -f
+journalctl -u xbot-wifi -b
 ```
 
-In `auto`, the uplink probe is skipped while a client is attached to an AP that
-runs on `wlan0` (no uplink), so the UI does not drop during a run.
+`xbot-wifi.service` is a oneshot unit: it configures the network once at boot
+and leaves the result in place. Restart it after changing the configuration or
+after moving the robot to another router.
 
-Set `STA_CONNECTION` to a profile name to force a specific uplink. Leave it
-empty to try the first saved Wi-Fi profile. Adding an uplink is easiest through
-the Network panel while connected to the robot's AP.
+On the Zero 2 W the access point and the uplink cannot share the radio, which
+is why the manager does not create `uap0` there: the Wi-Fi uplink and the access
+point are mutually exclusive, and the Ethernet port is the way to have both.
 
 ## Service operations
 
@@ -215,10 +218,11 @@ Run with the wheels lifted and the kill switch reachable.
 
 | Case | Expected |
 |---|---|
-| No uplink, no saved profile | `XBOT-XXXX` AP appears; page loads at the AP address |
-| Saved uplink reachable | Robot joins the LAN; AP appears only if the radio supports AP+STA |
-| Wrong uplink password | AP fallback stays reachable; journal names the failed profile |
-| Uplink lost after boot | AP fallback starts within one manager interval |
+| No uplink, no saved profile | `XBOT_XXXX` AP appears at `192.168.10.1`; page loads |
+| Saved uplink reachable, no Ethernet | Station-ether mode: robot joins the LAN, no AP on the Zero 2 W |
+| Saved uplink reachable, Ethernet has an address | Router mode: AP on `wlan0`, clients get internet via the Ethernet WAN |
+| Wrong uplink password | Standalone hotspot stays reachable; journal names the failed profile |
+| Ethernet unplugged after boot | Nothing changes until `systemctl restart xbot-wifi` |
 | Browser hidden or closed while armed | Mission lease expires; Pico disarms mission authority |
 | UART unplugged while armed | Link error, web ARM latched off, zero setpoints sent |
 | Pico refuses ARM | Page names the rejection (gains, home, tilt, stale sensor, other authority) |
@@ -226,7 +230,10 @@ Run with the wheels lifted and the kill switch reachable.
 
 ## Limitations
 
-- One radio means AP+STA concurrency is best-effort and driver-dependent.
+- One radio means the AP and a Wi-Fi uplink are mutually exclusive on the
+  Zero 2 W; the Ethernet port is the way to have both, as in LogicGate.
+- `xbot-wifi.service` is a oneshot unit: it applies the configuration once at
+  boot. Restart it after moving the robot to another network.
 - The page is served over plain HTTP on a local network. Anyone with the
   password can drive while the robot is mission-armed; keep the AP password and
   web password secret and use the kill switch for emergencies.
