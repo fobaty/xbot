@@ -405,10 +405,12 @@ impl RuntimeState {
     /// Disarms only when the released authority was the last one. A console
     /// or web release must not cut a radio-armed session, and vice versa.
     fn disarm_if_no_authority(&mut self) {
-        if !self.radio_armed && !self.console_armed && !self.mission_armed {
-            if matches!(self.state, State::Balance | State::Damping) {
-                self.apply(Event::Disarm);
-            }
+        if !self.radio_armed
+            && !self.console_armed
+            && !self.mission_armed
+            && matches!(self.state, State::Balance | State::Damping)
+        {
+            self.apply(Event::Disarm);
         }
     }
 
