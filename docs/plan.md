@@ -28,16 +28,17 @@ The pair in [`releases/pico2w/v0.01/`](../releases/pico2w/v0.01/MANIFEST.md) and
 [`releases/stm32f103/v0.01/`](../releases/stm32f103/v0.01/MANIFEST.md) is the first
 minimally working release. The robot balances and drives from the USB console.
 The Pico image already contains the CRSF radio task and the mission-link codec,
-but neither has been verified against hardware. The Raspberry Pi, camera, LiDAR,
-web UI and power management do not exist yet.
+but neither has been verified against hardware. At that freeze the Raspberry Pi,
+camera, LiDAR, web UI and power management did not exist yet; the mission
+milestones below track what has landed since.
 
 | Area | State at v0.01 | Evidence |
 |---|---|---|
 | Balance and console drive | Working on the bench | [Pico manifest](../releases/pico2w/v0.01/MANIFEST.md), [STM32 manifest](../releases/stm32f103/v0.01/MANIFEST.md) |
 | Radio / CRSF | Code present, hardware unverified | `firmware/pico2w/fw/app/src/radio.rs`, `fw/codec/src/crsf.rs` |
 | Pico ↔ RPi mission link | Codec and Pico task present; host transport missing | `fw/app/src/mission.rs`, `app/xbot-node/` |
-| Mission computer | Not integrated | no RPi image or deploy scripts |
-| Network, web UI | Not started | — |
+| Mission computer | Not integrated at the freeze | `deploy/mission/` now installs the service and page |
+| Network, web UI | Not started at the freeze | M5–M8 now run the service and page on the Pi |
 | Camera, LiDAR | Not selected or owned | [`bom.md`](bom.md) |
 | Power for mission hardware | Single 5 V rail; no mission switch | [`hardware.md`](hardware.md) §5 |
 | Firmware release process | Frozen pair v0.01 | [`releases/README.md`](../releases/README.md) |
@@ -92,7 +93,7 @@ the only arming and motor authority.
 | M4 | Extend mission telemetry for the dashboard and navigation | implemented, hardware check pending | Pico sends continuous telemetry even without a fresh setpoint; fields and golden vectors are in `protocol.md` |
 | M5 | Network script/service: AP and STA concurrently, DHCP/DNS, NAT/firewall, fallback when either side fails | implemented, driver matrix pending | Test matrix passes: no network, known router, AP client, both, wrong password, router loss |
 | M6 | Web server in Rust with embedded assets, cookie authentication, polling telemetry and a deadman setpoint API | implemented, bench check pending | Loss of the page or service zeroes mission setpoints; endpoints are documented |
-| M7 | Responsive dashboard and control UI | implemented, device check pending | Works at phone and desktop widths; touch targets, reconnect and release-on-blur are tested; "not an emergency stop" is visible |
+| M7 | Responsive dashboard and control UI | implemented, device check pending | Works at phone and desktop widths; the horizon and compass share one row above the stick; touch targets, reconnect and release-on-blur are tested |
 | M8 | Service operations: logs, health, restart policy, bounded storage, firewall review | implemented, firewall review pending | Service survives reboot and crash; open ports and credentials are documented |
 
 Authority rule for M6/M7: the web UI may request mission authority with an

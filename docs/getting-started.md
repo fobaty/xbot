@@ -48,7 +48,8 @@ Non-negotiables: wheels lifted, kill switch reachable, no second ground path
 through USB, no powered run without explicit approval. Arming needs the
 `[control]` gains and home; the console arms on a heartbeat, the RC transmitter
 is an optional second authority, and the web mission service requests arming
-with its own heartbeat and the same Pico safety gate.
+with its own heartbeat and the same Pico safety gate; its DISARM/STOP asks for
+an explicit IDLE instead of only dropping thrust.
 
 ## 3. Host checks (power off)
 

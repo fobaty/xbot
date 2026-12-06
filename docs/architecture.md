@@ -17,8 +17,8 @@ console heartbeat or, later, on a radio switch. The STM32F103 keeps the power
 stage and its own FOC/current and wheel-speed loops, so the Pico commands wheel
 speed rather than torque; it is the only board that drives the motors. The
 mission computer owns the web UI, the UART transport and the browser deadman;
-it proposes setpoints and requests mission arming, and the Pico decides whether
-that request passes the shared safety gate.
+it proposes setpoints, requests mission arming and can ask for an explicit stop,
+and the Pico decides whether that request passes the shared safety gate.
 
 ## Crate split
 
@@ -27,14 +27,17 @@ that request passes the shared safety gate.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
-| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission arm deadman |
+| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive |
 | `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
 
 `xbot-mission` serves an embedded single-page UI, keeps a session cookie and
-streams SETPOINT frames at the configured control period. The browser sends a
-small tick body while the page is visible; the service expires its own lease and
-the Pico expires mission authority independently. Deployment scripts, systemd
-units and the NetworkManager AP/STA manager live in `deploy/mission/`.
+streams SETPOINT frames at the configured control period. It decodes TELEMETRY
+and DETAIL into one snapshot, archives both to a rotating JSONL file and mirrors
+the tail to the page. An explicit stop travels as a short `MISSION_FLAG_DISARM`
+burst, retried until telemetry confirms `IDLE`. The browser sends a small tick
+body while the page is visible; the service expires its own lease and the Pico
+expires mission authority independently. Deployment scripts, systemd units and
+the NetworkManager AP/STA manager live in `deploy/mission/`.
 
 `core/` owns units, filters, controllers, protocol codecs, the state machine
 and the config schema. `fw/` owns IMU, mainboard link, balance tick, USB

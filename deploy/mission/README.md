@@ -13,9 +13,10 @@ moment the page or the link is lost.
 | `/usr/local/lib/xbot/wifi_hotspot_manager.sh` | Wi-Fi/network manager (LogicGate-compatible) |
 | `/etc/systemd/system/xbot-mission.service` | Web service unit |
 | `/etc/systemd/system/xbot-wifi.service` | Network manager unit |
-| `/etc/xbot/mission.toml` | Bind address, web password, serial device (0600) |
+| `/etc/xbot/mission.toml` | Bind address, web password, serial device, logging (0600) |
 | `/etc/xbot/network.conf` | AP SSID/password and gateway (0600) |
-| `/opt/xbot` | Reserved for logs and future mission assets |
+| `/opt/xbot` | Installed `README.md` and the Wi-Fi manager's saved uplink |
+| `/var/lib/xbot/logs` | Rotating JSONL archive, created by `StateDirectory=xbot` |
 
 The service binds `0.0.0.0:8080` by default. It has no TLS because it runs on a
 local AP or a trusted bench LAN; do not expose the port to the internet.
@@ -150,6 +151,12 @@ XBOT_PI=pi@xbot.local ./deploy/mission/update.sh
 ./deploy/mission/update.sh pi@xbot.local --no-build   # reuse the last bundle
 ./deploy/mission/update.sh pi@xbot.local --full       # unit or Wi-Fi script changes
 ```
+
+`--no-build` ships `bundle/xbot-mission` exactly as it stands on the
+workstation. Use it only when nothing under `app/`, `docs/` or `firmware/` has
+changed since that build: a stale bundle silently keeps the old page and the old
+protocol, which looks like "the change did not apply" rather than like a
+deployment error. When in doubt, run without the flag.
 
 `--full` syncs the bundle and runs `install.sh`, which is required when
 `xbot-mission.service`, `xbot-wifi.service` or `wifi_hotspot_manager.sh`
@@ -290,8 +297,11 @@ frames from an old service.
   own after `[time] mission_authority_window_ms`. Losing authority keeps the
   Pico balancing; it only drops thrust. The page logs the measured tick gap.
 - STOP clears the web lease, latches web ARM off and sends the explicit
-  `MISSION_FLAG_DISARM` bit, so the Pico leaves `BALANCE` for `IDLE`. It is not
-  the emergency stop; the hardware kill switch remains the emergency path.
+  `MISSION_FLAG_DISARM` bit, so the Pico leaves `BALANCE` for `IDLE`. The bit is
+  a burst of five frames repeated once per second until telemetry reports
+  `IDLE`, so it stops a balancing robot without cancelling a console or radio
+  session on every later frame. It is not the emergency stop; the hardware kill
+  switch remains the emergency path.
 - A lost UART, stale telemetry or a Pico disarm clears the web request. The
   service never retries an arm automatically.
 

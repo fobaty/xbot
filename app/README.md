@@ -88,17 +88,29 @@ window.
 
 Raspberry Pi web service and mission-link transport. It serves an embedded
 single-page UI, opens `/dev/serial0` at `[links] mission_baud`, sends a SETPOINT
-frame every `[mission] control_period_ms` and decodes continuous TELEMETRY into
-one JSON snapshot.
+frame every `[mission] control_period_ms` and decodes continuous TELEMETRY and
+DETAIL into one JSON snapshot.
 
 - **ARM** asks for mission authority with flag bit 0. The Pico applies the same
   gains, home, fresh-sensor and tilt gate as the console, and refuses while the
   radio or console already holds authority. The page shows the rejection code.
 - The browser refreshes a control lease while the page is visible; hiding the
   tab, closing it, losing the network or losing the service zeroes the mission
-  setpoints. The Pico also expires mission authority on its own.
-- **STOP** clears the lease and latches web ARM off. It is not the emergency
-  stop; the kill switch remains the emergency path.
+  setpoints. The Pico also expires mission authority on its own, and keeps
+  balancing: losing authority drops thrust, it does not cut the bridges.
+- **DISARM** and **STOP** clear the lease, latch web ARM off and send the
+  explicit `MISSION_FLAG_DISARM` bit so the Pico leaves `BALANCE` for `IDLE`.
+  The bit travels as a short burst retried once per second until telemetry
+  confirms `IDLE`; leaving it asserted would cancel any console or radio
+  authority on every frame. Neither button is the emergency stop: the hardware
+  kill switch remains that path.
+- The Drive card shows the attitude horizon and the compass rose side by side,
+  with the drive stick below them. The Chassis card carries the state, the
+  battery, the last Pico fault and the pitch/roll/wheel detail.
+- Every accepted frame and every service event is appended to a rotating JSONL
+  archive under `[logging] directory` and mirrored to the **Live log** panel;
+  telemetry and detail rows can be hidden there. DETAIL is archived every tenth
+  frame (1 Hz at the 10 Hz link rate); the page still shows every frame.
 - The Network panel lists interfaces, scans and connects through `nmcli`.
 - Sessions use an `HttpOnly`, `SameSite=Strict` cookie and a constant-time
   password check. The service is intended for a local AP or trusted bench LAN,
@@ -113,6 +125,11 @@ The example config is documentation only: `install.sh` generates the real
 password and writes `/etc/xbot/mission.toml` with mode 0600. Deployment,
 first-boot provisioning and the AP/STA fallback are in
 [`deploy/mission/README.md`](../deploy/mission/README.md).
+
+Redeploying after a change is one command: `./deploy/mission/update.sh pi@host`
+rebuilds the bundle, verifies the sha256 on the Pi and restarts the unit.
+`--no-build` reuses the last bundle and is only safe when nothing has changed
+since that build; a stale bundle silently keeps an old protocol and an old page.
 
 ## `xbot-node`
 

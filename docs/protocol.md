@@ -199,7 +199,7 @@ than trust the zero:
 | 26 | 2 | mainboard temperature, `i16`, degrees C * 10 |
 | 28 | 1 | mainboard status code, raw |
 | 29 | 1 | charging flag, 0 or 1 |
-| 30 | 1 | last fault index, `0xFF` when none; order is `imu_timeout`, `mainboard_link_lost`, `tilt_cutoff`, `watchdog_bite`, `battery_critical`, `radio_failsafe`, `charger_interlock`, `crc_failure` |
+| 30 | 1 | last fault index, `0xFF` when none; order is `imu_timeout`, `mainboard_link_lost`, `tilt_cutoff`, `watchdog_bite`, `battery_critical`, `radio_failsafe`, `charger_interlock`, `crc_failure`; values above 7 are reserved and decode as no fault |
 
 Losing authority is not a stop. When the last authority (console heartbeat,
 radio, or mission heartbeat) goes away, the Pico drops every setpoint but stays

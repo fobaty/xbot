@@ -5,8 +5,9 @@ A self-balancing two-wheeled robot built from a stock hoverboard.
 XBOT keeps the hoverboard's original STM32F103 mainboard as the motor/power
 authority and adds a Raspberry Pi Pico 2 W as the real-time bridge and safety
 authority. A Raspberry Pi Zero 2 W mission computer serves the web UI, proposes
-setpoints and requests mission arming; it never commands motor torque directly,
-and the Pico decides whether every arm request passes its safety gate.
+setpoints, requests mission arming and can ask for an explicit stop; it never
+commands motor torque directly, and the Pico decides whether every arm request
+passes its safety gate.
 
 **New here?** Start with [`docs/getting-started.md`](docs/getting-started.md):
 tools, current status and the full bring-up sequence.
@@ -42,7 +43,7 @@ Added to the robot:
 | IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop |
 | DC-DC | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1 and BNO055 supply |
 | Protection | Main fuse about 30–40 A plus a latching kill switch in the battery line | The only stop that works when firmware hangs |
-| Mission computer | Raspberry Pi Zero 2 W | Web UI, mission link and mission-arm heartbeat; the Pico decides, the Pi never commands torque directly |
+| Mission computer | Raspberry Pi Zero 2 W | Web UI, mission link, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
 
 The transmitter and receiver must be bound on the same ExpressLRS major version.
 The radio is a command and arming input, not a safety path. Full specifications
@@ -77,7 +78,7 @@ flowchart TB
     TX -->|"2.4 GHz"| RX
     RX -->|"UART1 · CRSF"| PICO
     IMU -->|"I2C1"| PICO
-    PC -->|"PIO UART · setpoints + arm heartbeat"| PICO
+    PC -->|"PIO UART · setpoints, arm heartbeat, stop"| PICO
     PICO -->|"UART0 · commands"| MCU
     MCU -->|"hall feedback"| PICO
     BAT --> MCU
@@ -85,15 +86,17 @@ flowchart TB
 ```
 
 The balance loop depends on neither external link: losing the radio or the
-mission computer zeroes setpoints, it does not cut the motor command. The robot
-arms from the console (a 10 Hz `ARM` heartbeat that also acts as the deadman),
-from the transmitter once that path is enabled, or from the web UI with an
-arm-flagged mission frame. All three pass the same Pico gate, and releasing one
-authority only disarms when no other authority still holds the robot. The
-mainboard zeroes its target on its own after a command timeout even if the Pico
-watchdog fails. Rates, frame formats and limits are owned by
-[`robot.toml`](robot.toml) and [`docs/protocol.md`](docs/protocol.md); the state
-machine and watchdog chain are in [`docs/safety.md`](docs/safety.md).
+mission computer zeroes setpoints, it does not cut the motor command. An
+explicit `DISARM`/STOP is different: it asks the Pico to leave `BALANCE` for
+`IDLE` and de-energise the bridges. The robot arms from the console (a 10 Hz
+`ARM` heartbeat that also acts as the deadman), from the transmitter once that
+path is enabled, or from the web UI with an arm-flagged mission frame. All three
+pass the same Pico gate, and releasing one authority only disarms when no other
+authority still holds the robot. The mainboard zeroes its target on its own
+after a command timeout even if the Pico watchdog fails. Rates, frame formats and
+limits are owned by [`robot.toml`](robot.toml) and
+[`docs/protocol.md`](docs/protocol.md); the state machine and watchdog chain are
+in [`docs/safety.md`](docs/safety.md).
 
 ## Single source of truth
 

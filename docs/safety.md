@@ -58,10 +58,12 @@ into positive feedback. Do those checks before the first armed run.
   the service sends a new arm-flagged frame every control period; the Pico
   expires mission authority after `mission_authority_window_ms` without one.
   A closed tab, a hidden tab, a lost network, a service crash or a UART loss
-  zeroes the mission setpoints and releases mission authority, but the Pico keeps
-balancing: cutting the bridges mid-balance makes the robot fall. Only an
-explicit `DISARM`/STOP (flag bit 1, console `DISARM`, or radio disarm) leaves
-`BALANCE` for `IDLE`.
+  zeroes the mission setpoints and releases mission authority, but the Pico
+  keeps balancing: cutting the bridges mid-balance makes the robot fall. Only
+  an explicit `DISARM`/STOP (flag bit 1, console `DISARM`, or radio disarm)
+  leaves `BALANCE` for `IDLE`. The service repeats the stop bit as a short burst
+  until telemetry confirms `IDLE`, so it stops a balancing robot without
+  cancelling a console or radio session on every later frame.
 
 Releasing the last authority drops every setpoint but keeps the state, so a
 heartbeat gap removes thrust without removing stability. An explicit stop from
@@ -90,6 +92,9 @@ hardware kill switch remains the emergency path.
 
 Every fault carries a severity, a fault code and a monotonic timestamp.
 Rejected frames increment a counter instead of emitting repeated log entries.
+The latest code travels in every DETAIL frame (`0xFF` when none, values above 7
+reserved), so the mission page and its archive can name the cause of a `FAULT`
+state without the Pico console; the Pico's own ring keeps the earlier faults.
 
 | Severity | Meaning | Example |
 |---|---|---|
