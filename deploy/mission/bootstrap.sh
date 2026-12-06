@@ -8,7 +8,7 @@
 # step, no account and no interactive prompt.
 #
 # Options:
-#   --version VERSION   release to install (default 0.1.0)
+#   --version VERSION   release to install (default 0.1.1)
 #   --url BASE_URL      directory that holds the tarball and SHA256SUMS
 #   --archive FILE      install a copied tarball; SHA256SUMS must sit next to it
 #   --token TOKEN       GitHub token for a private repository (or set
@@ -16,7 +16,7 @@
 
 set -euo pipefail
 
-DEFAULT_VERSION=0.1.0
+DEFAULT_VERSION=0.1.1
 VERSION=${XBOT_MISSION_VERSION:-${DEFAULT_VERSION}}
 BASE_URL=${XBOT_MISSION_BASE_URL:-}
 TOKEN=${XBOT_MISSION_TOKEN:-}
@@ -27,7 +27,7 @@ usage() {
   cat <<'EOF'
 usage: bootstrap.sh [--version VERSION] [--url BASE_URL] [--archive FILE] [--token TOKEN]
 
-  --version  release version to install (default 0.1.0)
+  --version  release version to install (default 0.1.1)
   --url      base URL that holds the tarball and SHA256SUMS
              (default: the repository release directory for VERSION)
   --archive  install a tarball already copied to this machine; its SHA256SUMS
