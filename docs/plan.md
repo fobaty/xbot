@@ -4,7 +4,8 @@ This file owns the task list, milestone order and open decisions. It is not a
 fact owner: pins live in [`wiring.md`](wiring.md), numbers in
 [`robot.toml`](../robot.toml), wire bytes in [`protocol.md`](protocol.md),
 inventory in [`hardware.md`](hardware.md), the safety model in
-[`safety.md`](safety.md), and frozen images in [`releases/`](../releases/README.md).
+[`safety.md`](safety.md), the automation contract in [`apps.md`](apps.md), and
+frozen images in [`releases/`](../releases/README.md).
 
 ## Guardrails
 
@@ -15,6 +16,10 @@ inventory in [`hardware.md`](hardware.md), the safety model in
   mission service. The web path needs an explicit ARM click, a browser deadman
   and the same gains/home/fresh-sensor/tilt evidence as the console. A camera,
   LiDAR or navigation process must not gain arming authority on its own.
+- Automation is advisory. A task may log, wait and publish events; it cannot
+  arm, open a device or send a setpoint. Motion, LED, audio and camera steps stay
+  disabled until the safety review in [`apps.md`](apps.md) §11. The contract is
+  owned by [`apps.md`](apps.md), not by this list.
 - No powered run, flash, push, publish or deploy without explicit approval. Bench
   work starts with wheels lifted and the kill switch reachable.
 - A task is done only when its code, tests and source-of-truth documents are
@@ -51,6 +56,7 @@ milestones below track what has landed since.
 | G1 | Radio controls the robot without the USB console, failsafe verified | R1–R8 |
 | G2 | RPi runs the mission service on a dedicated power rail | W1–W3, M1–M4 |
 | G3 | AP+STA network and responsive web dashboard/control | M5–M8 |
+| A | Scheduled tasks, audit and a validated app catalog run locally without gaining control authority | M6–M8 |
 | G4 | Camera stream integrated in the dashboard | C1–C4 |
 | G5 | LiDAR mapping and waypoint navigation with manual takeover | L1–L7 |
 | G6 | Mission sleep/wake and power-cut resilience | W4–W6 |
@@ -102,7 +108,8 @@ tilt gate as the console and refuses while another authority is armed. The web
 lease and the Pico authority window are independent deadmen. The web UI must
 release its own setpoints on tab hide, blur, network loss or service loss, and
 must not present STOP as an emergency stop; the kill switch remains the
-emergency path.
+emergency path. The automation layer in § A inherits the same rule and adds no
+new arming path.
 
 Network policy: the manager joins the last saved uplink, then any other saved
 network in range, and keeps that station link; only when none answers does it
@@ -114,6 +121,30 @@ and forwarding are explicit (`iptables`/`nft`, `ip_forward=1`, `FORWARD` accept
 rules) so AP clients keep internet when another firewall owns the policy; the AP
 subnet is `192.168.10.0/24`. The implementation is independent and no sibling
 project is a build dependency.
+
+## A — Mission automation and application catalog
+
+Goal: the mission service can store, schedule and audit small procedures and
+register validated applications, without gaining any control authority. The
+design contract, schemas and safety rules are owned by [`apps.md`](apps.md);
+this section tracks implementation and evidence only.
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| A1 | Data root and file store: `apps/`, `tasks/`, `runs/`, permissions, atomic writes, corrupt-file quarantine | planned | Restart preserves tasks and scheduler anchors; an interrupted write leaves the old or the new file; corrupt definitions are quarantined and reported |
+| A2 | Domain model `Task`/`Trigger`/`Step`/`Run` with strict validation | planned | Unknown fields, kinds and limits are rejected; round-trip and validation tests cover every documented rule |
+| A3 | Scheduler: interval and five-field schedule, durable anchors, no catch-up burst, one active run per task | planned | Tests cover due/not-due, overlap, downtime, clock jump and restart; a slow run cannot queue a burst |
+| A4 | Executor: `log`, `wait`, `emit`, cancellation, timeout, global concurrency cap, dry-run | planned | Tests cover cancel during `wait`, timeout, cap, dry-run with no side effects, and a refused unknown step |
+| A5 | Audit history: bounded JSONL, in-memory tail, `interrupted` recovery | planned | Partial last line is discarded; rotation is bounded; a run active at shutdown is marked `interrupted` |
+| A6 | `/api/v1` task and run API with session auth and documented errors | planned | HTTP tests cover 400/401/404/409/429/503; no endpoint accepts a shell command, device or raw setpoint |
+| A7 | Tasks card in the web UI: list, create, edit, enable, run, cancel, history | planned | Phone and desktop widths work; validation errors are shown inline; the editor has no motion fields |
+| A8 | Application registry: scan `apps/*/app.toml`, validate manifest and capabilities, expose `GET /api/v1/apps` | planned | Invalid or over-privileged manifests are rejected and reported; version 1 does not execute `entry` |
+| A9 | Safety review for motion, LED, audio and camera steps | decision | `safety.md` defines the operator lease, takeover, obstacle stop and expiry; limits are in `robot.toml`; tests are agreed before any motion code |
+| A10 | Rhai scripting host behind the capability boundary | backlog | A script can call only granted capabilities; operation, memory and wall-clock limits are tested; filesystem, network and device access are denied by default |
+
+The first usable slice is A1–A7. A8 may land beside it because it is read-only.
+A9 must close before any step beyond `log`, `wait` and `emit` is accepted. No
+item in this section creates a second arming path.
 
 ## W — Power, sleep and wake
 
@@ -201,11 +232,17 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D6 | Mission sleep | Rail cut with cold boot; wake from console, radio or button; never sleep while armed |
 | D7 | Lost radio link while armed | Keep balancing with zero setpoints, or enter `DAMPING`/`FAULT` after a timeout |
 | D8 | Navigation stack | Lightweight Rust first; ROS 2 only after a compute upgrade |
+| D9 | Storage for tasks and runs | File-first TOML plus rotated JSONL; `redb` only if queries outgrow a bounded scan, never bundled C SQLite under the Zig/musl cross-build |
+| D10 | Automation scripting | Declarative `log`/`wait`/`emit` first; Rhai behind capabilities next; WASM only for third-party code |
+| D11 | Automation authority | No autonomous arming and no direct device access; a future motion step proposes only inside an operator-held lease |
+| D12 | Task authoring | Structured UI form plus editable TOML; never a free-form shell or raw setpoint |
 
 ## Out of scope for now
 
 - Arming or direct motor control from the mission computer or web UI.
 - Full autonomous operation without a human arm authority and a hardware kill
   switch.
-- Cloud connectivity, remote internet control or OTA updates.
+- Remote internet control, OTA updates and any cloud dependency in the control
+  path. A future cloud LLM may propose validated intents, but it never gains
+  control authority.
 - Replacing the STM32 FOC loop before the balance and mission paths are stable.

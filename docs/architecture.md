@@ -39,10 +39,37 @@ body while the page is visible; the service expires its own lease and the Pico
 expires mission authority independently. Deployment scripts, systemd units and
 the NetworkManager AP/STA manager live in `deploy/mission/`.
 
+Mission automation is a separate layer inside the same service: a file-backed
+task store, a scheduler, a bounded executor and a validated application catalog.
+It is designed in [`apps.md`](apps.md) and is not part of the control path. Tasks
+can log, wait and publish events; they cannot arm the robot, open a device or
+send a setpoint. A future motion capability stays inside an operator-held lease
+and the same Pico gate. The data root is the systemd `StateDirectory`
+(`/var/lib/xbot`), with human-editable `tasks/` and `apps/` directories and a
+rotated `runs/history.jsonl` audit.
+
 `core/` owns units, filters, controllers, protocol codecs, the state machine
 and the config schema. `fw/` owns IMU, mainboard link, balance tick, USB
 console, radio, mission link and watchdog tasks. No hardware access exists in
 `core/`.
+
+### Mission modules (planned)
+
+The automation foundation adds a self-contained module beside the existing
+transport and web code, so the control path keeps its current shape:
+
+| Module | Ownership |
+|---|---|
+| `automation::model` | `Task`, `Trigger`, `Step`, `Run`, validation |
+| `automation::store` | data root, atomic TOML writes, JSONL audit, scheduler anchors |
+| `automation::scheduler` | due-time evaluation, one active run per task, concurrency cap |
+| `automation::executor` | step loop, cancellation, timeout, dry-run |
+| `automation::apps` | manifest discovery, capability validation |
+| `automation::api` | `/api/v1` handlers, auth reuse, error mapping |
+
+The engine receives only a narrow host interface for `log` and `emit`. It has no
+handle to the UART, the network manager or the control state, which makes the
+authority boundary a compile-time property rather than a convention.
 
 ## Engineering rules
 
@@ -73,7 +100,9 @@ commands, is [`getting-started.md`](getting-started.md).
 4. Pico `fw/` and USB console, still wheels lifted, no arming.
 5. Radio ingest, channel map, arming gate and failsafe, with approval.
 6. Mission computer link, `xbot-mission` web service and deployment scripts.
-7. Rust FOC replacement only after stable balance, using measured golden vectors.
+7. Mission automation: task store, scheduler, `/api/v1` and app registry as
+   specified in [`apps.md`](apps.md); no motion steps before the safety review.
+8. Rust FOC replacement only after stable balance, using measured golden vectors.
 
 ## Quality gates
 

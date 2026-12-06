@@ -65,6 +65,14 @@ into positive feedback. Do those checks before the first armed run.
   until telemetry confirms `IDLE`, so it stops a balancing robot without
   cancelling a console or radio session on every later frame.
 
+Automation and the application catalog are not an arming authority. A version 1
+task may only log, wait and publish mission events; a definition that names a
+motion, LED, audio or camera step is rejected. Any future motion capability is
+allowed only inside an operator-held mission lease, with the same Pico gate,
+operator takeover, STOP and kill-switch rules. The design and its review gate
+are in [`apps.md`](apps.md) §11. A task fault releases its lease and never leaves
+a stale setpoint.
+
 Releasing the last authority drops every setpoint but keeps the state, so a
 heartbeat gap removes thrust without removing stability. An explicit stop from
 the console or the mission link still goes to `IDLE` when no other authority
