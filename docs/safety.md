@@ -58,11 +58,16 @@ into positive feedback. Do those checks before the first armed run.
   the service sends a new arm-flagged frame every control period; the Pico
   expires mission authority after `mission_authority_window_ms` without one.
   A closed tab, a hidden tab, a lost network, a service crash or a UART loss
-  zeroes the mission setpoints and releases mission authority.
+  zeroes the mission setpoints and releases mission authority, but the Pico keeps
+balancing: cutting the bridges mid-balance makes the robot fall. Only an
+explicit `DISARM`/STOP (flag bit 1, console `DISARM`, or radio disarm) leaves
+`BALANCE` for `IDLE`.
 
-Releasing one authority only disarms when no other authority still holds the
-robot; a console `DISARM` must not cut a radio session, and vice versa. A Pico
-fault or `E_STOP` always wins and clears every source.
+Releasing the last authority drops every setpoint but keeps the state, so a
+heartbeat gap removes thrust without removing stability. An explicit stop from
+the console or the mission link still goes to `IDLE` when no other authority
+holds the robot; a console `DISARM` must not cut a radio session, and vice
+versa. A Pico fault or `E_STOP` always wins and clears every source.
 
 A disarmed robot still reports telemetry, and `MOTOR` remains the only
 open-loop way to energise the motors while disarmed. The web STOP is not an

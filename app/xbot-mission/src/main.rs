@@ -9,6 +9,7 @@ mod control;
 mod link;
 mod network;
 mod protocol;
+mod record;
 mod server;
 mod state;
 
@@ -55,7 +56,11 @@ fn main() -> ExitCode {
             config.server.password.clone(),
             config.ui.name.clone(),
             config.link.device.clone(),
+            &config.logging,
         );
+        if let Some(directory) = state.logs.directory() {
+            log::info!("logging to {}", directory.display());
+        }
         let link = tokio::spawn(link::run(state.clone(), config.link.device.clone()));
         log::info!("mission service {} starting", env!("CARGO_PKG_VERSION"));
         let served = server::bind(state.clone(), address).await;

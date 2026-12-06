@@ -12,10 +12,15 @@ pub const MISSION_CRC_LEN: usize = 2;
 pub const TYPE_SETPOINT: u8 = 0x01;
 pub const TYPE_TELEMETRY: u8 = 0x02;
 pub const TYPE_PING: u8 = 0x03;
+/// Extended diagnostics: attitude, gyro, sensor ages and mainboard feedback.
+pub const TYPE_DETAIL: u8 = 0x04;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.
 pub const MISSION_FLAG_ARM: u8 = 0x01;
+/// SETPOINT flag: explicit stop request. Unlike losing `MISSION_FLAG_ARM`, it
+/// drops the Pico to `IDLE` even if it was balancing when the frame arrived.
+pub const MISSION_FLAG_DISARM: u8 = 0x02;
 
 pub const CRSF_SYNC: u8 = 0xC8;
 pub const CRSF_RC_TYPE: u8 = 0x16;

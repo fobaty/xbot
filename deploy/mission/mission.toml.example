@@ -15,3 +15,16 @@ device = "/dev/serial0"
 
 [ui]
 name = "XBOT"
+
+[logging]
+# JSONL archive of telemetry and service events. The service always keeps a
+# 400-line in-memory tail for the page; this section owns the disk copy.
+enabled = true
+directory = "/var/lib/xbot/logs"
+# Rotate when the current file reaches this size and keep this many archives
+# beside it. 16 MiB x 8 is about 128 MiB of retained history.
+max_file_mb = 16
+max_files = 8
+# Telemetry is written at most this many times per second. State, authority,
+# rejection and fault-counter changes are always written regardless of this.
+telemetry_hz = 10

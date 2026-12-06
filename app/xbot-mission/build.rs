@@ -147,6 +147,15 @@ fn main() {
         telemetry_timeout.round() as u64
     ));
 
+    let frame_period = finite("time", "console_telemetry_period_ms");
+    assert!(
+        frame_period > 0.0,
+        "robot.toml: [time] console_telemetry_period_ms must be positive"
+    );
+    output.push_str(&format!(
+        "pub const ROBOT_TELEMETRY_PERIOD_MS: f32 = {frame_period}f32;\n"
+    ));
+
     let out = PathBuf::from(env::var("OUT_DIR").expect("OUT_DIR"));
     fs::write(out.join("mission_config.rs"), output).expect("write mission config");
 }

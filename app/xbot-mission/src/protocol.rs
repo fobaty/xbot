@@ -6,12 +6,16 @@
 use serde::Serialize;
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
-    encode_mission, MissionHeader, MISSION_FLAG_ARM, MISSION_VERSION, TYPE_SETPOINT,
+    encode_mission, MissionHeader, MISSION_FLAG_ARM, MISSION_FLAG_DISARM, MISSION_VERSION,
+    TYPE_SETPOINT,
 };
 use xbot_core::state::State;
 
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
+pub const DETAIL_PAYLOAD_LEN: usize = 31;
 pub const COMMAND_SCALE: f32 = 1000.0;
+/// `u16::MAX` in the age fields means "no sample", not "49 days old".
+const AGE_NONE: u16 = u16::MAX;
 
 pub const AUTHORITY_CONSOLE: u8 = 0x01;
 pub const AUTHORITY_RADIO: u8 = 0x02;
@@ -46,22 +50,116 @@ impl Telemetry {
     }
 }
 
-/// Encodes a SETPOINT frame. `arm` sets the level-triggered arm heartbeat flag.
+/// Decoded DETAIL payload: the parts of the Pico state that do not fit into
+/// the 17-byte TELEMETRY frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Detail {
+    pub heading_deg: f32,
+    pub gyro_x_deg_s: f32,
+    pub gyro_y_deg_s: f32,
+    pub gyro_z_deg_s: f32,
+    pub imu_temp_c: f32,
+    pub imu_age_ms: Option<u32>,
+    pub mainboard_age_ms: Option<u32>,
+    pub pos_r: i32,
+    pub pos_l: i32,
+    pub current_r_a: f32,
+    pub current_l_a: f32,
+    pub board_temp_c: f32,
+    pub status_code: u8,
+    pub charging: bool,
+    /// Most recent Pico fault label; `None` when the Pico recorded none or sent
+    /// an index this host does not know yet.
+    pub last_fault: Option<&'static str>,
+}
+
+impl Detail {
+    pub fn compass_point(&self) -> &'static str {
+        const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+        let index = ((self.heading_deg + 22.5) / 45.0) as usize % POINTS.len();
+        POINTS[index]
+    }
+}
+
+/// Maps a wire fault index to its stable label. The order is `FaultCode` in
+/// `xbot_core::state`; unknown values stay `None` instead of inventing a name.
+pub fn fault_name(index: u8) -> Option<&'static str> {
+    const NAMES: [&str; 8] = [
+        "imu_timeout",
+        "mainboard_link_lost",
+        "tilt_cutoff",
+        "watchdog_bite",
+        "battery_critical",
+        "radio_failsafe",
+        "charger_interlock",
+        "crc_failure",
+    ];
+    NAMES.get(usize::from(index)).copied()
+}
+
+/// Decodes a DETAIL payload. The age sentinel becomes `None` so a missing
+/// sensor cannot be mistaken for a healthy zero.
+pub fn decode_detail(payload: &[u8]) -> Result<Detail, CoreError> {
+    if payload.len() != DETAIL_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    let heading_deg = f32::from(u16::from_le_bytes([payload[0], payload[1]])) / 100.0;
+    if heading_deg >= 360.0 {
+        return Err(CoreError::OutOfRange);
+    }
+    let gyro = |bytes: [u8; 2]| f32::from(i16::from_le_bytes(bytes)) / 1000.0;
+    let age = |bytes: [u8; 2]| {
+        let raw = u16::from_le_bytes(bytes);
+        (raw != AGE_NONE).then_some(u32::from(raw))
+    };
+    Ok(Detail {
+        heading_deg,
+        gyro_x_deg_s: gyro([payload[2], payload[3]]).to_degrees(),
+        gyro_y_deg_s: gyro([payload[4], payload[5]]).to_degrees(),
+        gyro_z_deg_s: gyro([payload[6], payload[7]]).to_degrees(),
+        imu_temp_c: f32::from(i16::from_le_bytes([payload[8], payload[9]])) / 100.0,
+        imu_age_ms: age([payload[10], payload[11]]),
+        mainboard_age_ms: age([payload[12], payload[13]]),
+        pos_r: i32::from_le_bytes([payload[14], payload[15], payload[16], payload[17]]),
+        pos_l: i32::from_le_bytes([payload[18], payload[19], payload[20], payload[21]]),
+        current_r_a: f32::from(i16::from_le_bytes([payload[22], payload[23]])) / 100.0,
+        current_l_a: f32::from(i16::from_le_bytes([payload[24], payload[25]])) / 100.0,
+        board_temp_c: f32::from(i16::from_le_bytes([payload[26], payload[27]])) / 10.0,
+        status_code: payload[28],
+        charging: payload[29] != 0,
+        last_fault: fault_name(payload[30]),
+    })
+}
+
+/// Encodes a SETPOINT frame. `arm` sets the level-triggered arm heartbeat flag;
+/// `disarm` is the explicit stop edge and must never be combined with `arm`.
 pub fn encode_setpoint(
     sequence: u16,
     timestamp_us: u32,
     throttle: f32,
     steer: f32,
     arm: bool,
+    disarm: bool,
     output: &mut [u8],
 ) -> Result<usize, CoreError> {
+    if arm && disarm {
+        return Err(CoreError::OutOfRange);
+    }
     let throttle = quantise(throttle)?;
     let steer = quantise(steer)?;
     let payload = [throttle.to_le_bytes(), steer.to_le_bytes()].concat();
+    let flags = if arm {
+        MISSION_FLAG_ARM
+    } else if disarm {
+        MISSION_FLAG_DISARM
+    } else {
+        0
+    };
     let header = MissionHeader {
         version: MISSION_VERSION,
         kind: TYPE_SETPOINT,
-        flags: if arm { MISSION_FLAG_ARM } else { 0 },
+        flags,
         seq: sequence,
         timestamp_us,
     };
@@ -124,7 +222,7 @@ pub fn rejection_label(code: u8) -> Option<&'static str> {
         0 => Some("none"),
         1 => Some("balance gains are absent"),
         2 => Some("equilibrium pitch is not recorded"),
-        3 => Some("state is not idle"),
+        3 => Some("robot is not idle (press DISARM first)"),
         4 => Some("radio already armed"),
         5 => Some("operator consent required"),
         6 => Some("IMU data is stale"),
@@ -153,7 +251,7 @@ mod tests {
     #[test]
     fn setpoint_frame_matches_the_documented_golden_vector() {
         let mut output = [0u8; 128];
-        let length = encode_setpoint(1, 0, 1.0, -0.25, false, &mut output).unwrap();
+        let length = encode_setpoint(1, 0, 1.0, -0.25, false, false, &mut output).unwrap();
         assert_eq!(
             &output[..length],
             &[
@@ -166,11 +264,32 @@ mod tests {
     #[test]
     fn arm_flag_is_the_only_bit_in_the_header() {
         let mut output = [0u8; 128];
-        let length = encode_setpoint(2, 3, 0.0, 0.0, true, &mut output).unwrap();
+        let length = encode_setpoint(2, 3, 0.0, 0.0, true, false, &mut output).unwrap();
         let mut decoded = [0u8; 64];
         let frame = xbot_core::protocol::decode_mission(&output[..length], &mut decoded).unwrap();
         assert_eq!(frame.header.flags, MISSION_FLAG_ARM);
         assert_eq!(frame.header.version, MISSION_VERSION);
+    }
+
+    #[test]
+    fn explicit_disarm_is_a_separate_flag() {
+        let mut output = [0u8; 128];
+        let length = encode_setpoint(4, 5, 0.0, 0.0, false, true, &mut output).unwrap();
+        let mut decoded = [0u8; 64];
+        let frame = xbot_core::protocol::decode_mission(&output[..length], &mut decoded).unwrap();
+        assert_eq!(frame.header.flags, MISSION_FLAG_DISARM);
+        let length = encode_setpoint(6, 7, 0.0, 0.0, false, false, &mut output).unwrap();
+        let frame = xbot_core::protocol::decode_mission(&output[..length], &mut decoded).unwrap();
+        assert_eq!(frame.header.flags, 0);
+    }
+
+    #[test]
+    fn arm_and_disarm_together_are_rejected() {
+        let mut output = [0u8; 128];
+        assert_eq!(
+            encode_setpoint(1, 0, 0.0, 0.0, true, true, &mut output),
+            Err(CoreError::OutOfRange)
+        );
     }
 
     #[test]
@@ -209,12 +328,104 @@ mod tests {
     fn out_of_range_setpoints_are_rejected() {
         let mut output = [0u8; 128];
         assert_eq!(
-            encode_setpoint(0, 0, 1.1, 0.0, false, &mut output),
+            encode_setpoint(0, 0, 1.1, 0.0, false, false, &mut output),
             Err(CoreError::OutOfRange)
         );
         assert_eq!(
-            encode_setpoint(0, 0, 0.0, f32::NAN, false, &mut output),
+            encode_setpoint(0, 0, 0.0, f32::NAN, false, false, &mut output),
             Err(CoreError::NonFiniteValue)
         );
+    }
+
+    fn detail_payload() -> [u8; DETAIL_PAYLOAD_LEN] {
+        let mut payload = [0u8; DETAIL_PAYLOAD_LEN];
+        payload[0..2].copy_from_slice(&35_950u16.to_le_bytes());
+        payload[2..4].copy_from_slice(&1200i16.to_le_bytes());
+        payload[4..6].copy_from_slice(&(-340i16).to_le_bytes());
+        payload[6..8].copy_from_slice(&0i16.to_le_bytes());
+        payload[8..10].copy_from_slice(&2450i16.to_le_bytes());
+        payload[10..12].copy_from_slice(&18u16.to_le_bytes());
+        payload[12..14].copy_from_slice(&AGE_NONE.to_le_bytes());
+        payload[14..18].copy_from_slice(&(-123_456i32).to_le_bytes());
+        payload[18..22].copy_from_slice(&654_321i32.to_le_bytes());
+        payload[22..24].copy_from_slice(&(-120i16).to_le_bytes());
+        payload[24..26].copy_from_slice(&340i16.to_le_bytes());
+        payload[26..28].copy_from_slice(&412i16.to_le_bytes());
+        payload[28] = 3;
+        payload[29] = 1;
+        payload[30] = 4;
+        payload
+    }
+
+    #[test]
+    fn detail_decodes_every_field_and_the_age_sentinel() {
+        let detail = decode_detail(&detail_payload()).unwrap();
+        assert_eq!(detail.heading_deg, 359.5);
+        assert!((detail.gyro_x_deg_s - 68.7549).abs() < 0.001);
+        assert_eq!(detail.imu_temp_c, 24.5);
+        assert_eq!(detail.imu_age_ms, Some(18));
+        assert_eq!(detail.mainboard_age_ms, None);
+        assert_eq!(detail.pos_r, -123_456);
+        assert_eq!(detail.pos_l, 654_321);
+        assert_eq!(detail.current_r_a, -1.2);
+        assert_eq!(detail.current_l_a, 3.4);
+        assert_eq!(detail.board_temp_c, 41.2);
+        assert_eq!(detail.status_code, 3);
+        assert!(detail.charging);
+        assert_eq!(detail.last_fault, Some("battery_critical"));
+        assert_eq!(detail.compass_point(), "N");
+    }
+
+    #[test]
+    fn compass_points_round_to_the_nearest_eighth() {
+        let mut payload = detail_payload();
+        for (centi_deg, point) in [
+            (0u16, "N"),
+            (2_300, "NE"),
+            (6_750, "E"),
+            (18_000, "S"),
+            (22_500, "SW"),
+            (31_500, "NW"),
+        ] {
+            payload[0..2].copy_from_slice(&centi_deg.to_le_bytes());
+            assert_eq!(decode_detail(&payload).unwrap().compass_point(), point);
+        }
+    }
+
+    #[test]
+    fn unknown_and_absent_faults_stay_none() {
+        let mut payload = detail_payload();
+        payload[30] = 0xFF;
+        assert_eq!(decode_detail(&payload).unwrap().last_fault, None);
+        payload[30] = 42;
+        assert_eq!(decode_detail(&payload).unwrap().last_fault, None);
+        for (index, label) in fault_name_all() {
+            payload[30] = index;
+            assert_eq!(decode_detail(&payload).unwrap().last_fault, Some(label));
+        }
+    }
+
+    fn fault_name_all() -> [(u8, &'static str); 8] {
+        [
+            (0, "imu_timeout"),
+            (1, "mainboard_link_lost"),
+            (2, "tilt_cutoff"),
+            (3, "watchdog_bite"),
+            (4, "battery_critical"),
+            (5, "radio_failsafe"),
+            (6, "charger_interlock"),
+            (7, "crc_failure"),
+        ]
+    }
+
+    #[test]
+    fn bad_detail_is_rejected_instead_of_guessed() {
+        assert_eq!(
+            decode_detail(&[0u8; DETAIL_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut payload = detail_payload();
+        payload[0..2].copy_from_slice(&36_000u16.to_le_bytes());
+        assert_eq!(decode_detail(&payload), Err(CoreError::OutOfRange));
     }
 }

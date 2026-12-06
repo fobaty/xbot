@@ -231,6 +231,17 @@ pub struct RuntimeState {
     pub log_stream: bool,
 }
 
+/// Arm intent carried by one accepted SETPOINT frame.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MissionArm {
+    /// Bit 0: refresh authority and apply the setpoint.
+    Arm,
+    /// Neither flag: drop authority but keep balancing.
+    Release,
+    /// Bit 1: explicit operator stop.
+    Stop,
+}
+
 impl RuntimeState {
     pub const fn new() -> Self {
         Self {
@@ -402,14 +413,23 @@ impl RuntimeState {
         Ok(())
     }
 
-    /// Disarms only when the released authority was the last one. A console
-    /// or web release must not cut a radio-armed session, and vice versa.
-    fn disarm_if_no_authority(&mut self) {
-        if !self.radio_armed
-            && !self.console_armed
-            && !self.mission_armed
-            && matches!(self.state, State::Balance | State::Damping)
-        {
+    /// Drops every command when the last authority went away, but keeps the
+    /// current state. Cutting the bridges in the middle of a balance leaves
+    /// nothing to recover with, so heartbeat loss only removes thrust.
+    fn release_setpoints_if_no_authority(&mut self) {
+        if self.radio_armed || self.console_armed || self.mission_armed {
+            return;
+        }
+        self.mission_setpoint = None;
+        self.radio_setpoint = None;
+        self.debug_setpoint = None;
+    }
+
+    /// Explicit operator stop. Only a deliberate DISARM may leave BALANCE or
+    /// DAMPING for IDLE and de-energise the bridges.
+    fn stop_if_no_authority(&mut self) {
+        if !self.radio_armed && !self.console_armed && !self.mission_armed {
+            self.release_setpoints_if_no_authority();
             self.apply(Event::Disarm);
         }
     }
@@ -418,7 +438,7 @@ impl RuntimeState {
     pub fn console_disarm(&mut self) {
         if self.console_armed {
             self.console_armed = false;
-            self.disarm_if_no_authority();
+            self.stop_if_no_authority();
         }
     }
 
@@ -430,7 +450,7 @@ impl RuntimeState {
         }
         if heartbeat_expired(now_ms(), self.console_arm_ms, timeout_ms) {
             self.console_armed = false;
-            self.disarm_if_no_authority();
+            self.release_setpoints_if_no_authority();
             return true;
         }
         false
@@ -439,7 +459,7 @@ impl RuntimeState {
     /// Losing the USB link drops every console-granted privilege at once.
     pub fn console_link_lost(&mut self) {
         self.console_armed = false;
-        self.disarm_if_no_authority();
+        self.release_setpoints_if_no_authority();
         self.operator_enabled = false;
         self.debug_setpoint = None;
         self.motor_demand = None;
@@ -486,11 +506,12 @@ impl RuntimeState {
     }
 
     /// Releases mission authority. The robot keeps balancing if the radio or
-    /// the console still holds it.
+    /// the console still holds it, and also when nothing does: losing the
+    /// heartbeat must not cut the bridges mid-balance.
     pub fn release_mission_arm(&mut self) {
         if self.mission_armed {
             self.mission_armed = false;
-            self.disarm_if_no_authority();
+            self.release_setpoints_if_no_authority();
         }
     }
 
@@ -501,7 +522,7 @@ impl RuntimeState {
         }
         if heartbeat_expired(now_ms(), self.mission_arm_ms, timeout_ms) {
             self.mission_armed = false;
-            self.disarm_if_no_authority();
+            self.release_setpoints_if_no_authority();
             return true;
         }
         false
@@ -607,14 +628,14 @@ impl RuntimeState {
     }
 
     /// Accepts a mission setpoint and arm heartbeat only when the sequence
-    /// number is newer. The arm flag is level-triggered: a frame without it
-    /// releases mission authority immediately.
+    /// number is newer. `MissionArm::Release` drops authority but keeps the
+    /// robot balancing; only `MissionArm::Stop` may leave BALANCE for IDLE.
     pub fn note_mission(
         &mut self,
         throttle: f32,
         steer: f32,
         sequence: u16,
-        arm_request: bool,
+        arm: MissionArm,
         config: &RobotConfig,
         gains_present: bool,
     ) -> bool {
@@ -633,9 +654,16 @@ impl RuntimeState {
             return false;
         }
         self.mission_seq = Some(sequence);
-        self.mission_setpoint = Some((throttle, steer));
         self.mission_ms = now;
-        if arm_request {
+        if arm == MissionArm::Stop {
+            self.mission_setpoint = None;
+            self.mission_arm_rejection = None;
+            self.release_mission_arm();
+            self.stop_if_no_authority();
+            return true;
+        }
+        self.mission_setpoint = Some((throttle, steer));
+        if arm == MissionArm::Arm {
             match self.mission_arm(config, gains_present) {
                 Ok(()) => self.mission_arm_rejection = None,
                 Err(rejection) => self.mission_arm_rejection = Some(rejection),

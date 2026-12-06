@@ -121,6 +121,36 @@ impl FaultCode {
             Self::CrcFailure => "crc_failure",
         }
     }
+
+    /// Wire index carried in the DETAIL payload. The order is frozen by
+    /// `docs/protocol.md`; never renumber an existing code.
+    pub const fn index(self) -> u8 {
+        match self {
+            Self::ImuTimeout => 0,
+            Self::MainboardLinkLost => 1,
+            Self::TiltCutoff => 2,
+            Self::WatchdogBite => 3,
+            Self::BatteryCritical => 4,
+            Self::RadioFailsafe => 5,
+            Self::ChargerInterlock => 6,
+            Self::CrcFailure => 7,
+        }
+    }
+
+    /// Inverse of [`Self::index`]. `None` for a reserved wire value.
+    pub const fn from_index(index: u8) -> Option<Self> {
+        match index {
+            0 => Some(Self::ImuTimeout),
+            1 => Some(Self::MainboardLinkLost),
+            2 => Some(Self::TiltCutoff),
+            3 => Some(Self::WatchdogBite),
+            4 => Some(Self::BatteryCritical),
+            5 => Some(Self::RadioFailsafe),
+            6 => Some(Self::ChargerInterlock),
+            7 => Some(Self::CrcFailure),
+            _ => None,
+        }
+    }
 }
 
 /// Severity assigned to each fault identifier.

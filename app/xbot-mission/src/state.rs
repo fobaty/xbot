@@ -15,13 +15,23 @@ use serde::Serialize;
 use tokio::sync::{Mutex, RwLock};
 use xbot_core::state::State;
 
+use crate::config::LoggingConfig;
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
-use crate::protocol::{Telemetry, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO};
+use crate::protocol::{Detail, Telemetry, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO};
+use crate::record::{telemetry_decimation, Recorder};
 
 include!(concat!(env!("OUT_DIR"), "/mission_config.rs"));
 
 const SESSION_TIMEOUT: Duration = Duration::from_secs(12 * 60 * 60);
 const EVENT_CAPACITY: usize = 200;
+/// DETAIL arrives at 10 Hz; the archive keeps one second of it. The live page
+/// still gets every frame through the in-memory tail.
+const DETAIL_LOG_EVERY: u64 = 10;
+/// A DISARM burst covers five frames at the 20 ms control period: enough that
+/// one lost UART frame cannot swallow an operator stop.
+const DISARM_BURST_FRAMES: u8 = 5;
+/// While the Pico has not confirmed `IDLE`, repeat the burst once per second.
+const DISARM_RETRY_FRAMES: u16 = 50;
 
 /// Why a control request was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,7 +90,20 @@ struct ControlState {
     arm_requested: bool,
     arm_requested_at: Option<Instant>,
     last_setpoint_at: Option<Instant>,
+    last_tick_at: Option<Instant>,
     lease_until: Option<Instant>,
+    /// Set by an explicit DISARM or STOP and cleared once telemetry proves the
+    /// Pico reached `IDLE`. Authority expiry must never set it: that would stop
+    /// the Pico instead of only removing thrust.
+    disarm_pending: bool,
+    /// Frames left in the current DISARM burst. The flag must repeat a few
+    /// times because one lost frame would otherwise leave the robot balancing,
+    /// but it must not stay asserted forever: the Pico treats every frame with
+    /// it as a fresh stop request.
+    disarm_burst: u8,
+    /// Frames to wait before repeating the burst while the Pico still has not
+    /// confirmed `IDLE`.
+    disarm_retry: u16,
 }
 
 impl ControlState {
@@ -91,7 +114,11 @@ impl ControlState {
             arm_requested: false,
             arm_requested_at: None,
             last_setpoint_at: None,
+            last_tick_at: None,
             lease_until: None,
+            disarm_pending: false,
+            disarm_burst: 0,
+            disarm_retry: 0,
         }
     }
 
@@ -100,6 +127,40 @@ impl ControlState {
         self.steer = 0.0;
         self.last_setpoint_at = None;
     }
+
+    /// Latches an operator stop and starts a fresh DISARM burst.
+    fn request_disarm(&mut self) {
+        self.disarm_pending = true;
+        self.disarm_burst = DISARM_BURST_FRAMES;
+        self.disarm_retry = 0;
+    }
+
+    fn clear_disarm(&mut self) {
+        self.disarm_pending = false;
+        self.disarm_burst = 0;
+        self.disarm_retry = 0;
+    }
+
+    /// Returns the DISARM flag for one outgoing frame. The flag is a burst, not
+    /// a level: the Pico runs its stop path on every frame that carries it, so a
+    /// permanently asserted bit would cancel any console or radio authority.
+    fn next_disarm_flag(&mut self) -> bool {
+        if !self.disarm_pending {
+            return false;
+        }
+        if self.disarm_burst == 0 && self.disarm_retry > 0 {
+            self.disarm_retry -= 1;
+            return false;
+        }
+        if self.disarm_burst == 0 {
+            self.disarm_burst = DISARM_BURST_FRAMES;
+        }
+        self.disarm_burst -= 1;
+        if self.disarm_burst == 0 {
+            self.disarm_retry = DISARM_RETRY_FRAMES;
+        }
+        true
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -107,19 +168,30 @@ struct Inner {
     started: Instant,
     telemetry: Option<Telemetry>,
     telemetry_at: Option<Instant>,
+    detail: Option<Detail>,
+    detail_at: Option<Instant>,
+    detail_frames: u64,
+    last_detail_fault: Option<&'static str>,
     link: LinkStatus,
     control: ControlState,
     stop_latched: bool,
     mission_was_armed: bool,
     events: VecDeque<EventEntry>,
+    logger: Recorder,
+    telemetry_every: u32,
+    telemetry_frames: u64,
 }
 
 impl Inner {
-    fn new(device: String, now: Instant) -> Self {
+    fn new(device: String, now: Instant, logger: Recorder) -> Self {
         let mut inner = Self {
             started: now,
             telemetry: None,
             telemetry_at: None,
+            detail: None,
+            detail_at: None,
+            detail_frames: 0,
+            last_detail_fault: None,
             link: LinkStatus {
                 open: false,
                 device,
@@ -133,19 +205,28 @@ impl Inner {
             stop_latched: false,
             mission_was_armed: false,
             events: VecDeque::new(),
+            telemetry_every: logger.telemetry_every().max(1),
+            logger,
+            telemetry_frames: 0,
         };
         inner.record_event(now, "info", "mission service started");
         inner
     }
 
+    fn uptime_ms(&self, now: Instant) -> u64 {
+        now.saturating_duration_since(self.started).as_millis() as u64
+    }
+
     fn record_event(&mut self, now: Instant, level: &'static str, text: impl Into<String>) {
+        let text = text.into();
+        self.logger.record_event(self.uptime_ms(now), level, &text);
         if self.events.len() == EVENT_CAPACITY {
             let _ = self.events.pop_front();
         }
         self.events.push_back(EventEntry {
             at: now,
             level,
-            text: text.into(),
+            text,
         });
     }
 
@@ -191,8 +272,10 @@ impl Inner {
         }
         self.control.arm_requested = true;
         self.control.arm_requested_at = Some(now);
+        self.control.last_tick_at = None;
         self.control.lease_until =
             Some(now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64));
+        self.control.clear_disarm();
         self.control.zero();
         self.record_event(now, "warn", "ARM requested by web operator");
         Ok(())
@@ -201,8 +284,10 @@ impl Inner {
     fn disarm(&mut self, now: Instant) {
         self.control.arm_requested = false;
         self.control.arm_requested_at = None;
+        self.control.last_tick_at = None;
         self.control.lease_until = None;
         self.control.zero();
+        self.control.request_disarm();
         self.stop_latched = false;
         self.record_event(now, "warn", "DISARM by web operator");
     }
@@ -210,8 +295,10 @@ impl Inner {
     fn stop(&mut self, now: Instant) {
         self.control.arm_requested = false;
         self.control.arm_requested_at = None;
+        self.control.last_tick_at = None;
         self.control.lease_until = None;
         self.control.zero();
+        self.control.request_disarm();
         self.stop_latched = true;
         self.record_event(
             now,
@@ -239,6 +326,7 @@ impl Inner {
         }
         let throttle = clamp_axis(throttle).map_err(|_| ControlError::OutOfRange)?;
         let steer = clamp_axis(steer).map_err(|_| ControlError::OutOfRange)?;
+        self.control.last_tick_at = Some(now);
         self.control.throttle = apply_deadband(throttle, MISSION_DEADBAND_FRACTION);
         self.control.steer = apply_deadband(steer, MISSION_DEADBAND_FRACTION);
         self.control.last_setpoint_at = Some(now);
@@ -249,21 +337,42 @@ impl Inner {
 
     /// Produces the next outgoing frame. Expiry is evaluated here, not in the
     /// browser, so a hung page or a stopped task can never keep authority.
-    fn next_frame(&mut self, now: Instant) -> (f32, f32, bool) {
+    /// `disarm` is the explicit operator stop; losing the lease only drops the
+    /// arm heartbeat, and the Pico keeps balancing on zero thrust.
+    fn next_frame(&mut self, now: Instant) -> (f32, f32, bool, bool) {
+        // Confirmation, not assumption: the stop is retried until the Pico
+        // reports `IDLE` without mission authority, but only after at least one
+        // flagged frame actually went out. Clearing on stale `IDLE` telemetry
+        // could otherwise swallow an operator press made right after ARM.
+        let idle = self.telemetry.is_some_and(|telemetry| {
+            telemetry.state == State::Idle.tag() && !telemetry.mission_armed()
+        });
+        if self.control.disarm_pending && idle && self.control.disarm_burst < DISARM_BURST_FRAMES {
+            self.control.clear_disarm();
+        }
+        let disarm = self.control.next_disarm_flag();
         if self.stop_latched || !self.control.arm_requested {
-            return (0.0, 0.0, false);
+            return (0.0, 0.0, false, disarm);
         }
         if !self.telemetry_fresh(now) {
             self.release_arm(now, "telemetry stale: mission arm released");
-            return (0.0, 0.0, false);
+            return (0.0, 0.0, false, false);
         }
         if self
             .control
             .lease_until
             .is_none_or(|until| now.saturating_duration_since(until) > Duration::ZERO)
         {
-            self.release_arm(now, "web control lease expired: mission arm released");
-            return (0.0, 0.0, false);
+            let gap = self
+                .control
+                .last_tick_at
+                .map_or(0, |at| now.saturating_duration_since(at).as_millis());
+            let text = format!(
+                "web control lease expired: no tick for {gap} ms (window {} ms); thrust released, Pico keeps balancing",
+                MISSION_AUTHORITY_WINDOW_MS.round() as u64
+            );
+            self.release_arm(now, &text);
+            return (0.0, 0.0, false, false);
         }
         let mission_armed = self
             .telemetry
@@ -282,32 +391,65 @@ impl Inner {
                     .unwrap_or("no arm acknowledgement");
                 let text = format!("ARM refused: {reason}");
                 self.release_arm(now, &text);
-                return (0.0, 0.0, false);
+                return (0.0, 0.0, false, false);
             }
             // Keep the heartbeat running while the Pico evaluates the request.
-            return (0.0, 0.0, true);
+            return (0.0, 0.0, true, false);
         }
         let setpoint_fresh = self.control.last_setpoint_at.is_some_and(|at| {
             now.saturating_duration_since(at)
                 <= Duration::from_millis(COMMAND_TIMEOUT_MS.round() as u64)
         });
         if setpoint_fresh {
-            (self.control.throttle, self.control.steer, true)
+            (self.control.throttle, self.control.steer, true, false)
         } else {
-            (0.0, 0.0, true)
+            (0.0, 0.0, true, false)
         }
     }
 
     fn update_telemetry(&mut self, now: Instant, telemetry: Telemetry) {
         let previous_state = self.telemetry.map(|old| old.state);
         let previous_authority = self.telemetry.map_or(0, |old| old.authority);
+        let previous_rejection = self.telemetry.map(|old| old.rejection);
+        let previous_faults = self.telemetry.map(|old| old.faults);
         self.telemetry = Some(telemetry);
         self.telemetry_at = Some(now);
+        // Transitions are never sampled out, even when the archive logs at a
+        // lower rate than the Pico frame rate.
+        let changed = previous_state != Some(telemetry.state)
+            || previous_authority != telemetry.authority
+            || previous_rejection != Some(telemetry.rejection);
+        self.telemetry_frames = self.telemetry_frames.wrapping_add(1);
+        if changed
+            || self
+                .telemetry_frames
+                .is_multiple_of(u64::from(self.telemetry_every))
+        {
+            self.logger
+                .record_telemetry(self.uptime_ms(now), &telemetry);
+        }
         if previous_state != Some(telemetry.state) {
+            let level =
+                if telemetry.state == State::Fault.tag() || telemetry.state == State::EStop.tag() {
+                    "error"
+                } else {
+                    "info"
+                };
             self.record_event(
                 now,
-                "info",
+                level,
                 format!("state {}", crate::protocol::state_name(telemetry.state)),
+            );
+        }
+        if previous_faults != Some(telemetry.faults) {
+            self.record_event(
+                now,
+                "warn",
+                format!(
+                    "fault counters {} -> {}",
+                    previous_faults.unwrap_or(0),
+                    telemetry.faults
+                ),
             );
         }
         let now_armed = telemetry.mission_armed();
@@ -336,6 +478,25 @@ impl Inner {
                 format!("arm authorities: {}", sources.join(", "))
             };
             self.record_event(now, "info", text);
+        }
+    }
+
+    fn update_detail(&mut self, now: Instant, detail: Detail) {
+        if detail.last_fault != self.last_detail_fault {
+            // The fault counter only grows; the label says which fault the Pico
+            // recorded last. Without it a `state FAULT` row is undiagnosable.
+            if let Some(label) = detail.last_fault {
+                self.record_event(now, "error", format!("Pico fault: {label}"));
+            }
+        }
+        self.last_detail_fault = detail.last_fault;
+        self.detail = Some(detail);
+        self.detail_at = Some(now);
+        self.detail_frames = self.detail_frames.wrapping_add(1);
+        // Compass, gyro and mainboard detail are diagnostic; one record per
+        // second is enough for the archive while the page tails every frame.
+        if self.detail_frames.is_multiple_of(DETAIL_LOG_EVERY) {
+            self.logger.record_detail(self.uptime_ms(now), &detail);
         }
     }
 
@@ -391,6 +552,11 @@ impl Inner {
                 reconnects: self.link.reconnects,
             },
             telemetry,
+            detail: self.detail,
+            detail_age_ms: self
+                .detail_at
+                .map(|at| now.saturating_duration_since(at).as_millis() as u64)
+                .unwrap_or(0),
             control: ControlInfo {
                 arm_requested: self.control.arm_requested,
                 armed: self
@@ -422,6 +588,16 @@ impl Inner {
                     text: event.text.clone(),
                 })
                 .collect(),
+            logging: LoggingInfo {
+                enabled: self.logger.enabled(),
+                directory: self
+                    .logger
+                    .directory()
+                    .map(|path| path.display().to_string()),
+                dropped: self.logger.dropped(),
+                written: self.logger.written(),
+                telemetry_every: self.telemetry_every,
+            },
         }
     }
 }
@@ -430,15 +606,34 @@ impl Inner {
 pub struct MissionState {
     inner: RwLock<Inner>,
     pub sessions: Mutex<HashMap<String, Instant>>,
+    pub logs: Recorder,
     password: String,
     name: String,
 }
 
 impl MissionState {
-    pub fn new(password: String, name: String, device: String) -> Arc<Self> {
+    pub fn new(
+        password: String,
+        name: String,
+        device: String,
+        logging: &LoggingConfig,
+    ) -> Arc<Self> {
+        // Logging is diagnostic, never a reason to keep the robot offline. A
+        // read-only or missing directory downgrades to the in-memory tail only.
+        let logger = match Recorder::start(
+            logging,
+            telemetry_decimation(logging.telemetry_hz, ROBOT_TELEMETRY_PERIOD_MS),
+        ) {
+            Ok(logger) => logger,
+            Err(error) => {
+                log::error!("logging disabled: {error}");
+                Recorder::disabled()
+            }
+        };
         Arc::new(Self {
-            inner: RwLock::new(Inner::new(device, Instant::now())),
+            inner: RwLock::new(Inner::new(device, Instant::now(), logger.clone())),
             sessions: Mutex::new(HashMap::new()),
+            logs: logger,
             password,
             name,
         })
@@ -493,12 +688,16 @@ impl MissionState {
         self.inner.write().await.tick(now, throttle, steer)
     }
 
-    pub async fn next_frame(&self, now: Instant) -> (f32, f32, bool) {
+    pub async fn next_frame(&self, now: Instant) -> (f32, f32, bool, bool) {
         self.inner.write().await.next_frame(now)
     }
 
     pub async fn update_telemetry(&self, now: Instant, telemetry: Telemetry) {
         self.inner.write().await.update_telemetry(now, telemetry);
+    }
+
+    pub async fn update_detail(&self, now: Instant, detail: Detail) {
+        self.inner.write().await.update_detail(now, detail);
     }
 
     pub async fn link_opened(&self, now: Instant) {
@@ -578,9 +777,12 @@ pub struct Snapshot {
     pub server: ServerInfo,
     pub link: LinkInfo,
     pub telemetry: Option<TelemetryInfo>,
+    pub detail: Option<Detail>,
+    pub detail_age_ms: u64,
     pub control: ControlInfo,
     pub limits: LimitInfo,
     pub events: Vec<EventInfo>,
+    pub logging: LoggingInfo,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -653,6 +855,16 @@ pub struct LimitInfo {
     pub telemetry_timeout_ms: u64,
 }
 
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LoggingInfo {
+    pub enabled: bool,
+    pub directory: Option<String>,
+    pub dropped: u64,
+    pub written: u64,
+    pub telemetry_every: u32,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -673,7 +885,7 @@ mod tests {
     }
 
     fn inner_at(now: Instant) -> Inner {
-        let mut inner = Inner::new("/dev/null".to_owned(), now);
+        let mut inner = Inner::new("/dev/null".to_owned(), now, Recorder::disabled());
         inner.link.open = true;
         inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
         inner
@@ -682,7 +894,7 @@ mod tests {
     #[test]
     fn arm_is_refused_unless_telemetry_is_fresh() {
         let now = Instant::now();
-        let mut inner = Inner::new("/dev/null".to_owned(), now);
+        let mut inner = Inner::new("/dev/null".to_owned(), now, Recorder::disabled());
         inner.link.open = true;
         assert_eq!(inner.arm(now), Err(ControlError::TelemetryStale));
     }
@@ -693,12 +905,14 @@ mod tests {
         let mut inner = inner_at(now);
         assert_eq!(inner.arm(now), Ok(()));
         assert!(inner.control.arm_requested);
-        let (_, _, arm) = inner.next_frame(now);
+        let (_, _, arm, disarm) = inner.next_frame(now);
         assert!(arm);
+        assert!(!disarm);
         let late = now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS as u64 + 1);
         inner.update_telemetry(late, telemetry(2, AUTHORITY_CONSOLE, 0));
-        let (throttle, steer, arm) = inner.next_frame(late);
+        let (throttle, steer, arm, disarm) = inner.next_frame(late);
         assert_eq!((throttle, steer, arm), (0.0, 0.0, false));
+        assert!(!disarm, "lease expiry must only drop thrust");
         assert!(!inner.control.arm_requested);
     }
 
@@ -723,15 +937,126 @@ mod tests {
         inner.arm(now).unwrap();
         inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
         inner.tick(now, 0.5, -0.5).unwrap();
-        let (throttle, steer, arm) = inner.next_frame(now);
+        let (throttle, steer, arm, _) = inner.next_frame(now);
         assert!(arm);
         assert!((throttle - 0.45).abs() < 1e-6);
         assert!((steer + 0.45).abs() < 1e-6);
         let late = now + Duration::from_millis(COMMAND_TIMEOUT_MS as u64 + 1);
         inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
-        let (throttle, steer, arm) = inner.next_frame(late);
+        let (throttle, steer, arm, _) = inner.next_frame(late);
         assert_eq!((throttle, steer), (0.0, 0.0));
         assert!(arm);
+    }
+
+    #[test]
+    fn explicit_disarm_is_a_burst_that_stops_once_the_pico_is_idle() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        let balancing = now + Duration::from_millis(40);
+        inner.update_telemetry(balancing, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.disarm(balancing);
+
+        // The stop must survive a lost frame, so it repeats.
+        let mut pulses = 0;
+        for _ in 0..DISARM_BURST_FRAMES {
+            let (throttle, steer, arm, disarm) = inner.next_frame(balancing);
+            assert_eq!((throttle, steer, arm), (0.0, 0.0, false));
+            assert!(disarm);
+            pulses += 1;
+        }
+        assert_eq!(pulses, DISARM_BURST_FRAMES);
+        // Then it idles the line instead of asserting the flag on every frame.
+        assert!(!inner.next_frame(balancing).3);
+
+        // A silent Pico is retried once per second.
+        let mut repeated = false;
+        for _ in 0..=DISARM_RETRY_FRAMES {
+            repeated |= inner.next_frame(balancing).3;
+        }
+        assert!(repeated, "an unconfirmed stop must be retried");
+
+        // The Pico's own telemetry ends the retries.
+        let idle = now + Duration::from_millis(2_000);
+        inner.update_telemetry(idle, telemetry(2, AUTHORITY_CONSOLE, 0));
+        assert!(!inner.next_frame(idle).3);
+        assert!(!inner.control.disarm_pending);
+        assert!(!inner.next_frame(idle).3);
+    }
+
+    #[test]
+    fn an_arm_click_cancels_a_pending_disarm() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.disarm(now);
+        assert!(inner.control.disarm_pending);
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
+        inner.arm(now).unwrap();
+        assert!(!inner.control.disarm_pending);
+        assert!(!inner.next_frame(now).3);
+    }
+
+    #[test]
+    fn a_new_pico_fault_is_announced_once() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        let mut detail = Detail {
+            heading_deg: 12.0,
+            gyro_x_deg_s: 0.0,
+            gyro_y_deg_s: 0.0,
+            gyro_z_deg_s: 0.0,
+            imu_temp_c: 24.0,
+            imu_age_ms: Some(8),
+            mainboard_age_ms: Some(8),
+            pos_r: 0,
+            pos_l: 0,
+            current_r_a: 0.0,
+            current_l_a: 0.0,
+            board_temp_c: 30.0,
+            status_code: 0,
+            charging: false,
+            last_fault: Some("tilt_cutoff"),
+        };
+        inner.update_detail(now, detail);
+        inner.update_detail(now, detail);
+        let faults = inner
+            .events
+            .iter()
+            .filter(|event| event.text == "Pico fault: tilt_cutoff")
+            .count();
+        assert_eq!(faults, 1);
+
+        // A different fault is a new event; the same one is not.
+        detail.last_fault = Some("watchdog_bite");
+        inner.update_detail(now, detail);
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("Pico fault: watchdog_bite"), "{text}");
+    }
+
+    #[test]
+    fn a_long_tick_gap_is_logged_with_its_duration() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.tick(now, 0.1, 0.0).unwrap();
+        let gap = MISSION_AUTHORITY_WINDOW_MS as u64 + 150;
+        let late = now + Duration::from_millis(gap);
+        let (_, _, arm, disarm) = inner.next_frame(late);
+        assert!(!arm);
+        assert!(!disarm);
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains(&format!("no tick for {gap} ms")), "{text}");
     }
 
     #[test]
@@ -741,7 +1066,7 @@ mod tests {
         inner.arm(now).unwrap();
         let late = now + Duration::from_millis(MISSION_ARM_ACK_MS + 1);
         inner.update_telemetry(late, telemetry(2, AUTHORITY_CONSOLE, 5));
-        let (_, _, arm) = inner.next_frame(late);
+        let (_, _, arm, _) = inner.next_frame(late);
         assert!(!arm);
         assert!(!inner.control.arm_requested);
     }

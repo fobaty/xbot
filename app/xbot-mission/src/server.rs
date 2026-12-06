@@ -9,9 +9,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
-use axum::response::{Html, IntoResponse, Response};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
@@ -33,6 +33,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/login", post(login))
         .route("/api/logout", post(logout))
         .route("/api/state", get(read_state))
+        .route("/api/log", get(log_tail))
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
         .route("/api/stop", post(stop))
@@ -60,25 +61,59 @@ async fn shutdown_signal() {
     log::info!("shutdown signal received");
 }
 
-async fn index() -> Html<&'static str> {
-    Html(include_str!("../web/index.html"))
+// The assets are compiled into the binary and replaced on every deploy, so a
+// cached copy would silently pair an old page with a new API. Revalidate every
+// load instead of assigning ETags to content that cannot change in place.
+async fn index() -> impl IntoResponse {
+    (
+        [
+            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
+        include_str!("../web/index.html"),
+    )
 }
 
 async fn app_js() -> impl IntoResponse {
     (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
+        [
+            (
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            ),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
         include_str!("../web/app.js"),
     )
 }
 
 async fn style_css() -> impl IntoResponse {
     (
-        [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
+        [
+            (header::CONTENT_TYPE, "text/css; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-store"),
+        ],
         include_str!("../web/style.css"),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn embedded_assets_disable_caching() {
+        for response in [
+            index().await.into_response(),
+            app_js().await.into_response(),
+            style_css().await.into_response(),
+        ] {
+            assert_eq!(
+                response.headers().get(header::CACHE_CONTROL).unwrap(),
+                "no-store"
+            );
+        }
+    }
 }
 
 async fn health(State(state): State<Arc<MissionState>>) -> Response {
@@ -156,6 +191,63 @@ async fn read_state(State(state): State<Arc<MissionState>>, headers: HeaderMap) 
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
     Json(state.snapshot(Instant::now()).await).into_response()
+}
+
+#[derive(Deserialize)]
+struct LogQuery {
+    #[serde(default)]
+    after: u64,
+    #[serde(default = "default_log_limit")]
+    limit: usize,
+    #[serde(default)]
+    telemetry: u8,
+}
+
+fn default_log_limit() -> usize {
+    200
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LogLine {
+    id: u64,
+    kind: &'static str,
+    record: serde_json::Value,
+}
+
+#[derive(Serialize)]
+struct LogPage {
+    lines: Vec<LogLine>,
+    last: u64,
+}
+
+async fn log_tail(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Query(query): Query<LogQuery>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    let page = state
+        .logs
+        .tail(query.after, query.limit.clamp(1, 400), query.telemetry != 0);
+    let lines = page
+        .lines
+        .into_iter()
+        .filter_map(|line| {
+            serde_json::from_str(&line.json).ok().map(|record| LogLine {
+                id: line.id,
+                kind: line.kind,
+                record,
+            })
+        })
+        .collect();
+    Json(LogPage {
+        lines,
+        last: page.last,
+    })
+    .into_response()
 }
 
 async fn arm(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {

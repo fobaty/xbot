@@ -145,16 +145,18 @@ Message types:
 
 | Type | Name | Payload |
 |---|---|---|
-| `0x01` | SETPOINT | throttle `i16`, steer `i16`, little-endian, -1000..1000; flag bit 0 requests mission arming |
+| `0x01` | SETPOINT | throttle `i16`, steer `i16`, little-endian, -1000..1000; flag bit 0 requests mission arming, bit 1 requests an explicit stop |
 | `0x02` | TELEMETRY | state, attitude, wheel speeds, battery, faults, authority and rejection (17 bytes) |
 | `0x03` | PING | Empty |
+| `0x04` | DETAIL | compass heading, gyro rates, sensor ages, mainboard feedback and the last fault (31 bytes), sent at 10 Hz |
 
 SETPOINT flags:
 
 | Bit | Name | Meaning |
 |---|---|---|
 | 0 | `MISSION_FLAG_ARM` | The mission computer requests and refreshes its arm heartbeat. The flag is level-triggered: the next accepted frame without it releases mission authority. |
-| 1..7 | reserved | Must be zero; a non-zero reserved bit rejects the frame. |
+| 1 | `MISSION_FLAG_DISARM` | Explicit operator stop. Unlike losing bit 0, it leaves `BALANCE`/`DAMPING` for `IDLE` and de-energises the bridges. Never combined with bit 0. |
+| 2..7 | reserved | Must be zero; a non-zero reserved bit rejects the frame. |
 
 SETPOINT payload, offsets relative to the payload start:
 
@@ -176,6 +178,34 @@ TELEMETRY payload, offsets relative to the payload start:
 | 11 | 4 | total fault count, `u32` |
 | 15 | 1 | authority bits: bit 0 console, bit 1 radio, bit 2 mission |
 | 16 | 1 | last mission arm rejection code, 0 when none |
+
+DETAIL payload, offsets relative to the payload start. Fields whose sensor is
+missing are zeroed and their age is `0xFFFF`; the host must show the age rather
+than trust the zero:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 2 | heading, `u16`, degrees * 100, `0..35999` (wraps at north) |
+| 2 | 2 | gyro X, `i16`, mrad/s |
+| 4 | 2 | gyro Y, `i16`, mrad/s |
+| 6 | 2 | gyro Z, `i16`, mrad/s |
+| 8 | 2 | IMU temperature, `i16`, degrees C * 100 |
+| 10 | 2 | IMU age, `u16`, ms, `0xFFFF` when absent |
+| 12 | 2 | mainboard frame age, `u16`, ms, `0xFFFF` when absent |
+| 14 | 4 | right wheel position, `i32` |
+| 18 | 4 | left wheel position, `i32` |
+| 22 | 2 | right motor current, `i16`, A * 100 |
+| 24 | 2 | left motor current, `i16`, A * 100 |
+| 26 | 2 | mainboard temperature, `i16`, degrees C * 10 |
+| 28 | 1 | mainboard status code, raw |
+| 29 | 1 | charging flag, 0 or 1 |
+| 30 | 1 | last fault index, `0xFF` when none; order is `imu_timeout`, `mainboard_link_lost`, `tilt_cutoff`, `watchdog_bite`, `battery_critical`, `radio_failsafe`, `charger_interlock`, `crc_failure` |
+
+Losing authority is not a stop. When the last authority (console heartbeat,
+radio, or mission heartbeat) goes away, the Pico drops every setpoint but stays
+in `BALANCE` or `DAMPING`: cutting the bridges mid-balance makes the robot fall.
+Only `MISSION_FLAG_DISARM`, the console `DISARM` command, or a radio disarm
+leaves for `IDLE`.
 
 Mission arm rejection codes:
 
@@ -224,6 +254,16 @@ header: 02 01 01 01 00 00 00 00 00
 payload: e8 03 06 ff
 crc16:  d5 22
 cobs:   03 02 01 02 01 01 01 01 01 07 e8 03 06 ff d5 22 00
+```
+
+Golden vector (DETAIL payload, heading 359.5 deg, gyro 1200 / -340 / 0 mrad/s,
+IMU 24.5 C and 18 ms old, mainboard absent, positions -123456 / 654321,
+currents -1.20 / 3.40 A, board 41.2 C, status 3, charging, last fault
+`tilt_cutoff`):
+
+```
+payload: 6e 8c b0 04 ac fe 00 00 92 09 12 00 ff ff
+         c0 1d fe ff f1 fb 09 00 88 ff 54 01 9c 01 03 01 02
 ```
 
 ## USB console text protocol

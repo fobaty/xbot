@@ -10,6 +10,7 @@ ExecStart=/usr/local/bin/xbot-mission --config /etc/xbot/mission.toml
 Restart=always
 RestartSec=2
 Environment=RUST_LOG=info
+StateDirectory=xbot
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=strict

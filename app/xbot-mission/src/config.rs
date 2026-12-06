@@ -6,7 +6,7 @@
 
 use std::fs;
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
@@ -20,6 +20,8 @@ pub struct Config {
     pub link: LinkConfig,
     #[serde(default)]
     pub ui: UiConfig,
+    #[serde(default)]
+    pub logging: LoggingConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -37,6 +39,54 @@ pub struct LinkConfig {
 pub struct UiConfig {
     #[serde(default = "default_name")]
     pub name: String,
+}
+
+/// Durable log settings. The service always keeps the in-memory tail; these
+/// fields control the JSONL archive and its rotation.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LoggingConfig {
+    #[serde(default = "default_logging_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_log_directory")]
+    pub directory: PathBuf,
+    #[serde(default = "default_max_file_mb")]
+    pub max_file_mb: u64,
+    #[serde(default = "default_max_files")]
+    pub max_files: u32,
+    #[serde(default = "default_telemetry_hz")]
+    pub telemetry_hz: u32,
+}
+
+fn default_logging_enabled() -> bool {
+    true
+}
+
+fn default_log_directory() -> PathBuf {
+    PathBuf::from("/var/lib/xbot/logs")
+}
+
+fn default_max_file_mb() -> u64 {
+    16
+}
+
+fn default_max_files() -> u32 {
+    8
+}
+
+fn default_telemetry_hz() -> u32 {
+    10
+}
+
+impl Default for LoggingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_logging_enabled(),
+            directory: default_log_directory(),
+            max_file_mb: default_max_file_mb(),
+            max_files: default_max_files(),
+            telemetry_hz: default_telemetry_hz(),
+        }
+    }
 }
 
 fn default_name() -> String {
@@ -88,6 +138,18 @@ impl Config {
         if self.ui.name.trim().is_empty() {
             return Err("[ui] name must not be empty".to_owned());
         }
+        if self.logging.directory.as_os_str().is_empty() {
+            return Err("[logging] directory must not be empty".to_owned());
+        }
+        if self.logging.max_file_mb == 0 {
+            return Err("[logging] max_file_mb must be at least 1".to_owned());
+        }
+        if !(1..=64).contains(&self.logging.max_files) {
+            return Err("[logging] max_files must be in 1..=64".to_owned());
+        }
+        if !(1..=50).contains(&self.logging.telemetry_hz) {
+            return Err("[logging] telemetry_hz must be in 1..=50".to_owned());
+        }
         Ok(())
     }
 
@@ -129,6 +191,27 @@ name = "XBOT bench"
         let text = sample().replace("[ui]\nname = \"XBOT bench\"\n", "");
         let config = Config::parse(&text).unwrap();
         assert_eq!(config.ui.name, "XBOT");
+    }
+
+    #[test]
+    fn an_absent_logging_section_uses_safe_defaults() {
+        let config = Config::parse(sample()).unwrap();
+        assert!(config.logging.enabled);
+        assert_eq!(
+            config.logging.directory,
+            PathBuf::from("/var/lib/xbot/logs")
+        );
+        assert_eq!(config.logging.telemetry_hz, 10);
+    }
+
+    #[test]
+    fn logging_limits_are_validated() {
+        let zero_file = format!("{}\n[logging]\nmax_file_mb = 0\n", sample());
+        assert!(Config::parse(&zero_file).is_err());
+        let many_files = format!("{}\n[logging]\nmax_files = 100\n", sample());
+        assert!(Config::parse(&many_files).is_err());
+        let fast = format!("{}\n[logging]\ntelemetry_hz = 500\n", sample());
+        assert!(Config::parse(&fast).is_err());
     }
 
     #[test]

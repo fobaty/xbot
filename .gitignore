@@ -24,6 +24,9 @@ deploy/mission/dist/
 .DS_Store
 *.swp
 
+# Local browser-automation output from UI preview runs
+.playwright-mcp/
+
 # Legacy bench scratch (probe scripts and captured runs) stays ignored at the
 # repository root; new scratch belongs under target/opencode-tmp/, which the
 # build-output rules above already ignore.

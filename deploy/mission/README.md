@@ -131,6 +131,37 @@ The installer is idempotent: existing `/etc/xbot/mission.toml` and
 `/etc/xbot/network.conf` are preserved. It enables both units and restarts
 them. Reboot after the first install so the UART overlay takes effect.
 
+## Fast update loop
+
+The web UI is compiled into the binary, so every change needs a rebuild and a
+binary swap. One command does both over SSH:
+
+```sh
+./deploy/mission/update.sh pi@xbot.local
+```
+
+It cross-builds the aarch64 bundle, streams `xbot-mission` to the Pi, verifies
+the sha256, installs it and restarts the unit. `/etc/xbot` is not touched and
+no reboot is needed. The host may also come from `XBOT_PI`; an `~/.ssh/config`
+alias keeps the command short.
+
+```sh
+XBOT_PI=pi@xbot.local ./deploy/mission/update.sh
+./deploy/mission/update.sh pi@xbot.local --no-build   # reuse the last bundle
+./deploy/mission/update.sh pi@xbot.local --full       # unit or Wi-Fi script changes
+```
+
+`--full` syncs the bundle and runs `install.sh`, which is required when
+`xbot-mission.service`, `xbot-wifi.service` or `wifi_hotspot_manager.sh`
+change. The embedded page, `app.js` and `style.css` are served with
+`Cache-Control: no-store`, so a normal reload picks up the new UI without a
+hard refresh.
+
+The JSONL logging release adds `StateDirectory=xbot` to the unit, so its first
+deploy needs `--full`. A fast deploy still runs, but an existing
+`ProtectSystem=strict` unit cannot create `/var/lib/xbot/logs`: the archive is
+disabled with a journal error and the in-memory tail keeps working.
+
 ## Network behaviour
 
 `wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and uses the radio in
@@ -193,6 +224,59 @@ the last error are visible in the web UI. `/healthz` is a small probe: it
 returns 200 with `ok`, `linkOpen` and `telemetryAgeMs`, where `ok` requires both
 an open mission link and fresh telemetry.
 
+## Logs
+
+Every accepted telemetry frame, every DETAIL frame and every service event is
+appended to `/var/lib/xbot/logs/xbot-mission.jsonl` as one JSON object per line.
+The page shows the same stream under **Live log**; uncheck **telem** to hide the
+10 Hz telemetry and detail rows.
+
+```sh
+tail -f /var/lib/xbot/logs/xbot-mission.jsonl
+jq -c 'select(.kind=="event")' /var/lib/xbot/logs/xbot-mission.jsonl | tail -50
+jq -c 'select(.kind=="detail") | {t, heading_deg, compass, current_r_a, board_temp_c, last_fault}' \
+  /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
+jq -c 'select(.state=="FAULT")' /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
+```
+
+- `t` is the wall clock in epoch milliseconds and `up` the service uptime, so a
+  power loss cannot reorder two records. The Zero 2 W has no RTC: with no
+  uplink the date is only as good as the saved clock or NTP. Run `timedatectl`
+  if the dates look wrong; the page renders `t` in the browser's local zone.
+- Telemetry is decimated to `[logging] telemetry_hz` (10 Hz by default). A
+  change of state, authority, rejection reason or fault counter is always
+  written, even when it lands between decimated frames.
+- `kind=="detail"` carries the compass heading, gyro rates, sensor ages,
+  wheel positions, mainboard currents, temperature and the Pico's most recent
+  fault (`last_fault`). It arrives at 10 Hz over the link and is archived at
+  1 Hz; the page shows every frame. A new fault also produces a service event,
+  so `jq -c 'select(.kind=="event")'` answers "why FAULT" without the Pico's
+  own log ring.
+- The file rotates at `max_file_mb`; `max_files` archives are kept beside it.
+  The writer never blocks the control loop: when its queue is full the record
+  is counted in `logging.dropped` and visible in `/api/state`.
+- `GET /api/log?after=<id>&limit=200&telemetry=0` returns the in-memory tail
+  (400 lines). It is the same data the page polls; the archive is the durable
+  copy.
+- The in-memory tail starts empty after a service restart. Use the JSONL file
+  for anything older than the current process.
+
+The unit runs with `StateDirectory=xbot`, so `/var/lib/xbot` is the only writable
+path besides the NetworkManager profiles. If the log directory is changed, add
+it to `ReadWritePaths` in `xbot-mission.service`. If it cannot be created, the
+service writes the error to the journal, disables the archive and keeps running
+with the in-memory tail only.
+
+The mission link carries the last recorded fault (`last_fault` in every DETAIL
+frame), so a `FAULT` state now has a named cause. The Pico's full log ring, with
+timestamps and previous faults, is still console-only.
+
+The Pico image and the host binary are a matched pair for the DETAIL layout:
+a 30-byte DETAIL from an older Pico is rejected and the service reports
+"reflash the Pico". Flash the Pico first: the old firmware rejects the new
+`MISSION_FLAG_DISARM` bit as a CRC error, while the new firmware still accepts
+frames from an old service.
+
 ## Safety contract
 
 - The UI sends a SETPOINT frame every `[mission] control_period_ms`, including
@@ -203,9 +287,11 @@ an open mission link and fresh telemetry.
 - The browser refreshes the control lease while the page is visible. Hiding the
   tab, closing it, losing the network or a service crash expires the lease and
   zeroes the mission setpoints. The Pico also expires mission authority on its
-  own after `[time] mission_authority_window_ms`.
-- STOP clears the web lease and latches web ARM off. It is not the emergency
-  stop; the hardware kill switch remains the emergency path.
+  own after `[time] mission_authority_window_ms`. Losing authority keeps the
+  Pico balancing; it only drops thrust. The page logs the measured tick gap.
+- STOP clears the web lease, latches web ARM off and sends the explicit
+  `MISSION_FLAG_DISARM` bit, so the Pico leaves `BALANCE` for `IDLE`. It is not
+  the emergency stop; the hardware kill switch remains the emergency path.
 - A lost UART, stale telemetry or a Pico disarm clears the web request. The
   service never retries an arm automatically.
 

@@ -7,6 +7,12 @@
 const TICK_MS = 50;
 const POLL_MS = 250;
 const TREND_SECONDS = 60;
+// Falls back to the desktop console's value until the first snapshot arrives.
+const DEFAULT_DEADBAND = 0.06;
+// The Pico faults outside the configured tilt limit (about 12 degrees), so a
+// 30-degree pitch window keeps the horizon motion readable without clipping
+// the ladder against the bank scale on a phone-width canvas.
+const HORIZON_RANGE_DEG = 30;
 
 const el = (id) => document.getElementById(id);
 const ui = {
@@ -43,8 +49,16 @@ const ui = {
   authMission: el("auth-mission"),
   stick: el("stick"),
   horizon: el("horizon"),
+  compass: el("compass"),
+  heading: el("heading"),
+  detailLine: el("detail-line"),
+  lastFault: el("last-fault"),
   trend: el("trend"),
-  events: el("events"),
+  logList: el("log-list"),
+  logStatus: el("log-status"),
+  logLive: el("log-live"),
+  logTelemetry: el("log-telemetry"),
+  logClear: el("log-clear"),
   interfaces: el("interfaces"),
   netList: el("net-list"),
   netScan: el("net-scan"),
@@ -53,6 +67,7 @@ const ui = {
   netPassword: el("net-password"),
   netConnect: el("net-connect"),
   netStatus: el("net-status"),
+  clock: el("clock"),
 };
 
 let snapshot = null;
@@ -61,11 +76,24 @@ let controlActive = false;
 let tickInFlight = false;
 let pollTimer = null;
 let tickTimer = null;
+let clockTimer = null;
 let networkTimer = null;
+let logTimer = null;
 let lastTelemetryAt = null;
+let snapshotAt = 0;
+let serverLost = false;
+let logCursor = 0;
+let logLive = true;
+let logIncludeTelemetry = false;
 const history = [];
 const stick = { x: 0, y: 0, pointer: null };
 const keys = new Set();
+
+const LOG_POLL_MS = 500;
+const LOG_DOM_LIMIT = 400;
+// A stuck request must not hold the single in-flight slot forever: without
+// this timeout one Wi-Fi stall would stop the arm heartbeat until reload.
+const TICK_TIMEOUT_MS = 800;
 
 // ---------------------------------------------------------------- transport
 
@@ -90,12 +118,23 @@ async function api(path, options = {}) {
 
 async function boot() {
   bindEvents();
+  updateClock();
+  clearInterval(clockTimer);
+  clockTimer = setInterval(updateClock, 1000);
   try {
-    snapshot = await api("/api/state");
+    setSnapshot(await api("/api/state"));
     enterApp();
   } catch (error) {
     if (error.message !== "unauthorized") showLogin("");
   }
+}
+
+function updateClock() {
+  const now = new Date();
+  const pad = (value) => String(value).padStart(2, "0");
+  ui.clock.textContent = `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+  ui.clock.dateTime = now.toISOString();
+  ui.clock.title = "Local system time: " + now.toLocaleString();
 }
 
 function enterApp() {
@@ -106,6 +145,7 @@ function enterApp() {
   clearInterval(tickTimer);
   pollTimer = setInterval(poll, POLL_MS);
   tickTimer = setInterval(sendTick, TICK_MS);
+  startLog();
   clearInterval(networkTimer);
   networkTimer = setInterval(() => {
     if (document.visibilityState === "visible") refreshInterfaces();
@@ -117,24 +157,35 @@ function enterApp() {
 function showLogin(message) {
   loggedIn = false;
   controlActive = false;
+  resetStick();
   clearInterval(pollTimer);
   clearInterval(tickTimer);
   clearInterval(networkTimer);
+  clearInterval(logTimer);
+  logTimer = null;
   ui.app.classList.add("hidden");
   ui.login.classList.remove("hidden");
   ui.loginError.textContent = message || "";
   ui.password.value = "";
 }
 
+function setSnapshot(next) {
+  snapshot = next;
+  snapshotAt = Date.now();
+  serverLost = false;
+}
+
 async function poll() {
   if (!loggedIn) return;
   try {
-    snapshot = await api("/api/state");
+    setSnapshot(await api("/api/state"));
     render();
   } catch (error) {
     if (error.message !== "unauthorized") {
-      ui.linkChip.textContent = "SERVER LOST";
-      ui.linkChip.className = "chip bad";
+      // Keep the last snapshot but let the page mark every field stale: the
+      // server-calculated telemetry age stops updating when polls fail.
+      serverLost = true;
+      render();
     }
   }
 }
@@ -145,25 +196,44 @@ async function sendTick() {
   // backlog would keep authority alive after the page stopped producing input.
   if (tickInFlight) return;
   tickInFlight = true;
+  const controller = new AbortController();
+  const cutoff = setTimeout(() => controller.abort(), TICK_TIMEOUT_MS);
   try {
     await api("/api/tick", {
       method: "POST",
       body: JSON.stringify({ throttle: stick.y, steer: stick.x }),
+      signal: controller.signal,
     });
   } catch (error) {
     if (error.message === "unauthorized") return;
-    controlActive = false;
-    setRejection(error.message);
+    if (isTransportError(error)) {
+      // A lost request is not an operator decision: keep the heartbeat loop
+      // alive so the next tick can restore the lease when Wi-Fi returns.
+      setRejection(
+        "control link unstable: " +
+          (error.name === "AbortError" ? `tick timed out after ${TICK_TIMEOUT_MS} ms` : error.message),
+      );
+    } else {
+      controlActive = false;
+      setRejection(error.message);
+    }
   } finally {
+    clearTimeout(cutoff);
     tickInFlight = false;
   }
+}
+
+function isTransportError(error) {
+  return error instanceof TypeError || error.name === "AbortError";
 }
 
 // ------------------------------------------------------------------ actions
 
 async function arm() {
+  // A held stick must not become a live command the instant authority lands.
+  resetStick();
   try {
-    snapshot = await api("/api/arm", { method: "POST" });
+    setSnapshot(await api("/api/arm", { method: "POST" }));
     controlActive = true;
     setRejection("");
     render();
@@ -179,7 +249,7 @@ async function disarm() {
   controlActive = false;
   resetStick();
   try {
-    snapshot = await api("/api/disarm", { method: "POST" });
+    setSnapshot(await api("/api/disarm", { method: "POST" }));
     render();
   } catch (error) {
     if (error.message !== "unauthorized") setRejection(error.message);
@@ -190,7 +260,7 @@ async function stop() {
   controlActive = false;
   resetStick();
   try {
-    snapshot = await api("/api/stop", { method: "POST" });
+    setSnapshot(await api("/api/stop", { method: "POST" }));
     render();
   } catch (error) {
     if (error.message !== "unauthorized") setRejection(error.message);
@@ -201,18 +271,23 @@ async function stop() {
 
 function render() {
   if (!snapshot) return;
-  const { server, link, telemetry, control, limits } = snapshot;
+  const { server, link, telemetry, detail, control, limits } = snapshot;
   ui.robotName.textContent = server.name;
   ui.version.textContent = "v" + server.version;
 
-  const stale = !telemetry || telemetry.ageMs > limits.telemetryTimeoutMs;
+  const ageMs = telemetryAge(telemetry);
+  const stale = !telemetry || ageMs > limits.telemetryTimeoutMs;
   ui.state.textContent = telemetry ? telemetry.stateName : "--";
   ui.stateChip.textContent = telemetry ? telemetry.stateName : "NO TELEM";
   ui.stateChip.className = "chip " + stateClass(telemetry, stale);
 
-  ui.linkChip.textContent = link.open ? "LINK OK" : "LINK DOWN";
-  ui.linkChip.className = "chip " + (link.open ? "ok" : "bad");
-  ui.telemetryChip.textContent = telemetry ? `${telemetry.ageMs} ms` : "NO TELEM";
+  ui.linkChip.textContent = serverLost
+    ? "SERVER LOST"
+    : link.open
+      ? "LINK OK"
+      : "LINK DOWN";
+  ui.linkChip.className = "chip " + (serverLost || !link.open ? "bad" : "ok");
+  ui.telemetryChip.textContent = telemetry ? `${ageMs} ms` : "NO TELEM";
   ui.telemetryChip.className = "chip " + (telemetry && !stale ? "ok" : "warn");
 
   const armed = control.armed || (telemetry && telemetry.authority.mission);
@@ -242,7 +317,7 @@ function render() {
     ui.roll.textContent = telemetry.rollDeg.toFixed(2) + "°";
     ui.wheelR.textContent = telemetry.speedRRpm + " rpm";
     ui.wheelL.textContent = telemetry.speedLRpm + " rpm";
-    ui.age.textContent = telemetry.ageMs + " ms old";
+    ui.age.textContent = ageMs + " ms old";
     ui.authConsole.className = "badge" + (telemetry.authority.console ? " on" : "");
     ui.authRadio.className = "badge" + (telemetry.authority.radio ? " on" : "");
     ui.authMission.className = "badge" + (telemetry.authority.mission ? " on" : "");
@@ -264,18 +339,69 @@ function render() {
     ui.authMission.className = "badge";
   }
 
+  const wasActive = controlActive;
   if (!control.armRequested && !armed) controlActive = false;
+  if (wasActive && !controlActive) resetStick();
   ui.lease.textContent = control.armRequested
     ? `lease ${Math.max(0, Math.round(control.leaseMs))} ms`
     : "no lease";
   ui.lease.classList.toggle("muted", !control.armRequested);
 
+  renderDetail(detail, stale);
+
   if (link.lastError) setRejection(link.lastError);
   else if (!control.armRequested && !telemetry) setRejection("");
 
-  renderEvents();
   recordTrend(telemetry, stale);
-  drawHorizon(telemetry);
+  drawHorizon(telemetry, stale);
+  drawCompass(detail, stale);
+  drawTrend();
+  drawStick();
+}
+
+function renderDetail(detail, telemetryStale) {
+  const drift = snapshotDrift();
+  const ageMs = detail ? snapshot.detailAgeMs + drift : 0;
+  // The last fault is history, not a live sample: it stays readable when the
+  // compass stream goes stale, which is exactly when it is needed.
+  ui.lastFault.textContent = detail ? detail.lastFault || "none" : "--";
+  // DETAIL is produced at 10 Hz; two telemetry windows without one means the
+  // firmware is old or the frame is lost, so the values must not look live.
+  const fresh = detail && !telemetryStale && ageMs <= snapshot.limits.telemetryTimeoutMs * 2;
+  if (!fresh) {
+    ui.heading.textContent = "--";
+    ui.detailLine.textContent = "Pico detail: --";
+    return;
+  }
+  const age = (value) => (value === null || value === undefined ? "absent" : `${value} ms`);
+  ui.heading.textContent = `${Math.round(detail.headingDeg)}° ${detail.compassPoint}`;
+  const gyro = [detail.gyroXDegS, detail.gyroYDegS, detail.gyroZDegS]
+    .map((value) => value.toFixed(0))
+    .join("/");
+  const current = [detail.currentRA, detail.currentLA].map((value) => value.toFixed(1)).join("/");
+  ui.detailLine.textContent =
+    `gyro ${gyro} °/s · cur ${current} A · board ` +
+    `${detail.boardTempC.toFixed(1)} °C${detail.charging ? " CHG" : ""} · ` +
+    `imu ${age(detail.imuAgeMs)} · mb ${age(detail.mainboardAgeMs)}`;
+}
+
+function snapshotDrift() {
+  return snapshotAt ? Math.max(0, Date.now() - snapshotAt) : 0;
+}
+
+function telemetryAge(telemetry) {
+  if (!telemetry) return 0;
+  // The server computes `ageMs` once per snapshot; a failed poll must not make
+  // old data look fresh.
+  return telemetry.ageMs + snapshotDrift();
+}
+
+function redrawCanvases() {
+  if (!snapshot) return;
+  const telemetry = snapshot.telemetry;
+  const stale = !telemetry || telemetryAge(telemetry) > snapshot.limits.telemetryTimeoutMs;
+  drawHorizon(telemetry, stale);
+  drawCompass(snapshot.detail, stale);
   drawTrend();
   drawStick();
 }
@@ -313,28 +439,98 @@ function setRejection(message) {
   ui.rejection.classList.remove("hidden");
 }
 
-function renderEvents() {
-  if (!snapshot || !snapshot.events) return;
+// ------------------------------------------------------------------- live log
+
+function startLog() {
+  logCursor = 0;
+  logIncludeTelemetry = ui.logTelemetry.checked;
+  ui.logList.replaceChildren();
+  ui.logStatus.textContent = "";
+  clearInterval(logTimer);
+  logTimer = setInterval(refreshLogs, LOG_POLL_MS);
+  refreshLogs();
+}
+
+async function refreshLogs() {
+  if (!loggedIn || !logLive || document.visibilityState !== "visible") return;
+  try {
+    const page = await api(
+      `/api/log?after=${logCursor}&limit=200&telemetry=${logIncludeTelemetry ? 1 : 0}`,
+    );
+    if (page.lines.length) appendLogLines(page.lines);
+    logCursor = page.last;
+    ui.logStatus.textContent = page.lines.length ? `${page.lines.length} new lines` : "";
+  } catch (error) {
+    if (error.message !== "unauthorized") ui.logStatus.textContent = "stream lost";
+  }
+}
+
+function appendLogLines(lines) {
+  const atBottom =
+    ui.logList.scrollTop + ui.logList.clientHeight >= ui.logList.scrollHeight - 24;
   const fragment = document.createDocumentFragment();
-  for (const event of snapshot.events) {
+  for (const line of lines) {
     const item = document.createElement("li");
-    item.className = event.level;
+    item.className = "log";
+    if (line.kind === "event") {
+      item.classList.add(line.record.level || "info");
+    } else {
+      item.classList.add("telemetry");
+    }
     const at = document.createElement("span");
     at.className = "at";
-    at.textContent = formatTime(event.atMs);
+    at.textContent = formatClock(line.record.t);
+    at.title = new Date(line.record.t).toISOString();
     const text = document.createElement("span");
     text.className = "text";
-    text.textContent = event.text;
+    text.textContent = describeRecord(line.record);
     item.append(at, text);
     fragment.append(item);
   }
-  ui.events.replaceChildren(fragment);
+  ui.logList.append(fragment);
+  while (ui.logList.childElementCount > LOG_DOM_LIMIT) {
+    ui.logList.firstElementChild.remove();
+  }
+  if (atBottom) ui.logList.scrollTop = ui.logList.scrollHeight;
 }
 
-function formatTime(ms) {
-  const seconds = Math.floor(ms / 1000);
-  const minutes = Math.floor(seconds / 60);
-  return `${String(minutes % 100).padStart(2, "0")}:${String(seconds % 60).padStart(2, "0")}`;
+function describeRecord(record) {
+  if (record.kind === "telemetry") {
+    const pitch = Number(record.pitch_deg ?? 0).toFixed(1);
+    const roll = Number(record.roll_deg ?? 0).toFixed(1);
+    const battery = Number(record.battery_v ?? 0).toFixed(1);
+    const armed = record.armed ? "ARM" : "dis";
+    return `TELEM ${record.state} p=${pitch}° r=${roll}° v=${battery} f=${record.faults} ${armed} rej=${record.rejection}`;
+  }
+  if (record.kind === "detail") {
+    const heading = Number(record.heading_deg ?? 0).toFixed(1);
+    const gyro = [record.gyro_x_deg_s, record.gyro_y_deg_s, record.gyro_z_deg_s]
+      .map((value) => Number(value ?? 0).toFixed(0))
+      .join("/");
+    const current = [record.current_r_a, record.current_l_a]
+      .map((value) => Number(value ?? 0).toFixed(1))
+      .join("/");
+    const imu = record.imu_age_ms === null ? "absent" : `${record.imu_age_ms} ms`;
+    const mainboard =
+      record.mainboard_age_ms === null ? "absent" : `${record.mainboard_age_ms} ms`;
+    return (
+      `DETAIL hdg=${heading}° ${record.compass} gyro=${gyro}°/s ` +
+      `cur=${current}A board=${Number(record.board_temp_c ?? 0).toFixed(1)}°C ` +
+      `imu=${imu} mb=${mainboard}` +
+      (record.last_fault ? ` fault=${record.last_fault}` : "")
+    );
+  }
+  return `${(record.level || "info").toUpperCase()} ${record.text}`;
+}
+
+function formatClock(ms) {
+  const date = new Date(ms);
+  const pad = (value, width = 2) => String(value).padStart(width, "0");
+  return (
+    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
+    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.` +
+    pad(date.getMilliseconds(), 3)
+  );
 }
 
 // ------------------------------------------------------------------- trends
@@ -354,16 +550,91 @@ function recordTrend(telemetry, stale) {
   while (history.length && history[0].t < cutoff) history.shift();
 }
 
+function drawCompass(detail, stale) {
+  const frame = canvasFrame(ui.compass);
+  if (!frame) return;
+  const { ctx, width, height } = frame;
+  const cx = width / 2;
+  const cy = height / 2;
+  const radius = Math.min(width, height) / 2 - 3;
+  ctx.clearRect(0, 0, width, height);
+
+  const fresh = detail && !stale;
+  const heading = fresh ? detail.headingDeg : 0;
+
+  ctx.fillStyle = "#0f151c";
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius + 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = fresh ? "#233040" : "#1a2431";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.save();
+  ctx.translate(cx, cy);
+  // Turn the rose opposite to the robot so the N mark keeps pointing north.
+  ctx.rotate((-heading * Math.PI) / 180);
+  for (let deg = 0; deg < 360; deg += 15) {
+    const major = deg % 90 === 0;
+    const mid = deg % 45 === 0;
+    const inner = radius - (major ? 6 : mid ? 4 : 2.5);
+    const angle = (deg * Math.PI) / 180;
+    ctx.strokeStyle = fresh
+      ? major
+        ? "rgba(230, 237, 243, 0.7)"
+        : "rgba(139, 155, 171, 0.4)"
+      : "rgba(58, 71, 86, 0.7)";
+    ctx.lineWidth = major ? 1.6 : 1;
+    ctx.beginPath();
+    ctx.moveTo(Math.sin(angle) * radius, -Math.cos(angle) * radius);
+    ctx.lineTo(Math.sin(angle) * inner, -Math.cos(angle) * inner);
+    ctx.stroke();
+  }
+  ctx.font = "bold 9px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (const [label, deg, color] of [
+    ["N", 0, "#ff4d5e"],
+    ["E", 90, "#8b9bab"],
+    ["S", 180, "#8b9bab"],
+    ["W", 270, "#8b9bab"],
+  ]) {
+    const angle = (deg * Math.PI) / 180;
+    const at = radius - 12;
+    ctx.fillStyle = fresh ? color : "#3a4756";
+    ctx.fillText(label, Math.sin(angle) * at, -Math.cos(angle) * at);
+  }
+  ctx.fillStyle = fresh ? "#ff4d5e" : "#3a4756";
+  ctx.beginPath();
+  ctx.moveTo(0, -radius * 0.52);
+  ctx.lineTo(3.5, 4);
+  ctx.lineTo(-3.5, 4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.fillStyle = fresh ? "#8b9bab" : "#3a4756";
+  ctx.beginPath();
+  ctx.moveTo(0, radius * 0.52);
+  ctx.lineTo(3.5, -4);
+  ctx.lineTo(-3.5, -4);
+  ctx.closePath();
+  ctx.fill();
+  ctx.restore();
+
+  // Fixed lubber mark: the direction the robot is actually facing.
+  ctx.strokeStyle = fresh ? "#ffb020" : "#3a4756";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.moveTo(cx, cy - radius);
+  ctx.lineTo(cx, cy - radius + 3);
+  ctx.stroke();
+}
+
 function drawTrend() {
-  const canvas = ui.trend;
-  const dpr = window.devicePixelRatio || 1;
-  fitCanvas(canvas, dpr);
-  const ctx = canvas.getContext("2d");
-  // The bitmap is sized in device pixels; draw in CSS pixels so the artwork
-  // matches the element box on every display scale.
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const width = canvas.width / dpr;
-  const height = canvas.height / dpr;
+  const frame = canvasFrame(ui.trend);
+  if (!frame) return;
+  const { ctx, width, height } = frame;
   ctx.clearRect(0, 0, width, height);
   ctx.strokeStyle = "#1c2836";
   ctx.lineWidth = 1;
@@ -401,79 +672,256 @@ function drawTrend() {
 
 // ------------------------------------------------------------------ horizon
 
-function drawHorizon(telemetry) {
-  const canvas = ui.horizon;
-  const dpr = window.devicePixelRatio || 1;
-  fitCanvas(canvas, dpr);
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const width = canvas.width / dpr;
-  const height = canvas.height / dpr;
+function drawHorizon(telemetry, stale) {
+  const frame = canvasFrame(ui.horizon);
+  if (!frame) return;
+  const { ctx, width, height } = frame;
   ctx.clearRect(0, 0, width, height);
-  const pitch = telemetry ? telemetry.pitchDeg : 0;
-  const roll = telemetry ? telemetry.rollDeg : 0;
+  roundRect(ctx, 0, 0, width, height, 10);
+  ctx.save();
+  ctx.clip();
+
+  if (!telemetry) {
+    ctx.fillStyle = "#0a1016";
+    ctx.fillRect(0, 0, width, height);
+    centreLabel(ctx, "NO TELEMETRY", width / 2, height / 2, "#8b9bab");
+    ctx.restore();
+    return;
+  }
+
+  const pitch = clamp(telemetry.pitchDeg, -90, 90);
+  const roll = telemetry.rollDeg;
+  const limit = snapshot?.limits?.tiltLimitDeg ?? 12;
+  const compact = height < 170;
+  const cx = width / 2;
+  const cy = height / 2;
+  const ppd = Math.max((height / 2 - 10) / HORIZON_RANGE_DEG, 1);
+  const big = Math.max(width, height) * 2;
 
   ctx.save();
-  ctx.translate(width / 2, height / 2);
-  ctx.rotate((-roll * Math.PI) / 180);
-  const offset = Math.max(-height, Math.min(height, pitch * 4));
-  ctx.fillStyle = "#16324a";
-  ctx.fillRect(-width, -height + offset, width * 2, height * 2);
-  ctx.fillStyle = "#3a2a18";
-  ctx.fillRect(-width, offset, width * 2, height * 2);
+  ctx.translate(cx, cy);
+  // The robot leans forward for positive pitch, so the horizon rises there.
+  // Roll is positive leaning left, which turns the world clockwise on screen.
+  ctx.rotate((roll * Math.PI) / 180);
+  const horizonY = -pitch * ppd;
+
+  ctx.fillStyle = "#173a56";
+  ctx.fillRect(-big, -big, big * 2, big + horizonY);
+  ctx.fillStyle = "#3b2a18";
+  ctx.fillRect(-big, horizonY, big * 2, big);
+
+  const half = Math.min(width * 0.30, compact ? 130 : 96);
+  const gap = Math.max(9, width * 0.04);
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.textBaseline = "middle";
+  for (let mark = -90; mark <= 90; mark += 10) {
+    if (mark === 0) continue;
+    const y = horizonY - mark * ppd;
+    if (Math.abs(y) > height) continue;
+    const major = mark % 20 === 0;
+    ctx.strokeStyle = "rgba(230, 237, 243, 0.72)";
+    ctx.lineWidth = major ? 1.6 : 1;
+    ctx.beginPath();
+    ctx.moveTo(-half, y);
+    ctx.lineTo(-gap, y);
+    ctx.moveTo(gap, y);
+    ctx.lineTo(half, y);
+    ctx.stroke();
+    if (major && !compact) {
+      ctx.fillStyle = "rgba(230, 237, 243, 0.86)";
+      ctx.textAlign = "right";
+      ctx.fillText(String(mark), -half - 5, y);
+      ctx.textAlign = "left";
+      ctx.fillText(String(mark), half + 5, y);
+    }
+  }
+
+  // The firmware refuses to balance outside this tilt, so mark it on the ladder.
+  ctx.strokeStyle = "rgba(255, 77, 94, 0.9)";
+  ctx.lineWidth = 1.5;
+  const cap = Math.max(10, width * 0.02);
+  for (const mark of [-limit, limit]) {
+    const y = horizonY - mark * ppd;
+    if (Math.abs(y) > height) continue;
+    ctx.beginPath();
+    ctx.moveTo(-half - cap, y);
+    ctx.lineTo(-half, y);
+    ctx.moveTo(half, y);
+    ctx.lineTo(half + cap, y);
+    ctx.stroke();
+  }
+
   ctx.strokeStyle = "#e6edf3";
   ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.moveTo(-width, offset);
-  ctx.lineTo(width, offset);
+  ctx.moveTo(-width * 0.47, horizonY);
+  ctx.lineTo(width * 0.47, horizonY);
   ctx.stroke();
   ctx.restore();
 
-  ctx.strokeStyle = "#ffb020";
-  ctx.lineWidth = 2;
-  ctx.beginPath();
-  ctx.moveTo(width / 2 - 40, height / 2);
-  ctx.lineTo(width / 2 - 12, height / 2);
-  ctx.moveTo(width / 2 + 12, height / 2);
-  ctx.lineTo(width / 2 + 40, height / 2);
-  ctx.stroke();
-  ctx.fillStyle = "#e6edf3";
-  ctx.font = "12px ui-monospace, monospace";
-  ctx.fillText(`pitch ${pitch.toFixed(1)}°`, 12, height - 12);
-  ctx.fillText(`roll ${roll.toFixed(1)}°`, width - 96, height - 12);
+  drawBankScale(ctx, cx, cy, width, height, roll);
+  drawAircraft(ctx, cx, cy, width, height);
+
+  const tilt = Math.max(Math.abs(pitch), Math.abs(roll));
+  const nearLimit = tilt >= limit * 0.8;
+  const valueColor = tilt >= limit ? "#ff4d5e" : nearLimit ? "#ffb020" : "rgba(230, 237, 243, 0.92)";
+  ctx.fillStyle = valueColor;
+  ctx.font = `${compact ? 10 : 11}px ui-monospace, monospace`;
+  ctx.textBaseline = "top";
+  ctx.textAlign = "left";
+  ctx.fillText(compact ? `P ${signed(pitch, 1)}°` : `PITCH ${signed(pitch, 1)}°`, 8, compact ? 5 : 8);
+  ctx.textAlign = "right";
+  ctx.fillText(compact ? `R ${signed(roll, 1)}°` : `ROLL ${signed(roll, 1)}°`, width - 8, compact ? 5 : 8);
+  ctx.textBaseline = "bottom";
+  ctx.fillStyle = nearLimit ? valueColor : "rgba(139, 155, 171, 0.9)";
+  ctx.textAlign = "left";
+  ctx.fillText(
+    compact ? `LIM ±${limit.toFixed(0)}°` : `LIMIT ±${limit.toFixed(0)}°`,
+    8,
+    height - (compact ? 5 : 8),
+  );
+  ctx.textAlign = "right";
+  ctx.fillStyle = "rgba(139, 155, 171, 0.9)";
+  ctx.fillText("IMU", width - 8, height - (compact ? 5 : 8));
+
+  if (stale) {
+    ctx.fillStyle = "rgba(11, 15, 20, 0.45)";
+    ctx.fillRect(0, 0, width, height);
+    const label = "STALE";
+    ctx.font = "600 11px ui-monospace, monospace";
+    const badgeWidth = ctx.measureText(label).width + 22;
+    const badgeX = cx - badgeWidth / 2;
+    const badgeY = height - 30;
+    ctx.fillStyle = "#ff4d5e";
+    roundRect(ctx, badgeX, badgeY, badgeWidth, 20, 6);
+    ctx.fill();
+    centreLabel(ctx, label, cx, badgeY + 10, "#1a0407");
+  }
+  ctx.restore();
 }
 
-function fitCanvas(canvas, dpr) {
-  const width = canvas.clientWidth;
-  const ratio = canvas.height / canvas.width;
-  if (canvas.width !== Math.round(width * dpr)) {
-    canvas.width = Math.round(width * dpr);
-    canvas.height = Math.round(width * ratio * dpr);
+function drawBankScale(ctx, cx, cy, width, height, roll) {
+  const radius = Math.max(30, Math.min(width * 0.34, height / 2 - 16));
+  const top = cy - radius;
+  ctx.strokeStyle = "rgba(230, 237, 243, 0.55)";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  for (let step = 0; step <= 24; step += 1) {
+    const angle = ((-60 + (120 * step) / 24) * Math.PI) / 180;
+    const point = rotatePoint(cx, top, cx, cy, angle);
+    if (step === 0) ctx.moveTo(point.x, point.y);
+    else ctx.lineTo(point.x, point.y);
   }
+  ctx.stroke();
+  for (const tick of [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60]) {
+    const angle = (tick * Math.PI) / 180;
+    const outer = rotatePoint(cx, top, cx, cy, angle);
+    const inner = rotatePoint(cx, top + (tick % 30 === 0 ? 10 : 6), cx, cy, angle);
+    ctx.strokeStyle = "rgba(230, 237, 243, 0.8)";
+    ctx.lineWidth = tick === 0 ? 2 : 1.2;
+    ctx.beginPath();
+    ctx.moveTo(outer.x, outer.y);
+    ctx.lineTo(inner.x, inner.y);
+    ctx.stroke();
+  }
+
+  const tip = rotatePoint(cx, top - 2, cx, cy, (-roll * Math.PI) / 180);
+  const left = rotatePoint(cx, top + 11, cx, cy, (-roll * Math.PI) / 180 - 0.05);
+  const right = rotatePoint(cx, top + 11, cx, cy, (-roll * Math.PI) / 180 + 0.05);
+  ctx.fillStyle = "#ffb020";
+  ctx.beginPath();
+  ctx.moveTo(tip.x, tip.y);
+  ctx.lineTo(left.x, left.y);
+  ctx.lineTo(right.x, right.y);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawAircraft(ctx, cx, cy, width, height) {
+  const wing = Math.min(width, height) * 0.15;
+  ctx.strokeStyle = "#ffb020";
+  ctx.lineWidth = 3;
+  ctx.beginPath();
+  ctx.moveTo(cx - wing, cy);
+  ctx.lineTo(cx - wing * 0.28, cy);
+  ctx.moveTo(cx + wing * 0.28, cy);
+  ctx.lineTo(cx + wing, cy);
+  ctx.stroke();
+  ctx.fillStyle = "#ffb020";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 3, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function rotatePoint(x, y, cx, cy, angle) {
+  const sin = Math.sin(angle);
+  const cos = Math.cos(angle);
+  const dx = x - cx;
+  const dy = y - cy;
+  return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
+}
+
+function centreLabel(ctx, text, x, y, color) {
+  ctx.fillStyle = color;
+  ctx.font = "600 13px ui-monospace, monospace";
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillText(text, x, y);
+}
+
+function roundRect(ctx, x, y, width, height, radius) {
+  ctx.beginPath();
+  ctx.moveTo(x + radius, y);
+  ctx.arcTo(x + width, y, x + width, y + height, radius);
+  ctx.arcTo(x + width, y + height, x, y + height, radius);
+  ctx.arcTo(x, y + height, x, y, radius);
+  ctx.arcTo(x, y, x + width, y, radius);
+  ctx.closePath();
+}
+
+// Sizes the bitmap in device pixels from the element's real CSS box and
+// leaves the context scaled to CSS pixels. Painting and pointer mapping then
+// share one coordinate system on every display scale.
+function canvasFrame(canvas) {
+  const rect = canvas.getBoundingClientRect();
+  if (!(rect.width > 0) || !(rect.height > 0)) return null;
+  const dpr = window.devicePixelRatio || 1;
+  const bitmapWidth = Math.max(1, Math.round(rect.width * dpr));
+  const bitmapHeight = Math.max(1, Math.round(rect.height * dpr));
+  if (canvas.width !== bitmapWidth || canvas.height !== bitmapHeight) {
+    canvas.width = bitmapWidth;
+    canvas.height = bitmapHeight;
+  }
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  return { ctx, width: rect.width, height: rect.height };
 }
 
 // ------------------------------------------------------------------- stick
 
 function drawStick() {
-  const canvas = ui.stick;
-  const dpr = window.devicePixelRatio || 1;
-  fitCanvas(canvas, dpr);
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  const width = canvas.width / dpr;
-  const height = canvas.height / dpr;
-  const radius = Math.min(width, height) / 2 - 22;
+  const frame = canvasFrame(ui.stick);
+  if (!frame) return;
+  const { ctx, width, height } = frame;
+  const radius = Math.min(width, height) * 0.40;
   const cx = width / 2;
   const cy = height / 2;
+  const deadband = snapshot?.limits?.deadbandFraction ?? DEFAULT_DEADBAND;
+  const magnitude = Math.hypot(stick.x, stick.y);
+  const held = stick.pointer !== null && controlActive;
+  const active = controlActive && magnitude > deadband;
   ctx.clearRect(0, 0, width, height);
 
-  ctx.strokeStyle = "#233040";
+  ctx.strokeStyle = held ? "#3fb6ff" : "#233040";
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.stroke();
+
+  ctx.strokeStyle = "#1c2836";
+  ctx.lineWidth = 1;
   ctx.beginPath();
-  ctx.arc(cx, cy, radius * 0.55, 0, Math.PI * 2);
+  ctx.arc(cx, cy, Math.max(3, radius * deadband), 0, Math.PI * 2);
   ctx.stroke();
   ctx.beginPath();
   ctx.moveTo(cx - radius, cy);
@@ -482,25 +930,53 @@ function drawStick() {
   ctx.lineTo(cx, cy + radius);
   ctx.stroke();
 
+  ctx.fillStyle = "#8b9bab";
+  ctx.font = "10px ui-monospace, monospace";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "center";
+  ctx.fillText("FWD", cx, cy - radius - 14);
+  ctx.fillText("REV", cx, cy + radius + 14);
+  ctx.textAlign = "left";
+  ctx.fillText("L", cx - radius - 14, cy);
+  ctx.textAlign = "right";
+  ctx.fillText("R", cx + radius + 14, cy);
+
   const knobX = cx + stick.x * radius;
   const knobY = cy - stick.y * radius;
-  const active = stick.x !== 0 || stick.y !== 0;
-  ctx.fillStyle = active ? "#3fb6ff" : "#2a3a4c";
+  ctx.strokeStyle = active ? "#3fb6ff" : "#2a3a4c";
+  ctx.lineWidth = 2;
   ctx.beginPath();
-  ctx.arc(knobX, knobY, 16, 0, Math.PI * 2);
+  ctx.moveTo(cx, cy);
+  ctx.lineTo(knobX, knobY);
+  ctx.stroke();
+
+  const knobRadius = Math.max(9, Math.min(width, height) * 0.045);
+  ctx.fillStyle = !controlActive ? "#1e2a36" : magnitude >= 0.85 ? "#ffb020" : active ? "#3fb6ff" : "#2a3a4c";
+  ctx.beginPath();
+  ctx.arc(knobX, knobY, knobRadius, 0, Math.PI * 2);
   ctx.fill();
   ctx.strokeStyle = "#0b0f14";
   ctx.lineWidth = 3;
   ctx.stroke();
 
-  ui.throttle.textContent = stick.y.toFixed(2);
-  ui.steer.textContent = stick.x.toFixed(2);
+  if (!controlActive) {
+    ctx.fillStyle = "#8b9bab";
+    ctx.font = "10px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("ARM TO DRIVE", cx, cy + radius * 0.62);
+  }
+
+  ui.throttle.textContent = signed(stick.y, 2);
+  ui.steer.textContent = signed(stick.x, 2);
+  ui.throttle.className = magnitude >= 0.85 ? "warn-text" : "";
+  ui.steer.className = magnitude >= 0.85 ? "warn-text" : "";
 }
 
 function pointToStick(event) {
-  const canvas = ui.stick;
-  const rect = canvas.getBoundingClientRect();
-  const radius = Math.min(rect.width, rect.height) / 2 - 22;
+  if (!controlActive) return;
+  const rect = ui.stick.getBoundingClientRect();
+  const radius = Math.min(rect.width, rect.height) * 0.40;
+  if (!(radius > 0)) return;
   const dx = event.clientX - rect.left - rect.width / 2;
   const dy = event.clientY - rect.top - rect.height / 2;
   let x = dx / radius;
@@ -509,8 +985,8 @@ function pointToStick(event) {
   // Snap to centre inside the configured deadband, like the desktop console.
   // The service applies the same deadband before sending, so this only keeps
   // the knob from jumping on a near-centre press.
-  const deadband = snapshot?.limits?.deadbandFraction ?? 0;
-  if (length <= deadband) {
+  const deadband = snapshot?.limits?.deadbandFraction ?? DEFAULT_DEADBAND;
+  if (!Number.isFinite(length) || length <= deadband) {
     x = 0;
     y = 0;
   } else if (length > 1) {
@@ -525,14 +1001,28 @@ function roundAxis(value) {
   return Math.round(value * 100) / 100;
 }
 
+function clamp(value, min, max) {
+  return Math.min(max, Math.max(min, value));
+}
+
+function signed(value, digits = 1) {
+  return (value >= 0 ? "+" : "") + value.toFixed(digits);
+}
+
 function resetStick() {
   stick.x = 0;
   stick.y = 0;
+  stick.pointer = null;
   keys.clear();
   drawStick();
 }
 
 function keyboardAxes() {
+  if (!controlActive) {
+    stick.x = 0;
+    stick.y = 0;
+    return;
+  }
   let x = 0;
   let y = 0;
   if (keys.has("a") || keys.has("arrowleft")) x -= 1;
@@ -560,7 +1050,7 @@ function bindEvents() {
         body: JSON.stringify({ password: ui.password.value }),
       });
       ui.password.value = "";
-      snapshot = await api("/api/state");
+      setSnapshot(await api("/api/state"));
       enterApp();
     } catch (error) {
       ui.loginError.textContent =
@@ -581,8 +1071,22 @@ function bindEvents() {
   ui.disarm.addEventListener("click", disarm);
   ui.stop.addEventListener("click", stop);
 
+  ui.logLive.addEventListener("change", () => {
+    logLive = ui.logLive.checked;
+    if (logLive) refreshLogs();
+  });
+  ui.logTelemetry.addEventListener("change", () => {
+    logIncludeTelemetry = ui.logTelemetry.checked;
+  });
+  ui.logClear.addEventListener("click", () => {
+    ui.logList.replaceChildren();
+  });
+
   const canvas = ui.stick;
+  canvas.addEventListener("contextmenu", (event) => event.preventDefault());
   canvas.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    event.preventDefault();
     canvas.setPointerCapture(event.pointerId);
     stick.pointer = event.pointerId;
     pointToStick(event);
@@ -590,6 +1094,7 @@ function bindEvents() {
   });
   canvas.addEventListener("pointermove", (event) => {
     if (stick.pointer !== event.pointerId) return;
+    event.preventDefault();
     pointToStick(event);
     drawStick();
   });
@@ -633,8 +1138,10 @@ function bindEvents() {
   window.addEventListener("blur", () => {
     resetStick();
   });
+  window.addEventListener("resize", redrawCanvases);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") resetStick();
+    else redrawCanvases();
   });
 
   ui.netRefresh.addEventListener("click", refreshInterfaces);

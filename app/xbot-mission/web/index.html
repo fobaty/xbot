@@ -24,6 +24,7 @@
       <div class="brand">
         <strong id="robot-name">XBOT</strong>
         <span id="version" class="muted"></span>
+        <time id="clock" class="clock" title="Local system time">--:--:--</time>
       </div>
       <div class="chips">
         <span id="state-chip" class="chip">--</span>
@@ -37,11 +38,6 @@
       </div>
     </header>
 
-    <p class="safety-note">
-      Mission STOP zeroes web setpoints and releases web ARM. It is <strong>not</strong>
-      the emergency stop: use the hardware kill switch.
-    </p>
-
     <main class="grid">
       <section class="card control-card">
         <div class="card-head">
@@ -53,6 +49,15 @@
           <button id="disarm" class="ghost" type="button">DISARM</button>
         </div>
         <div id="rejection" class="rejection hidden"></div>
+        <div class="drive-panels">
+          <div class="attitude-panel">
+            <canvas id="horizon" width="440" height="150" aria-label="Attitude"></canvas>
+          </div>
+          <figure class="compass-panel">
+            <canvas id="compass" width="220" height="220" aria-label="Compass heading"></canvas>
+            <figcaption id="heading">--</figcaption>
+          </figure>
+        </div>
         <div class="stick-wrap">
           <canvas id="stick" width="360" height="360" aria-label="Drive joystick"></canvas>
           <div class="stick-readout">
@@ -60,9 +65,11 @@
             <span>steer <b id="steer">0.00</b></span>
           </div>
         </div>
+        <p id="detail-line" class="muted small detail-line">Pico detail: --</p>
         <p class="muted small">
           Drag to drive; release, hide the tab or lose the network and the mission
-          lease expires. Keyboard: W/S/A/D or arrows.
+          lease expires. The Pico then keeps balancing with zero thrust; press
+          DISARM before the next ARM. Keyboard: W/S/A/D or arrows.
         </p>
       </section>
 
@@ -74,7 +81,6 @@
           <div class="stat"><span>Forward</span><b id="forward">--</b></div>
           <div class="stat"><span>Faults</span><b id="faults">--</b></div>
         </div>
-        <canvas id="horizon" width="440" height="180" aria-label="Attitude"></canvas>
         <div class="stats">
           <div class="stat"><span>Pitch</span><b id="pitch">--</b></div>
           <div class="stat"><span>Roll</span><b id="roll">--</b></div>
@@ -86,6 +92,10 @@
           <span id="auth-console" class="badge">console</span>
           <span id="auth-radio" class="badge">radio</span>
           <span id="auth-mission" class="badge">mission</span>
+        </div>
+        <div class="authority">
+          <span class="muted">Last fault</span>
+          <b id="last-fault">none</b>
         </div>
       </section>
 
@@ -116,8 +126,16 @@
       </section>
 
       <section class="card log-card">
-        <div class="card-head"><h2>Events</h2><span class="muted">service log</span></div>
-        <ol id="events" class="events"></ol>
+        <div class="card-head">
+          <h2>Live log</h2>
+          <div class="log-tools">
+            <label><input id="log-live" type="checkbox" checked> live</label>
+            <label><input id="log-telemetry" type="checkbox"> telem</label>
+            <button id="log-clear" class="ghost small" type="button">Clear</button>
+          </div>
+        </div>
+        <ol id="log-list" class="events"></ol>
+        <p id="log-status" class="muted small"></p>
       </section>
     </main>
   </div>

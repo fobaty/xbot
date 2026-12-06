@@ -44,10 +44,10 @@ pub async fn balance_task(config: RobotConfig) -> ! {
         {
             let mut runtime = RUNTIME.lock().await;
             if runtime.expire_console_arm(config.timing.console_arm_timeout_ms as u32) {
-                xwarn!("console arm heartbeat lost: disarmed");
+                xwarn!("console arm heartbeat lost: thrust released, balance continues");
             }
             if runtime.expire_mission_arm(config.timing.mission_authority_window_ms as u32) {
-                xwarn!("mission arm heartbeat lost: disarmed");
+                xwarn!("mission arm heartbeat lost: thrust released, balance continues");
             }
             apply_tilt_override(&mut runtime, imu.map(|sample| sample.pitch_rad), &config);
 
@@ -120,8 +120,8 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                     // Advance the angle loop at `angle_period_ms`, i.e. at the
                     // IMU rate. Decimating to the reference's 10 Hz added too
                     // much phase lag and every decimated hold fell.
-                    let elapsed_ms =
-                        last_update_ms.map_or(config.timing.angle_period_ms, |previous| {
+                    let elapsed_ms = last_update_ms
+                        .map_or(config.timing.angle_period_ms, |previous| {
                             now.wrapping_sub(previous) as f32
                         });
                     if elapsed_ms >= config.timing.angle_period_ms {
