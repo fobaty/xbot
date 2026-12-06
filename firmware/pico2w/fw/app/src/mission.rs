@@ -8,7 +8,8 @@ use embassy_rp::pio_programs::uart::{PioUartRx, PioUartTx};
 use embassy_time::{Duration, Instant, Timer};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{
-    encode_mission, MissionHeader, MISSION_FLAG_ARM, TYPE_SETPOINT, TYPE_TELEMETRY,
+    decode_mission_block, encode_mission, MissionHeader, MISSION_FLAG_ARM, TYPE_SETPOINT,
+    TYPE_TELEMETRY,
 };
 use xbot_core::state::FaultCode;
 use xbot_core::units::radians_to_degrees;
@@ -35,7 +36,7 @@ pub async fn mission_rx(
         let byte = rx.read_u8().await;
         if byte == 0 {
             if filled > 0 {
-                match xbot_core::protocol::decode_mission(&encoded[..filled], &mut scratch) {
+                match decode_mission_block(&mut encoded, filled, &mut scratch) {
                     Ok(frame) if frame.header.kind == TYPE_SETPOINT => {
                         if frame.header.flags & !MISSION_FLAG_ARM != 0 {
                             RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);

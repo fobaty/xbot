@@ -238,6 +238,22 @@ pub fn decode_mission<'a>(
     })
 }
 
+/// Decodes a COBS block that was collected without its trailing delimiter.
+///
+/// Receive loops consume `0x00` as the frame terminator, while `decode_mission`
+/// expects it in the input, so the block is completed in place.
+pub fn decode_mission_block<'a>(
+    block: &mut [u8],
+    filled: usize,
+    scratch: &'a mut [u8],
+) -> Result<MissionFrame<'a>, CoreError> {
+    if filled == 0 || filled >= block.len() {
+        return Err(CoreError::InvalidLength);
+    }
+    block[filled] = 0;
+    decode_mission(&block[..=filled], scratch)
+}
+
 /// Wrapping-aware sequence acceptance, valid across the `u16` rollover.
 pub fn sequence_is_newer(candidate: u16, last: u16) -> bool {
     let delta = candidate.wrapping_sub(last);
@@ -348,6 +364,41 @@ mod tests {
         let decoded = decode_mission(&encoded[..len], &mut scratch).unwrap();
         assert_eq!(decoded.header, header);
         assert!(decoded.payload.is_empty());
+    }
+
+    #[test]
+    fn collected_mission_block_decodes_with_its_delimiter() {
+        let header = MissionHeader {
+            version: MISSION_VERSION,
+            kind: TYPE_SETPOINT,
+            flags: MISSION_FLAG_ARM,
+            seq: 7,
+            timestamp_us: 0,
+        };
+        let payload = [0x11, 0x22, 0x33, 0x44];
+        let mut encoded = [0u8; 128];
+        let len = encode_mission(&header, &payload, &mut encoded).unwrap();
+        assert_eq!(encoded[len - 1], 0);
+
+        let mut scratch = [0u8; MISSION_MAX_FRAME];
+        let decoded = decode_mission_block(&mut encoded, len - 1, &mut scratch).unwrap();
+        assert_eq!(decoded.header, header);
+        assert_eq!(decoded.payload, payload.as_slice());
+    }
+
+    #[test]
+    fn collected_mission_block_rejects_empty_and_overlong_blocks() {
+        let mut block = [0u8; 4];
+        let len = block.len();
+        let mut scratch = [0u8; MISSION_MAX_FRAME];
+        assert_eq!(
+            decode_mission_block(&mut block, 0, &mut scratch).unwrap_err(),
+            CoreError::InvalidLength
+        );
+        assert_eq!(
+            decode_mission_block(&mut block, len, &mut scratch).unwrap_err(),
+            CoreError::InvalidLength
+        );
     }
 
     #[test]
