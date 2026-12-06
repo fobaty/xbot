@@ -16,7 +16,13 @@ imu_period_ms = 10.0
 # rate term is small enough that the 4-8 Hz chassis mode no longer saturates it.
 angle_period_ms = 10.0
 command_timeout_ms = 100.0
-mission_authority_window_ms = 300.0
+# Office 2.4 GHz Wi-Fi shows 200-400 ms browser RTT spikes, and 300 ms expired
+# the web lease mid-hold while the service, UART and Pico stayed healthy. This
+# window covers browser ticks only: the service streams SETPOINT to the Pico
+# every control_period_ms over the local UART, so the Pico's copy never sees a
+# gap. 600 ms doubles the margin and still releases far faster than an operator
+# can react.
+mission_authority_window_ms = 600.0
 radio_reassert_ms = 2000.0
 # Bench diagnosis needs the angle and the rate at better than the 3 Hz each
 # section gets from a 100 ms period, or a 2 Hz oscillation aliases into noise.

@@ -1041,6 +1041,10 @@ mod tests {
         inner.tick(now, 0.1, 0.0).unwrap();
         let gap = MISSION_AUTHORITY_WINDOW_MS as u64 + 150;
         let late = now + Duration::from_millis(gap);
+        // Keep telemetry fresh: once the window is wider than the telemetry
+        // timeout the stale-telemetry release fires first, which is a different
+        // path than the one under test.
+        inner.update_telemetry(late, telemetry(2, AUTHORITY_CONSOLE, 0));
         let (_, _, arm, disarm) = inner.next_frame(late);
         assert!(!arm);
         assert!(!disarm);
