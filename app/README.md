@@ -111,7 +111,11 @@ DETAIL into one JSON snapshot.
   archive under `[logging] directory` and mirrored to the **Live log** panel;
   telemetry and detail rows can be hidden there. DETAIL is archived every tenth
   frame (1 Hz at the 10 Hz link rate); the page still shows every frame.
-- The Network panel lists interfaces, scans and connects through `nmcli`.
+- The Network panel lists interfaces, scans and connects through `nmcli`. It
+  opens from the top bar as a settings dialog, not as a permanent dashboard
+  card. For `wlan0` it shows the role (`station` or `access point`), the SSID it
+  is attached to or serves, and the current signal quality; an Ethernet link
+  shows its address instead.
 - Sessions use an `HttpOnly`, `SameSite=Strict` cookie and a constant-time
   password check. The service is intended for a local AP or trusted bench LAN,
   not for internet exposure.

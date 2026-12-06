@@ -202,6 +202,10 @@ key install when PMF is negotiated, after which clients associate but receive no
 unicast traffic. A failed activation recycles the radio (Wi-Fi off/on) and
 retries once, because brcmfmac can stay wedged in station mode otherwise.
 
+The web page's **Network** dialog reports the active `wlan0` role (`station` or
+`access point`), the SSID it joined or serves, and the station's signal quality;
+the AP name comes from `SSID` in `/etc/xbot/network.conf`.
+
 Every transition is logged:
 
 ```sh
@@ -262,8 +266,10 @@ jq -c 'select(.state=="FAULT")' /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
 - The file rotates at `max_file_mb`; `max_files` archives are kept beside it.
   The writer never blocks the control loop: when its queue is full the record
   is counted in `logging.dropped` and visible in `/api/state`.
-- `GET /api/log?after=<id>&limit=200&telemetry=0` returns the in-memory tail
-  (400 lines). It is the same data the page polls; the archive is the durable
+- `GET /api/log?after=<id>&limit=200&telemetry=0` returns the in-memory tail:
+  400 service events plus the newest 400 telemetry/detail rows. The two rings
+  are separate, so the 10 Hz stream can never push a state change or a fault out
+  of the page. It is the same data the page polls; the archive is the durable
   copy.
 - The in-memory tail starts empty after a service restart. Use the JSONL file
   for anything older than the current process.

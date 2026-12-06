@@ -620,16 +620,10 @@ impl MissionState {
     ) -> Arc<Self> {
         // Logging is diagnostic, never a reason to keep the robot offline. A
         // read-only or missing directory downgrades to the in-memory tail only.
-        let logger = match Recorder::start(
+        let logger = Recorder::start(
             logging,
             telemetry_decimation(logging.telemetry_hz, ROBOT_TELEMETRY_PERIOD_MS),
-        ) {
-            Ok(logger) => logger,
-            Err(error) => {
-                log::error!("logging disabled: {error}");
-                Recorder::disabled()
-            }
-        };
+        );
         Arc::new(Self {
             inner: RwLock::new(Inner::new(device, Instant::now(), logger.clone())),
             sessions: Mutex::new(HashMap::new()),

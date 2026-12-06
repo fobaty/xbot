@@ -18,6 +18,18 @@ pub struct NetworkSnapshot {
     pub interfaces: Vec<InterfaceInfo>,
     pub active_connection: Option<String>,
     pub ap_ssid: Option<String>,
+    /// Wi-Fi role of `wlan0`: access point or a station attached to an SSID.
+    pub wifi: Option<WifiInfo>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiInfo {
+    /// `access-point` or `station`.
+    pub mode: &'static str,
+    pub ssid: Option<String>,
+    /// Signal quality in percent; the access point role has no meaningful value.
+    pub signal: Option<u8>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -62,6 +74,7 @@ pub async fn snapshot() -> NetworkSnapshot {
     NetworkSnapshot {
         available: error.is_none(),
         error,
+        wifi: wifi_status(active_connection.as_deref().unwrap_or_default()).await,
         interfaces,
         active_connection,
         ap_ssid: ap_ssid().await,
@@ -153,7 +166,78 @@ async fn ap_ssid() -> Option<String> {
     let text = tokio::fs::read_to_string("/etc/xbot/network.conf")
         .await
         .ok()?;
-    parse_shell_value(&text, "AP_SSID")
+    // Current installer writes `SSID`; keep `AP_SSID` for cards provisioned by
+    // the earlier script so the AP name still resolves after an upgrade.
+    parse_shell_value(&text, "SSID").or_else(|| parse_shell_value(&text, "AP_SSID"))
+}
+
+/// Reads the role of the active `wlan0` profile. Signal is only asked for a
+/// station: an access point has no uplink to measure.
+async fn wifi_status(connection: &str) -> Option<WifiInfo> {
+    if connection.is_empty() {
+        return None;
+    }
+    let mode = value(&[
+        "-g",
+        "802-11-wireless.mode",
+        "connection",
+        "show",
+        connection,
+    ])
+    .await
+    .unwrap_or_default();
+    let ssid = value(&[
+        "-g",
+        "802-11-wireless.ssid",
+        "connection",
+        "show",
+        connection,
+    ])
+    .await
+    .unwrap_or_default();
+    let access_point = mode == "ap";
+    Some(WifiInfo {
+        mode: if access_point {
+            "access-point"
+        } else {
+            "station"
+        },
+        ssid: Some(if ssid.is_empty() {
+            connection.to_owned()
+        } else {
+            ssid
+        }),
+        signal: if access_point {
+            None
+        } else {
+            active_signal().await
+        },
+    })
+}
+
+async fn active_signal() -> Option<u8> {
+    let listing = run(&[
+        "-t",
+        "-g",
+        "IN-USE,SIGNAL",
+        "device",
+        "wifi",
+        "list",
+        "--rescan",
+        "no",
+    ])
+    .await
+    .ok()?;
+    listing.lines().find_map(parse_active_signal)
+}
+
+fn parse_active_signal(line: &str) -> Option<u8> {
+    let (in_use, signal) = line.rsplit_once(':')?;
+    let in_use = in_use.trim();
+    if in_use != "*" && in_use != "yes" {
+        return None;
+    }
+    signal.trim().parse::<u8>().ok()
 }
 
 async fn run(args: &[&str]) -> Result<String, String> {
@@ -254,5 +338,14 @@ mod tests {
             Some("secret")
         );
         assert_eq!(parse_shell_value(text, "MISSING"), None);
+    }
+
+    #[test]
+    fn only_the_active_wifi_row_yields_a_signal() {
+        let listing = "*:78\n:42\n*:not-a-number\n";
+        assert_eq!(listing.lines().find_map(parse_active_signal), Some(78));
+        assert_eq!(parse_active_signal(":91"), None);
+        assert_eq!(parse_active_signal("yes:55"), Some(55));
+        assert_eq!(parse_active_signal("no:55"), None);
     }
 }

@@ -23,7 +23,11 @@ use crate::state::WHEEL_RADIUS_M;
 
 const FILE_NAME: &str = "xbot-mission.jsonl";
 const QUEUE_CAPACITY: usize = 2048;
-const TAIL_CAPACITY: usize = 400;
+// Events and sampled telemetry share the page, but not the same ring. At the
+// default 10 Hz a single ring of 400 lines would evict every event within
+// about half a minute, which makes the page look empty on a quiet robot.
+const EVENT_CAPACITY: usize = 400;
+const SAMPLE_CAPACITY: usize = 400;
 const KIND_TELEMETRY: &str = "telemetry";
 const KIND_DETAIL: &str = "detail";
 const KIND_EVENT: &str = "event";
@@ -58,61 +62,89 @@ impl std::fmt::Debug for Recorder {
 }
 
 struct RecorderInner {
-    queue: mpsc::Sender<String>,
+    /// Present only while the JSONL writer is running; the in-memory tail is
+    /// independent so a read-only or missing directory still leaves the page
+    /// with a live log.
+    queue: Option<mpsc::Sender<String>>,
     tail: Mutex<Tail>,
     dropped: AtomicU64,
     written: AtomicU64,
-    directory: PathBuf,
+    directory: Option<PathBuf>,
     telemetry_every: u32,
 }
 
 struct Tail {
     next_id: u64,
-    lines: VecDeque<TailLine>,
+    events: VecDeque<TailLine>,
+    samples: VecDeque<TailLine>,
 }
 
 impl Recorder {
     /// Disabled recorder: every method is a no-op and nothing touches disk.
+    #[cfg(test)]
     pub fn disabled() -> Self {
         Self { inner: None }
     }
 
-    /// Creates the log directory and starts the writer task. `telemetry_every`
-    /// is the decimation factor derived from the Pico frame rate and the
-    /// configured log rate; state changes bypass it.
-    pub fn start(config: &LoggingConfig, telemetry_every: u32) -> io::Result<Self> {
-        if !config.enabled {
-            return Ok(Self::disabled());
-        }
-        std::fs::create_dir_all(&config.directory)?;
-        let (queue, receiver) = mpsc::channel(QUEUE_CAPACITY);
+    /// Creates the in-memory tail and, when the directory is writable, starts
+    /// the JSONL writer. A missing or read-only directory is not fatal: the
+    /// page still gets a live log, only the archive is skipped.
+    pub fn start(config: &LoggingConfig, telemetry_every: u32) -> Self {
+        let writer = if config.enabled {
+            match std::fs::create_dir_all(&config.directory) {
+                Ok(()) => Some(mpsc::channel(QUEUE_CAPACITY)),
+                Err(error) => {
+                    log::error!(
+                        "cannot create {}: {error}; archive disabled, in-memory log stays live",
+                        config.directory.display()
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let (queue, receiver) = match writer {
+            Some((sender, receiver)) => (Some(sender), Some(receiver)),
+            None => (None, None),
+        };
+        let directory = receiver.as_ref().map(|_| config.directory.clone());
         let inner = Arc::new(RecorderInner {
             queue,
             tail: Mutex::new(Tail {
                 next_id: 1,
-                lines: VecDeque::with_capacity(TAIL_CAPACITY),
+                events: VecDeque::with_capacity(EVENT_CAPACITY),
+                samples: VecDeque::with_capacity(SAMPLE_CAPACITY),
             }),
             dropped: AtomicU64::new(0),
             written: AtomicU64::new(0),
-            directory: config.directory.clone(),
+            directory,
             telemetry_every: telemetry_every.max(1),
         });
-        let max_bytes = config.max_file_mb.saturating_mul(1024 * 1024).max(1024);
-        let max_files = config.max_files;
-        let path = config.directory.join(FILE_NAME);
-        let writer_inner = inner.clone();
-        tokio::spawn(async move {
-            write_loop(receiver, writer_inner, path, max_bytes, max_files).await;
-        });
-        Ok(Self { inner: Some(inner) })
+        if let Some(receiver) = receiver {
+            let max_bytes = config.max_file_mb.saturating_mul(1024 * 1024).max(1024);
+            let max_files = config.max_files;
+            let path = config.directory.join(FILE_NAME);
+            let writer_inner = inner.clone();
+            tokio::spawn(async move {
+                write_loop(receiver, writer_inner, path, max_bytes, max_files).await;
+            });
+        }
+        Self { inner: Some(inner) }
     }
 
+    /// True only while the durable writer is running. The in-memory tail is
+    /// reported separately by the log API.
     pub fn enabled(&self) -> bool {
-        self.inner.is_some()
+        self.inner
+            .as_ref()
+            .is_some_and(|inner| inner.queue.is_some())
     }
 
     pub fn directory(&self) -> Option<&Path> {
-        self.inner.as_ref().map(|inner| inner.directory.as_path())
+        self.inner
+            .as_ref()
+            .and_then(|inner| inner.directory.as_deref())
     }
 
     pub fn telemetry_every(&self) -> u32 {
@@ -200,6 +232,9 @@ impl Recorder {
 
     /// Returns records after `after`. `after == 0` means "the newest page", so
     /// a freshly loaded page is not forced to replay the entire file.
+    ///
+    /// Events live in their own ring: telemetry and detail can never push a
+    /// state change, a fault or a link error out of the page.
     pub fn tail(&self, after: u64, limit: usize, include_telemetry: bool) -> TailPage {
         let Some(inner) = self.inner.as_ref() else {
             return TailPage {
@@ -212,22 +247,16 @@ impl Recorder {
             .lock()
             .unwrap_or_else(|poison| poison.into_inner());
         let limit = limit.max(1);
-        let keep = |line: &&TailLine| {
-            include_telemetry || (line.kind != KIND_TELEMETRY && line.kind != KIND_DETAIL)
-        };
+        let wanted = |line: &TailLine| after == 0 || line.id > after;
+        let mut lines: Vec<&TailLine> = tail.events.iter().filter(|line| wanted(line)).collect();
+        if include_telemetry {
+            lines.extend(tail.samples.iter().filter(|line| wanted(line)));
+        }
+        lines.sort_unstable_by_key(|line| line.id);
         let lines: Vec<TailLine> = if after == 0 {
-            let mut newest: Vec<&TailLine> =
-                tail.lines.iter().rev().filter(keep).take(limit).collect();
-            newest.reverse();
-            newest.into_iter().cloned().collect()
+            lines.into_iter().rev().take(limit).rev().cloned().collect()
         } else {
-            tail.lines
-                .iter()
-                .filter(|line| line.id > after)
-                .filter(keep)
-                .take(limit)
-                .cloned()
-                .collect()
+            lines.into_iter().take(limit).cloned().collect()
         };
         let last = lines
             .last()
@@ -246,17 +275,24 @@ impl Recorder {
                 .unwrap_or_else(|poison| poison.into_inner());
             let id = tail.next_id;
             tail.next_id = tail.next_id.wrapping_add(1);
-            tail.lines.push_back(TailLine {
+            let (ring, capacity) = if kind == KIND_EVENT {
+                (&mut tail.events, EVENT_CAPACITY)
+            } else {
+                (&mut tail.samples, SAMPLE_CAPACITY)
+            };
+            ring.push_back(TailLine {
                 id,
                 kind,
                 json: json.clone(),
             });
-            if tail.lines.len() > TAIL_CAPACITY {
-                tail.lines.pop_front();
+            if ring.len() > capacity {
+                ring.pop_front();
             }
         }
-        if inner.queue.try_send(json).is_err() {
-            inner.dropped.fetch_add(1, Ordering::Relaxed);
+        if let Some(queue) = inner.queue.as_ref() {
+            if queue.try_send(json).is_err() {
+                inner.dropped.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -449,7 +485,7 @@ mod tests {
     #[tokio::test]
     async fn events_and_telemetry_are_json_lines() {
         let path = directory("record-lines");
-        let recorder = Recorder::start(&config(path.clone()), 5).unwrap();
+        let recorder = Recorder::start(&config(path.clone()), 5);
         recorder.record_event(7, "warn", "quoted \"text\" and newline\n");
         let telemetry = Telemetry {
             state: 3,
@@ -489,7 +525,7 @@ mod tests {
     #[tokio::test]
     async fn telemetry_can_be_hidden_from_the_tail() {
         let path = directory("record-filter");
-        let recorder = Recorder::start(&config(path), 1).unwrap();
+        let recorder = Recorder::start(&config(path), 1);
         recorder.record_event(1, "info", "first");
         let telemetry = Telemetry {
             state: 3,
@@ -512,7 +548,7 @@ mod tests {
     #[tokio::test]
     async fn detail_is_a_json_line_and_hidden_with_telemetry() {
         let path = directory("record-detail");
-        let recorder = Recorder::start(&config(path), 1).unwrap();
+        let recorder = Recorder::start(&config(path), 1);
         recorder.record_event(1, "info", "first");
         let detail = Detail {
             heading_deg: 359.5,
@@ -556,7 +592,7 @@ mod tests {
     #[tokio::test]
     async fn rotation_keeps_only_the_configured_archives() {
         let path = directory("record-rotate");
-        let recorder = Recorder::start(&config(path.clone()), 1).unwrap();
+        let recorder = Recorder::start(&config(path.clone()), 1);
         let big = "x".repeat(700 * 1024);
         for _ in 0..3 {
             recorder.emit(KIND_EVENT, big.clone());
@@ -573,6 +609,94 @@ mod tests {
                 .await
                 .unwrap()
         );
+    }
+
+    #[tokio::test]
+    async fn the_page_merges_events_and_samples_by_id() {
+        let path = directory("record-merge");
+        let recorder = Recorder::start(&config(path), 1);
+        let telemetry = Telemetry {
+            state: 3,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            speed_r_rpm: 0,
+            speed_l_rpm: 0,
+            battery_v: 40.0,
+            faults: 0,
+            authority: 0,
+            rejection: 0,
+        };
+        recorder.record_event(1, "info", "first");
+        recorder.record_telemetry(2, &telemetry);
+        recorder.record_event(3, "warn", "second");
+        recorder.record_telemetry(4, &telemetry);
+
+        let page = recorder.tail(0, 10, true);
+        let kinds: Vec<&str> = page.lines.iter().map(|line| line.kind).collect();
+        assert_eq!(kinds, ["event", "telemetry", "event", "telemetry"]);
+        let ids: Vec<u64> = page.lines.iter().map(|line| line.id).collect();
+        assert_eq!(ids, [1, 2, 3, 4]);
+        assert_eq!(page.last, 4);
+
+        let events = recorder.tail(0, 10, false);
+        assert_eq!(events.lines.len(), 2);
+        assert_eq!(events.lines[0].id, 1);
+        assert_eq!(events.lines[1].id, 3);
+    }
+
+    #[tokio::test]
+    async fn events_survive_a_telemetry_flood() {
+        let path = directory("record-event-ring");
+        let recorder = Recorder::start(&config(path), 1);
+        let telemetry = Telemetry {
+            state: 3,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            speed_r_rpm: 0,
+            speed_l_rpm: 0,
+            battery_v: 40.0,
+            faults: 0,
+            authority: 0,
+            rejection: 0,
+        };
+        recorder.record_event(1, "info", "oldest event");
+        for frame in 0..(SAMPLE_CAPACITY + 100) {
+            recorder.record_telemetry(frame as u64, &telemetry);
+        }
+        recorder.record_event(2, "warn", "newest event");
+
+        let page = recorder.tail(0, 10, false);
+        let texts: Vec<String> = page
+            .lines
+            .iter()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(&line.json).unwrap()["text"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned()
+            })
+            .collect();
+        assert_eq!(
+            texts,
+            ["oldest event".to_owned(), "newest event".to_owned()]
+        );
+        assert_eq!(page.last, page.lines[1].id);
+    }
+
+    #[tokio::test]
+    async fn unwritable_archive_keeps_the_in_memory_log() {
+        let path = directory("record-no-archive");
+        std::fs::create_dir_all(&path).unwrap();
+        let blocker = path.join("not-a-directory");
+        std::fs::write(&blocker, b"x").unwrap();
+
+        let recorder = Recorder::start(&config(blocker), 1);
+        assert!(!recorder.enabled());
+        assert!(recorder.directory().is_none());
+        recorder.record_event(1, "info", "tail still works");
+        let page = recorder.tail(0, 10, false);
+        assert_eq!(page.lines.len(), 1);
+        assert_eq!(page.lines[0].kind, "event");
     }
 
     #[test]

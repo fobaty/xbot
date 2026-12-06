@@ -17,8 +17,9 @@ device = "/dev/serial0"
 name = "XBOT"
 
 [logging]
-# JSONL archive of telemetry and service events. The service always keeps a
-# 400-line in-memory tail for the page; this section owns the disk copy.
+# JSONL archive of telemetry and service events. The service always keeps an
+# in-memory tail for the page (400 events plus the newest 400 telemetry and
+# detail rows); this section owns the disk copy.
 enabled = true
 directory = "/var/lib/xbot/logs"
 # Rotate when the current file reaches this size and keep this many archives

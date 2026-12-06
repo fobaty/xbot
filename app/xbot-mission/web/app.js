@@ -60,13 +60,15 @@ const ui = {
   logTelemetry: el("log-telemetry"),
   logClear: el("log-clear"),
   interfaces: el("interfaces"),
+  netSummary: el("net-summary"),
   netList: el("net-list"),
   netScan: el("net-scan"),
-  netRefresh: el("net-refresh"),
   netSsid: el("net-ssid"),
   netPassword: el("net-password"),
   netConnect: el("net-connect"),
   netStatus: el("net-status"),
+  settings: el("settings"),
+  networkDialog: el("network-dialog"),
   clock: el("clock"),
 };
 
@@ -459,7 +461,9 @@ async function refreshLogs() {
     );
     if (page.lines.length) appendLogLines(page.lines);
     logCursor = page.last;
-    ui.logStatus.textContent = page.lines.length ? `${page.lines.length} new lines` : "";
+    // Keep a small hint that the stream is alive even when no event is due:
+    // a quiet robot otherwise looks like a broken log.
+    ui.logStatus.textContent = page.lines.length ? `${page.lines.length} new` : "live";
   } catch (error) {
     if (error.message !== "unauthorized") ui.logStatus.textContent = "stream lost";
   }
@@ -480,7 +484,7 @@ function appendLogLines(lines) {
     const at = document.createElement("span");
     at.className = "at";
     at.textContent = formatClock(line.record.t);
-    at.title = new Date(line.record.t).toISOString();
+    at.title = new Date(line.record.t).toLocaleString();
     const text = document.createElement("span");
     text.className = "text";
     text.textContent = describeRecord(line.record);
@@ -525,12 +529,9 @@ function describeRecord(record) {
 
 function formatClock(ms) {
   const date = new Date(ms);
-  const pad = (value, width = 2) => String(value).padStart(width, "0");
-  return (
-    `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ` +
-    `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}.` +
-    pad(date.getMilliseconds(), 3)
-  );
+  const pad = (value) => String(value).padStart(2, "0");
+  // The panel tails live data; the full local timestamp stays in the title.
+  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
 }
 
 // ------------------------------------------------------------------- trends
@@ -1076,7 +1077,9 @@ function bindEvents() {
     if (logLive) refreshLogs();
   });
   ui.logTelemetry.addEventListener("change", () => {
-    logIncludeTelemetry = ui.logTelemetry.checked;
+    // Switching the 10 Hz rows changes the cursor space as well, so reload the
+    // newest page instead of waiting for the next event.
+    startLog();
   });
   ui.logClear.addEventListener("click", () => {
     ui.logList.replaceChildren();
@@ -1144,9 +1147,24 @@ function bindEvents() {
     else redrawCanvases();
   });
 
-  ui.netRefresh.addEventListener("click", refreshInterfaces);
   ui.netScan.addEventListener("click", scanNetworks);
   ui.netConnect.addEventListener("click", connectNetwork);
+  ui.settings.addEventListener("click", () => {
+    refreshInterfaces();
+    if (!ui.networkDialog.open) ui.networkDialog.showModal();
+  });
+  ui.networkDialog.addEventListener("click", (event) => {
+    if (event.target !== ui.networkDialog) return;
+    // Clicks inside the panel's padding must not dismiss it; only the
+    // backdrop lies outside the dialog box.
+    const box = ui.networkDialog.getBoundingClientRect();
+    const outside =
+      event.clientX < box.left ||
+      event.clientX > box.right ||
+      event.clientY < box.top ||
+      event.clientY > box.bottom;
+    if (outside) ui.networkDialog.close();
+  });
   ui.netList.addEventListener("change", () => {
     if (ui.netList.value) ui.netSsid.value = ui.netList.value;
   });
@@ -1158,15 +1176,30 @@ async function refreshInterfaces() {
   if (!loggedIn) return;
   try {
     const data = await api("/api/network");
+    const interfaces = data.interfaces || [];
+    const wifiLabel = wifiSummary(data.wifi);
+    const ethernet = interfaces.find((iface) => iface.name.startsWith("eth") && iface.ipv4);
+    const summary = [
+      wifiLabel,
+      ethernet ? `Ethernet ${ethernet.ipv4}` : "",
+    ].filter(Boolean);
+    ui.netSummary.textContent = summary.length ? summary.join(" · ") : "no active network";
+    ui.netSummary.className =
+      "net-summary small " +
+      (data.wifi && data.wifi.signal != null ? signalClass(data.wifi.signal) : "");
+
     const fragment = document.createDocumentFragment();
-    for (const iface of data.interfaces || []) {
+    for (const iface of interfaces) {
       const row = document.createElement("div");
       row.className = "iface";
       const name = document.createElement("b");
       name.textContent = iface.name;
       const address = document.createElement("span");
       address.className = "addr";
-      address.textContent = [iface.state, iface.ipv4, iface.connection].filter(Boolean).join(" · ");
+      const wifi = iface.name === "wlan0" ? wifiDetail(data.wifi) : "";
+      address.textContent = [iface.state, iface.ipv4, wifi || iface.connection]
+        .filter(Boolean)
+        .join(" · ");
       const mac = document.createElement("span");
       mac.className = "addr";
       mac.textContent = iface.mac;
@@ -1183,6 +1216,28 @@ async function refreshInterfaces() {
   } catch (error) {
     if (error.message !== "unauthorized") ui.netStatus.textContent = error.message;
   }
+}
+
+function wifiSummary(wifi) {
+  if (!wifi) return "";
+  const role = wifi.mode === "access-point" ? "access point" : "station";
+  const parts = [`Wi-Fi ${role}`];
+  if (wifi.ssid) parts.push(wifi.ssid);
+  if (wifi.signal != null) parts.push(`${wifi.signal}% signal`);
+  return parts.join(" · ");
+}
+
+function wifiDetail(wifi) {
+  if (!wifi) return "";
+  const parts = [wifi.mode === "access-point" ? "AP" : "station"];
+  if (wifi.ssid) parts.push(wifi.ssid);
+  if (wifi.signal != null) parts.push(`${wifi.signal}%`);
+  return parts.join(" ");
+}
+
+function signalClass(signal) {
+  if (signal >= 60) return "";
+  return signal >= 35 ? "warn-text" : "bad-text";
 }
 
 async function scanNetworks() {
