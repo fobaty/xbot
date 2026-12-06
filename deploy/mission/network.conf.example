@@ -12,5 +12,7 @@ PASS=replace-with-a-long-password
 
 # Gateway and subnet served to access-point clients. NetworkManager's shared
 # IPv4 mode provides DHCP and DNS; the manager adds the NAT and forwarding
-# rules for internet access through the uplink.
-GATEWAY=192.168.10.1
+# rules for internet access through the uplink. The range must not collide with
+# the uplink LAN: a previous default of 192.168.10.1 duplicated a common office
+# router and broke clients joined to both networks.
+GATEWAY=192.168.11.1

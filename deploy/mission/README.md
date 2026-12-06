@@ -178,7 +178,7 @@ one of two exclusive modes:
    that is currently in range, and keeps that station link;
 2. if no saved network answers, it serves the access point on `wlan0` at
    `GATEWAY` with DHCP and DNS from NetworkManager's shared mode;
-3. with an uplink it sets `ip_forward`, masquerades `192.168.10.0/24` out of the
+3. with an uplink it sets `ip_forward`, masquerades `192.168.11.0/24` out of the
    default-route interface and inserts `FORWARD` accept rules in both
    directions, so AP clients get internet even when another firewall owns the
    `FORWARD` policy.
@@ -193,7 +193,7 @@ saved uplink from scratch.
 # /etc/xbot/network.conf
 SSID=XBOT_C15D            # access point name
 PASS=xBot54321            # WPA2-PSK passphrase (8..=63 characters)
-GATEWAY=192.168.10.1      # AP subnet and gateway
+GATEWAY=192.168.11.1      # AP subnet and gateway; must not collide with the LAN
 ```
 
 The access point profile is rebuilt on every run on channel `7`, with WPA2-PSK
@@ -317,7 +317,7 @@ Run with the wheels lifted and the kill switch reachable.
 
 | Case | Expected |
 |---|---|
-| No uplink, no saved profile | `XBOT_XXXX` AP appears at `192.168.10.1`; page loads |
+| No uplink, no saved profile | `XBOT_XXXX` AP appears at `192.168.11.1`; page loads |
 | Saved uplink reachable | Robot joins the LAN; no access point is served |
 | Wrong uplink password | Hotspot appears; journal names the failed profile |
 | AP activation fails | Radio is power-cycled once and retried; journal shows the retry |

@@ -89,7 +89,7 @@ write_network_config() {
 # range and serves the access point below only when none answers.
 SSID=XBOT_${suffix}
 PASS=xBot54321
-GATEWAY=192.168.10.1
+GATEWAY=192.168.11.1
 EOF
   chmod 0600 "${CONFIG_DIR}/network.conf"
   log "created ${CONFIG_DIR}/network.conf"

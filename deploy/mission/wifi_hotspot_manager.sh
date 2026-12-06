@@ -34,7 +34,11 @@ done
 
 STORED_FILE="/opt/xbot/.system_wifi_conn"
 PASS="xBot54321"
-GATEWAY="192.168.10.1"
+# The access point subnet must not collide with the uplink LAN. A previous
+# default of 192.168.10.1 duplicated a common office router address, so clients
+# joined to both networks sent every packet to the wrong gateway. The AP owns
+# 192.168.11.0/24; nothing else may be served from that range.
+GATEWAY="192.168.11.1"
 
 # Optional per-unit override written by the installer or by hand.
 AP_SETTINGS_FILE="/etc/xbot/network.conf"
@@ -47,8 +51,8 @@ if ! [[ "$GATEWAY" =~ ^([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})\.([0-9]{1,3})$ ]
     || [ "${BASH_REMATCH[2]}" -gt 255 ] \
     || [ "${BASH_REMATCH[3]}" -gt 255 ] \
     || [ "${BASH_REMATCH[4]}" -gt 255 ]; then
-    echo "WARN: invalid AP gateway '$GATEWAY', using default 192.168.10.1"
-    GATEWAY="192.168.10.1"
+    echo "WARN: invalid AP gateway '$GATEWAY', using default 192.168.11.1"
+    GATEWAY="192.168.11.1"
 fi
 
 # 1.5 Cleanup: earlier versions served the access point on the virtual uap0
@@ -87,12 +91,20 @@ bring_up_ap() {
     local log_file="/tmp/xbot_ap.log"
     : > "$log_file"
     nmcli connection add type wifi con-name "$SSID" ifname "$iface" ssid "$SSID" >> "$log_file" 2>&1
-    # PMF is explicitly disabled. The brcmfmac firmware on the Zero 2 W rejects
-    # the group-key install when 802.11w is negotiated, and clients then associate
+    # The hotspot is pinned to WPA2-PSK with CCMP only. Recent iOS and Android
+    # clients refuse an access point whose beacon offers TKIP or pre-RSN
+    # ciphers, and the firmware here mis-handles mixed offers.
+    #
+    # PMF is explicitly disabled with the symbolic value: the numeric enum is
+    # not stable across NetworkManager versions ("disable" is 1 here, but 2 on
+    # releases where the order differs). The brcmfmac firmware rejects the
+    # group-key install when 802.11w is negotiated, and clients then associate
     # but receive no unicast traffic.
     # shellcheck disable=SC2086 # the key/value pair is intentionally split
     nmcli connection modify "$SSID" wifi.mode ap wifi.band bg wifi.channel "$CHAN" \
-        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" wifi-sec.pmf 1 \
+        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" \
+        wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp \
+        wifi-sec.pmf disable \
         ipv4.addresses "$GATEWAY/24" ipv4.method shared ipv6.method ignore \
         connection.autoconnect no >> "$log_file" 2>&1
     sleep 1
