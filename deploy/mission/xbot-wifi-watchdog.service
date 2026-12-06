@@ -1,0 +1,13 @@
+[Unit]
+Description=XBOT Wi-Fi failover watchdog
+After=NetworkManager.service xbot-wifi.service
+Wants=xbot-wifi.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/xbot/wifi_hotspot_manager.sh --watch
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

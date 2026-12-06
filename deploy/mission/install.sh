@@ -77,6 +77,7 @@ if [[ -f ${SOURCE_DIR}/README.md ]]; then
 fi
 install -m 0644 "${SOURCE_DIR}/xbot-mission.service" "${SYSTEMD_DIR}/xbot-mission.service"
 install -m 0644 "${SOURCE_DIR}/xbot-wifi.service" "${SYSTEMD_DIR}/xbot-wifi.service"
+install -m 0644 "${SOURCE_DIR}/xbot-wifi-watchdog.service" "${SYSTEMD_DIR}/xbot-wifi-watchdog.service"
 
 write_network_config() {
   local mac suffix
@@ -128,9 +129,11 @@ configure_uart
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable xbot-wifi.service >/dev/null
+  systemctl enable xbot-wifi-watchdog.service >/dev/null
   systemctl enable xbot-mission.service >/dev/null
   if [[ ${XBOT_FIRSTRUN:-0} != 1 ]]; then
     systemctl restart xbot-wifi.service
+    systemctl restart xbot-wifi-watchdog.service
     systemctl restart xbot-mission.service
   fi
 fi

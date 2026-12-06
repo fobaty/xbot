@@ -13,6 +13,7 @@ moment the page or the link is lost.
 | `/usr/local/lib/xbot/wifi_hotspot_manager.sh` | Wi-Fi/network manager (LogicGate-compatible) |
 | `/etc/systemd/system/xbot-mission.service` | Web service unit |
 | `/etc/systemd/system/xbot-wifi.service` | Network manager unit |
+| `/etc/systemd/system/xbot-wifi-watchdog.service` | Uplink watchdog: starts the hotspot after 60 s without a link |
 | `/etc/xbot/mission.toml` | Bind address, web password, serial device, logging (0600) |
 | `/etc/xbot/network.conf` | AP SSID/password and gateway (0600) |
 | `/opt/xbot` | Installed `README.md` and the Wi-Fi manager's saved uplink |
@@ -159,8 +160,8 @@ protocol, which looks like "the change did not apply" rather than like a
 deployment error. When in doubt, run without the flag.
 
 `--full` syncs the bundle and runs `install.sh`, which is required when
-`xbot-mission.service`, `xbot-wifi.service` or `wifi_hotspot_manager.sh`
-change. The embedded page, `app.js` and `style.css` are served with
+`xbot-mission.service`, `xbot-wifi.service`, `xbot-wifi-watchdog.service` or
+`wifi_hotspot_manager.sh` change. The embedded page, `app.js` and `style.css` are served with
 `Cache-Control: no-store`, so a normal reload picks up the new UI without a
 hard refresh.
 
@@ -183,11 +184,13 @@ one of two exclusive modes:
    directions, so AP clients get internet even when another firewall owns the
    `FORWARD` policy.
 
-The mode is decided once at start: the access point does not appear while an
-uplink is connected, and the uplink is not retried while the access point is up.
-Restart the unit after the network changes. `--force-ap` disconnects the station
-and serves the hotspot regardless of saved networks; `--force` reconnects a
-saved uplink from scratch.
+The mode is decided once at start, and `xbot-wifi-watchdog.service` keeps
+watching afterwards: after 60 s without a usable uplink (the station profile is
+gone, or its gateway stops answering) it serves the hotspot, so an uplink that
+disappears after boot does not strand the robot. The station is not retried
+while the access point serves clients: restart `xbot-wifi` to return to
+station-first. `--force-ap` disconnects the station and serves the hotspot
+regardless of saved networks; `--force` reconnects a saved uplink from scratch.
 
 ```sh
 # /etc/xbot/network.conf
@@ -209,17 +212,19 @@ the AP name comes from `SSID` in `/etc/xbot/network.conf`.
 Every transition is logged:
 
 ```sh
-journalctl -u xbot-wifi -b
+journalctl -u xbot-wifi -u xbot-wifi-watchdog -b
 ```
 
 `xbot-wifi.service` is a oneshot unit: it configures the network once at boot
-and leaves the result in place. Restart it after changing the configuration or
-after moving the robot to another router.
+and leaves the result in place. `xbot-wifi-watchdog.service` then samples the
+uplink every 10 s and serves the hotspot after 60 s without one. Restart
+`xbot-wifi` after changing the configuration or after moving the robot to
+another router.
 
 ## Service operations
 
 ```sh
-systemctl status xbot-mission xbot-wifi
+systemctl status xbot-mission xbot-wifi xbot-wifi-watchdog
 journalctl -u xbot-mission -f
 curl -s http://127.0.0.1:8080/healthz
 ```
@@ -321,7 +326,7 @@ Run with the wheels lifted and the kill switch reachable.
 | Saved uplink reachable | Robot joins the LAN; no access point is served |
 | Wrong uplink password | Hotspot appears; journal names the failed profile |
 | AP activation fails | Radio is power-cycled once and retried; journal shows the retry |
-| Uplink lost after boot | Nothing changes until `systemctl restart xbot-wifi` |
+| Uplink lost after boot | Hotspot starts after 60 s without a usable uplink |
 | Browser hidden or closed while armed | Mission lease expires; Pico disarms mission authority |
 | UART unplugged while armed | Link error, web ARM latched off, zero setpoints sent |
 | Pico refuses ARM | Page names the rejection (gains, home, tilt, stale sensor, other authority) |
@@ -337,8 +342,10 @@ Run with the wheels lifted and the kill switch reachable.
   with 802.11n disabled held a client for 12 seconds in a bench test but was not
   verified further; use the station mode or an external access point until that
   is resolved.
-- `xbot-wifi.service` is a oneshot unit: it applies the configuration once at
-  boot. Restart it after moving the robot to another network.
+- `xbot-wifi.service` is a oneshot unit: it selects the uplink or the hotspot
+  once at boot. `xbot-wifi-watchdog.service` only fails over from station to
+  hotspot, never back: restart `xbot-wifi` after moving the robot to another
+  network.
 - The page is served over plain HTTP on a local network. Anyone with the
   password can drive while the robot is mission-armed; keep the AP password and
   web password secret and use the kill switch for emergencies.

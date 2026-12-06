@@ -62,7 +62,7 @@ fi
 rm -rf "${BUNDLE}"
 mkdir -p "${BUNDLE}"
 install -m 0755 "${built}" "${BUNDLE}/xbot-mission"
-for file in install.sh firstrun.sh wifi_hotspot_manager.sh xbot-mission.service xbot-wifi.service; do
+for file in install.sh firstrun.sh wifi_hotspot_manager.sh xbot-mission.service xbot-wifi.service xbot-wifi-watchdog.service; do
   install -m "$([[ ${file} == *.sh ]] && echo 0755 || echo 0644)" \
     "${SOURCE_DIR}/${file}" "${BUNDLE}/${file}"
 done
