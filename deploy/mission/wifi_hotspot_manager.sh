@@ -1,9 +1,21 @@
 #!/bin/bash
-# File: wifi_hotspot_manager.sh (XBOT concurrent AP + Station manager, LogicGate-derived)
+# XBOT Wi-Fi manager: joins a saved uplink and serves the access point.
+#
+# The radio is used in one of three layouts:
+#   - uplink only on single-vif radios (Pi 3B, Pi Zero W);
+#   - uplink on wlan0 plus AP on uap0 on dual-vif radios (Zero 2 W, Pi 4/5);
+#   - AP only when no saved network answers, on uap0 or wlan0.
+#
+# With --watch the manager leaves the radio alone and only samples the uplink.
+# After 60 s without a usable uplink it starts the hotspot once; an active AP is
+# never torn down, because rerunning the manager resets uap0 and drops clients.
+#
+# Usage: wifi_hotspot_manager.sh [--force] [--force-ap] [--watch] [SSID]
 
 # 1. Argument processing
 FORCE_RECONNECT=false
 FORCE_AP=false
+WATCH=false
 DEVICE_ID=$(cat /sys/class/net/wlan0/address 2>/dev/null | tr -d ':\n' | tail -c 4 | tr '[:lower:]' '[:upper:]')
 [ -z "$DEVICE_ID" ] && DEVICE_ID="UNIT"
 SSID="XBOT_${DEVICE_ID}" # Unique AP name derived from device ID
@@ -13,6 +25,8 @@ for arg in "$@"; do
         FORCE_RECONNECT=true
     elif [ "$arg" == "--force-ap" ]; then
         FORCE_AP=true
+    elif [ "$arg" == "--watch" ]; then
+        WATCH=true
     elif [ -n "$arg" ]; then
         # Backward-compatible positional argument: explicit SSID name
         SSID=$arg
@@ -54,6 +68,29 @@ wlan0_connected() {
     state=$(nmcli -t -g GENERAL.STATE device show wlan0 2>/dev/null)
     ip=$(nmcli -t -g IP4.ADDRESS device show wlan0 2>/dev/null)
     [ -n "$state" ] && [ -n "$ip" ] && echo "$state" | grep -qi connected
+}
+
+wlan0_gateway() {
+    ip route show default dev wlan0 2>/dev/null | awk '{print $3; exit}'
+}
+
+# A station link is only usable when the gateway answers. A profile that is
+# still "activated" after the router disappears would otherwise keep an old
+# lease and hide the outage from the failover loop.
+wlan0_usable() {
+    wlan0_connected || return 1
+    local gateway
+    gateway=$(wlan0_gateway)
+    [ -n "$gateway" ] || return 1
+    command -v ping >/dev/null 2>&1 || return 0
+    ping -c 1 -W 2 "$gateway" >/dev/null 2>&1
+}
+
+# The AP profile is named after the SSID and only ever bound to uap0 or wlan0.
+ap_active() {
+    local active
+    active=$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null)
+    grep -Fxq "${SSID}:uap0" <<< "$active" || grep -Fxq "${SSID}:wlan0" <<< "$active"
 }
 
 # Saved wireless profiles sorted by most recent connection first, never our own AP profile.
@@ -118,6 +155,38 @@ drop_uap0() {
         sudo iw dev uap0 del
     fi
 }
+
+# Long-running failover loop used by xbot-wifi-watchdog.service. Rerunning the
+# whole manager on every tick deletes and recreates uap0, which resets the AP
+# and changes its BSSID, so clients can never finish associating. The loop only
+# starts a hotspot when the uplink has been unusable for 60 s and no AP is
+# already serving.
+watch_loop() {
+    local misses=0
+    echo "Watching the wlan0 uplink every 10 s."
+    while true; do
+        if wlan0_usable; then
+            misses=0
+        elif ap_active; then
+            # Clients are already served by an AP; leave that link alone.
+            misses=0
+        else
+            misses=$((misses + 1))
+            echo "Uplink unusable for $((misses * 10)) s and no AP is active."
+            if [ "$misses" -ge 6 ]; then
+                echo "Starting the hotspot after 60 s without an uplink."
+                "$0" || echo "WARN: hotspot activation failed; retrying in 60 s."
+                misses=0
+            fi
+        fi
+        sleep 10
+    done
+}
+
+if [ "$WATCH" = true ]; then
+    watch_loop
+    exit 0
+fi
 
 # 2. Pick the network to join.
 CONNECTED=false

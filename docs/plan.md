@@ -121,15 +121,22 @@ emergency path. The automation layer in § A inherits the same rule and adds no
 new arming path.
 
 Network policy: the manager joins the last saved uplink, then any other saved
-network in range, and keeps that station link; only when none answers does it
-serve the access point on `wlan0`. The two modes never run together, because on
-the Zero 2 W radio an access point beside a station link drops every client. The
-AP is pinned to channel 7 with WPA2-PSK and PMF disabled, which the brcmfmac
-firmware requires; a failed activation recycles the radio once and retries. NAT
-and forwarding are explicit (`iptables`/`nft`, `ip_forward=1`, `FORWARD` accept
-rules) so AP clients keep internet when another firewall owns the policy; the AP
-subnet is `192.168.10.0/24`. The implementation is independent and no sibling
-project is a build dependency.
+network in range, and keeps that station link. On a dual-vif radio (Zero 2 W,
+Pi 4/5) it also serves the access point on `uap0` beside the uplink; on a
+single-vif radio (Pi 3B, Pi Zero W) the two roles are exclusive, because that
+radio drops every client when an access point runs beside a station. With no
+saved network it serves the access point on `uap0` or `wlan0`. The AP is
+WPA2-PSK, follows the station channel when one exists and otherwise uses channel
+7, with PMF disabled on the `wlan0` fallback and left at the NetworkManager
+default on `uap0`; a failed activation recycles the radio once and retries. The
+watchdog samples the uplink every 10 s and starts the hotspot after 60 s
+without one, but never reruns the manager while an AP is active, so the AP BSSID
+stays stable. NAT and forwarding are explicit (`iptables`/`nft`,
+`ip_forward=1`, `FORWARD` accept rules) so AP clients keep internet when another
+firewall owns the policy; the AP subnet is `192.168.11.0/24`. `install.sh`
+prepares NetworkManager, writes `/etc/xbot/network.conf`, enables both units and
+starts them. The implementation is independent and no sibling project is a build
+dependency.
 
 ## A — Mission automation and application catalog
 

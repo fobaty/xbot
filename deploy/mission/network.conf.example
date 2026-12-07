@@ -1,8 +1,10 @@
 # Example Wi-Fi configuration.
 #
-# install.sh writes the real file to /etc/xbot/network.conf with mode 0600.
-# The manager rebuilds the access point profile from these values on every run,
-# so an edit takes effect after `sudo systemctl restart xbot-wifi`.
+# install.sh writes the real file to /etc/xbot/network.conf with mode 0600,
+# enables xbot-wifi.service and xbot-wifi-watchdog.service and starts them, so
+# the AP or uplink comes up without a manual step. The manager rebuilds the
+# access point profile from these values on every run, so an edit takes effect
+# after `sudo systemctl restart xbot-wifi`.
 # PASS must contain 8..=63 characters for WPA-PSK.
 
 # Access point name and password. install.sh provisions XBOT_<last 4 MAC

@@ -40,6 +40,44 @@ boot_dir() {
   fi
 }
 
+# NetworkManager is the only backend the Wi-Fi manager drives. A fresh image can
+# still have the radio soft-blocked or wlan0 unmanaged, which looks like a
+# broken hotspot, so put both into a known state before the units start.
+prepare_network() {
+  local tries=0
+  # The first-boot hook runs before multi-user.target, so NetworkManager is not
+  # available yet. The reboot that follows starts it and the network units.
+  if [[ ${XBOT_FIRSTRUN:-0} == 1 ]]; then
+    return 0
+  fi
+  if ! command -v systemctl >/dev/null 2>&1; then
+    return 0
+  fi
+  if ! command -v nmcli >/dev/null 2>&1; then
+    log "warning: nmcli not found; install NetworkManager to use the Wi-Fi manager"
+    return 0
+  fi
+  until systemctl is-active --quiet NetworkManager 2>/dev/null; do
+    tries=$((tries + 1))
+    if [[ ${tries} -ge 10 ]]; then
+      log "warning: NetworkManager is not running; the Wi-Fi manager will not start"
+      return 0
+    fi
+    sleep 1
+  done
+  if command -v rfkill >/dev/null 2>&1; then
+    rfkill unblock wifi >/dev/null 2>&1 || true
+  fi
+  nmcli radio wifi on >/dev/null 2>&1 || log "warning: could not enable the Wi-Fi radio"
+  if nmcli -t -f DEVICE,STATE device status 2>/dev/null | grep -qx 'wlan0:unmanaged'; then
+    if nmcli device set wlan0 managed yes >/dev/null 2>&1; then
+      log "handed wlan0 to NetworkManager"
+    else
+      log "warning: wlan0 is unmanaged; remove it from NetworkManager's unmanaged list"
+    fi
+  fi
+}
+
 configure_uart() {
   local boot
   boot=$(boot_dir)
@@ -125,22 +163,43 @@ EOF
 fi
 
 configure_uart
+prepare_network
+
+password=$(sed -n 's/^password = "\(.*\)"$/\1/p' "${CONFIG_DIR}/mission.toml" | head -n 1)
+ap_ssid=$(sed -n 's/^SSID=\(.*\)$/\1/p' "${CONFIG_DIR}/network.conf" | head -n 1)
+ap_password=$(sed -n 's/^PASS=\(.*\)$/\1/p' "${CONFIG_DIR}/network.conf" | head -n 1)
+ap_gateway=$(sed -n 's/^GATEWAY=\(.*\)$/\1/p' "${CONFIG_DIR}/network.conf" | head -n 1)
+ap_gateway=${ap_gateway:-192.168.11.1}
+
+# Report the mode the manager selected, so the serial console and the SSH
+# session show whether the robot joined an uplink or serves its own AP.
+report_network() {
+  local ssid=$1 gateway=$2 active uplink
+  command -v nmcli >/dev/null 2>&1 || return 0
+  active=$(nmcli -t -f NAME,DEVICE connection show --active 2>/dev/null || true)
+  if [[ -n ${active} ]] && grep -qF "${ssid}:" <<<"${active}"; then
+    log "access point:   ${ssid} on $(grep -F "${ssid}:" <<<"${active}" | head -n 1 | cut -d: -f2) (${gateway})"
+  fi
+  uplink=$(awk -F: -v ssid="${ssid}" '$1 != ssid && $2 == "wlan0" { print $1; exit }' <<<"${active}")
+  if [[ -n ${uplink} ]]; then
+    log "uplink:         ${uplink} on wlan0"
+  fi
+}
 
 if command -v systemctl >/dev/null 2>&1; then
   systemctl daemon-reload
   systemctl enable xbot-wifi.service >/dev/null
   systemctl enable xbot-wifi-watchdog.service >/dev/null
   systemctl enable xbot-mission.service >/dev/null
+  # The first-boot hook runs before multi-user.target and reboots at the end,
+  # so the enabled units start with the new UART on the next boot.
   if [[ ${XBOT_FIRSTRUN:-0} != 1 ]]; then
-    systemctl restart xbot-wifi.service
-    systemctl restart xbot-wifi-watchdog.service
+    systemctl restart xbot-wifi.service || log "warning: xbot-wifi failed; see journalctl -u xbot-wifi"
+    systemctl restart xbot-wifi-watchdog.service || log "warning: the Wi-Fi watchdog failed to start"
     systemctl restart xbot-mission.service
   fi
+  report_network "${ap_ssid}" "${ap_gateway}"
 fi
-
-password=$(sed -n 's/^password = "\(.*\)"$/\1/p' "${CONFIG_DIR}/mission.toml" | head -n 1)
-ap_ssid=$(sed -n 's/^SSID=\(.*\)$/\1/p' "${CONFIG_DIR}/network.conf" | head -n 1)
-ap_password=$(sed -n 's/^PASS=\(.*\)$/\1/p' "${CONFIG_DIR}/network.conf" | head -n 1)
 
 log "installed. Web UI: http://<robot-ip>:8080"
 log "web password:   ${password}"
