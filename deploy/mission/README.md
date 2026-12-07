@@ -213,13 +213,16 @@ GATEWAY=192.168.11.1      # AP subnet and gateway; must not collide with the LAN
 ```
 
 The access point profile is rebuilt on every manager run, not on every watchdog
-tick. It uses WPA2-PSK; on a concurrent link it follows the station channel, and
-with no uplink it uses channel `7` (also the fallback when the scan reports
-none). PMF is explicitly disabled on the `wlan0` fallback and left at the
-NetworkManager default on `uap0`: the brcmfmac firmware can reject the group-key
-install when 802.11w is negotiated, after which clients associate but receive no
-unicast traffic. A failed activation recycles the radio (Wi-Fi off/on) and
-retries once, because brcmfmac can stay wedged in station mode otherwise.
+tick. It uses WPA2-PSK with CCMP for both pairwise and group ciphers, and PMF is
+disabled. On a concurrent link it follows the station channel; with no uplink it
+uses channel `7` (also the fallback when the scan reports none). The pinned
+profile matters: left at its defaults, NetworkManager announces WPA2/WPA3
+transition mode (SAE) and a TKIP group cipher, and clients reject that mix, so
+no station completes the 4-way handshake. The brcmfmac firmware also mishandles
+802.11w when it is negotiated and can reject the group-key install, after which
+clients associate but receive no unicast traffic. A failed activation recycles
+the radio (Wi-Fi off/on) and retries once, because brcmfmac can stay wedged in
+station mode otherwise.
 
 The web page's **Network** dialog reports the role of `wlan0` and `uap0`
 (station or access point), the SSID each joined or serves, the channel and
@@ -343,7 +346,7 @@ Run with the wheels lifted and the kill switch reachable.
 | Case | Expected |
 |---|---|
 | No uplink, no saved profile | `XBOT_XXXX` AP appears at `192.168.11.1`; page loads |
-| Saved uplink reachable | Robot joins the LAN and serves `XBOT_XXXX` on `uap0` beside it |
+| Saved uplink reachable | Robot joins the LAN and serves `XBOT_XXXX` on `uap0` on the same channel |
 | AP client associates | BSSID stays stable, DHCP lease arrives, page loads through the AP |
 | Wrong uplink password | Hotspot appears; journal names the failed profile |
 | AP activation fails | Radio is power-cycled once and retried; journal shows the retry |

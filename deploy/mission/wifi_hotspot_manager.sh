@@ -102,14 +102,15 @@ bring_up_ap() {
     local iface="$1"
     local may_recycle="${2:-true}"
     local log_file="/tmp/xbot_ap.log"
-    local pmf_arg=""
     : > "$log_file"
     nmcli connection add type wifi con-name "$SSID" ifname "$iface" ssid "$SSID" >> "$log_file" 2>&1
-    if [ "$iface" = "wlan0" ]; then
-        pmf_arg="wifi-sec.pmf 1"
-    fi
-    nmcli connection modify "$SSID" wifi.mode ap wifi.band bg wifi.channel "$CHAN" \
-        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" $pmf_arg \
+    # brcmfmac advertises WPA2/WPA3 transition mode and a TKIP group cipher by
+    # default, and clients reject that mix (no station ever completes the
+    # 4-way handshake). Pin the profile to WPA2-PSK with CCMP only and disable
+    # PMF, which the firmware also mishandles when it negotiates 802.11w.
+    nmcli connection modify "$SSID" wifi.mode ap wifi.band "$BAND" wifi.channel "$CHAN" \
+        wifi-sec.key-mgmt wpa-psk wifi-sec.psk "$PASS" \
+        wifi-sec.proto rsn wifi-sec.pairwise ccmp wifi-sec.group ccmp wifi-sec.pmf 1 \
         ipv4.addresses "$GATEWAY/24" ipv4.method shared ipv6.method ignore \
         connection.autoconnect no >> "$log_file" 2>&1
     sleep 1
@@ -193,6 +194,11 @@ CONNECTED=false
 TARGET=$(saved_profiles | head -n 1)
 if [ -n "$TARGET" ]; then
     echo "Trying last connected network: $TARGET"
+    # --force drops the existing profile first, so a stuck association or a
+    # stale lease cannot keep the old link alive.
+    if [ "$FORCE_RECONNECT" = true ]; then
+        nmcli connection down "$TARGET" >/dev/null 2>&1
+    fi
     if nmcli -w 20 connection up "$TARGET" ifname wlan0 >/dev/null 2>&1; then
         echo "Connected to $TARGET."
         echo "$TARGET" > "$STORED_FILE"
@@ -221,9 +227,27 @@ fi
 wlan0_connected && CONNECTED=true
 
 # 3. Determine channel
+# The Zero 2 W has a single wiphy, so the access point has to beacon on the
+# station's channel; an AP on another channel is visible but clients cannot
+# associate. Read the live wlan0 channel: the scan cache can list several BSSIDs
+# of the same SSID with different channels, and only one of them is in use.
+station_channel() {
+    local chan
+    chan=$(sudo iw dev wlan0 info 2>/dev/null | sed -n 's/^[[:space:]]*channel \([0-9][0-9]*\).*/\1/p' | head -n 1)
+    if [ -z "$chan" ]; then
+        chan=$(nmcli -t -f IN-USE,CHAN device wifi list 2>/dev/null | awk -F: '$1 == "*" { print $2; exit }')
+    fi
+    echo "$chan"
+}
+
 sleep 2
-CHAN=$(nmcli -f IN-USE,CHAN device wifi | grep '*' | awk '{print $2}' | head -n 1)
-[ -z "$CHAN" ] && CHAN="7"
+CHAN=$(station_channel)
+BAND="bg"
+if [ -z "$CHAN" ]; then
+    CHAN="7"
+elif [ "$CHAN" -gt 14 ] 2>/dev/null; then
+    BAND="a"
+fi
 
 # 4. Hotspot (Concurrent uap0 + wlan0)
 nmcli -t -f NAME connection show | grep -Fx "${SSID}" | xargs -I{} nmcli connection delete "{}" >/dev/null 2>&1

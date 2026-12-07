@@ -126,9 +126,10 @@ Pi 4/5) it also serves the access point on `uap0` beside the uplink; on a
 single-vif radio (Pi 3B, Pi Zero W) the two roles are exclusive, because that
 radio drops every client when an access point runs beside a station. With no
 saved network it serves the access point on `uap0` or `wlan0`. The AP is
-WPA2-PSK, follows the station channel when one exists and otherwise uses channel
-7, with PMF disabled on the `wlan0` fallback and left at the NetworkManager
-default on `uap0`; a failed activation recycles the radio once and retries. The
+WPA2-PSK with CCMP only, PMF disabled and pinned to the station channel when one
+exists (channel 7 otherwise); NetworkManager's default WPA2/WPA3 transition mode
+with a TKIP group cipher is rejected by clients. A failed activation recycles the
+radio once and retries. The
 watchdog samples the uplink every 10 s and starts the hotspot after 60 s
 without one, but never reruns the manager while an AP is active, so the AP BSSID
 stays stable. NAT and forwarding are explicit (`iptables`/`nft`,
