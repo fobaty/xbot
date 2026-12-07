@@ -3,16 +3,25 @@
 //! Framing, COBS and CRC live in `xbot-core`; this module owns the mission
 //! payload layouts used by the Raspberry Pi service.
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
     encode_mission, MissionHeader, MISSION_FLAG_ARM, MISSION_FLAG_DISARM, MISSION_VERSION,
-    TYPE_SETPOINT,
+    TYPE_HOME_CMD, TYPE_SETPOINT,
 };
 use xbot_core::state::State;
 
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const DETAIL_PAYLOAD_LEN: usize = 31;
+pub const RADIO_PAYLOAD_LEN: usize = 10;
+pub const HOME_PAYLOAD_LEN: usize = 7;
+pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
+/// RADIO flag bit 0: a CRSF link statistics sample is present.
+const RADIO_LINK_PRESENT: u8 = 0x01;
+/// HOME flag bit 0: the trim is recorded and the value is meaningful.
+const HOME_TRIM_PRESENT: u8 = 0x01;
+/// HOME_BASE flag bit 0: `robot.toml` carries a compiled baseline trim.
+const HOME_BASE_TRIM_PRESENT: u8 = 0x01;
 pub const COMMAND_SCALE: f32 = 1000.0;
 /// `u16::MAX` in the age fields means "no sample", not "49 days old".
 const AGE_NONE: u16 = u16::MAX;
@@ -80,6 +89,200 @@ impl Detail {
         let index = ((self.heading_deg + 22.5) / 45.0) as usize % POINTS.len();
         POINTS[index]
     }
+}
+
+/// Uplink quality reported by the CRSF receiver. `age_ms` is the receiver-side
+/// age of the sample, so a stopped statistics stream is visible even while the
+/// RADIO frame itself keeps arriving.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioLink {
+    pub rssi_dbm: i16,
+    pub lq: u8,
+    pub snr_db: i8,
+    pub active_antenna: u8,
+    pub rf_mode: u8,
+    pub tx_power: u8,
+    pub age_ms: u32,
+}
+
+/// Capture mode requested by the operator.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HomeMode {
+    Manual,
+    Auto,
+    /// Drop the RAM capture and return to `[control] pitch_trim_deg`.
+    Restore,
+}
+
+impl HomeMode {
+    pub const fn code(self) -> u8 {
+        match self {
+            Self::Manual => 0,
+            Self::Auto => 1,
+            Self::Restore => 2,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Auto => "auto",
+            Self::Restore => "restore",
+        }
+    }
+}
+
+/// Decoded HOME status: capture phase, progress and the trim currently in use.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeStatus {
+    pub phase: u8,
+    pub reject: u8,
+    pub progress: u8,
+    pub mode: u8,
+    pub trim_deg: Option<f32>,
+}
+
+impl HomeStatus {
+    pub fn phase_label(&self) -> &'static str {
+        home_phase_label(self.phase).unwrap_or("unknown")
+    }
+
+    pub fn reject_label(&self) -> &'static str {
+        home_reject_label(self.reject).unwrap_or("unknown")
+    }
+
+    pub fn mode_label(&self) -> &'static str {
+        home_mode_label(self.mode).unwrap_or("unknown")
+    }
+}
+
+fn home_phase_label(code: u8) -> Option<&'static str> {
+    match code {
+        0 => Some("idle"),
+        1 => Some("capturing"),
+        2 => Some("applied"),
+        3 => Some("rejected"),
+        _ => None,
+    }
+}
+
+fn home_reject_label(code: u8) -> Option<&'static str> {
+    match code {
+        0 => Some("none"),
+        1 => Some("DISARM before manual home"),
+        2 => Some("auto home needs BALANCE"),
+        3 => Some("calibration already running"),
+        4 => Some("IMU data is stale"),
+        5 => Some("angle outside the tilt limit"),
+        6 => Some("not enough low-correction samples"),
+        7 => Some("angle is not finite"),
+        8 => Some("calibration cancelled by a state change"),
+        _ => None,
+    }
+}
+
+fn home_mode_label(code: u8) -> Option<&'static str> {
+    match code {
+        0 => Some("manual"),
+        1 => Some("auto"),
+        2 => Some("restore"),
+        _ => None,
+    }
+}
+
+/// Encodes a HOME command. The Pico validates the state and IMU freshness; this
+/// only carries the requested mode.
+pub fn encode_home_command(
+    sequence: u16,
+    timestamp_us: u32,
+    mode: HomeMode,
+    output: &mut [u8],
+) -> Result<usize, CoreError> {
+    let header = MissionHeader {
+        version: MISSION_VERSION,
+        kind: TYPE_HOME_CMD,
+        flags: 0,
+        seq: sequence,
+        timestamp_us,
+    };
+    encode_mission(&header, &[mode.code()], output)
+}
+
+/// Decodes a HOME payload. Unknown phase, reject or mode codes are rejected
+/// instead of being shown as a plausible status.
+pub fn decode_home(payload: &[u8]) -> Result<HomeStatus, CoreError> {
+    if payload.len() != HOME_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    if payload[0] & !HOME_TRIM_PRESENT != 0 {
+        return Err(CoreError::OutOfRange);
+    }
+    if home_phase_label(payload[1]).is_none()
+        || home_reject_label(payload[2]).is_none()
+        || home_mode_label(payload[4]).is_none()
+        || payload[3] > 100
+    {
+        return Err(CoreError::OutOfRange);
+    }
+    let trim_deg = (payload[0] & HOME_TRIM_PRESENT != 0)
+        .then(|| f32::from(i16::from_le_bytes([payload[5], payload[6]])) / 100.0);
+    Ok(HomeStatus {
+        phase: payload[1],
+        reject: payload[2],
+        progress: payload[3],
+        mode: payload[4],
+        trim_deg,
+    })
+}
+
+/// Decoded HOME_BASE payload: the compiled `robot.toml` trim.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeBaseStatus {
+    pub baseline_trim_deg: Option<f32>,
+}
+
+/// Decodes a HOME_BASE payload. An absent flag is a legitimate "the compiled
+/// configuration has no trim", not an error.
+pub fn decode_home_base(payload: &[u8]) -> Result<HomeBaseStatus, CoreError> {
+    if payload.len() != HOME_BASE_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    if payload[0] & !HOME_BASE_TRIM_PRESENT != 0 {
+        return Err(CoreError::OutOfRange);
+    }
+    let baseline_trim_deg = (payload[0] & HOME_BASE_TRIM_PRESENT != 0)
+        .then(|| f32::from(i16::from_le_bytes([payload[1], payload[2]])) / 100.0);
+    Ok(HomeBaseStatus { baseline_trim_deg })
+}
+
+/// Decodes a RADIO payload. `Ok(None)` is an explicit "receiver has not
+/// produced a link sample yet", so the dashboard can distinguish it from a
+/// genuine 0 % link.
+pub fn decode_radio(payload: &[u8]) -> Result<Option<RadioLink>, CoreError> {
+    if payload.len() != RADIO_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    if payload[9] & RADIO_LINK_PRESENT == 0 {
+        return Ok(None);
+    }
+    let age = u16::from_le_bytes([payload[7], payload[8]]);
+    let lq = payload[2];
+    if lq > 100 || age == AGE_NONE || payload[4] > 1 {
+        return Err(CoreError::OutOfRange);
+    }
+    Ok(Some(RadioLink {
+        rssi_dbm: i16::from_le_bytes([payload[0], payload[1]]),
+        lq,
+        snr_db: payload[3] as i8,
+        active_antenna: payload[4],
+        rf_mode: payload[5],
+        tx_power: payload[6],
+        age_ms: u32::from(age),
+    }))
 }
 
 /// Maps a wire fault index to its stable label. The order is `FaultCode` in
@@ -427,5 +630,139 @@ mod tests {
         let mut payload = detail_payload();
         payload[0..2].copy_from_slice(&36_000u16.to_le_bytes());
         assert_eq!(decode_detail(&payload), Err(CoreError::OutOfRange));
+    }
+
+    fn radio_payload() -> [u8; RADIO_PAYLOAD_LEN] {
+        let mut payload = [0u8; RADIO_PAYLOAD_LEN];
+        payload[0..2].copy_from_slice(&(-72i16).to_le_bytes());
+        payload[2] = 88;
+        payload[3] = (-6i8) as u8;
+        payload[4] = 1;
+        payload[5] = 2;
+        payload[6] = 3;
+        payload[7..9].copy_from_slice(&250u16.to_le_bytes());
+        payload[9] = RADIO_LINK_PRESENT;
+        payload
+    }
+
+    #[test]
+    fn radio_decodes_the_uplink_and_the_receiver_age() {
+        let link = decode_radio(&radio_payload()).unwrap().unwrap();
+        assert_eq!(link.rssi_dbm, -72);
+        assert_eq!(link.lq, 88);
+        assert_eq!(link.snr_db, -6);
+        assert_eq!(link.active_antenna, 1);
+        assert_eq!(link.rf_mode, 2);
+        assert_eq!(link.tx_power, 3);
+        assert_eq!(link.age_ms, 250);
+    }
+
+    #[test]
+    fn absent_radio_is_not_decoded_as_zero_quality() {
+        let mut payload = radio_payload();
+        payload[9] = 0;
+        assert_eq!(decode_radio(&payload), Ok(None));
+    }
+
+    #[test]
+    fn bad_radio_samples_are_rejected() {
+        assert_eq!(
+            decode_radio(&[0u8; RADIO_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut payload = radio_payload();
+        payload[2] = 101;
+        assert_eq!(decode_radio(&payload), Err(CoreError::OutOfRange));
+        payload = radio_payload();
+        payload[7..9].copy_from_slice(&AGE_NONE.to_le_bytes());
+        assert_eq!(decode_radio(&payload), Err(CoreError::OutOfRange));
+        payload = radio_payload();
+        payload[4] = 2;
+        assert_eq!(decode_radio(&payload), Err(CoreError::OutOfRange));
+    }
+
+    #[test]
+    fn home_command_frame_carries_only_the_mode() {
+        let mut output = [0u8; 128];
+        let length = encode_home_command(9, 10, HomeMode::Auto, &mut output).unwrap();
+        let mut decoded = [0u8; 64];
+        let frame = xbot_core::protocol::decode_mission(&output[..length], &mut decoded).unwrap();
+        assert_eq!(frame.header.kind, TYPE_HOME_CMD);
+        assert_eq!(frame.header.seq, 9);
+        assert_eq!(frame.payload, &[HomeMode::Auto.code()]);
+    }
+
+    fn home_payload() -> [u8; HOME_PAYLOAD_LEN] {
+        let mut payload = [0u8; HOME_PAYLOAD_LEN];
+        payload[0] = HOME_TRIM_PRESENT;
+        payload[1] = 2;
+        payload[2] = 0;
+        payload[3] = 100;
+        payload[4] = HomeMode::Auto.code();
+        payload[5..7].copy_from_slice(&(-140i16).to_le_bytes());
+        payload
+    }
+
+    #[test]
+    fn home_status_decodes_the_trim_and_labels() {
+        let home = decode_home(&home_payload()).unwrap();
+        assert_eq!(home.phase_label(), "applied");
+        assert_eq!(home.reject_label(), "none");
+        assert_eq!(home.mode_label(), "auto");
+        assert_eq!(home.progress, 100);
+        assert_eq!(home.trim_deg, Some(-1.4));
+    }
+
+    #[test]
+    fn absent_home_trim_is_not_reported_as_zero() {
+        let mut payload = home_payload();
+        payload[0] = 0;
+        payload[5..7].copy_from_slice(&0i16.to_le_bytes());
+        assert_eq!(decode_home(&payload).unwrap().trim_deg, None);
+    }
+
+    #[test]
+    fn bad_home_status_is_rejected_instead_of_guessed() {
+        assert_eq!(
+            decode_home(&[0u8; HOME_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut payload = home_payload();
+        payload[1] = 9;
+        assert_eq!(decode_home(&payload), Err(CoreError::OutOfRange));
+        payload = home_payload();
+        payload[2] = 9;
+        assert_eq!(decode_home(&payload), Err(CoreError::OutOfRange));
+        payload = home_payload();
+        payload[3] = 101;
+        assert_eq!(decode_home(&payload), Err(CoreError::OutOfRange));
+        payload = home_payload();
+        payload[4] = 9;
+        assert_eq!(decode_home(&payload), Err(CoreError::OutOfRange));
+        payload = home_payload();
+        payload[0] = 0x80;
+        assert_eq!(decode_home(&payload), Err(CoreError::OutOfRange));
+    }
+
+    #[test]
+    fn home_base_decodes_the_compiled_trim_and_absence() {
+        let mut payload = [0u8; HOME_BASE_PAYLOAD_LEN];
+        payload[0] = HOME_BASE_TRIM_PRESENT;
+        payload[1..3].copy_from_slice(&(-140i16).to_le_bytes());
+        assert_eq!(
+            decode_home_base(&payload).unwrap().baseline_trim_deg,
+            Some(-1.4)
+        );
+
+        payload = [0u8; HOME_BASE_PAYLOAD_LEN];
+        assert_eq!(decode_home_base(&payload).unwrap().baseline_trim_deg, None);
+
+        assert_eq!(
+            decode_home_base(&[0u8; HOME_BASE_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        payload = [0u8; HOME_BASE_PAYLOAD_LEN];
+        payload[0] = 0x80;
+        assert_eq!(decode_home_base(&payload), Err(CoreError::OutOfRange));
     }
 }

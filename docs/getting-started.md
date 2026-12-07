@@ -174,8 +174,9 @@ never runs the balance controller and never energises the motors outside
 
 ### Console arm (bench, before the radio)
 
-Once `[control]` records the equilibrium pitch and carries gains, the console can
-arm without the radio:
+Once `[control]` carries gains and a home pitch is recorded — compiled in
+`robot.toml` or captured in RAM from the web page — the console can arm without
+the radio:
 
 1. Wheels on the ground, held by hand or on a stand, kill switch reachable, and
    a single ground path through USB (isolator or battery-powered host).
@@ -222,11 +223,30 @@ chassis would drift instead of settling. The outer loop is proportional only;
 step 5 records why the integral is zero.
 
 1. **Record home.** Put the chassis on its wheels at its mechanical
-   equilibrium — the stance where it would balance — hold it steady, and read
-   `TELEM IMU` pitch. Write that value, in degrees with its sign, into
-   `[control] pitch_trim_deg`. Rebuild and reflash: at the same stance pitch must
-   now read `0.000`. If it does not, the value or sign is wrong, not the sensor.
-   Every later angle, including the tilt guard, is relative to this home.
+   equilibrium — the stance where it would balance — and capture that angle.
+   There are three equivalent paths, in order of convenience:
+
+   - **Web console, manual.** Open `Settings`, set the chassis down at the
+     balance stance with the motors off in `IDLE`, choose `Manual · motors off`
+     and press `Calibrate home`. The page shows the current trim, the compiled
+     `robot.toml` baseline and their deviation; the captured value lasts until
+     the Pico reboots.
+   - **Web console, auto.** After a manual value or a compiled value has made
+     arming possible, balance the robot and choose `Auto · while balancing`.
+     The Pico averages only the passes with less than 5 % wheel correction and
+     a slow pitch rate, and adopts that attitude as home.
+   - **Back to the compiled value.** Press `Restore robot.toml trim` on the
+     `Settings` page while in `IDLE` with the motors off. This drops the RAM
+     capture without a reboot, which is the quickest way out of a bad manual
+     capture.
+   - **Permanent value.** Read `TELEM IMU` pitch at the same stance, write it in
+     degrees with its sign into `[control] pitch_trim_deg`, rebuild and reflash.
+     At the same stance pitch must now read `0.000`.
+
+   A captured value is RAM only and is replaced by `robot.toml` on reboot. If
+   the stance reads `0.000` but the sign is wrong, the value or sign is wrong,
+   not the sensor. Every later angle, including the tilt guard, is relative to
+   this home.
 2. **Check the pitch sign and the rate axis.** Tilt the chassis by hand toward
    the direction you intend as forward and watch
    `TELEM IMU <roll> <pitch> <heading> <gyro_x> <gyro_y> <gyro_z>`. Pitch must

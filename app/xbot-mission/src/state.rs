@@ -17,7 +17,10 @@ use xbot_core::state::State;
 
 use crate::config::LoggingConfig;
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
-use crate::protocol::{Detail, Telemetry, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO};
+use crate::protocol::{
+    Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioLink, Telemetry, AUTHORITY_CONSOLE,
+    AUTHORITY_MISSION, AUTHORITY_RADIO,
+};
 use crate::record::{telemetry_decimation, Recorder};
 
 include!(concat!(env!("OUT_DIR"), "/mission_config.rs"));
@@ -32,6 +35,8 @@ const DETAIL_LOG_EVERY: u64 = 10;
 const DISARM_BURST_FRAMES: u8 = 5;
 /// While the Pico has not confirmed `IDLE`, repeat the burst once per second.
 const DISARM_RETRY_FRAMES: u16 = 50;
+/// Home commands repeat over three control periods; the Pico acts once.
+const HOME_COMMAND_REPEAT: u8 = 3;
 
 /// Why a control request was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +109,10 @@ struct ControlState {
     /// Frames to wait before repeating the burst while the Pico still has not
     /// confirmed `IDLE`.
     disarm_retry: u16,
+    /// Home capture requested by the page, repeated a few times so one lost
+    /// UART frame cannot swallow an operator action.
+    home_request: Option<HomeMode>,
+    home_repeat: u8,
 }
 
 impl ControlState {
@@ -119,6 +128,8 @@ impl ControlState {
             disarm_pending: false,
             disarm_burst: 0,
             disarm_retry: 0,
+            home_request: None,
+            home_repeat: 0,
         }
     }
 
@@ -161,6 +172,26 @@ impl ControlState {
         }
         true
     }
+
+    fn request_home(&mut self, mode: HomeMode) {
+        self.home_request = Some(mode);
+        self.home_repeat = HOME_COMMAND_REPEAT;
+    }
+
+    fn next_home_command(&mut self) -> Option<HomeMode> {
+        let mode = self.home_request?;
+        if self.home_repeat == 0 {
+            self.home_request = None;
+            return None;
+        }
+        self.home_repeat -= 1;
+        Some(mode)
+    }
+
+    fn clear_home_request(&mut self) {
+        self.home_request = None;
+        self.home_repeat = 0;
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -170,6 +201,12 @@ struct Inner {
     telemetry_at: Option<Instant>,
     detail: Option<Detail>,
     detail_at: Option<Instant>,
+    radio: Option<RadioLink>,
+    radio_at: Option<Instant>,
+    home: Option<HomeStatus>,
+    home_at: Option<Instant>,
+    home_base: Option<HomeBaseStatus>,
+    home_base_at: Option<Instant>,
     detail_frames: u64,
     last_detail_fault: Option<&'static str>,
     link: LinkStatus,
@@ -190,6 +227,12 @@ impl Inner {
             telemetry_at: None,
             detail: None,
             detail_at: None,
+            radio: None,
+            radio_at: None,
+            home: None,
+            home_at: None,
+            home_base: None,
+            home_base_at: None,
             detail_frames: 0,
             last_detail_fault: None,
             link: LinkStatus {
@@ -279,6 +322,29 @@ impl Inner {
         self.control.zero();
         self.record_event(now, "warn", "ARM requested by web operator");
         Ok(())
+    }
+
+    /// Queues a home capture. The Pico decides whether the current state and
+    /// sensors allow it; stale telemetry or a closed link is refused here so an
+    /// unplugged robot does not look like it accepted the request.
+    fn request_home(&mut self, now: Instant, mode: HomeMode) -> Result<(), ControlError> {
+        if !self.link.open {
+            return Err(ControlError::LinkDown);
+        }
+        if !self.telemetry_fresh(now) {
+            return Err(ControlError::TelemetryStale);
+        }
+        self.control.request_home(mode);
+        let message = match mode {
+            HomeMode::Restore => "home baseline restore requested".to_owned(),
+            _ => format!("home calibration requested ({})", mode.label()),
+        };
+        self.record_event(now, "warn", message);
+        Ok(())
+    }
+
+    fn take_home_command(&mut self) -> Option<HomeMode> {
+        self.control.next_home_command()
     }
 
     fn disarm(&mut self, now: Instant) {
@@ -500,6 +566,52 @@ impl Inner {
         }
     }
 
+    fn update_radio(&mut self, now: Instant, radio: RadioLink) {
+        self.radio = Some(radio);
+        self.radio_at = Some(now);
+    }
+
+    fn clear_radio(&mut self) {
+        // A RADIO frame without a sample is a deliberate statement from the
+        // Pico that the receiver has not reported a link yet. Keeping the last
+        // sample would show a link that no longer exists.
+        self.radio = None;
+        self.radio_at = None;
+    }
+
+    fn update_home(&mut self, now: Instant, home: HomeStatus) {
+        let changed = self.home.map(|old| (old.phase, old.reject, old.trim_deg))
+            != Some((home.phase, home.reject, home.trim_deg));
+        if changed {
+            match home.phase {
+                // Applied / rejected are the two terminal phases; progress
+                // updates in between must not flood the event log.
+                2 => {
+                    let message = home.trim_deg.map_or_else(
+                        || "home applied without a trim value".to_owned(),
+                        |trim| format!("home trim applied: {trim:+.2} deg"),
+                    );
+                    self.record_event(now, "info", message);
+                }
+                3 => {
+                    self.record_event(
+                        now,
+                        "warn",
+                        format!("home calibration rejected: {}", home.reject_label()),
+                    );
+                }
+                _ => {}
+            }
+        }
+        self.home = Some(home);
+        self.home_at = Some(now);
+    }
+
+    fn update_home_base(&mut self, now: Instant, base: HomeBaseStatus) {
+        self.home_base = Some(base);
+        self.home_base_at = Some(now);
+    }
+
     fn snapshot(&self, now: Instant, name: &str) -> Snapshot {
         let telemetry = self.telemetry.map(|telemetry| TelemetryInfo {
             state: telemetry.state,
@@ -532,6 +644,36 @@ impl Inner {
             .lease_until
             .map(|until| until.saturating_duration_since(now).as_millis() as u64)
             .unwrap_or(0);
+        let radio = self.radio.map(|radio| RadioInfo {
+            rssi_dbm: radio.rssi_dbm,
+            lq: radio.lq,
+            snr_db: radio.snr_db,
+            active_antenna: radio.active_antenna,
+            rf_mode: radio.rf_mode,
+            tx_power: radio.tx_power,
+            age_ms: u64::from(radio.age_ms)
+                + self
+                    .radio_at
+                    .map(|at| now.saturating_duration_since(at).as_millis() as u64)
+                    .unwrap_or(0),
+        });
+        let home_base = self.home_base;
+        let home = self.home.map(|home| HomeInfo {
+            phase: home.phase,
+            phase_label: home.phase_label().to_owned(),
+            reject: home.reject,
+            reject_label: home.reject_label().to_owned(),
+            progress: home.progress,
+            mode: home.mode,
+            mode_label: home.mode_label().to_owned(),
+            trim_deg: home.trim_deg,
+            baseline_trim_deg: home_base.and_then(|base| base.baseline_trim_deg),
+            baseline_known: home_base.is_some(),
+            age_ms: self
+                .home_at
+                .map(|at| now.saturating_duration_since(at).as_millis() as u64)
+                .unwrap_or(0),
+        });
         Snapshot {
             now_ms: now.saturating_duration_since(self.started).as_millis() as u64,
             server: ServerInfo {
@@ -553,6 +695,8 @@ impl Inner {
             },
             telemetry,
             detail: self.detail,
+            radio,
+            home,
             detail_age_ms: self
                 .detail_at
                 .map(|at| now.saturating_duration_since(at).as_millis() as u64)
@@ -576,6 +720,7 @@ impl Inner {
                 drive_speed_limit_rpm: DRIVE_SPEED_LIMIT_RPM,
                 deadband_fraction: MISSION_DEADBAND_FRACTION,
                 telemetry_timeout_ms: MISSION_TELEMETRY_TIMEOUT_MS,
+                command_timeout_ms: COMMAND_TIMEOUT_MS.round() as u64,
             },
             events: self
                 .events
@@ -670,6 +815,14 @@ impl MissionState {
         self.inner.write().await.arm(now)
     }
 
+    pub async fn request_home(&self, now: Instant, mode: HomeMode) -> Result<(), ControlError> {
+        self.inner.write().await.request_home(now, mode)
+    }
+
+    pub async fn take_home_command(&self) -> Option<HomeMode> {
+        self.inner.write().await.take_home_command()
+    }
+
     pub async fn disarm(&self, now: Instant) {
         self.inner.write().await.disarm(now);
     }
@@ -694,6 +847,22 @@ impl MissionState {
         self.inner.write().await.update_detail(now, detail);
     }
 
+    pub async fn update_radio(&self, now: Instant, radio: RadioLink) {
+        self.inner.write().await.update_radio(now, radio);
+    }
+
+    pub async fn update_home(&self, now: Instant, home: HomeStatus) {
+        self.inner.write().await.update_home(now, home);
+    }
+
+    pub async fn update_home_base(&self, now: Instant, base: HomeBaseStatus) {
+        self.inner.write().await.update_home_base(now, base);
+    }
+
+    pub async fn clear_radio(&self) {
+        self.inner.write().await.clear_radio();
+    }
+
     pub async fn link_opened(&self, now: Instant) {
         let mut inner = self.inner.write().await;
         inner.link.open = true;
@@ -708,6 +877,7 @@ impl MissionState {
         inner.link.open = false;
         inner.link.last_error = Some(reason.to_owned());
         inner.stop_latched = true;
+        inner.control.clear_home_request();
         inner.release_arm(now, "mission link lost: ARM latched off");
         inner.record_event(now, "error", format!("mission link lost: {reason}"));
     }
@@ -772,6 +942,8 @@ pub struct Snapshot {
     pub link: LinkInfo,
     pub telemetry: Option<TelemetryInfo>,
     pub detail: Option<Detail>,
+    pub radio: Option<RadioInfo>,
+    pub home: Option<HomeInfo>,
     pub detail_age_ms: u64,
     pub control: ControlInfo,
     pub limits: LimitInfo,
@@ -819,6 +991,35 @@ pub struct TelemetryInfo {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct RadioInfo {
+    pub rssi_dbm: i16,
+    pub lq: u8,
+    pub snr_db: i8,
+    pub active_antenna: u8,
+    pub rf_mode: u8,
+    pub tx_power: u8,
+    pub age_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HomeInfo {
+    pub phase: u8,
+    pub phase_label: String,
+    pub reject: u8,
+    pub reject_label: String,
+    pub progress: u8,
+    pub mode: u8,
+    pub mode_label: String,
+    pub trim_deg: Option<f32>,
+    /// Compiled `[control] pitch_trim_deg`, when a HOME_BASE frame arrived.
+    pub baseline_trim_deg: Option<f32>,
+    pub baseline_known: bool,
+    pub age_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct AuthorityInfo {
     pub console: bool,
     pub radio: bool,
@@ -847,6 +1048,8 @@ pub struct LimitInfo {
     pub drive_speed_limit_rpm: f32,
     pub deadband_fraction: f32,
     pub telemetry_timeout_ms: u64,
+    /// The Pico refuses an arm when mainboard feedback is older than this.
+    pub command_timeout_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]

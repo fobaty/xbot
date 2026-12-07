@@ -7,6 +7,10 @@
 const TICK_MS = 50;
 const POLL_MS = 250;
 const TREND_SECONDS = 60;
+// The XR1 emits link statistics at about 1 Hz; three seconds of silence means
+// the radio link, not just one frame, is gone.
+const RADIO_STALE_MS = 3000;
+const CLIENT_LINK_POLL_MS = 5000;
 // Falls back to the desktop console's value until the first snapshot arrives.
 const DEFAULT_DEADBAND = 0.06;
 // The Pico faults outside the configured tilt limit (about 12 degrees), so a
@@ -21,10 +25,15 @@ const ui = {
   loginError: el("login-error"),
   password: el("password"),
   app: el("app"),
+  driveView: el("drive-view"),
+  settingsView: el("settings-view"),
   robotName: el("robot-name"),
   version: el("version"),
   stateChip: el("state-chip"),
   linkChip: el("link-chip"),
+  mbChip: el("mb-chip"),
+  radioChip: el("radio-chip"),
+  webChip: el("web-chip"),
   telemetryChip: el("telemetry-chip"),
   armChip: el("arm-chip"),
   stop: el("stop"),
@@ -32,6 +41,12 @@ const ui = {
   arm: el("arm"),
   disarm: el("disarm"),
   rejection: el("rejection"),
+  homeMode: el("home-mode"),
+  homeCalibrate: el("home-calibrate"),
+  homeRestore: el("home-restore"),
+  homeStatus: el("home-status"),
+  homeSummary: el("home-summary"),
+  homePhase: el("home-phase"),
   lease: el("lease"),
   throttle: el("throttle"),
   steer: el("steer"),
@@ -51,6 +66,7 @@ const ui = {
   horizon: el("horizon"),
   compass: el("compass"),
   heading: el("heading"),
+  attitude: el("attitude"),
   detailLine: el("detail-line"),
   lastFault: el("last-fault"),
   trend: el("trend"),
@@ -68,7 +84,6 @@ const ui = {
   netConnect: el("net-connect"),
   netStatus: el("net-status"),
   settings: el("settings"),
-  networkDialog: el("network-dialog"),
   clock: el("clock"),
 };
 
@@ -84,6 +99,9 @@ let logTimer = null;
 let lastTelemetryAt = null;
 let snapshotAt = 0;
 let serverLost = false;
+let clientRttMs = null;
+let clientSignal = null;
+let clientLinkTimer = null;
 let logCursor = 0;
 let logLive = true;
 let logIncludeTelemetry = false;
@@ -150,10 +168,39 @@ function enterApp() {
   startLog();
   clearInterval(networkTimer);
   networkTimer = setInterval(() => {
-    if (document.visibilityState === "visible") refreshInterfaces();
+    if (document.visibilityState === "visible" && settingsVisible()) refreshInterfaces();
   }, 20000);
-  refreshInterfaces();
+  route();
+  clearInterval(clientLinkTimer);
+  clientLinkTimer = setInterval(refreshClientLink, CLIENT_LINK_POLL_MS);
+  refreshClientLink();
   poll();
+}
+
+// The settings view is a separate page in the same document: the URL keeps the
+// choice, and leaving the drive view releases the virtual stick so a background
+// tab cannot keep a lease alive through a hidden control.
+function settingsVisible() {
+  return !ui.settingsView.classList.contains("hidden");
+}
+
+function route() {
+  if (!loggedIn) return;
+  showView(location.hash === "#settings" ? "settings" : "drive");
+}
+
+function showView(view) {
+  const settings = view === "settings";
+  ui.driveView.classList.toggle("hidden", settings);
+  ui.settingsView.classList.toggle("hidden", !settings);
+  ui.settings.textContent = settings ? "Drive" : "Settings";
+  if (settings) {
+    controlActive = false;
+    resetStick();
+    refreshInterfaces();
+  } else {
+    redrawCanvases();
+  }
 }
 
 function showLogin(message) {
@@ -163,6 +210,10 @@ function showLogin(message) {
   clearInterval(pollTimer);
   clearInterval(tickTimer);
   clearInterval(networkTimer);
+  clearInterval(clientLinkTimer);
+  clientLinkTimer = null;
+  clientSignal = null;
+  clientRttMs = null;
   clearInterval(logTimer);
   logTimer = null;
   ui.app.classList.add("hidden");
@@ -180,7 +231,9 @@ function setSnapshot(next) {
 async function poll() {
   if (!loggedIn) return;
   try {
+    const started = performance.now();
     setSnapshot(await api("/api/state"));
+    clientRttMs = performance.now() - started;
     render();
   } catch (error) {
     if (error.message !== "unauthorized") {
@@ -269,6 +322,32 @@ async function stop() {
   }
 }
 
+async function calibrateHome() {
+  const mode = ui.homeMode.value;
+  try {
+    setSnapshot(
+      await api("/api/home/calibrate", {
+        method: "POST",
+        body: JSON.stringify({ mode }),
+      }),
+    );
+    setRejection("");
+    render();
+  } catch (error) {
+    if (error.message !== "unauthorized") ui.homeStatus.textContent = error.message;
+  }
+}
+
+async function restoreHome() {
+  try {
+    setSnapshot(await api("/api/home/restore", { method: "POST" }));
+    setRejection("");
+    render();
+  } catch (error) {
+    if (error.message !== "unauthorized") ui.homeStatus.textContent = error.message;
+  }
+}
+
 // ---------------------------------------------------------------- rendering
 
 function render() {
@@ -291,6 +370,17 @@ function render() {
   ui.linkChip.className = "chip " + (serverLost || !link.open ? "bad" : "ok");
   ui.telemetryChip.textContent = telemetry ? `${ageMs} ms` : "NO TELEM";
   ui.telemetryChip.className = "chip " + (telemetry && !stale ? "ok" : "warn");
+
+  const detailAge = detail ? snapshot.detailAgeMs + snapshotDrift() : 0;
+  // DETAIL is produced at 10 Hz; two telemetry windows without one means the
+  // values must not look live.
+  const detailFresh =
+    !!detail && !stale && detailAge <= limits.telemetryTimeoutMs * 2;
+  renderLinkChips(detail, detailFresh, limits);
+  ui.attitude.textContent =
+    telemetry && !stale
+      ? `P ${signed(telemetry.pitchDeg, 1)}° · R ${signed(telemetry.rollDeg, 1)}°`
+      : "--";
 
   const armed = control.armed || (telemetry && telemetry.authority.mission);
   const otherAuthority = telemetry
@@ -350,6 +440,7 @@ function render() {
   ui.lease.classList.toggle("muted", !control.armRequested);
 
   renderDetail(detail, stale);
+  renderHome(snapshot.home, limits);
 
   if (link.lastError) setRejection(link.lastError);
   else if (!control.armRequested && !telemetry) setRejection("");
@@ -359,6 +450,160 @@ function render() {
   drawCompass(detail, stale);
   drawTrend();
   drawStick();
+}
+
+function renderHome(home, limits) {
+  if (!home) {
+    ui.homeSummary.textContent = "Waiting for the Pico home status";
+    ui.homePhase.textContent = "--";
+    ui.homePhase.className = "badge";
+    ui.homeStatus.textContent = "trim --";
+    ui.homeStatus.className = "muted small";
+    // A Pico image without the HOME frame would accept the request and drop
+    // it, so do not offer an action that cannot report back.
+    ui.homeCalibrate.disabled = true;
+    ui.homeCalibrate.title = "Waiting for the Pico home status; reflash if it never arrives";
+    ui.homeRestore.disabled = true;
+    ui.homeRestore.title = "Waiting for the Pico home baseline";
+    return;
+  }
+  // A capture that stopped being reported must not leave the button disabled
+  // forever: the status is only live while HOME frames keep arriving.
+  const capturing =
+    home.phase === 1 &&
+    home.ageMs + snapshotDrift() <= limits.telemetryTimeoutMs * 2;
+  const text = (value) => (value == null ? "--" : `${signed(value, 2)}°`);
+  const trim = text(home.trimDeg);
+  const baseline = !home.baselineKnown
+    ? "--"
+    : home.baselineTrimDeg == null
+      ? "none"
+      : text(home.baselineTrimDeg);
+  const deviation =
+    home.trimDeg != null && home.baselineTrimDeg != null
+      ? `Δ ${signed(home.trimDeg - home.baselineTrimDeg, 2)}°`
+      : "Δ --";
+  ui.homeSummary.textContent = `current ${trim} · robot.toml ${baseline} · ${deviation}`;
+  ui.homePhase.textContent = capturing
+    ? `${home.modeLabel} ${home.progress}%`
+    : home.phaseLabel;
+  ui.homePhase.className =
+    "badge" + (home.phase === 2 ? " on" : home.phase === 3 ? " bad-text" : "");
+
+  let status;
+  switch (home.phase) {
+    case 1:
+      status = capturing
+        ? `${home.modeLabel} ${home.progress}%`
+        : `${home.modeLabel} · status stale`;
+      break;
+    case 2:
+      status = `applied · trim ${trim}`;
+      break;
+    case 3:
+      status = home.rejectLabel;
+      break;
+    default:
+      status = "idle";
+  }
+  ui.homeStatus.textContent = status;
+  ui.homeStatus.className =
+    "muted small" + (home.phase === 3 ? " bad-text" : home.phase === 2 ? " ok-text" : "");
+  ui.homeCalibrate.disabled = capturing;
+  ui.homeCalibrate.title = capturing
+    ? "A home capture is already running"
+    : ui.homeMode.value === "manual"
+      ? "Hold the robot at its balance stance with the motors off"
+      : "Let the robot balance with almost no wheel correction";
+  ui.homeRestore.disabled = capturing || home.baselineTrimDeg == null;
+  ui.homeRestore.title = !home.baselineKnown
+    ? "The Pico has not reported the compiled robot.toml baseline"
+    : home.baselineTrimDeg == null
+      ? "robot.toml does not compile a [control] pitch_trim_deg"
+      : "Only in IDLE with the motors off";
+}
+
+function renderLinkChips(detail, detailFresh, limits) {
+  // Pico ↔ mainboard. The Pico refuses an arm when feedback is older than the
+  // command timeout, so the chip uses the same threshold instead of guessing.
+  if (!detail) {
+    ui.mbChip.textContent = "MB --";
+    ui.mbChip.className = "chip";
+    ui.mbChip.title = "Pico ↔ mainboard: no detail frame yet";
+  } else if (!detailFresh) {
+    ui.mbChip.textContent = "MB ?";
+    ui.mbChip.className = "chip warn";
+    ui.mbChip.title = "Pico ↔ mainboard: detail frame is stale";
+  } else if (detail.mainboardAgeMs == null) {
+    ui.mbChip.textContent = "MB --";
+    ui.mbChip.className = "chip bad";
+    ui.mbChip.title = "Pico ↔ mainboard: no feedback frame";
+  } else if (detail.mainboardAgeMs <= limits.commandTimeoutMs) {
+    ui.mbChip.textContent = "MB OK";
+    ui.mbChip.className = "chip ok";
+    ui.mbChip.title = `mainboard feedback ${detail.mainboardAgeMs} ms old`;
+  } else {
+    ui.mbChip.textContent = "MB LATE";
+    ui.mbChip.className = "chip warn";
+    ui.mbChip.title = `mainboard feedback ${detail.mainboardAgeMs} ms old; limit ${limits.commandTimeoutMs} ms`;
+  }
+
+  const radio = snapshot.radio;
+  if (!radio) {
+    ui.radioChip.textContent = "RADIO --";
+    ui.radioChip.className = "chip";
+    ui.radioChip.title = "Radio transmitter ↔ XR1: no link statistics yet";
+  } else if (radio.ageMs > RADIO_STALE_MS) {
+    ui.radioChip.textContent = "RADIO LOST";
+    ui.radioChip.className = "chip bad";
+    ui.radioChip.title = `Last radio sample ${Math.round(radio.ageMs)} ms ago`;
+  } else {
+    ui.radioChip.textContent = `RADIO ${radio.lq}%`;
+    ui.radioChip.className = "chip " + linkQualityClass(radio.lq);
+    ui.radioChip.title =
+      `${radio.rssiDbm} dBm · SNR ${radio.snrDb} dB · ` +
+      `antenna ${radio.activeAntenna + 1} · RF mode ${radio.rfMode} · ` +
+      `sample ${radio.ageMs} ms old`;
+  }
+
+  if (serverLost) {
+    ui.webChip.textContent = "WEB LOST";
+    ui.webChip.className = "chip bad";
+    ui.webChip.title = "The Raspberry Pi no longer answers this browser";
+  } else if (clientSignal) {
+    const scope = clientSignal.scope === "client" ? "this client" : "Wi-Fi uplink";
+    ui.webChip.textContent = `WEB ${clientSignal.signalPercent}%`;
+    ui.webChip.className = "chip " + linkQualityClass(clientSignal.signalPercent);
+    ui.webChip.title = `${clientSignal.rssiDbm} dBm · ${scope}`;
+  } else if (clientRttMs != null) {
+    ui.webChip.textContent = `WEB ${Math.round(clientRttMs)} ms`;
+    ui.webChip.className = "chip " + latencyClass(clientRttMs);
+    ui.webChip.title = "Round-trip time to the Raspberry Pi; iOS Safari does not expose Wi-Fi RSSI to a page";
+  } else {
+    ui.webChip.textContent = "WEB --";
+    ui.webChip.className = "chip";
+  }
+}
+
+function linkQualityClass(percent) {
+  if (percent >= 80) return "ok";
+  return percent >= 50 ? "warn" : "bad";
+}
+
+function latencyClass(millis) {
+  if (millis <= 150) return "ok";
+  return millis <= 400 ? "warn" : "bad";
+}
+
+async function refreshClientLink() {
+  if (!loggedIn || document.visibilityState !== "visible") return;
+  try {
+    clientSignal = await api("/api/client-link");
+  } catch (error) {
+    // A missing signal endpoint or an unsupported driver is not a control
+    // fault; the chip falls back to the measured round-trip time.
+    if (error.message !== "unauthorized") clientSignal = null;
+  }
 }
 
 function renderDetail(detail, telemetryStale) {
@@ -677,170 +922,154 @@ function drawHorizon(telemetry, stale) {
   const frame = canvasFrame(ui.horizon);
   if (!frame) return;
   const { ctx, width, height } = frame;
-  ctx.clearRect(0, 0, width, height);
-  roundRect(ctx, 0, 0, width, height, 10);
-  ctx.save();
-  ctx.clip();
-
-  if (!telemetry) {
-    ctx.fillStyle = "#0a1016";
-    ctx.fillRect(0, 0, width, height);
-    centreLabel(ctx, "NO TELEMETRY", width / 2, height / 2, "#8b9bab");
-    ctx.restore();
-    return;
-  }
-
-  const pitch = clamp(telemetry.pitchDeg, -90, 90);
-  const roll = telemetry.rollDeg;
-  const limit = snapshot?.limits?.tiltLimitDeg ?? 12;
-  const compact = height < 170;
   const cx = width / 2;
   const cy = height / 2;
-  const ppd = Math.max((height / 2 - 10) / HORIZON_RANGE_DEG, 1);
-  const big = Math.max(width, height) * 2;
+  const radius = Math.min(width, height) / 2 - 3;
+  ctx.clearRect(0, 0, width, height);
+  if (radius < 10) return;
 
-  ctx.save();
-  ctx.translate(cx, cy);
-  // The robot leans forward for positive pitch, so the horizon rises there.
-  // Roll is positive leaning left, which turns the world clockwise on screen.
-  ctx.rotate((roll * Math.PI) / 180);
-  const horizonY = -pitch * ppd;
+  const fresh = !!telemetry && !stale;
 
-  ctx.fillStyle = "#173a56";
-  ctx.fillRect(-big, -big, big * 2, big + horizonY);
-  ctx.fillStyle = "#3b2a18";
-  ctx.fillRect(-big, horizonY, big * 2, big);
-
-  const half = Math.min(width * 0.30, compact ? 130 : 96);
-  const gap = Math.max(9, width * 0.04);
-  ctx.font = "10px ui-monospace, monospace";
-  ctx.textBaseline = "middle";
-  for (let mark = -90; mark <= 90; mark += 10) {
-    if (mark === 0) continue;
-    const y = horizonY - mark * ppd;
-    if (Math.abs(y) > height) continue;
-    const major = mark % 20 === 0;
-    ctx.strokeStyle = "rgba(230, 237, 243, 0.72)";
-    ctx.lineWidth = major ? 1.6 : 1;
-    ctx.beginPath();
-    ctx.moveTo(-half, y);
-    ctx.lineTo(-gap, y);
-    ctx.moveTo(gap, y);
-    ctx.lineTo(half, y);
-    ctx.stroke();
-    if (major && !compact) {
-      ctx.fillStyle = "rgba(230, 237, 243, 0.86)";
-      ctx.textAlign = "right";
-      ctx.fillText(String(mark), -half - 5, y);
-      ctx.textAlign = "left";
-      ctx.fillText(String(mark), half + 5, y);
-    }
-  }
-
-  // The firmware refuses to balance outside this tilt, so mark it on the ladder.
-  ctx.strokeStyle = "rgba(255, 77, 94, 0.9)";
-  ctx.lineWidth = 1.5;
-  const cap = Math.max(10, width * 0.02);
-  for (const mark of [-limit, limit]) {
-    const y = horizonY - mark * ppd;
-    if (Math.abs(y) > height) continue;
-    ctx.beginPath();
-    ctx.moveTo(-half - cap, y);
-    ctx.lineTo(-half, y);
-    ctx.moveTo(half, y);
-    ctx.lineTo(half + cap, y);
-    ctx.stroke();
-  }
-
-  ctx.strokeStyle = "#e6edf3";
-  ctx.lineWidth = 2;
+  // Bezel matches the compass so the two gauges read as one instrument pair.
+  ctx.fillStyle = "#0f151c";
   ctx.beginPath();
-  ctx.moveTo(-width * 0.47, horizonY);
-  ctx.lineTo(width * 0.47, horizonY);
+  ctx.arc(cx, cy, radius + 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = fresh ? "#233040" : "#1a2431";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.restore();
 
-  drawBankScale(ctx, cx, cy, width, height, roll);
-  drawAircraft(ctx, cx, cy, width, height);
+  // The attitude face is clipped to the ring so the rotating sky and ladder
+  // never paint over the bezel.
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius - 1, 0, Math.PI * 2);
+  ctx.clip();
 
-  const tilt = Math.max(Math.abs(pitch), Math.abs(roll));
-  const nearLimit = tilt >= limit * 0.8;
-  const valueColor = tilt >= limit ? "#ff4d5e" : nearLimit ? "#ffb020" : "rgba(230, 237, 243, 0.92)";
-  ctx.fillStyle = valueColor;
-  ctx.font = `${compact ? 10 : 11}px ui-monospace, monospace`;
-  ctx.textBaseline = "top";
-  ctx.textAlign = "left";
-  ctx.fillText(compact ? `P ${signed(pitch, 1)}°` : `PITCH ${signed(pitch, 1)}°`, 8, compact ? 5 : 8);
-  ctx.textAlign = "right";
-  ctx.fillText(compact ? `R ${signed(roll, 1)}°` : `ROLL ${signed(roll, 1)}°`, width - 8, compact ? 5 : 8);
-  ctx.textBaseline = "bottom";
-  ctx.fillStyle = nearLimit ? valueColor : "rgba(139, 155, 171, 0.9)";
-  ctx.textAlign = "left";
-  ctx.fillText(
-    compact ? `LIM ±${limit.toFixed(0)}°` : `LIMIT ±${limit.toFixed(0)}°`,
-    8,
-    height - (compact ? 5 : 8),
-  );
-  ctx.textAlign = "right";
-  ctx.fillStyle = "rgba(139, 155, 171, 0.9)";
-  ctx.fillText("IMU", width - 8, height - (compact ? 5 : 8));
-
-  if (stale) {
-    ctx.fillStyle = "rgba(11, 15, 20, 0.45)";
+  if (!fresh) {
+    ctx.fillStyle = "#0a1016";
     ctx.fillRect(0, 0, width, height);
-    const label = "STALE";
-    ctx.font = "600 11px ui-monospace, monospace";
-    const badgeWidth = ctx.measureText(label).width + 22;
-    const badgeX = cx - badgeWidth / 2;
-    const badgeY = height - 30;
-    ctx.fillStyle = "#ff4d5e";
-    roundRect(ctx, badgeX, badgeY, badgeWidth, 20, 6);
-    ctx.fill();
-    centreLabel(ctx, label, cx, badgeY + 10, "#1a0407");
+    centreLabel(ctx, telemetry ? "STALE" : "NO TELEM", cx, cy, "#8b9bab");
+  } else {
+    const pitch = clamp(telemetry.pitchDeg, -90, 90);
+    const roll = telemetry.rollDeg;
+    const limit = snapshot?.limits?.tiltLimitDeg ?? 12;
+    const ppd = (radius * 0.9) / HORIZON_RANGE_DEG;
+    const big = radius * 3;
+    const half = radius * 0.42;
+    const gap = radius * 0.1;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    // The robot leans forward for positive pitch, so the horizon rises there.
+    // Roll is positive leaning left, which turns the world clockwise on screen.
+    ctx.rotate((roll * Math.PI) / 180);
+    const horizonY = -pitch * ppd;
+
+    ctx.fillStyle = "#173a56";
+    ctx.fillRect(-big, -big, big * 2, big + horizonY);
+    ctx.fillStyle = "#3b2a18";
+    ctx.fillRect(-big, horizonY, big * 2, big);
+
+    ctx.font = "9px ui-monospace, monospace";
+    ctx.textBaseline = "middle";
+    for (let mark = -60; mark <= 60; mark += 10) {
+      if (mark === 0) continue;
+      const y = horizonY - mark * ppd;
+      if (Math.abs(y) > radius) continue;
+      const major = mark % 20 === 0;
+      ctx.strokeStyle = "rgba(230, 237, 243, 0.72)";
+      ctx.lineWidth = major ? 1.5 : 1;
+      ctx.beginPath();
+      ctx.moveTo(-half, y);
+      ctx.lineTo(-gap, y);
+      ctx.moveTo(gap, y);
+      ctx.lineTo(half, y);
+      ctx.stroke();
+      if (major) {
+        ctx.fillStyle = "rgba(230, 237, 243, 0.86)";
+        ctx.textAlign = "right";
+        ctx.fillText(String(mark), -half - 4, y);
+        ctx.textAlign = "left";
+        ctx.fillText(String(mark), half + 4, y);
+      }
+    }
+
+    // The firmware refuses to balance outside this tilt, so mark it on the ladder.
+    ctx.strokeStyle = "rgba(255, 77, 94, 0.9)";
+    ctx.lineWidth = 1.5;
+    const cap = Math.max(8, radius * 0.09);
+    for (const mark of [-limit, limit]) {
+      const y = horizonY - mark * ppd;
+      if (Math.abs(y) > radius) continue;
+      ctx.beginPath();
+      ctx.moveTo(-half - cap, y);
+      ctx.lineTo(-half, y);
+      ctx.moveTo(half, y);
+      ctx.lineTo(half + cap, y);
+      ctx.stroke();
+    }
+
+    ctx.strokeStyle = "rgba(230, 237, 243, 0.9)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(-radius * 0.92, horizonY);
+    ctx.lineTo(radius * 0.92, horizonY);
+    ctx.stroke();
+    ctx.restore();
   }
   ctx.restore();
+
+  drawBankScale(ctx, cx, cy, radius, fresh ? telemetry.rollDeg : 0, fresh);
+  drawAircraft(ctx, cx, cy, width, height, fresh ? "#ffb020" : "#3a4756");
 }
 
-function drawBankScale(ctx, cx, cy, width, height, roll) {
-  const radius = Math.max(30, Math.min(width * 0.34, height / 2 - 16));
-  const top = cy - radius;
-  ctx.strokeStyle = "rgba(230, 237, 243, 0.55)";
-  ctx.lineWidth = 1.5;
-  ctx.beginPath();
-  for (let step = 0; step <= 24; step += 1) {
-    const angle = ((-60 + (120 * step) / 24) * Math.PI) / 180;
-    const point = rotatePoint(cx, top, cx, cy, angle);
-    if (step === 0) ctx.moveTo(point.x, point.y);
-    else ctx.lineTo(point.x, point.y);
-  }
-  ctx.stroke();
-  for (const tick of [-60, -45, -30, -20, -10, 0, 10, 20, 30, 45, 60]) {
-    const angle = (tick * Math.PI) / 180;
-    const outer = rotatePoint(cx, top, cx, cy, angle);
-    const inner = rotatePoint(cx, top + (tick % 30 === 0 ? 10 : 6), cx, cy, angle);
-    ctx.strokeStyle = "rgba(230, 237, 243, 0.8)";
-    ctx.lineWidth = tick === 0 ? 2 : 1.2;
+function drawBankScale(ctx, cx, cy, radius, roll, fresh) {
+  const base = radius - 3;
+  for (let deg = -60; deg <= 60; deg += 10) {
+    const angle = (deg * Math.PI) / 180;
+    const length = deg === 0 ? 2 : deg % 30 === 0 ? 9 : deg % 15 === 0 ? 7 : 4;
+    const sin = Math.sin(angle);
+    const cos = Math.cos(angle);
+    ctx.strokeStyle = !fresh
+      ? "rgba(58, 71, 86, 0.7)"
+      : deg === 0
+        ? "rgba(230, 237, 243, 0.9)"
+        : "rgba(139, 155, 171, 0.55)";
+    ctx.lineWidth = deg % 30 === 0 ? 1.6 : 1;
     ctx.beginPath();
-    ctx.moveTo(outer.x, outer.y);
-    ctx.lineTo(inner.x, inner.y);
+    ctx.moveTo(cx + sin * base, cy - cos * base);
+    ctx.lineTo(cx + sin * (base - length), cy - cos * (base - length));
     ctx.stroke();
   }
 
-  const tip = rotatePoint(cx, top - 2, cx, cy, (-roll * Math.PI) / 180);
-  const left = rotatePoint(cx, top + 11, cx, cy, (-roll * Math.PI) / 180 - 0.05);
-  const right = rotatePoint(cx, top + 11, cx, cy, (-roll * Math.PI) / 180 + 0.05);
-  ctx.fillStyle = "#ffb020";
+  // Moving pointer: the current bank against the fixed scale.
+  const pointer = (-roll * Math.PI) / 180;
+  const tip = base - 2;
+  const shoulder = base - 11;
+  const spread = 0.07;
+  const points = [
+    [pointer, tip],
+    [pointer - spread, shoulder],
+    [pointer + spread, shoulder],
+  ];
+  ctx.fillStyle = fresh ? "#ffb020" : "#3a4756";
   ctx.beginPath();
-  ctx.moveTo(tip.x, tip.y);
-  ctx.lineTo(left.x, left.y);
-  ctx.lineTo(right.x, right.y);
+  points.forEach(([angle, distance], index) => {
+    const x = cx + Math.sin(angle) * distance;
+    const y = cy - Math.cos(angle) * distance;
+    if (index === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
   ctx.closePath();
   ctx.fill();
 }
 
-function drawAircraft(ctx, cx, cy, width, height) {
-  const wing = Math.min(width, height) * 0.15;
-  ctx.strokeStyle = "#ffb020";
+function drawAircraft(ctx, cx, cy, width, height, color) {
+  const wing = Math.min(width, height) * 0.13;
+  ctx.strokeStyle = color;
   ctx.lineWidth = 3;
   ctx.beginPath();
   ctx.moveTo(cx - wing, cy);
@@ -848,18 +1077,10 @@ function drawAircraft(ctx, cx, cy, width, height) {
   ctx.moveTo(cx + wing * 0.28, cy);
   ctx.lineTo(cx + wing, cy);
   ctx.stroke();
-  ctx.fillStyle = "#ffb020";
+  ctx.fillStyle = color;
   ctx.beginPath();
   ctx.arc(cx, cy, 3, 0, Math.PI * 2);
   ctx.fill();
-}
-
-function rotatePoint(x, y, cx, cy, angle) {
-  const sin = Math.sin(angle);
-  const cos = Math.cos(angle);
-  const dx = x - cx;
-  const dy = y - cy;
-  return { x: cx + dx * cos - dy * sin, y: cy + dx * sin + dy * cos };
 }
 
 function centreLabel(ctx, text, x, y, color) {
@@ -868,16 +1089,6 @@ function centreLabel(ctx, text, x, y, color) {
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
   ctx.fillText(text, x, y);
-}
-
-function roundRect(ctx, x, y, width, height, radius) {
-  ctx.beginPath();
-  ctx.moveTo(x + radius, y);
-  ctx.arcTo(x + width, y, x + width, y + height, radius);
-  ctx.arcTo(x + width, y + height, x, y + height, radius);
-  ctx.arcTo(x, y + height, x, y, radius);
-  ctx.arcTo(x, y, x + width, y, radius);
-  ctx.closePath();
 }
 
 // Sizes the bitmap in device pixels from the element's real CSS box and
@@ -1071,6 +1282,8 @@ function bindEvents() {
   ui.arm.addEventListener("click", arm);
   ui.disarm.addEventListener("click", disarm);
   ui.stop.addEventListener("click", stop);
+  ui.homeCalibrate.addEventListener("click", calibrateHome);
+  ui.homeRestore.addEventListener("click", restoreHome);
 
   ui.logLive.addEventListener("change", () => {
     logLive = ui.logLive.checked;
@@ -1150,21 +1363,9 @@ function bindEvents() {
   ui.netScan.addEventListener("click", scanNetworks);
   ui.netConnect.addEventListener("click", connectNetwork);
   ui.settings.addEventListener("click", () => {
-    refreshInterfaces();
-    if (!ui.networkDialog.open) ui.networkDialog.showModal();
+    location.hash = settingsVisible() ? "" : "#settings";
   });
-  ui.networkDialog.addEventListener("click", (event) => {
-    if (event.target !== ui.networkDialog) return;
-    // Clicks inside the panel's padding must not dismiss it; only the
-    // backdrop lies outside the dialog box.
-    const box = ui.networkDialog.getBoundingClientRect();
-    const outside =
-      event.clientX < box.left ||
-      event.clientX > box.right ||
-      event.clientY < box.top ||
-      event.clientY > box.bottom;
-    if (outside) ui.networkDialog.close();
-  });
+  window.addEventListener("hashchange", route);
   ui.netList.addEventListener("change", () => {
     if (ui.netList.value) ui.netSsid.value = ui.netList.value;
   });

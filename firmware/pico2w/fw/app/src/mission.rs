@@ -9,16 +9,20 @@ use embassy_time::{Duration, Instant, Timer};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{
     decode_mission_block, encode_mission, MissionHeader, MISSION_FLAG_ARM, MISSION_FLAG_DISARM,
-    TYPE_DETAIL, TYPE_SETPOINT, TYPE_TELEMETRY,
+    TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_RADIO, TYPE_SETPOINT,
+    TYPE_TELEMETRY,
 };
 use xbot_core::state::FaultCode;
 use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
-    decode_setpoint_payload, encode_detail_payload, encode_telemetry_payload, DetailSnapshot,
-    TelemetrySnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN,
+    decode_home_command, decode_setpoint_payload, encode_detail_payload, encode_home_base_payload,
+    encode_home_payload, encode_radio_payload, encode_telemetry_payload, DetailSnapshot,
+    HomeBaseSnapshot, HomeCommand, HomeSnapshot, RadioSnapshot, TelemetrySnapshot, DETAIL_NO_FAULT,
+    DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
+    TELEMETRY_PAYLOAD_LEN,
 };
 
-use crate::shared::{MissionArm, RUNTIME, TELEMETRY_TX};
+use crate::shared::{HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
 
 const ENCODED_CAPACITY: usize = 128;
 const SCRATCH_CAPACITY: usize = 64;
@@ -76,6 +80,22 @@ pub async fn mission_rx(
                             }
                         }
                     }
+                    Ok(frame) if frame.header.kind == TYPE_HOME_CMD => {
+                        match decode_home_command(frame.payload) {
+                            Ok(HomeCommand::Capture(mode)) => {
+                                RUNTIME
+                                    .lock()
+                                    .await
+                                    .request_home(HomeRequest::Capture(mode));
+                            }
+                            Ok(HomeCommand::Restore) => {
+                                RUNTIME.lock().await.request_home(HomeRequest::Restore);
+                            }
+                            Err(_) => {
+                                RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                            }
+                        }
+                    }
                     Ok(_) => {}
                     Err(_) => {
                         RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
@@ -107,12 +127,15 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
     let period = Duration::from_millis(u64::from(config.timing.console_telemetry_period_ms as u32));
     let mut sequence = 0u16;
     let mut detail_sequence = 0u16;
+    let mut radio_sequence = 0u16;
+    let mut home_sequence = 0u16;
+    let mut home_base_sequence = 0u16;
     let mut tick = 0u32;
     loop {
         Timer::after(period).await;
         // Telemetry is independent of setpoint freshness: the web page must be
         // able to show state and arm rejection before it sends its first frame.
-        let (snapshot, detail) = {
+        let (snapshot, detail, radio, home) = {
             let runtime = RUNTIME.lock().await;
             let imu = runtime.last_imu;
             let feedback = runtime.last_feedback;
@@ -162,7 +185,28 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                     .latest()
                     .map_or(DETAIL_NO_FAULT, |fault| fault.code.index()),
             };
-            (snapshot, detail)
+            let radio = RadioSnapshot {
+                present: runtime.radio_link.is_some(),
+                rssi_dbm: runtime.radio_link.map_or(0, |link| link.rssi_dbm),
+                lq: runtime.radio_link.map_or(0, |link| link.lq),
+                snr_db: runtime.radio_link.map_or(0, |link| link.snr_db),
+                active_antenna: runtime.radio_link.map_or(0, |link| link.active_antenna),
+                rf_mode: runtime.radio_link.map_or(0, |link| link.rf_mode),
+                tx_power: runtime.radio_link.map_or(0, |link| link.tx_power),
+                age_ms: if runtime.radio_link.is_some() {
+                    runtime.radio_link_age_ms()
+                } else {
+                    u32::MAX
+                },
+            };
+            let home = HomeSnapshot {
+                trim_deg: runtime.home_trim_deg,
+                phase: runtime.home.phase(),
+                reject: runtime.home.reject(),
+                progress: runtime.home.progress(),
+                mode: runtime.home.mode(),
+            };
+            (snapshot, detail, radio, home)
         };
         let mut payload = [0u8; TELEMETRY_PAYLOAD_LEN];
         if encode_telemetry_payload(&snapshot, &mut payload).is_err() {
@@ -200,6 +244,72 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
                 let _ = TELEMETRY_TX.try_send((encoded, length));
                 detail_sequence = detail_sequence.wrapping_add(1);
+            }
+        }
+
+        // Home status changes only on a capture, but repeating it beside the
+        // detail frame keeps a page that reloaded mid-capture in sync.
+        if tick.is_multiple_of(5) {
+            let mut payload = [0u8; HOME_PAYLOAD_LEN];
+            if encode_home_payload(&home, &mut payload).is_err() {
+                continue;
+            }
+            let header = MissionHeader {
+                version: xbot_core::protocol::MISSION_VERSION,
+                kind: TYPE_HOME,
+                flags: 0,
+                seq: home_sequence,
+                timestamp_us: Instant::now().as_micros() as u32,
+            };
+            let mut encoded = [0u8; ENCODED_CAPACITY];
+            if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
+                let _ = TELEMETRY_TX.try_send((encoded, length));
+                home_sequence = home_sequence.wrapping_add(1);
+            }
+        }
+
+        // The compiled baseline is a constant for this boot, but sending it
+        // beside HOME keeps the settings page self-contained after a reload.
+        if tick.is_multiple_of(5) {
+            let baseline = HomeBaseSnapshot {
+                baseline_trim_deg: config.control.pitch_trim_deg,
+            };
+            let mut payload = [0u8; HOME_BASE_PAYLOAD_LEN];
+            if encode_home_base_payload(&baseline, &mut payload).is_err() {
+                continue;
+            }
+            let header = MissionHeader {
+                version: xbot_core::protocol::MISSION_VERSION,
+                kind: TYPE_HOME_BASE,
+                flags: 0,
+                seq: home_base_sequence,
+                timestamp_us: Instant::now().as_micros() as u32,
+            };
+            let mut encoded = [0u8; ENCODED_CAPACITY];
+            if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
+                let _ = TELEMETRY_TX.try_send((encoded, length));
+                home_base_sequence = home_base_sequence.wrapping_add(1);
+            }
+        }
+
+        // Link statistics arrive at about 1 Hz, so 5 Hz is enough to keep the
+        // header chip live without crowding the detail cadence.
+        if tick.is_multiple_of(10) {
+            let mut payload = [0u8; RADIO_PAYLOAD_LEN];
+            if encode_radio_payload(&radio, &mut payload).is_err() {
+                continue;
+            }
+            let header = MissionHeader {
+                version: xbot_core::protocol::MISSION_VERSION,
+                kind: TYPE_RADIO,
+                flags: 0,
+                seq: radio_sequence,
+                timestamp_us: Instant::now().as_micros() as u32,
+            };
+            let mut encoded = [0u8; ENCODED_CAPACITY];
+            if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
+                let _ = TELEMETRY_TX.try_send((encoded, length));
+                radio_sequence = radio_sequence.wrapping_add(1);
             }
         }
     }

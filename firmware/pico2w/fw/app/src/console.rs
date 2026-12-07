@@ -22,7 +22,7 @@ use xbot_fw_codec::console::{
     parse_console, ConsoleCommand, SECTION_CORE, SECTION_IMU, SECTION_MB,
 };
 
-use crate::config::{arming_permitted, BALANCE_CONFIG};
+use crate::config::{gains_present, BALANCE_CONFIG};
 use crate::shared::{
     now_ms, with_logs, LogRing, MotorRejection, SetpointRejection, LOG_CAPACITY, RUNTIME,
 };
@@ -211,7 +211,7 @@ async fn handle_line(
         }
         Ok(ConsoleCommand::Arm) => {
             let was_armed = RUNTIME.lock().await.console_armed;
-            let outcome = RUNTIME.lock().await.console_arm(config, arming_permitted());
+            let outcome = RUNTIME.lock().await.console_arm(config, gains_present());
             match outcome {
                 Ok(()) => {
                     let mut runtime = RUNTIME.lock().await;

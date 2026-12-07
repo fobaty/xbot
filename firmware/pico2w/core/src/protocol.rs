@@ -14,6 +14,15 @@ pub const TYPE_TELEMETRY: u8 = 0x02;
 pub const TYPE_PING: u8 = 0x03;
 /// Extended diagnostics: attitude, gyro, sensor ages and mainboard feedback.
 pub const TYPE_DETAIL: u8 = 0x04;
+/// Radio link quality reported by the CRSF receiver.
+pub const TYPE_RADIO: u8 = 0x05;
+/// Host request to capture the home pitch, payload `HomeMode` code.
+pub const TYPE_HOME_CMD: u8 = 0x06;
+/// Pico home-calibration status and the effective trim.
+pub const TYPE_HOME: u8 = 0x07;
+/// Compiled `[control] pitch_trim_deg` baseline, so the host can show the
+/// deviation of a captured trim and offer a restore.
+pub const TYPE_HOME_BASE: u8 = 0x08;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.
@@ -26,6 +35,9 @@ pub const CRSF_SYNC: u8 = 0xC8;
 pub const CRSF_RC_TYPE: u8 = 0x16;
 pub const CRSF_CHANNEL_COUNT: usize = 16;
 pub const CRSF_RC_PAYLOAD_LEN: usize = 22;
+/// CRSF link statistics frame type, sent by the receiver at about 1 Hz.
+pub const CRSF_LINK_STAT_TYPE: u8 = 0x14;
+pub const CRSF_LINK_STAT_PAYLOAD_LEN: usize = 10;
 
 /// CRC-16/CCITT-FALSE: polynomial 0x1021, initial 0xFFFF, no reflection.
 pub fn crc16_ccitt_false(data: &[u8]) -> u16 {

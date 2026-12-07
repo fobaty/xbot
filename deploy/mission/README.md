@@ -62,7 +62,7 @@ Pin a version or use a mirror:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/fobaty/xbot/main/deploy/mission/bootstrap.sh \
-  | sudo bash -s -- --version 0.1.1
+  | sudo bash -s -- --version 0.1.2
 curl -fsSL https://raw.githubusercontent.com/fobaty/xbot/main/deploy/mission/bootstrap.sh \
   | sudo bash -s -- --url https://example.invalid/xbot/mission
 ```
@@ -78,8 +78,8 @@ curl -fsSL -H "Authorization: Bearer ${XBOT_MISSION_TOKEN}" \
 ```
 
 ```sh
-# from the workstation, with releases/mission/v0.1.1/ already copied over
-sudo ./bootstrap.sh --archive ./xbot-mission-0.1.1-aarch64.tar.gz
+# from the workstation, with releases/mission/v0.1.2/ already copied over
+sudo ./bootstrap.sh --archive ./xbot-mission-0.1.2-aarch64.tar.gz
 ```
 
 The bootstrap script requires an aarch64 OS with NetworkManager, fetches

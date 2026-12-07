@@ -16,7 +16,9 @@ service (arm-flagged SETPOINT deadman). Target `thumbv8m.main-none-eabihf`.
 generated from `robot.toml` by `app/build.rs`; no firmware source duplicates a
 tunable value. `robot.toml` carries the reference cascade gains and the recorded
 equilibrium pitch, so the firmware can arm once the operator consents; a missing
-key still keeps arming refused rather than inventing a value.
+key still keeps arming refused rather than inventing a value. Until the key is
+recorded, the mission page's `Calibrate home` captures the stance in RAM, and a
+reboot returns to the compiled value.
 
 ## Boot behaviour
 

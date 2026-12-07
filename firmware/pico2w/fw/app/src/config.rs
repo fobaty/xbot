@@ -57,11 +57,16 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
     Ok(config)
 }
 
-/// Gains and the equilibrium pitch are absent in `robot.toml` until measured on
-/// the bench; the firmware must then refuse arming instead of inventing a
-/// controller or assuming the sensor is level.
-pub fn arming_permitted() -> bool {
-    BALANCE_CONFIG.is_some() && PITCH_TRIM_DEG.is_some()
+/// Gains are absent in `robot.toml` until measured on the bench; the firmware
+/// must then refuse arming instead of inventing a controller.
+pub fn gains_present() -> bool {
+    BALANCE_CONFIG.is_some()
+}
+
+/// True when `robot.toml` records a home pitch. A runtime capture can make
+/// arming possible even when this is false; the value is only the boot default.
+pub fn home_trim_configured() -> bool {
+    PITCH_TRIM_DEG.is_some()
 }
 
 /// Radio endpoints come only from `robot.toml` and the validated codec.

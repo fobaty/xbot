@@ -11,6 +11,7 @@ extern crate std;
 
 pub mod arm;
 pub mod bench;
+pub mod calibration;
 pub mod config;
 pub mod control;
 pub mod error;

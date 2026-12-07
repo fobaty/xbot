@@ -76,8 +76,8 @@ recovery and rollback, is in [`docs/flashing.md`](../../docs/flashing.md#5-flash
 
 Open the USB CDC-ACM console with `xbot-console`: `PING` replies `PONG`,
 `STATUS` reports a state, and `TELEM ALL` shows populated sections. `ARM` stays
-refused until `OPERATOR ON`, the gains block, the recorded home pitch and a live
-heartbeat are present. Commands and replies are owned by
+refused until `OPERATOR ON`, the gains block, a home pitch (compiled or captured
+until reboot) and a live heartbeat are present. Commands and replies are owned by
 [`docs/protocol.md`](../../docs/protocol.md#usb-console-text-protocol).
 
 No flashing, powered run or arming without explicit approval. Bench runs start

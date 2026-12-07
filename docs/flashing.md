@@ -237,7 +237,8 @@ cargo run -p xbot-console -- --port /dev/cu.usbmodemXXXX   # Linux: /dev/ttyACM0
 
 `PING` must reply `PONG`; `STATUS` must report a state; `TELEM ALL` must show
 populated sections. `ARM` remains refused until the console path is armed with
-`OPERATOR ON`, a valid heartbeat, the gains block and the recorded home pitch.
+`OPERATOR ON`, a valid heartbeat, the gains block and a home pitch (compiled or
+captured until reboot).
 Commands and replies are owned by [`protocol.md`](protocol.md#usb-console-text-protocol).
 
 ### 5.5 Pico troubleshooting

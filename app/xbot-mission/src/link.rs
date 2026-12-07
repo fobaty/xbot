@@ -12,9 +12,14 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::MissedTickBehavior;
 use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits};
 use xbot_core::error::CoreError;
-use xbot_core::protocol::{decode_mission, TYPE_DETAIL, TYPE_TELEMETRY};
+use xbot_core::protocol::{
+    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_RADIO, TYPE_TELEMETRY,
+};
 
-use crate::protocol::{decode_detail, decode_telemetry, encode_setpoint};
+use crate::protocol::{
+    decode_detail, decode_home, decode_home_base, decode_radio, decode_telemetry,
+    encode_home_command, encode_setpoint,
+};
 use crate::state::{MissionState, MISSION_BAUD, MISSION_CONTROL_PERIOD_MS};
 
 const READ_BUFFER: usize = 256;
@@ -133,6 +138,66 @@ async fn process_frame(frame: &[u8], state: &MissionState) {
                 state.crc_error().await;
             }
         },
+        Ok(decoded) if decoded.header.kind == TYPE_RADIO => match decode_radio(decoded.payload) {
+            Ok(radio) => {
+                let now = Instant::now();
+                state.frame_received(now).await;
+                match radio {
+                    Some(radio) => state.update_radio(now, radio).await,
+                    None => state.clear_radio().await,
+                }
+            }
+            Err(error) => {
+                if error == CoreError::InvalidLength {
+                    state
+                        .link_error(
+                            Instant::now(),
+                            "RADIO frame rejected: reflash the Pico with this build".to_owned(),
+                        )
+                        .await;
+                }
+                state.crc_error().await;
+            }
+        },
+        Ok(decoded) if decoded.header.kind == TYPE_HOME => match decode_home(decoded.payload) {
+            Ok(home) => {
+                let now = Instant::now();
+                state.frame_received(now).await;
+                state.update_home(now, home).await;
+            }
+            Err(error) => {
+                if error == CoreError::InvalidLength {
+                    state
+                        .link_error(
+                            Instant::now(),
+                            "HOME frame rejected: reflash the Pico with this build".to_owned(),
+                        )
+                        .await;
+                }
+                state.crc_error().await;
+            }
+        },
+        Ok(decoded) if decoded.header.kind == TYPE_HOME_BASE => {
+            match decode_home_base(decoded.payload) {
+                Ok(base) => {
+                    let now = Instant::now();
+                    state.frame_received(now).await;
+                    state.update_home_base(now, base).await;
+                }
+                Err(error) => {
+                    if error == CoreError::InvalidLength {
+                        state
+                            .link_error(
+                                Instant::now(),
+                                "HOME_BASE frame rejected: reflash the Pico with this build"
+                                    .to_owned(),
+                            )
+                            .await;
+                    }
+                    state.crc_error().await;
+                }
+            }
+        }
         Ok(_) => {}
         Err(_) => state.crc_error().await,
     }
@@ -146,6 +211,7 @@ where
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let started = Instant::now();
     let mut sequence = 0u16;
+    let mut home_sequence = 0u16;
     loop {
         ticker.tick().await;
         let now = Instant::now();
@@ -168,8 +234,19 @@ where
             }
         };
         writer.write_all(&encoded[..length]).await?;
-        writer.flush().await?;
         sequence = sequence.wrapping_add(1);
+        // A home request is not part of the heartbeat; send it beside the
+        // setpoint for a few periods so one lost frame cannot swallow it.
+        if let Some(mode) = state.take_home_command().await {
+            match encode_home_command(home_sequence, timestamp_us, mode, &mut encoded) {
+                Ok(length) => {
+                    writer.write_all(&encoded[..length]).await?;
+                    home_sequence = home_sequence.wrapping_add(1);
+                }
+                Err(error) => log::error!("cannot encode home command: {error}"),
+            }
+        }
+        writer.flush().await?;
     }
 }
 
@@ -177,8 +254,14 @@ where
 mod tests {
     use super::*;
     use crate::config::LoggingConfig;
-    use crate::protocol::{DETAIL_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN};
-    use xbot_core::protocol::{encode_mission, MissionHeader, MISSION_VERSION, TYPE_SETPOINT};
+    use crate::protocol::{
+        HomeMode, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
+        TELEMETRY_PAYLOAD_LEN,
+    };
+    use xbot_core::protocol::TYPE_HOME_CMD;
+    use xbot_core::protocol::{
+        encode_mission, MissionHeader, MISSION_VERSION, TYPE_HOME_BASE, TYPE_SETPOINT,
+    };
 
     fn detail_payload() -> [u8; DETAIL_PAYLOAD_LEN] {
         let mut payload = [0u8; DETAIL_PAYLOAD_LEN];
@@ -334,5 +417,112 @@ mod tests {
         // A stale Pico image must say so instead of looking like a dead compass.
         let text = snapshot.link.last_error.unwrap_or_default();
         assert!(text.contains("reflash the Pico"), "{text}");
+    }
+
+    fn radio_payload(present: bool) -> [u8; RADIO_PAYLOAD_LEN] {
+        let mut payload = [0u8; RADIO_PAYLOAD_LEN];
+        payload[0..2].copy_from_slice(&(-72i16).to_le_bytes());
+        payload[2] = 88;
+        payload[3] = (-6i8) as u8;
+        payload[4] = 1;
+        payload[5] = 2;
+        payload[6] = 3;
+        payload[7..9].copy_from_slice(&250u16.to_le_bytes());
+        payload[9] = u8::from(present);
+        payload
+    }
+
+    #[tokio::test]
+    async fn a_radio_frame_reaches_the_snapshot_and_absence_clears_it() {
+        let state = state();
+        process_frame(&block(TYPE_RADIO, &radio_payload(true)), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        let radio = snapshot.radio.expect("radio link");
+        assert_eq!(radio.rssi_dbm, -72);
+        assert_eq!(radio.lq, 88);
+        assert_eq!(radio.snr_db, -6);
+        assert_eq!(radio.age_ms, 250);
+
+        process_frame(&block(TYPE_RADIO, &radio_payload(false)), &state).await;
+        assert!(state.snapshot(Instant::now()).await.radio.is_none());
+    }
+
+    fn home_payload() -> [u8; HOME_PAYLOAD_LEN] {
+        let mut payload = [0u8; HOME_PAYLOAD_LEN];
+        payload[0] = 0x01;
+        payload[1] = 2;
+        payload[3] = 100;
+        payload[4] = 1;
+        payload[5..7].copy_from_slice(&(-140i16).to_le_bytes());
+        payload
+    }
+
+    #[tokio::test]
+    async fn a_home_frame_reaches_the_snapshot() {
+        let state = state();
+        process_frame(&block(TYPE_HOME, &home_payload()), &state).await;
+        let home = state.snapshot(Instant::now()).await.home.expect("home");
+        assert_eq!(home.phase_label, "applied");
+        assert_eq!(home.reject_label, "none");
+        assert_eq!(home.mode_label, "auto");
+        assert_eq!(home.trim_deg, Some(-1.4));
+    }
+
+    #[tokio::test]
+    async fn a_home_base_frame_reaches_the_snapshot() {
+        let state = state();
+        process_frame(&block(TYPE_HOME, &home_payload()), &state).await;
+        let mut payload = [0u8; HOME_BASE_PAYLOAD_LEN];
+        payload[0] = 0x01;
+        payload[1..3].copy_from_slice(&(-140i16).to_le_bytes());
+        process_frame(&block(TYPE_HOME_BASE, &payload), &state).await;
+        let home = state.snapshot(Instant::now()).await.home.expect("home");
+        assert!(home.baseline_known);
+        assert_eq!(home.baseline_trim_deg, Some(-1.4));
+    }
+
+    #[tokio::test]
+    async fn a_home_request_travels_as_a_bounded_burst() {
+        let state = state();
+        state.link_opened(Instant::now()).await;
+        feed_telemetry(&state, 2, 0).await;
+        state
+            .request_home(Instant::now(), HomeMode::Manual)
+            .await
+            .unwrap();
+
+        let (mut reader, writer) = tokio::io::duplex(64 * 1024);
+        let writer_state = state.clone();
+        let handle = tokio::spawn(async move { write_loop(writer, writer_state).await });
+
+        let mut raw = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            loop {
+                match reader.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => raw.extend_from_slice(&buffer[..count]),
+                }
+            }
+        })
+        .await;
+        let mut commands = Vec::new();
+        for chunk in raw
+            .split(|byte| *byte == 0)
+            .filter(|chunk| !chunk.is_empty())
+        {
+            let mut encoded = chunk.to_vec();
+            encoded.push(0);
+            let mut scratch = [0u8; SCRATCH_CAPACITY];
+            if let Ok(decoded) = decode_mission(&encoded, &mut scratch) {
+                if decoded.header.kind == TYPE_HOME_CMD {
+                    commands.push(decoded.payload.to_vec());
+                }
+            }
+        }
+        assert_eq!(commands.len(), 3, "home command must repeat: {commands:?}");
+        assert!(commands.iter().all(|payload| payload == &[0]));
+        assert!(state.take_home_command().await.is_none());
+        handle.abort();
     }
 }

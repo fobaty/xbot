@@ -119,6 +119,27 @@ Channel assignment:
 | CH5 | Rate limit |
 | CH6–CH8 | Spare / telemetry |
 
+The receiver also emits CRSF link statistics as type `0x14`, payload 10 bytes;
+the uplink fields are what the dashboard shows:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | uplink RSSI, antenna 1, dBm magnitude (72 means -72 dBm) |
+| 1 | 1 | uplink RSSI, antenna 2, dBm magnitude |
+| 2 | 1 | uplink link quality, percent |
+| 3 | 1 | uplink SNR, `i8`, dB |
+| 4 | 1 | active antenna, 0 or 1 |
+| 5 | 1 | RF mode |
+| 6 | 1 | uplink TX power |
+| 7 | 1 | downlink RSSI, dBm magnitude |
+| 8 | 1 | downlink link quality, percent |
+| 9 | 1 | downlink SNR, `i8`, dB |
+
+The Pico stores the uplink fields and a timestamp; link statistics never arm,
+disarm or change a setpoint. Frames of other CRSF types are ignored, so a
+receiver that sends telemetry beside the RC channels is not counted as CRC
+corruption.
+
 A CRC failure or a `command_timeout_ms` (`robot.toml`) gap zeroes setpoints and
 keeps balancing. Failsafe is configured on the transmitter.
 
@@ -149,6 +170,10 @@ Message types:
 | `0x02` | TELEMETRY | state, attitude, wheel speeds, battery, faults, authority and rejection (17 bytes) |
 | `0x03` | PING | Empty |
 | `0x04` | DETAIL | compass heading, gyro rates, sensor ages, mainboard feedback and the last fault (31 bytes), sent at 10 Hz |
+| `0x05` | RADIO | CRSF uplink RSSI, link quality, SNR and sample age (10 bytes), sent at 5 Hz |
+| `0x06` | HOME_CMD | capture mode or baseline restore requested by the host (1 byte), repeated over three control periods |
+| `0x07` | HOME | capture phase, progress, reject reason and the effective trim (7 bytes), sent at 10 Hz |
+| `0x08` | HOME_BASE | compiled `[control] pitch_trim_deg` baseline, sent at 10 Hz |
 
 SETPOINT flags:
 
@@ -200,6 +225,64 @@ than trust the zero:
 | 28 | 1 | mainboard status code, raw |
 | 29 | 1 | charging flag, 0 or 1 |
 | 30 | 1 | last fault index, `0xFF` when none; order is `imu_timeout`, `mainboard_link_lost`, `tilt_cutoff`, `watchdog_bite`, `battery_critical`, `radio_failsafe`, `charger_interlock`, `crc_failure`; values above 7 are reserved and decode as no fault |
+
+RADIO payload, offsets relative to the payload start. Until the receiver emits
+its first link statistics frame, `flags` is zero and the host must show "no
+radio sample" rather than a 0 % link:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 2 | uplink RSSI, `i16`, dBm (negative) |
+| 2 | 1 | uplink link quality, percent, `0..100` |
+| 3 | 1 | uplink SNR, `i8`, dB |
+| 4 | 1 | active antenna, 0 or 1 |
+| 5 | 1 | RF mode |
+| 6 | 1 | uplink TX power |
+| 7 | 2 | sample age, `u16`, ms, `0xFFFF` when no sample |
+| 9 | 1 | flags: bit 0 means a link statistics sample is present; other bits are reserved and must be zero |
+
+HOME_CMD payload:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | mode: 0 manual (motors off, `IDLE`), 1 auto (while `BALANCE`), 2 restore the compiled baseline; other values are rejected |
+
+The Pico validates state, the tilt limit and IMU freshness before starting a
+capture. A mode the current state cannot satisfy is reported as a rejection in
+the next HOME frame. Mode 2 restores `[control] pitch_trim_deg` without a
+reboot and is accepted only while `IDLE` with the motors off.
+
+HOME payload:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | flags: bit 0 means a trim is recorded; other bits are reserved and must be zero |
+| 1 | 1 | phase: 0 idle, 1 capturing, 2 applied, 3 rejected |
+| 2 | 1 | reject: 0 none, 1 manual needs `IDLE`, 2 auto needs `BALANCE`, 3 busy, 4 IMU stale, 5 outside the tilt limit, 6 not enough low-correction samples, 7 not finite, 8 cancelled by a state change |
+| 3 | 1 | progress percent, `0..100` |
+| 4 | 1 | mode of the last capture: 0 manual, 1 auto |
+| 5 | 2 | effective trim, `i16`, degrees * 100; meaningless unless flag bit 0 is set |
+
+The trim is RAM only. A successful capture replaces the boot value until the
+Pico reboots; the permanent value remains `[control] pitch_trim_deg` in
+`robot.toml`. Manual capture records the chassis attitude while disarmed. Auto
+capture runs while balancing and averages only the samples where both wheel
+commands stay below 5 % of full scale and the pitch rate stays below 8 °/s, so
+the recorded angle is the stance the controller is already balancing with
+almost no correction. A window with fewer than 10 such samples is rejected.
+
+HOME_BASE payload:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | flags: bit 0 means `robot.toml` carries a compiled baseline trim; other bits are reserved and must be zero |
+| 1 | 2 | compiled `[control] pitch_trim_deg`, `i16`, degrees * 100; meaningless unless flag bit 0 is set |
+
+The host compares the effective trim in HOME with this baseline to show how far
+a RAM capture departed from `robot.toml`, and offers a restore when they differ.
+
+A host that does not know type `0x05` through `0x08` ignores it, so the frames
+are additive to the existing version 2 mission link.
 
 Losing authority is not a stop. When the last authority (console heartbeat,
 radio, or mission heartbeat) goes away, the Pico drops every setpoint but stays

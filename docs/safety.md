@@ -31,11 +31,21 @@ Arming needs the `[control]` gains to be present; without them the firmware
 creates no balance controller and refuses every arm request. The values in
 `robot.toml` are the reference cascade expressed per degree and per rpm, and they
 are a starting point to tune, not a measurement for this chassis. Arming also
-needs `[control] pitch_trim_deg`, the pitch measured when the chassis stands at
-its mechanical equilibrium: the firmware subtracts it from every IMU pitch, so
-"home" reads zero and the tilt guard measures lean from vertical rather than
-from a mounting offset. Without the key the console answers
-`REJECTED: equilibrium pitch is not recorded`.
+needs a home pitch: the firmware subtracts it from every IMU pitch, so "home"
+reads zero and the tilt guard measures lean from vertical rather than from a
+mounting offset. The boot value comes from `[control] pitch_trim_deg`; the web
+`Calibrate home` action can replace it in RAM until reboot. The `Settings` page
+shows the compiled baseline and the deviation of a RAM capture, and
+`Restore robot.toml trim` drops the capture in `IDLE` without a reboot. Without
+either source the console answers `REJECTED: equilibrium pitch is not recorded`.
+
+Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
+`BALANCE` and keeps only the samples where both wheel commands stay below 5 % of
+full scale and the pitch rate below 8 °/s, so it records the stance the
+controller already balances with almost no correction; fewer than 10 such
+samples is a rejection. Neither mode overrides the tilt limit, and an arm,
+disarm, tilt cutoff, kill switch or watchdog event cancels a capture in
+progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command
@@ -125,8 +135,9 @@ are defined only in `robot.toml`. No firmware module may hard-code a copy.
 - No powered run without explicit approval.
 - Wheels lifted and kill switch reachable for every bench step.
 - Console arming is the bench path until the radio is bound; the web mission
-  authority is an equivalent third path and still needs `[control]` gains and
-  home in `robot.toml`, fresh sensors and the explicit ARM click. Every run
+  authority is an equivalent third path and still needs `[control]` gains, a
+  home pitch (compiled or captured), fresh sensors and the explicit ARM click.
+  A captured home is RAM only and is lost on reboot. Every run
   starts with `[control] speed_limit` well below full authority. Each session
   begins with `[control] arm_settle_ms` of zero wheel command, because the
   mainboard enables its bridges only while both commands are below 50 units.

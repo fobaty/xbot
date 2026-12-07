@@ -37,7 +37,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
         ticker.next().await;
         let (imu, feedback) = {
             let mut runtime = RUNTIME.lock().await;
-            runtime.drain_inputs(config.control.pitch_trim_deg)
+            runtime.drain_inputs()
         };
         let mut command = held;
 
@@ -174,6 +174,25 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             if runtime.state != State::Idle && runtime.state != State::Balance {
                 command = Command::disabled();
             }
+
+            // Auto home watches the actual wheel correction: near zero means
+            // the chassis is already at the angle the controller wants. The
+            // settle window forces zero command, so it must not look like a
+            // balanced pass.
+            let settling_now = session_started_ms.is_some_and(|started| {
+                now_ms().wrapping_sub(started) < config.control.arm_settle_ms
+            });
+            let effort = if runtime.state == State::Balance && command.enable && !settling_now {
+                f32::from(
+                    command
+                        .speed
+                        .unsigned_abs()
+                        .max(command.steer.unsigned_abs()),
+                ) / 1000.0
+            } else {
+                1.0
+            };
+            runtime.poll_home(now_ms(), imu.is_some(), effort, &config);
         }
 
         // Latest value only: a full queue means an older command was superseded.

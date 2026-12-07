@@ -6,6 +6,7 @@
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
     crsf_frame_valid, normalise_channel, unpack_crsf_channels, CRSF_CHANNEL_COUNT,
+    CRSF_LINK_STAT_PAYLOAD_LEN, CRSF_LINK_STAT_TYPE,
 };
 use xbot_core::units::checked;
 
@@ -59,6 +60,36 @@ pub fn apply_deadband(value: f32, deadband: f32) -> Result<f32, CoreError> {
     }
 }
 
+/// Link quality reported in a CRSF `0x14` frame. RSSI values arrive on the wire
+/// as positive magnitudes and are stored as negative dBm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LinkStatistics {
+    pub rssi_dbm: i16,
+    pub lq: u8,
+    pub snr_db: i8,
+    pub active_antenna: u8,
+    pub rf_mode: u8,
+    pub tx_power: u8,
+}
+
+/// Decodes the uplink half of a CRSF link statistics frame. The downlink
+/// fields describe the optional telemetry back-channel and are not used.
+pub fn decode_link_statistics(frame: &[u8]) -> Result<LinkStatistics, CoreError> {
+    let payload_len = crsf_frame_valid(frame)?;
+    if payload_len != CRSF_LINK_STAT_PAYLOAD_LEN || frame[2] != CRSF_LINK_STAT_TYPE {
+        return Err(CoreError::InvalidLength);
+    }
+    let payload = &frame[3..3 + payload_len];
+    Ok(LinkStatistics {
+        rssi_dbm: -i16::from(payload[0]),
+        lq: payload[2],
+        snr_db: payload[3] as i8,
+        active_antenna: payload[4],
+        rf_mode: payload[5],
+        tx_power: payload[6],
+    })
+}
+
 /// Validates a CRSF frame and maps the five active channels.
 pub fn decode_radio(frame: &[u8], map: &ChannelMap) -> Result<RadioInput, CoreError> {
     map.validate()?;
@@ -79,7 +110,10 @@ pub fn decode_radio(frame: &[u8], map: &ChannelMap) -> Result<RadioInput, CoreEr
 #[cfg(test)]
 mod tests {
     use super::*;
-    use xbot_core::protocol::{crc8_dvb_s2, CRSF_RC_PAYLOAD_LEN, CRSF_RC_TYPE, CRSF_SYNC};
+    use xbot_core::protocol::{
+        crc8_dvb_s2, CRSF_LINK_STAT_PAYLOAD_LEN, CRSF_LINK_STAT_TYPE, CRSF_RC_PAYLOAD_LEN,
+        CRSF_RC_TYPE, CRSF_SYNC,
+    };
 
     fn map() -> ChannelMap {
         ChannelMap {
@@ -133,5 +167,45 @@ mod tests {
             ..map()
         };
         assert_eq!(bad.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    fn link_statistics(rssi: u8, lq: u8, snr: i8, antenna: u8) -> [u8; 14] {
+        let mut frame = [0u8; 14];
+        frame[0] = CRSF_SYNC;
+        frame[1] = 1 + CRSF_LINK_STAT_PAYLOAD_LEN as u8;
+        frame[2] = CRSF_LINK_STAT_TYPE;
+        frame[3] = rssi;
+        frame[4] = rssi.saturating_sub(3);
+        frame[5] = lq;
+        frame[6] = snr as u8;
+        frame[7] = antenna;
+        frame[8] = 2;
+        frame[9] = 3;
+        frame[13] = crc8_dvb_s2(&frame[2..13]);
+        frame
+    }
+
+    #[test]
+    fn link_statistics_decode_the_uplink_fields() {
+        let decoded = decode_link_statistics(&link_statistics(72, 88, -6, 1)).unwrap();
+        assert_eq!(
+            decoded,
+            LinkStatistics {
+                rssi_dbm: -72,
+                lq: 88,
+                snr_db: -6,
+                active_antenna: 1,
+                rf_mode: 2,
+                tx_power: 3,
+            }
+        );
+    }
+
+    #[test]
+    fn wrong_type_or_length_is_not_a_link_sample() {
+        let mut wrong_type = link_statistics(72, 88, 0, 0);
+        wrong_type[2] = CRSF_RC_TYPE;
+        assert!(decode_link_statistics(&wrong_type).is_err());
+        assert!(decode_link_statistics(&[0u8; 12]).is_err());
     }
 }

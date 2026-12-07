@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
+use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -17,6 +18,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
 use crate::network;
+use crate::protocol::HomeMode;
 use crate::state::{ControlError, MissionState};
 
 const SESSION_COOKIE: &str = "xbot_session";
@@ -36,9 +38,12 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/log", get(log_tail))
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
+        .route("/api/home/calibrate", post(calibrate_home))
+        .route("/api/home/restore", post(restore_home))
         .route("/api/stop", post(stop))
         .route("/api/tick", post(tick))
         .route("/api/network", get(network_snapshot))
+        .route("/api/client-link", get(client_link))
         .route("/api/network/scan", post(network_scan))
         .route("/api/network/connect", post(network_connect))
         .with_state(state)
@@ -268,6 +273,35 @@ async fn disarm(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> R
     Json(state.snapshot(Instant::now()).await).into_response()
 }
 
+#[derive(Deserialize)]
+struct HomeRequest {
+    mode: HomeMode,
+}
+
+async fn calibrate_home(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<HomeRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.request_home(Instant::now(), request.mode).await {
+        Ok(()) => Json(state.snapshot(Instant::now()).await).into_response(),
+        Err(error) => api_error(status_for(error), error.message()),
+    }
+}
+
+async fn restore_home(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.request_home(Instant::now(), HomeMode::Restore).await {
+        Ok(()) => Json(state.snapshot(Instant::now()).await).into_response(),
+        Err(error) => api_error(status_for(error), error.message()),
+    }
+}
+
 async fn stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
     if !authenticated(&state, &headers).await {
         return api_error(StatusCode::UNAUTHORIZED, "login required");
@@ -304,6 +338,20 @@ async fn network_snapshot(State(state): State<Arc<MissionState>>, headers: Heade
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
     Json(network::snapshot().await).into_response()
+}
+
+async fn client_link(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    ConnectInfo(address): ConnectInfo<SocketAddr>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    if address.ip().is_loopback() {
+        return Json(Option::<network::ClientLink>::None).into_response();
+    }
+    Json(network::client_link(address.ip()).await).into_response()
 }
 
 async fn network_scan(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {

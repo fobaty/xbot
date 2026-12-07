@@ -3,6 +3,7 @@
 //! The service never edits network profiles directly. `nmcli` is the same
 //! interface the provisioning scripts use, so the UI and the boot script agree.
 
+use std::net::IpAddr;
 use std::process::Stdio;
 
 use serde::Serialize;
@@ -50,6 +51,19 @@ pub struct WifiNetwork {
     pub security: String,
 }
 
+/// Signal of the radio path between the Pi and the controlling browser. In
+/// access-point mode this is the requesting client's own RSSI; in station mode
+/// it is the Pi uplink, because the client's link to the router is not visible
+/// from this side.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClientLink {
+    /// `client` for a direct AP association, `uplink` for the Pi's station link.
+    pub scope: &'static str,
+    pub rssi_dbm: i16,
+    pub signal_percent: u8,
+}
+
 pub async fn snapshot() -> NetworkSnapshot {
     let mut interfaces = Vec::new();
     let mut error = None;
@@ -79,6 +93,117 @@ pub async fn snapshot() -> NetworkSnapshot {
         active_connection,
         ap_ssid: ap_ssid().await,
     }
+}
+
+/// Best-effort Wi-Fi signal for the browser that owns `ip`. Returns `None` when
+/// the Pi is not on Wi-Fi or the driver does not expose per-station data; the
+/// page then falls back to its own round-trip measurement.
+pub async fn client_link(ip: IpAddr) -> Option<ClientLink> {
+    let connection = value(&["-g", "GENERAL.CONNECTION", "device", "show", "wlan0"])
+        .await
+        .ok()?;
+    let connection = connection.trim();
+    if connection.is_empty() {
+        return None;
+    }
+    let mode = value(&[
+        "-g",
+        "802-11-wireless.mode",
+        "connection",
+        "show",
+        connection,
+    ])
+    .await
+    .ok()?;
+    let (scope, rssi_dbm) = if mode.trim() == "ap" {
+        let mac = neighbor_mac(ip).await?;
+        ("client", station_signal(&mac).await?)
+    } else {
+        ("uplink", link_signal().await?)
+    };
+    Some(ClientLink {
+        scope,
+        rssi_dbm,
+        signal_percent: signal_percent(rssi_dbm),
+    })
+}
+
+async fn neighbor_mac(ip: IpAddr) -> Option<String> {
+    let address = ip.to_string();
+    let listing = command_output("ip", &["-4", "neigh", "show", &address, "dev", "wlan0"]).await?;
+    parse_neighbor_mac(&listing)
+}
+
+async fn station_signal(mac: &str) -> Option<i16> {
+    let dump = command_output("iw", &["dev", "wlan0", "station", "dump"]).await?;
+    parse_station_signal(&dump, mac)
+}
+
+async fn link_signal() -> Option<i16> {
+    let link = command_output("iw", &["dev", "wlan0", "link"]).await?;
+    parse_link_signal(&link)
+}
+
+async fn command_output(program: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(program)
+        .args(args)
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn parse_neighbor_mac(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let mut previous = None;
+        for token in line.split_whitespace() {
+            if previous == Some("lladdr") {
+                return Some(token.to_ascii_lowercase());
+            }
+            previous = Some(token);
+        }
+        None
+    })
+}
+
+fn parse_station_signal(text: &str, mac: &str) -> Option<i16> {
+    let mut current = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Station ") {
+            current = rest
+                .split_whitespace()
+                .next()
+                .is_some_and(|station| station.eq_ignore_ascii_case(mac));
+            continue;
+        }
+        if current {
+            if let Some(value) = line.strip_prefix("signal:") {
+                return parse_dbm(value);
+            }
+        }
+    }
+    None
+}
+
+fn parse_link_signal(text: &str) -> Option<i16> {
+    text.lines()
+        .find_map(|line| line.trim().strip_prefix("signal:").and_then(parse_dbm))
+}
+
+fn parse_dbm(text: &str) -> Option<i16> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
+fn signal_percent(rssi_dbm: i16) -> u8 {
+    // -50 dBm and better is a full-scale link; -100 dBm is unusable. This is
+    // the same two-point mapping NetworkManager reports as SIGNAL.
+    let clamped = rssi_dbm.clamp(-100, -50);
+    ((i32::from(clamped) + 100) * 2) as u8
 }
 
 pub async fn scan() -> Result<Vec<WifiNetwork>, String> {
@@ -347,5 +472,45 @@ mod tests {
         assert_eq!(parse_active_signal(":91"), None);
         assert_eq!(parse_active_signal("yes:55"), Some(55));
         assert_eq!(parse_active_signal("no:55"), None);
+    }
+
+    #[test]
+    fn neighbor_mac_is_read_from_the_ap_arp_entry() {
+        let listing = "192.168.11.23 dev wlan0 lladdr AA:BB:CC:DD:EE:FF REACHABLE\n";
+        assert_eq!(
+            parse_neighbor_mac(listing).as_deref(),
+            Some("aa:bb:cc:dd:ee:ff")
+        );
+        assert_eq!(parse_neighbor_mac("192.168.11.23 dev wlan0 FAILED\n"), None);
+    }
+
+    #[test]
+    fn station_signal_is_matched_by_mac_and_survives_multiple_chains() {
+        let dump = "\
+Station aa:bb:cc:dd:ee:01 (on wlan0)
+\tsignal: -80 [-83, -81] dBm
+Station aa:bb:cc:dd:ee:ff (on wlan0)
+\tsignal: -47 [-52, -48] dBm
+\tbitrate: 54.0 MBit/s
+";
+        assert_eq!(parse_station_signal(dump, "aa:bb:cc:dd:ee:ff"), Some(-47));
+        assert_eq!(parse_station_signal(dump, "AA:BB:CC:DD:EE:01"), Some(-80));
+        assert_eq!(parse_station_signal(dump, "aa:bb:cc:dd:ee:02"), None);
+    }
+
+    #[test]
+    fn link_signal_is_read_from_iw_link() {
+        let link = "Connected to aa:bb:cc:dd:ee:ff (on wlan0)\n\tsignal: -61 dBm\n";
+        assert_eq!(parse_link_signal(link), Some(-61));
+        assert_eq!(parse_link_signal("Not connected.\n"), None);
+    }
+
+    #[test]
+    fn rssi_maps_to_the_networkmanager_percent_scale() {
+        assert_eq!(signal_percent(-47), 100);
+        assert_eq!(signal_percent(-50), 100);
+        assert_eq!(signal_percent(-75), 50);
+        assert_eq!(signal_percent(-100), 0);
+        assert_eq!(signal_percent(-110), 0);
     }
 }

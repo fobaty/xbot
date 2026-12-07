@@ -3,16 +3,29 @@
 //!
 //! `docs/protocol.md` owns every byte. Values are normalised to `[-1, 1]`.
 
+use xbot_core::calibration::{HomeMode, HomePhase, HomeReject};
 use xbot_core::error::CoreError;
 use xbot_core::units::{checked, clamp};
 
 pub const SETPOINT_PAYLOAD_LEN: usize = 4;
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const DETAIL_PAYLOAD_LEN: usize = 31;
+pub const RADIO_PAYLOAD_LEN: usize = 10;
+pub const HOME_CMD_PAYLOAD_LEN: usize = 1;
+pub const HOME_PAYLOAD_LEN: usize = 7;
+pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
 pub const COMMAND_SCALE: f32 = 1000.0;
 
 /// `last_fault` sentinel: no fault has been recorded since boot.
 pub const DETAIL_NO_FAULT: u8 = 0xFF;
+/// RADIO flag bit 0: a link statistics sample is present in this frame.
+pub const RADIO_LINK_PRESENT: u8 = 0x01;
+/// HOME flag bit 0: a trim is recorded, so the value is meaningful.
+pub const HOME_TRIM_PRESENT: u8 = 0x01;
+/// HOME_BASE flag bit 0: `robot.toml` carries a compiled baseline trim.
+pub const HOME_BASE_TRIM_PRESENT: u8 = 0x01;
+/// HOME_CMD mode code that restores the compiled baseline instead of capturing.
+pub const HOME_CMD_RESTORE: u8 = 2;
 
 /// TELEMETRY authority bits. The mission service reports each source
 /// independently so the page can show which heartbeat keeps the robot armed.
@@ -33,6 +46,26 @@ pub fn decode_setpoint_payload(payload: &[u8]) -> Result<(f32, f32), CoreError> 
         normalise([payload[0], payload[1]])?,
         normalise([payload[2], payload[3]])?,
     ))
+}
+
+/// HOME command: a capture mode or a restore of the compiled baseline.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeCommand {
+    Capture(HomeMode),
+    Restore,
+}
+
+/// HOME command payload: one `HomeMode` code, or the restore code.
+pub fn decode_home_command(payload: &[u8]) -> Result<HomeCommand, CoreError> {
+    if payload.len() != HOME_CMD_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    if payload[0] == HOME_CMD_RESTORE {
+        return Ok(HomeCommand::Restore);
+    }
+    HomeMode::from_code(payload[0])
+        .map(HomeCommand::Capture)
+        .ok_or(CoreError::OutOfRange)
 }
 
 fn to_centidegrees(value: f32) -> Result<i16, CoreError> {
@@ -94,6 +127,100 @@ pub struct DetailSnapshot {
     pub charging: u8,
     /// `FaultCode::index` of the most recent fault, or `DETAIL_NO_FAULT`.
     pub last_fault: u8,
+}
+
+/// Values encoded into a HOME payload. `trim_deg` is the trim currently in use
+/// (compiled or captured in RAM); `None` means arming still refuses because no
+/// equilibrium has ever been recorded.
+pub struct HomeSnapshot {
+    pub trim_deg: Option<f32>,
+    pub phase: HomePhase,
+    pub reject: HomeReject,
+    pub progress: u8,
+    pub mode: HomeMode,
+}
+
+/// HOME payload per `docs/protocol.md`: capture status and the live trim.
+pub fn encode_home_payload(
+    snapshot: &HomeSnapshot,
+    output: &mut [u8; HOME_PAYLOAD_LEN],
+) -> Result<(), CoreError> {
+    if snapshot.progress > 100 {
+        return Err(CoreError::OutOfRange);
+    }
+    let (flags, trim) = match snapshot.trim_deg {
+        Some(trim) => (HOME_TRIM_PRESENT, to_centidegrees(trim)?),
+        None => (0, 0),
+    };
+    output[0] = flags;
+    output[1] = snapshot.phase.code();
+    output[2] = snapshot.reject.code();
+    output[3] = snapshot.progress;
+    output[4] = snapshot.mode.code();
+    output[5..7].copy_from_slice(&trim.to_le_bytes());
+    Ok(())
+}
+
+/// Values encoded into a HOME_BASE payload: the compiled `robot.toml` trim that
+/// a restore returns to. `None` means the compiled configuration has no trim.
+pub struct HomeBaseSnapshot {
+    pub baseline_trim_deg: Option<f32>,
+}
+
+/// HOME_BASE payload per `docs/protocol.md`: presence flag and the baseline trim.
+pub fn encode_home_base_payload(
+    snapshot: &HomeBaseSnapshot,
+    output: &mut [u8; HOME_BASE_PAYLOAD_LEN],
+) -> Result<(), CoreError> {
+    let (flags, trim) = match snapshot.baseline_trim_deg {
+        Some(trim) => (HOME_BASE_TRIM_PRESENT, to_centidegrees(trim)?),
+        None => (0, 0),
+    };
+    output[0] = flags;
+    output[1..3].copy_from_slice(&trim.to_le_bytes());
+    Ok(())
+}
+
+/// Values encoded into a RADIO payload. `present` is false before the receiver
+/// has emitted its first link statistics frame; the remaining fields are then
+/// zero and must not be shown as a live link.
+pub struct RadioSnapshot {
+    pub present: bool,
+    pub rssi_dbm: i16,
+    pub lq: u8,
+    pub snr_db: i8,
+    pub active_antenna: u8,
+    pub rf_mode: u8,
+    pub tx_power: u8,
+    pub age_ms: u32,
+}
+
+/// RADIO payload per `docs/protocol.md`.
+pub fn encode_radio_payload(
+    snapshot: &RadioSnapshot,
+    output: &mut [u8; RADIO_PAYLOAD_LEN],
+) -> Result<(), CoreError> {
+    if snapshot.present {
+        if !(0..=100).contains(&snapshot.lq) || snapshot.active_antenna > 1 {
+            return Err(CoreError::OutOfRange);
+        }
+        output[0..2].copy_from_slice(&snapshot.rssi_dbm.to_le_bytes());
+        output[2] = snapshot.lq;
+        output[3] = snapshot.snr_db as u8;
+        output[4] = snapshot.active_antenna;
+        output[5] = snapshot.rf_mode;
+        output[6] = snapshot.tx_power;
+        // Age shares its `u16` field with the "no sample" sentinel, so a very
+        // old sample caps one millisecond below it instead of claiming absence.
+        let age = age_u16(snapshot.age_ms).min(u16::MAX - 1);
+        output[7..9].copy_from_slice(&age.to_le_bytes());
+        output[9] = RADIO_LINK_PRESENT;
+    } else {
+        output.fill(0);
+        output[7..9].copy_from_slice(&u16::MAX.to_le_bytes());
+        output[9] = 0;
+    }
+    Ok(())
 }
 
 fn scaled_i16(value: f32, scale: f32) -> Result<i16, CoreError> {
@@ -273,5 +400,165 @@ mod tests {
         snapshot = detail();
         snapshot.gyro_x_mrad_s = f32::INFINITY;
         assert!(encode_detail_payload(&snapshot, &mut output).is_err());
+    }
+
+    fn radio() -> RadioSnapshot {
+        RadioSnapshot {
+            present: true,
+            rssi_dbm: -72,
+            lq: 88,
+            snr_db: -6,
+            active_antenna: 1,
+            rf_mode: 2,
+            tx_power: 3,
+            age_ms: 250,
+        }
+    }
+
+    #[test]
+    fn radio_payload_matches_the_documented_layout() {
+        let mut output = [0u8; RADIO_PAYLOAD_LEN];
+        encode_radio_payload(&radio(), &mut output).unwrap();
+        assert_eq!(i16::from_le_bytes([output[0], output[1]]), -72);
+        assert_eq!(output[2], 88);
+        assert_eq!(output[3] as i8, -6);
+        assert_eq!(output[4], 1);
+        assert_eq!(output[5], 2);
+        assert_eq!(output[6], 3);
+        assert_eq!(u16::from_le_bytes([output[7], output[8]]), 250);
+        assert_eq!(output[9], RADIO_LINK_PRESENT);
+    }
+
+    #[test]
+    fn absent_radio_is_marked_instead_of_reported_as_zero_signal() {
+        let mut output = [0u8; RADIO_PAYLOAD_LEN];
+        let snapshot = RadioSnapshot {
+            present: false,
+            ..radio()
+        };
+        encode_radio_payload(&snapshot, &mut output).unwrap();
+        assert_eq!(output[9], 0);
+        assert_eq!(u16::from_le_bytes([output[7], output[8]]), u16::MAX);
+    }
+
+    #[test]
+    fn a_very_old_radio_sample_never_claims_absence() {
+        let mut output = [0u8; RADIO_PAYLOAD_LEN];
+        let snapshot = RadioSnapshot {
+            age_ms: u32::MAX,
+            ..radio()
+        };
+        encode_radio_payload(&snapshot, &mut output).unwrap();
+        assert_eq!(output[9], RADIO_LINK_PRESENT);
+        assert_eq!(u16::from_le_bytes([output[7], output[8]]), u16::MAX - 1);
+    }
+
+    #[test]
+    fn out_of_range_radio_quality_is_rejected() {
+        let mut output = [0u8; RADIO_PAYLOAD_LEN];
+        let mut snapshot = radio();
+        snapshot.lq = 101;
+        assert_eq!(
+            encode_radio_payload(&snapshot, &mut output),
+            Err(CoreError::OutOfRange)
+        );
+        snapshot = radio();
+        snapshot.active_antenna = 2;
+        assert_eq!(
+            encode_radio_payload(&snapshot, &mut output),
+            Err(CoreError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn home_command_decodes_captures_and_the_restore() {
+        assert_eq!(
+            decode_home_command(&[0]),
+            Ok(HomeCommand::Capture(HomeMode::Manual))
+        );
+        assert_eq!(
+            decode_home_command(&[1]),
+            Ok(HomeCommand::Capture(HomeMode::Auto))
+        );
+        assert_eq!(decode_home_command(&[2]), Ok(HomeCommand::Restore));
+        assert_eq!(decode_home_command(&[3]), Err(CoreError::OutOfRange));
+        assert_eq!(decode_home_command(&[]), Err(CoreError::InvalidLength));
+        assert_eq!(decode_home_command(&[0, 0]), Err(CoreError::InvalidLength));
+    }
+
+    fn home() -> HomeSnapshot {
+        HomeSnapshot {
+            trim_deg: Some(-1.4),
+            phase: HomePhase::Applied,
+            reject: HomeReject::None,
+            progress: 100,
+            mode: HomeMode::Auto,
+        }
+    }
+
+    #[test]
+    fn home_payload_matches_the_documented_layout() {
+        let mut output = [0u8; HOME_PAYLOAD_LEN];
+        encode_home_payload(&home(), &mut output).unwrap();
+        assert_eq!(output[0], HOME_TRIM_PRESENT);
+        assert_eq!(output[1], HomePhase::Applied.code());
+        assert_eq!(output[2], HomeReject::None.code());
+        assert_eq!(output[3], 100);
+        assert_eq!(output[4], HomeMode::Auto.code());
+        assert_eq!(i16::from_le_bytes([output[5], output[6]]), -140);
+    }
+
+    #[test]
+    fn absent_home_trim_is_marked_instead_of_reported_as_zero() {
+        let mut output = [0u8; HOME_PAYLOAD_LEN];
+        let snapshot = HomeSnapshot {
+            trim_deg: None,
+            ..home()
+        };
+        encode_home_payload(&snapshot, &mut output).unwrap();
+        assert_eq!(output[0], 0);
+        assert_eq!(i16::from_le_bytes([output[5], output[6]]), 0);
+    }
+
+    #[test]
+    fn invalid_home_progress_and_trim_are_rejected() {
+        let mut output = [0u8; HOME_PAYLOAD_LEN];
+        let snapshot = HomeSnapshot {
+            progress: 101,
+            ..home()
+        };
+        assert_eq!(
+            encode_home_payload(&snapshot, &mut output),
+            Err(CoreError::OutOfRange)
+        );
+        let snapshot = HomeSnapshot {
+            trim_deg: Some(f32::NAN),
+            ..home()
+        };
+        assert!(encode_home_payload(&snapshot, &mut output).is_err());
+    }
+
+    #[test]
+    fn home_base_payload_marks_an_absent_baseline() {
+        let mut output = [0u8; HOME_BASE_PAYLOAD_LEN];
+        encode_home_base_payload(
+            &HomeBaseSnapshot {
+                baseline_trim_deg: Some(-1.4),
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output[0], HOME_BASE_TRIM_PRESENT);
+        assert_eq!(i16::from_le_bytes([output[1], output[2]]), -140);
+
+        encode_home_base_payload(
+            &HomeBaseSnapshot {
+                baseline_trim_deg: None,
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output[0], 0);
+        assert_eq!(i16::from_le_bytes([output[1], output[2]]), 0);
     }
 }

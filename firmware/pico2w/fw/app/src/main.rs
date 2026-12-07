@@ -66,10 +66,11 @@ async fn main(spawner: Spawner) {
     // Entering SELF_TEST here makes the IMU ready edge below the single
     // "self-test passed" edge the state machine expects (Boot -> SelfTest ->
     // Idle), instead of relying on an IMU re-probe to advance by accident.
-    RUNTIME
-        .lock()
-        .await
-        .apply(xbot_core::state::Event::SelfTestPassed);
+    {
+        let mut runtime = RUNTIME.lock().await;
+        runtime.set_home_trim(config.control.pitch_trim_deg);
+        runtime.apply(xbot_core::state::Event::SelfTestPassed);
+    }
 
     // The self-test is completed by the IMU task once it successfully
     // initialises. This ensures the state machine never advances to Idle
@@ -172,8 +173,10 @@ async fn main(spawner: Spawner) {
         watchdog::watchdog_task(RpWatchdog::new(p.WATCHDOG), config)
     );
 
-    if !config::arming_permitted() {
-        xinfo!("gains or equilibrium pitch absent: arming disabled");
+    if !config::gains_present() {
+        xinfo!("balance gains absent: arming disabled");
+    } else if !config::home_trim_configured() {
+        xinfo!("equilibrium pitch absent: calibrate home before arming");
     }
     let console = async {
         loop {
@@ -196,7 +199,7 @@ async fn main(spawner: Spawner) {
         }
     };
     join3(
-        mission::mission_rx(mission_rx, config, config::arming_permitted()),
+        mission::mission_rx(mission_rx, config, config::gains_present()),
         mission::mission_tx(mission_tx),
         console,
     )

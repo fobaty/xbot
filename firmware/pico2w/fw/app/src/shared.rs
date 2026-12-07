@@ -14,6 +14,7 @@ use embassy_time::Instant;
 use heapless::{String, Vec as HeaplessVec};
 use xbot_core::arm::{check_start, heartbeat_expired, ArmEvidence, ArmRejection};
 use xbot_core::bench::{self, MotorDemand, MotorOutput};
+use xbot_core::calibration::{HomeCalibration, HomeMode, HomeReject, HomeSample};
 use xbot_core::config::RobotConfig;
 use xbot_core::control::SpeedBalanceConfig;
 use xbot_core::protocol::sequence_is_newer;
@@ -22,6 +23,7 @@ use xbot_core::units::{home_relative_pitch, radians_to_degrees, setpoint_axis};
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::imu::ImuSample;
 use xbot_fw_codec::mainboard::{Command, Feedback};
+use xbot_fw_codec::radio::LinkStatistics;
 
 use crate::config::{BENCH_HOLD_MS, BENCH_SETTLE_MS, BENCH_SPEED_LIMIT};
 
@@ -222,6 +224,21 @@ pub struct RuntimeState {
     pub radio_ms: u32,
     pub radio_armed: bool,
     pub last_deflection_ms: u32,
+    /// Latest CRSF link statistics sample and when it arrived.
+    pub radio_link: Option<LinkStatistics>,
+    pub radio_link_ms: u32,
+    /// Effective equilibrium pitch. Initialised from `robot.toml`, replaced by
+    /// a successful capture. RAM only: a reboot always returns to the compiled
+    /// value.
+    pub home_trim_deg: Option<f32>,
+    pub home: HomeCalibration,
+    /// Requested capture mode or baseline restore, consumed by the balance task
+    /// on its next tick.
+    pub home_request: Option<HomeRequest>,
+    /// Latest attitude before the home trim was subtracted. Calibration must
+    /// record this raw angle, not the already-referenced one.
+    pub raw_pitch_deg: Option<f32>,
+    pub raw_pitch_rate_deg_s: Option<f32>,
     /// Mission setpoints, accepted only with a newer sequence number.
     pub mission_setpoint: Option<(f32, f32)>,
     pub mission_ms: u32,
@@ -240,6 +257,15 @@ pub enum MissionArm {
     Release,
     /// Bit 1: explicit operator stop.
     Stop,
+}
+
+/// What the host asked the Pico to do with the home trim.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HomeRequest {
+    /// Record a new equilibrium in the given mode.
+    Capture(HomeMode),
+    /// Drop the RAM capture and return to `[control] pitch_trim_deg`.
+    Restore,
 }
 
 impl RuntimeState {
@@ -269,6 +295,13 @@ impl RuntimeState {
             radio_ms: 0,
             radio_armed: false,
             last_deflection_ms: 0,
+            radio_link: None,
+            radio_link_ms: 0,
+            home_trim_deg: None,
+            home: HomeCalibration::new(),
+            home_request: None,
+            raw_pitch_deg: None,
+            raw_pitch_rate_deg_s: None,
             mission_setpoint: None,
             mission_ms: 0,
             mission_seq: None,
@@ -278,6 +311,20 @@ impl RuntimeState {
     }
 
     pub fn apply(&mut self, event: Event) -> State {
+        // A capture is only valid for the state it started in. Arm, disarm and
+        // a fault all end it, so a later status cannot claim a trim measured
+        // across the transition.
+        if matches!(
+            event,
+            Event::ArmRequest
+                | Event::Disarm
+                | Event::TiltCutoff
+                | Event::KillSwitch
+                | Event::WatchdogBite
+        ) && self.home.is_capturing()
+        {
+            self.home.abort(HomeReject::Cancelled);
+        }
         self.state = transition(self.state, event);
         self.state
     }
@@ -309,22 +356,127 @@ impl RuntimeState {
         self.tune = None;
     }
 
+    /// Replaces the effective home trim. Only boot and a completed capture call
+    /// this; it is not persisted, so a reboot restores `robot.toml`.
+    pub fn set_home_trim(&mut self, trim: Option<f32>) {
+        if trim.is_some_and(|value| value.is_finite()) {
+            self.home_trim_deg = trim;
+        }
+    }
+
+    /// Queues a capture request. The balance task validates the state and
+    /// freshness on its next tick, so the mission reader never blocks on an IMU
+    /// sample.
+    pub fn request_home(&mut self, request: HomeRequest) {
+        self.home_request = Some(request);
+    }
+
+    fn home_sample(&self, effort: f32) -> Option<HomeSample> {
+        Some(HomeSample {
+            pitch_deg: self.raw_pitch_deg?,
+            rate_deg_s: self.raw_pitch_rate_deg_s?,
+            effort,
+        })
+    }
+
+    /// Advances home calibration from the control loop.
+    ///
+    /// Manual capture needs `IDLE` with no bench demand, so the operator can
+    /// hold the chassis without the wheels moving. Auto capture needs `BALANCE`
+    /// and waits for a near-zero wheel command inside the core state machine.
+    pub fn poll_home(&mut self, now: u32, fresh: bool, effort: f32, config: &RobotConfig) {
+        let timeout_ms = config.timing.command_timeout_ms as u32;
+        if let Some(request) = self.home_request.take() {
+            match request {
+                HomeRequest::Capture(mode) => {
+                    let permitted = match mode {
+                        HomeMode::Manual => {
+                            self.state == State::Idle && self.motor_demand.is_none()
+                        }
+                        HomeMode::Auto => self.state == State::Balance,
+                    };
+                    if !permitted {
+                        let reason = match mode {
+                            HomeMode::Manual => HomeReject::NotIdle,
+                            HomeMode::Auto => HomeReject::NotBalancing,
+                        };
+                        self.home.reject_now(reason);
+                    } else if self.imu_age_ms() > timeout_ms {
+                        self.home.reject_now(HomeReject::ImuStale);
+                    } else if let Some(sample) = self.home_sample(effort) {
+                        if let Err(reason) =
+                            self.home
+                                .start(mode, now, sample, config.limits.tilt_limit_deg)
+                        {
+                            self.home.reject_now(reason);
+                        }
+                    } else {
+                        self.home.reject_now(HomeReject::ImuStale);
+                    }
+                }
+                HomeRequest::Restore => {
+                    // Restoring while the motors are live would step the pitch
+                    // reference mid-balance, so keep it to the same safe state
+                    // as a manual capture.
+                    if self.home.is_capturing() {
+                        self.home.reject_now(HomeReject::Busy);
+                    } else if self.state != State::Idle || self.motor_demand.is_some() {
+                        self.home.reject_now(HomeReject::NotIdle);
+                    } else {
+                        self.home_trim_deg = config
+                            .control
+                            .pitch_trim_deg
+                            .filter(|trim| trim.is_finite());
+                        self.home.reset_status();
+                        crate::xinfo!("home trim restored from robot.toml");
+                    }
+                }
+            }
+        }
+
+        if !self.home.is_capturing() {
+            return;
+        }
+        let still_valid = match self.home.mode() {
+            HomeMode::Manual => self.state == State::Idle && self.motor_demand.is_none(),
+            HomeMode::Auto => self.state == State::Balance,
+        };
+        if !still_valid {
+            self.home.abort(HomeReject::Cancelled);
+            return;
+        }
+        // Duplicate IMU samples would bias the mean toward whichever tick
+        // happened to hold the newest frame; feed only a fresh attitude.
+        let sample = if fresh && self.imu_age_ms() <= timeout_ms {
+            self.home_sample(effort)
+        } else {
+            None
+        };
+        if let Some(trim) = self.home.poll(now, sample, config.limits.tilt_limit_deg) {
+            self.home_trim_deg = Some(trim);
+            crate::xinfo!("home trim captured: {} deg", trim);
+        }
+    }
+
     /// Latest IMU and feedback values, dropping anything older in the queue.
     ///
-    /// `pitch_trim_deg` moves the IMU pitch into the balance frame once, at
+    /// The active home trim moves the IMU pitch into the balance frame once, at
     /// ingestion, so the controller, the tilt guard, the arming gate and the
-    /// console all see the same home-relative angle.
-    pub fn drain_inputs(
-        &mut self,
-        pitch_trim_deg: Option<f32>,
-    ) -> (Option<ImuSample>, Option<Feedback>) {
+    /// console all see the same home-relative angle. The raw angle is kept for
+    /// home calibration, which must record the chassis rather than the current
+    /// reference.
+    pub fn drain_inputs(&mut self) -> (Option<ImuSample>, Option<Feedback>) {
         let mut imu = None;
         while let Ok(sample) = IMU_SAMPLES.try_receive() {
             imu = Some(sample);
         }
-        if let (Some(sample), Some(trim)) = (imu.as_mut(), pitch_trim_deg) {
-            if let Ok(relative) = home_relative_pitch(sample.pitch_rad, trim) {
-                sample.pitch_rad = relative;
+        if let Some(sample) = imu.as_mut() {
+            self.raw_pitch_deg = radians_to_degrees(sample.pitch_rad).ok();
+            self.raw_pitch_rate_deg_s = radians_to_degrees(sample.pitch_rate_rad_s()).ok();
+            if let Some(trim) = self.home_trim_deg {
+                if let Ok(relative) = home_relative_pitch(sample.pitch_rad, trim) {
+                    sample.pitch_rad = relative;
+                }
             }
         }
         let mut feedback = None;
@@ -391,7 +543,7 @@ impl RuntimeState {
             state: self.state,
             consent: self.operator_enabled,
             gains_present,
-            home_present: config.control.pitch_trim_deg.is_some(),
+            home_present: self.home_trim_deg.is_some(),
             imu_age_ms: self.imu_age_ms(),
             mainboard_age_ms: now.wrapping_sub(self.last_feedback_ms),
             tilt_deg: self
@@ -482,7 +634,7 @@ impl RuntimeState {
             state: self.state,
             consent: true,
             gains_present,
-            home_present: config.control.pitch_trim_deg.is_some(),
+            home_present: self.home_trim_deg.is_some(),
             imu_age_ms: self.imu_age_ms(),
             mainboard_age_ms: now.wrapping_sub(self.last_feedback_ms),
             tilt_deg: self
@@ -614,6 +766,17 @@ impl RuntimeState {
     /// Stops the bench motor test, if one is running.
     pub fn clear_motor_test(&mut self) {
         self.motor_demand = None;
+    }
+
+    /// Stores the latest CRSF link statistics sample.
+    pub fn note_radio_link(&mut self, link: LinkStatistics) {
+        self.radio_link = Some(link);
+        self.radio_link_ms = now_ms();
+    }
+
+    /// Age of the latest link statistics sample, in milliseconds.
+    pub fn radio_link_age_ms(&self) -> u32 {
+        now_ms().wrapping_sub(self.radio_link_ms)
     }
 
     /// Stores the latest radio intent and the arm request from the transmitter.
