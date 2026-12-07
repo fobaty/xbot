@@ -1,0 +1,18 @@
+# Example Wi-Fi configuration.
+#
+# install.sh writes the real file to /etc/xbot/network.conf with mode 0600.
+# The manager rebuilds the access point profile from these values on every run,
+# so an edit takes effect after `sudo systemctl restart xbot-wifi`.
+# PASS must contain 8..=63 characters for WPA-PSK.
+
+# Access point name and password. install.sh provisions XBOT_<last 4 MAC
+# digits> and xBot54321; replace both for a field deployment.
+SSID=XBOT_0000
+PASS=replace-with-a-long-password
+
+# Gateway and subnet served to access-point clients. NetworkManager's shared
+# IPv4 mode provides DHCP and DNS; the manager adds the NAT and forwarding
+# rules for internet access through the uplink. The range must not collide with
+# the uplink LAN: a previous default of 192.168.10.1 duplicated a common office
+# router and broke clients joined to both networks.
+GATEWAY=192.168.11.1

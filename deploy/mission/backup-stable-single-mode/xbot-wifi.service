@@ -1,0 +1,13 @@
+[Unit]
+Description=XBOT Wi-Fi hotspot and network manager
+After=NetworkManager.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+TimeoutStartSec=60
+ExecStart=/usr/local/lib/xbot/wifi_hotspot_manager.sh
+
+[Install]
+WantedBy=multi-user.target
