@@ -14,21 +14,27 @@ Releases are grouped by target and then by version:
 ```
 releases/
 ├── pico2w/
-│   └── v0.01/
+│   └── v0.02/
 │       ├── MANIFEST.md
 │       ├── SHA256SUMS
-│       ├── xbot-fw-v0.01.elf
-│       └── xbot-fw-v0.01.uf2
-└── stm32f103/
-    └── v0.01/
+│       ├── xbot-fw-v0.02.elf
+│       └── xbot-fw-v0.02.uf2
+├── stm32f103/
+│   └── v0.02/
+│       ├── MANIFEST.md
+│       ├── SHA256SUMS
+│       ├── hover-v0.02.bin
+│       └── hover-v0.02.elf
+└── mission/
+    └── v0.1.2/
         ├── MANIFEST.md
         ├── SHA256SUMS
-        ├── hover-v0.01.bin
-        └── hover-v0.01.elf
+        └── xbot-mission-0.1.2-aarch64.tar.gz
 ```
 
-A target directory contains only that target's artifacts. The pair is tied
-together by the shared `v0.01` version and the `fw-v0.01` tag.
+Older versions keep the same shape under their own directory and tag. A target
+directory contains only that target's artifacts. The firmware pair is tied
+together by the shared `v0.02` version and the `fw-v0.02` tag.
 
 ## Version scheme
 
@@ -36,6 +42,9 @@ together by the shared `v0.01` version and the `fw-v0.01` tag.
   the target directories, not in the firmware image yet.
 - The first frozen set, `v0.01`, is the first minimally working pair: the robot
   balances and drives from the USB console.
+- The current set, `v0.02`, adds runtime home calibration, CRSF link statistics
+  and the mission frames that report the compiled baseline. The STM32 image is
+  byte-identical to `v0.01`; it is still stored so the pair stays explicit.
 - A later release may contain an unchanged target; both targets are still stored
   so the pair stays explicit.
 - The source of truth for code is the git tag; the source of truth for the
@@ -59,18 +68,20 @@ from the tag must use that same file.
 
 ## Rollback
 
-1. `git checkout fw-v0.01`.
+1. `git checkout fw-v0.02`.
 2. Read both target manifests and check the state they were tested in.
 3. Verify each directory against its own `SHA256SUMS`:
 
    ```sh
-   cd releases/pico2w/v0.01 && shasum -a 256 -c SHA256SUMS
-   cd releases/stm32f103/v0.01 && shasum -a 256 -c SHA256SUMS
+   cd releases/pico2w/v0.02 && shasum -a 256 -c SHA256SUMS
+   cd releases/stm32f103/v0.02 && shasum -a 256 -c SHA256SUMS
    ```
 
 4. Flash the matching Pico and STM32 images from the same release.
 5. Do not rebuild from a later `robot.toml`: the image already contains the
    configuration it was validated with.
+
+The previous pair remains under `fw-v0.01`.
 
 The full flash procedure, including the no-NRST power-button hold on the STM32,
 is in each target manifest and in the target READMEs. No flashing or powered run
@@ -93,23 +104,23 @@ It is not flashed onto a board and does not share the `fw-` tags:
 ```
 releases/
 └── mission/
-    └── v0.1.0/
+    └── v0.1.2/
         ├── MANIFEST.md
         ├── SHA256SUMS
-        └── xbot-mission-0.1.0-aarch64.tar.gz
+        └── xbot-mission-0.1.2-aarch64.tar.gz
 ```
 
-`v0.1.0` follows the `xbot-mission` package version and the `mission-v0.1.0` tag.
-The tarball holds the `bundle/` directory consumed by `install.sh`: the static
-aarch64 binary, systemd units, the AP/STA manager and the example configs. It is
-built with `deploy/mission/build.sh`; the Pi never compiles it.
+`v0.1.2` follows the `xbot-mission` package version and the `mission-v0.1.2`
+tag. The tarball holds the `bundle/` directory consumed by `install.sh`: the
+static aarch64 binary, systemd units, the AP/STA manager and the example configs.
+It is built with `deploy/mission/build.sh`; the Pi never compiles it.
 
 `deploy/mission/bootstrap.sh` reads the same directory, so a clean Raspberry Pi
 OS installs a named version without a checkout or a build:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/fobaty/xbot/main/deploy/mission/bootstrap.sh \
-  | sudo bash -s -- --version 0.1.0
+  | sudo bash -s -- --version 0.1.2
 ```
 
 The bootstrap script verifies `SHA256SUMS` before running the installer and has

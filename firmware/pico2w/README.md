@@ -20,11 +20,11 @@ are in [`docs/wiring.md`](../../docs/wiring.md), wire bytes in
 
 ## Current state
 
-The first frozen pair, `v0.01`, balances and drives from the USB console. The
-radio and mission-link code is present in the image; the radio has not been
-bound or verified on hardware, and the Raspberry Pi side does not exist yet.
-The release manifest is
-[`releases/pico2w/v0.01/MANIFEST.md`](../../releases/pico2w/v0.01/MANIFEST.md).
+The current frozen pair, `v0.02`, balances and drives from the USB console and
+adds runtime home calibration, the CRSF link statistics, and the mission frames
+that report the compiled baseline. The radio has not been bound or verified on
+hardware. The release manifest is
+[`releases/pico2w/v0.02/MANIFEST.md`](../../releases/pico2w/v0.02/MANIFEST.md).
 
 ## Build and verification
 
@@ -57,7 +57,7 @@ not a flashing method for this project; the runner in `.cargo/config.toml` is
 not used for flashing. Flashing requires explicit approval.
 
 For the frozen release, copy
-[`releases/pico2w/v0.01/xbot-fw-v0.01.uf2`](../../releases/pico2w/v0.01/xbot-fw-v0.01.uf2)
+[`releases/pico2w/v0.02/xbot-fw-v0.02.uf2`](../../releases/pico2w/v0.02/xbot-fw-v0.02.uf2)
 to the mounted BOOTSEL volume. For a local build, copy
 `firmware/pico2w/fw/target/xbot-fw.uf2`. Hold BOOTSEL while connecting USB; the
 volume is normally `/Volumes/RP2350` on macOS and under `/media/$USER/` or
@@ -66,7 +66,7 @@ volume is normally `/Volumes/RP2350` on macOS and under `/media/$USER/` or
 Verify a flashed board by re-entering BOOTSEL and comparing flash with the ELF:
 
 ```sh
-picotool verify -t elf releases/pico2w/v0.01/xbot-fw-v0.01.elf
+picotool verify -t elf releases/pico2w/v0.02/xbot-fw-v0.02.elf
 ```
 
 The complete procedure, including power/ground rules, build-from-source,

@@ -19,11 +19,11 @@ patch `0002`. Pins and cables are owned by
 
 ## Current state
 
-The first frozen pair, `v0.01`, is built from this tree and runs on the bench:
-`SPD_MODE` with tank steering, the 230400 baud command/feedback link, motor
-enable cue and the patch `0003`/`0004` fixes. The Pico balance loop is stable in
-that release. The frozen image is
-[`releases/stm32f103/v0.01/MANIFEST.md`](../../releases/stm32f103/v0.01/MANIFEST.md);
+The current frozen pair, `v0.02`, is built from this tree: `SPD_MODE` with tank
+steering, the 230400 baud command/feedback link, motor enable cue and the patch
+`0003`/`0004` fixes. Its image is byte-identical to `v0.01`; the pair was frozen
+again so the STM32 ships with the matching Pico image. The frozen manifest is
+[`releases/stm32f103/v0.02/MANIFEST.md`](../../releases/stm32f103/v0.02/MANIFEST.md);
 it must be flashed together with the matching Pico image.
 
 ## Build
@@ -45,7 +45,7 @@ The build is ignored by git. Do not edit `Inc/config.h` or `Src/` in place:
 settings come from `robot.toml` through the recorded patches. A change to
 `robot.toml` requires regenerating the tree, not editing the generated file.
 
-The frozen `v0.01` build recorded `text 32408 / data 460 / bss 3160` and a
+The frozen `v0.02` build recorded `text 32408 / data 460 / bss 3160` and a
 32868-byte `hover.bin`. The size and symbols of a local build can differ; the
 frozen manifest records the released numbers.
 
@@ -70,7 +70,7 @@ st-info --probe
 Frozen release:
 
 ```sh
-st-flash --reset write releases/stm32f103/v0.01/hover-v0.01.bin 0x8000000
+st-flash --reset write releases/stm32f103/v0.02/hover-v0.02.bin 0x8000000
 ```
 
 Local build:
@@ -101,8 +101,8 @@ st-flash read .opencode-tmp/hover-readback.bin 0x8000000 0x10000
 head -c 32868 .opencode-tmp/hover-readback.bin | shasum -a 256
 ```
 
-The frozen `hover-v0.01.bin` hash is in
-[`releases/stm32f103/v0.01/SHA256SUMS`](../../releases/stm32f103/v0.01/SHA256SUMS).
+The frozen `hover-v0.02.bin` hash is in
+[`releases/stm32f103/v0.02/SHA256SUMS`](../../releases/stm32f103/v0.02/SHA256SUMS).
 For a local build, compare with
 `shasum -a 256 firmware/stm32f103/xbot-fork/build/hover.bin`. Remove the scratch
 directory when done.

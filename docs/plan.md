@@ -46,7 +46,16 @@ milestones below track what has landed since.
 | Network, web UI | Not started at the freeze | M5–M8 now run the service and page on the Pi |
 | Camera, LiDAR | Not selected or owned | [`bom.md`](bom.md) |
 | Power for mission hardware | Single 5 V rail; no mission switch | [`hardware.md`](hardware.md) §5 |
-| Firmware release process | Frozen pair v0.01 | [`releases/README.md`](../releases/README.md) |
+| Firmware release process | Frozen pair v0.02 | [`releases/README.md`](../releases/README.md) |
+
+## Current v0.02
+
+The pair in [`releases/pico2w/v0.02/`](../releases/pico2w/v0.02/MANIFEST.md) and
+[`releases/stm32f103/v0.02/`](../releases/stm32f103/v0.02/MANIFEST.md) keeps the
+working balance and console drive and adds runtime home calibration, CRSF link
+statistics, and the `HOME`, `HOME_CMD` and `HOME_BASE` mission frames. The STM32
+image is byte-identical to `v0.01`. Mission service `v0.1.2` adds the Settings
+page, trim baseline display and restore.
 
 ## Milestones
 
@@ -200,6 +209,7 @@ safety margins.
 | ID | Task | Status | Done when |
 |---|---|---|---|
 | V1 | Freeze the first working pair | done | `fw-v0.01` tag and `releases/pico2w/v0.01/` plus `releases/stm32f103/v0.01/` contain both images, hashes and manifests |
+| V1b | Freeze the second pair | done | `fw-v0.02` tag and `releases/pico2w/v0.02/` plus `releases/stm32f103/v0.02/` contain both images, hashes and manifests |
 | V2 | Embed a version string in each image and report it over the console | planned | `STATUS` or a dedicated command identifies the flashed version; tests cover it |
 | V3 | Add a release checklist and automated artifact hashing | planned | A release cannot be tagged without both targets, checksums and test evidence |
 

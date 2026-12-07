@@ -10,7 +10,7 @@ rules in [`safety.md`](safety.md). Frozen images and hashes are in
 
 | Situation | Use |
 |---|---|
-| Rollback, reproduction, or first bring-up | The frozen release pair, for example [`v0.01`](../releases/pico2w/v0.01/MANIFEST.md) |
+| Rollback, reproduction, or first bring-up | The frozen release pair, for example [`v0.02`](../releases/pico2w/v0.02/MANIFEST.md) |
 | Code or `robot.toml` changed locally | Build both targets from that tree |
 | Only one board needs recovery | Still use the matching target from the same release tag |
 
@@ -21,12 +21,13 @@ STM32 from another: they share the command/feedback contract and the
 The current frozen pair is:
 
 ```text
-releases/pico2w/v0.01/xbot-fw-v0.01.uf2
-releases/stm32f103/v0.01/hover-v0.01.bin
+releases/pico2w/v0.02/xbot-fw-v0.02.uf2
+releases/stm32f103/v0.02/hover-v0.02.bin
 ```
 
-The release tag is `fw-v0.01`. The firmware does not print a version string yet;
-identify a board by the release manifest and the image hash.
+The release tag is `fw-v0.02`. The firmware does not print a version string yet;
+identify a board by the release manifest and the image hash. The previous pair
+`v0.01` remains available under tag `fw-v0.01`.
 
 ## 2. Safety and power state
 
@@ -71,9 +72,9 @@ For a frozen release, fetch the tag and verify the artifacts:
 
 ```sh
 git fetch --tags
-git checkout fw-v0.01
-cd releases/pico2w/v0.01 && shasum -a 256 -c SHA256SUMS
-cd ../../stm32f103/v0.01 && shasum -a 256 -c SHA256SUMS
+git checkout fw-v0.02
+cd releases/pico2w/v0.02 && shasum -a 256 -c SHA256SUMS
+cd ../../stm32f103/v0.02 && shasum -a 256 -c SHA256SUMS
 ```
 
 Return to the repository root before running build commands.
@@ -99,7 +100,7 @@ st-info --probe
 For the frozen release, use the stored BIN directly:
 
 ```sh
-ls -l releases/stm32f103/v0.01/hover-v0.01.bin
+ls -l releases/stm32f103/v0.02/hover-v0.02.bin
 ```
 
 For a local build, use the pinned tree:
@@ -121,7 +122,7 @@ With the wheels lifted, the kill switch reachable, and the battery connected:
 
    ```sh
    # Frozen release
-   st-flash --reset write releases/stm32f103/v0.01/hover-v0.01.bin 0x8000000
+   st-flash --reset write releases/stm32f103/v0.02/hover-v0.02.bin 0x8000000
 
    # Local build
    st-flash --reset write firmware/stm32f103/xbot-fork/build/hover.bin 0x8000000
@@ -145,7 +146,7 @@ st-flash read .opencode-tmp/hover-readback.bin 0x8000000 0x10000
 head -c 32868 .opencode-tmp/hover-readback.bin | shasum -a 256
 ```
 
-The hash must match `hover-v0.01.bin` in the release manifest. For a local build,
+The hash must match `hover-v0.02.bin` in the release manifest. For a local build,
 compare it with `shasum -a 256 firmware/stm32f103/xbot-fork/build/hover.bin`.
 Remove the scratch file when done.
 
@@ -184,7 +185,7 @@ A charge-only cable or a hub can prevent enumeration.
 For the frozen release, use the stored UF2:
 
 ```sh
-ls -l releases/pico2w/v0.01/xbot-fw-v0.01.uf2
+ls -l releases/pico2w/v0.02/xbot-fw-v0.02.uf2
 ```
 
 For a local build, build and convert the ELF:
@@ -208,7 +209,7 @@ bootloader to write it and reboot:
 
 ```sh
 # Frozen release
-cp releases/pico2w/v0.01/xbot-fw-v0.01.uf2 /Volumes/RP2350/
+cp releases/pico2w/v0.02/xbot-fw-v0.02.uf2 /Volumes/RP2350/
 
 # Local build
 cp firmware/pico2w/fw/target/xbot-fw.uf2 /Volumes/RP2350/
@@ -222,7 +223,7 @@ disappears when the bootloader reboots into the application.
 Re-enter BOOTSEL and compare flash with the ELF:
 
 ```sh
-picotool verify -t elf releases/pico2w/v0.01/xbot-fw-v0.01.elf
+picotool verify -t elf releases/pico2w/v0.02/xbot-fw-v0.02.elf
 ```
 
 For a local build, use
@@ -272,9 +273,9 @@ the same release.
 
 ```sh
 git fetch --tags
-git checkout fw-v0.01
-cd releases/pico2w/v0.01 && shasum -a 256 -c SHA256SUMS
-cd ../../stm32f103/v0.01 && shasum -a 256 -c SHA256SUMS
+git checkout fw-v0.02
+cd releases/pico2w/v0.02 && shasum -a 256 -c SHA256SUMS
+cd ../../stm32f103/v0.02 && shasum -a 256 -c SHA256SUMS
 ```
 
 Then flash both images from that tag. The stored images are the rollback target;
