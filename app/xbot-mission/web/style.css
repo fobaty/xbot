@@ -269,6 +269,58 @@ input:focus, select:focus, button:focus-visible {
 .iface b { letter-spacing: 0.08em; }
 .iface .addr { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; overflow-wrap: anywhere; }
 
+.sub-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
+}
+.sub-head h3 {
+  margin: 0;
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+
+.clients, .profiles { display: grid; gap: 6px; }
+.clients p, .profiles p { margin: 0; }
+.client {
+  display: grid;
+  grid-template-columns: 120px minmax(0, 1fr);
+  gap: 2px 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.client .addr { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; overflow-wrap: anywhere; }
+.profile {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.profile-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; }
+.profile-info b { overflow-wrap: anywhere; }
+.profile-info .small { flex-basis: 100%; font-family: ui-monospace, monospace; font-size: 11px; }
+.profile-actions { display: flex; gap: 6px; }
+.danger-text { color: var(--bad); }
+@media (max-width: 560px) {
+  .client { grid-template-columns: 1fr; }
+  .profile { grid-template-columns: 1fr; }
+  .profile-actions { justify-content: flex-end; }
+}
+
 .net-connect { display: grid; gap: 6px; }
 .net-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
 .net-row input, .net-row select { width: 100%; }

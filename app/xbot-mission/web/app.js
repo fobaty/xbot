@@ -83,6 +83,10 @@ const ui = {
   netPassword: el("net-password"),
   netConnect: el("net-connect"),
   netStatus: el("net-status"),
+  apClients: el("ap-clients"),
+  apClientsCount: el("ap-clients-count"),
+  profiles: el("profiles"),
+  profilesStatus: el("profiles-status"),
   settings: el("settings"),
   clock: el("clock"),
 };
@@ -1362,6 +1366,7 @@ function bindEvents() {
 
   ui.netScan.addEventListener("click", scanNetworks);
   ui.netConnect.addEventListener("click", connectNetwork);
+  ui.profiles.addEventListener("click", handleProfileAction);
   ui.settings.addEventListener("click", () => {
     location.hash = settingsVisible() ? "" : "#settings";
   });
@@ -1379,9 +1384,14 @@ async function refreshInterfaces() {
     const data = await api("/api/network");
     const interfaces = data.interfaces || [];
     const wifiLabel = wifiSummary(data.wifi);
+    const apIface = interfaces.find((iface) => iface.name === data.apInterface);
+    const apLabel = apIface
+      ? `AP ${data.apSsid || apIface.name}${apIface.channel != null ? ` · ch ${apIface.channel}` : ""}`
+      : "";
     const ethernet = interfaces.find((iface) => iface.name.startsWith("eth") && iface.ipv4);
     const summary = [
       wifiLabel,
+      apLabel,
       ethernet ? `Ethernet ${ethernet.ipv4}` : "",
     ].filter(Boolean);
     ui.netSummary.textContent = summary.length ? summary.join(" · ") : "no active network";
@@ -1398,12 +1408,15 @@ async function refreshInterfaces() {
       const address = document.createElement("span");
       address.className = "addr";
       const wifi = iface.name === "wlan0" ? wifiDetail(data.wifi) : "";
-      address.textContent = [iface.state, iface.ipv4, wifi || iface.connection]
+      const channel = iface.channel != null ? `ch ${iface.channel}` : "";
+      const signal = iface.signal != null ? `${iface.signal}%` : "";
+      address.textContent = [iface.state, iface.ipv4, wifi || iface.connection, channel, signal]
         .filter(Boolean)
         .join(" · ");
       const mac = document.createElement("span");
       mac.className = "addr";
       mac.textContent = iface.mac;
+      if (iface.signal != null) mac.className += " " + signalClass(iface.signal);
       row.append(name, address, mac);
       fragment.append(row);
     }
@@ -1414,6 +1427,8 @@ async function refreshInterfaces() {
       fragment.append(empty);
     }
     ui.interfaces.replaceChildren(fragment);
+    renderClients(data);
+    renderProfiles(data.profiles || []);
   } catch (error) {
     if (error.message !== "unauthorized") ui.netStatus.textContent = error.message;
   }
@@ -1424,7 +1439,9 @@ function wifiSummary(wifi) {
   const role = wifi.mode === "access-point" ? "access point" : "station";
   const parts = [`Wi-Fi ${role}`];
   if (wifi.ssid) parts.push(wifi.ssid);
+  if (wifi.channel != null) parts.push(`ch ${wifi.channel}`);
   if (wifi.signal != null) parts.push(`${wifi.signal}% signal`);
+  if (wifi.rssiDbm != null) parts.push(`${wifi.rssiDbm} dBm`);
   return parts.join(" · ");
 }
 
@@ -1432,8 +1449,112 @@ function wifiDetail(wifi) {
   if (!wifi) return "";
   const parts = [wifi.mode === "access-point" ? "AP" : "station"];
   if (wifi.ssid) parts.push(wifi.ssid);
-  if (wifi.signal != null) parts.push(`${wifi.signal}%`);
   return parts.join(" ");
+}
+
+function renderClients(data) {
+  const clients = data.clients || [];
+  ui.apClientsCount.textContent = data.apInterface
+    ? `${clients.length} on ${data.apInterface}`
+    : "no access point";
+  const fragment = document.createDocumentFragment();
+  if (!clients.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted small";
+    empty.textContent = data.apInterface
+      ? "no clients associated"
+      : "the access point is not running";
+    fragment.append(empty);
+  }
+  for (const client of clients) {
+    const row = document.createElement("div");
+    row.className = "client";
+    const address = document.createElement("b");
+    address.textContent = client.ip || "no lease";
+    address.className = client.ip ? "" : "muted";
+    const mac = document.createElement("span");
+    mac.className = "addr";
+    mac.textContent = client.mac;
+    const signal = document.createElement("span");
+    signal.className = "addr " + signalClass(client.signalPercent);
+    const rate = client.rxBitrateMbps != null ? ` · ${client.rxBitrateMbps} Mb/s` : "";
+    signal.textContent = `${client.signalPercent}% · ${client.rssiDbm} dBm${rate}`;
+    const connected = document.createElement("span");
+    connected.className = "addr";
+    connected.textContent =
+      client.connectedSeconds != null ? formatDuration(client.connectedSeconds) : "";
+    row.append(address, mac, signal, connected);
+    fragment.append(row);
+  }
+  ui.apClients.replaceChildren(fragment);
+}
+
+function renderProfiles(profiles) {
+  ui.profiles.replaceChildren();
+  ui.profilesStatus.textContent = profiles.length ? `${profiles.length} saved` : "none saved";
+  if (!profiles.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted small";
+    empty.textContent = "No saved station profiles. Connect to a network to add one.";
+    ui.profiles.append(empty);
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const profile of profiles) {
+    const row = document.createElement("div");
+    row.className = "profile";
+    const info = document.createElement("div");
+    info.className = "profile-info";
+    const ssid = document.createElement("b");
+    ssid.textContent = profile.ssid;
+    info.append(ssid);
+    if (profile.active) {
+      const badge = document.createElement("span");
+      badge.className = "badge on";
+      badge.textContent = "active";
+      info.append(badge);
+    }
+    const meta = document.createElement("span");
+    meta.className = "muted small";
+    const used =
+      profile.lastUsed != null
+        ? "last used " + new Date(profile.lastUsed * 1000).toLocaleString()
+        : "never used";
+    meta.textContent = [profile.name, used, profile.autoconnect ? "autoconnect" : ""]
+      .filter(Boolean)
+      .join(" · ");
+    info.append(meta);
+
+    const actions = document.createElement("div");
+    actions.className = "profile-actions";
+    const switchButton = document.createElement("button");
+    switchButton.type = "button";
+    switchButton.className = "ghost small";
+    switchButton.textContent = profile.active ? "Connected" : "Switch";
+    switchButton.disabled = profile.active;
+    switchButton.dataset.action = "activate";
+    switchButton.dataset.uuid = profile.uuid;
+    switchButton.dataset.ssid = profile.ssid;
+    const deleteButton = document.createElement("button");
+    deleteButton.type = "button";
+    deleteButton.className = "ghost small danger-text";
+    deleteButton.textContent = "Delete";
+    deleteButton.disabled = profile.active;
+    deleteButton.title = profile.active ? "Switch to another network first" : "";
+    deleteButton.dataset.action = "delete";
+    deleteButton.dataset.uuid = profile.uuid;
+    deleteButton.dataset.ssid = profile.ssid;
+    actions.append(switchButton, deleteButton);
+    row.append(info, actions);
+    fragment.append(row);
+  }
+  ui.profiles.append(fragment);
+}
+
+function formatDuration(seconds) {
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  return `${Math.floor(seconds / 3600)}h ${Math.floor((seconds % 3600) / 60)}m`;
 }
 
 function signalClass(signal) {
@@ -1454,7 +1575,9 @@ async function scanNetworks() {
     for (const network of networks) {
       const option = document.createElement("option");
       option.value = network.ssid;
-      option.textContent = `${network.ssid} · ${network.signal}% · ${network.security || "open"}`;
+      const channel = network.channel != null ? ` · ch ${network.channel}` : "";
+      option.textContent =
+        `${network.ssid} · ${network.signal}% · ${network.security || "open"}${channel}`;
       ui.netList.append(option);
     }
     ui.netStatus.textContent = `${networks.length} network(s)`;
@@ -1486,6 +1609,54 @@ async function connectNetwork() {
     if (error.message !== "unauthorized") ui.netStatus.textContent = error.message;
   } finally {
     ui.netConnect.disabled = false;
+  }
+}
+
+async function handleProfileAction(event) {
+  const button = event.target.closest("button[data-action]");
+  if (!button || button.disabled) return;
+  const { action, uuid, ssid } = button.dataset;
+  if (action === "activate") {
+    await activateProfile(button, uuid, ssid);
+  } else if (action === "delete") {
+    await deleteProfile(button, uuid, ssid);
+  }
+}
+
+async function activateProfile(button, uuid, ssid) {
+  button.disabled = true;
+  ui.profilesStatus.textContent = `switching to ${ssid}…`;
+  try {
+    await api("/api/network/profiles/activate", {
+      method: "POST",
+      body: JSON.stringify({ uuid }),
+    });
+    ui.profilesStatus.textContent = `switched to ${ssid}`;
+    await refreshInterfaces();
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.profilesStatus.textContent = error.message;
+      button.disabled = false;
+    }
+  }
+}
+
+async function deleteProfile(button, uuid, ssid) {
+  if (!window.confirm(`Delete the saved profile for ${ssid}?`)) return;
+  button.disabled = true;
+  ui.profilesStatus.textContent = `deleting ${ssid}…`;
+  try {
+    await api("/api/network/profiles/delete", {
+      method: "POST",
+      body: JSON.stringify({ uuid }),
+    });
+    ui.profilesStatus.textContent = `deleted ${ssid}`;
+    await refreshInterfaces();
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.profilesStatus.textContent = error.message;
+      button.disabled = false;
+    }
   }
 }
 

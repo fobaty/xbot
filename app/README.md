@@ -113,9 +113,11 @@ DETAIL into one JSON snapshot.
   frame (1 Hz at the 10 Hz link rate); the page still shows every frame.
 - The Network panel lists interfaces, scans and connects through `nmcli`. It
   opens from the top bar as a settings dialog, not as a permanent dashboard
-  card. For `wlan0` it shows the role (`station` or `access point`), the SSID it
-  is attached to or serves, and the current signal quality; an Ethernet link
-  shows its address instead.
+  card. For `wlan0` and `uap0` it shows the role (`station` or `access point`),
+  the SSID it is attached to or serves, the channel, frequency and current
+  signal quality; an Ethernet link shows its address instead. It also lists the
+  clients associated with the access point and the saved station profiles, with
+  actions to switch or delete them.
 - Sessions use an `HttpOnly`, `SameSite=Strict` cookie and a constant-time
   password check. The service is intended for a local AP or trusted bench LAN,
   not for internet exposure.

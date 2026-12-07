@@ -46,6 +46,11 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/client-link", get(client_link))
         .route("/api/network/scan", post(network_scan))
         .route("/api/network/connect", post(network_connect))
+        .route(
+            "/api/network/profiles/activate",
+            post(network_profile_activate),
+        )
+        .route("/api/network/profiles/delete", post(network_profile_delete))
         .with_state(state)
 }
 
@@ -385,6 +390,39 @@ async fn network_connect(
             StatusCode::BAD_GATEWAY,
             "connection failed; check the SSID and password",
         ),
+    }
+}
+
+#[derive(Deserialize)]
+struct ProfileRequest {
+    uuid: String,
+}
+
+async fn network_profile_activate(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<ProfileRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match network::activate_profile(&request.uuid).await {
+        Ok(_) => Json(LoginResponse { ok: true }).into_response(),
+        Err(message) => api_error(StatusCode::BAD_GATEWAY, &message),
+    }
+}
+
+async fn network_profile_delete(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<ProfileRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match network::delete_profile(&request.uuid).await {
+        Ok(_) => Json(LoginResponse { ok: true }).into_response(),
+        Err(message) => api_error(StatusCode::BAD_REQUEST, &message),
     }
 }
 

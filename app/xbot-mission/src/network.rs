@@ -3,6 +3,7 @@
 //! The service never edits network profiles directly. `nmcli` is the same
 //! interface the provisioning scripts use, so the UI and the boot script agree.
 
+use std::collections::HashMap;
 use std::net::IpAddr;
 use std::process::Stdio;
 
@@ -21,6 +22,12 @@ pub struct NetworkSnapshot {
     pub ap_ssid: Option<String>,
     /// Wi-Fi role of `wlan0`: access point or a station attached to an SSID.
     pub wifi: Option<WifiInfo>,
+    /// Interface currently serving the access point, `uap0` or `wlan0`.
+    pub ap_interface: Option<String>,
+    /// Stations associated with the access point.
+    pub clients: Vec<ApClient>,
+    /// Saved station profiles the operator can switch to or delete.
+    pub profiles: Vec<SavedProfile>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -31,6 +38,9 @@ pub struct WifiInfo {
     pub ssid: Option<String>,
     /// Signal quality in percent; the access point role has no meaningful value.
     pub signal: Option<u8>,
+    pub rssi_dbm: Option<i16>,
+    pub channel: Option<u16>,
+    pub frequency_mhz: Option<u32>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -41,6 +51,12 @@ pub struct InterfaceInfo {
     pub ipv4: String,
     pub mac: String,
     pub connection: String,
+    /// Radio channel when the interface is Wi-Fi, `None` for Ethernet.
+    pub channel: Option<u16>,
+    pub frequency_mhz: Option<u32>,
+    /// Station link quality; an access point has no uplink of its own.
+    pub signal: Option<u8>,
+    pub rssi_dbm: Option<i16>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -49,6 +65,48 @@ pub struct WifiNetwork {
     pub ssid: String,
     pub signal: u8,
     pub security: String,
+    pub channel: Option<u16>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApClient {
+    pub mac: String,
+    /// IPv4 lease resolved from the neighbour table; absent until the client
+    /// has sent traffic through the AP.
+    pub ip: Option<String>,
+    pub rssi_dbm: i16,
+    pub signal_percent: u8,
+    pub connected_seconds: Option<u64>,
+    pub rx_bitrate_mbps: Option<f64>,
+    pub tx_bitrate_mbps: Option<f64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedProfile {
+    pub uuid: String,
+    /// NetworkManager profile name, not necessarily the SSID.
+    pub name: String,
+    pub ssid: String,
+    pub active: bool,
+    pub autoconnect: bool,
+    /// Unix seconds of the last successful activation, `None` if never used.
+    pub last_used: Option<i64>,
+}
+
+#[derive(Clone, Copy, Default)]
+struct IwInfo {
+    channel: Option<u16>,
+    frequency_mhz: Option<u32>,
+}
+
+struct ProfileRow {
+    name: String,
+    uuid: String,
+    kind: String,
+    autoconnect: bool,
+    last_used: Option<i64>,
 }
 
 /// Signal of the radio path between the Pi and the controlling browser. In
@@ -85,6 +143,11 @@ pub async fn snapshot() -> NetworkSnapshot {
             Err(message) => error = Some(message),
         }
     }
+    let ap_interface = ap_interface().await;
+    let clients = match ap_interface.as_deref() {
+        Some(name) => ap_clients(name).await,
+        None => Vec::new(),
+    };
     NetworkSnapshot {
         available: error.is_none(),
         error,
@@ -92,6 +155,9 @@ pub async fn snapshot() -> NetworkSnapshot {
         interfaces,
         active_connection,
         ap_ssid: ap_ssid().await,
+        ap_interface,
+        clients,
+        profiles: saved_profiles().await.unwrap_or_default(),
     }
 }
 
@@ -99,43 +165,38 @@ pub async fn snapshot() -> NetworkSnapshot {
 /// the Pi is not on Wi-Fi or the driver does not expose per-station data; the
 /// page then falls back to its own round-trip measurement.
 pub async fn client_link(ip: IpAddr) -> Option<ClientLink> {
-    let connection = value(&["-g", "GENERAL.CONNECTION", "device", "show", "wlan0"])
-        .await
-        .ok()?;
-    let connection = connection.trim();
-    if connection.is_empty() {
-        return None;
+    // A client associated with the access point is measured on the AP
+    // interface, which is `uap0` whenever the radio can serve both roles.
+    if let Some(interface) = ap_interface().await {
+        if let Some(mac) = neighbor_mac(ip, &interface).await {
+            if let Some(rssi_dbm) = station_signal(&mac, &interface).await {
+                return Some(ClientLink {
+                    scope: "client",
+                    rssi_dbm,
+                    signal_percent: signal_percent(rssi_dbm),
+                });
+            }
+        }
     }
-    let mode = value(&[
-        "-g",
-        "802-11-wireless.mode",
-        "connection",
-        "show",
-        connection,
-    ])
-    .await
-    .ok()?;
-    let (scope, rssi_dbm) = if mode.trim() == "ap" {
-        let mac = neighbor_mac(ip).await?;
-        ("client", station_signal(&mac).await?)
-    } else {
-        ("uplink", link_signal().await?)
-    };
+    // Otherwise this browser reached the Pi over the station uplink; its own
+    // link to the router is not visible from this side.
+    let rssi_dbm = link_signal().await?;
     Some(ClientLink {
-        scope,
+        scope: "uplink",
         rssi_dbm,
         signal_percent: signal_percent(rssi_dbm),
     })
 }
 
-async fn neighbor_mac(ip: IpAddr) -> Option<String> {
+async fn neighbor_mac(ip: IpAddr, interface: &str) -> Option<String> {
     let address = ip.to_string();
-    let listing = command_output("ip", &["-4", "neigh", "show", &address, "dev", "wlan0"]).await?;
+    let listing =
+        command_output("ip", &["-4", "neigh", "show", &address, "dev", interface]).await?;
     parse_neighbor_mac(&listing)
 }
 
-async fn station_signal(mac: &str) -> Option<i16> {
-    let dump = command_output("iw", &["dev", "wlan0", "station", "dump"]).await?;
+async fn station_signal(mac: &str, interface: &str) -> Option<i16> {
+    let dump = command_output("iw", &["dev", interface, "station", "dump"]).await?;
     parse_station_signal(&dump, mac)
 }
 
@@ -210,7 +271,7 @@ pub async fn scan() -> Result<Vec<WifiNetwork>, String> {
     let output = run(&[
         "--terse",
         "--fields",
-        "SSID,SIGNAL,SECURITY",
+        "SSID,SIGNAL,SECURITY,CHAN",
         "device",
         "wifi",
         "list",
@@ -220,6 +281,180 @@ pub async fn scan() -> Result<Vec<WifiNetwork>, String> {
     networks.sort_by_key(|network| std::cmp::Reverse(network.signal));
     networks.dedup_by(|left, right| left.ssid == right.ssid);
     Ok(networks)
+}
+
+/// Saved station profiles. The access point profile is rebuilt on every boot,
+/// so it is not part of the operator-managed list.
+async fn saved_profiles() -> Result<Vec<SavedProfile>, String> {
+    let active = run(&["-t", "-f", "UUID,DEVICE", "connection", "show", "--active"])
+        .await
+        .map(|text| parse_active_profiles(&text))
+        .unwrap_or_default();
+    let listing = run(&[
+        "-t",
+        "-f",
+        "NAME,UUID,TYPE,AUTOCONNECT,TIMESTAMP",
+        "connection",
+        "show",
+    ])
+    .await?;
+    let mut profiles = Vec::new();
+    for line in listing.lines() {
+        let Some(row) = parse_profile_line(line) else {
+            continue;
+        };
+        if row.kind != "802-11-wireless" {
+            continue;
+        }
+        let (mode, ssid) = profile_wifi(&row.uuid).await;
+        // The access-point profile is rebuilt by the boot script; older
+        // profiles may omit the mode and default to infrastructure.
+        if !(mode.is_empty() || mode == "infrastructure") {
+            continue;
+        }
+        profiles.push(SavedProfile {
+            uuid: row.uuid.clone(),
+            name: row.name,
+            ssid: if ssid.is_empty() {
+                row.uuid.clone()
+            } else {
+                ssid
+            },
+            active: active.contains_key(&row.uuid),
+            autoconnect: row.autoconnect,
+            last_used: row.last_used,
+        });
+    }
+    profiles.sort_by(|left, right| {
+        right
+            .active
+            .cmp(&left.active)
+            .then_with(|| {
+                right
+                    .last_used
+                    .unwrap_or(0)
+                    .cmp(&left.last_used.unwrap_or(0))
+            })
+            .then_with(|| left.ssid.cmp(&right.ssid))
+    });
+    Ok(profiles)
+}
+
+pub async fn activate_profile(uuid: &str) -> Result<String, String> {
+    let profile = station_profile(uuid).await?;
+    let output = Command::new("nmcli")
+        .args([
+            "-w",
+            "20",
+            "connection",
+            "up",
+            "uuid",
+            uuid,
+            "ifname",
+            "wlan0",
+        ])
+        .stdin(Stdio::null())
+        .output()
+        .await
+        .map_err(|error| format!("cannot run nmcli: {error}"))?;
+    if output.status.success() {
+        Ok(format!("connected to {}", profile.ssid))
+    } else {
+        Err(command_error(&output))
+    }
+}
+
+pub async fn delete_profile(uuid: &str) -> Result<String, String> {
+    let profile = station_profile(uuid).await?;
+    if profile.active {
+        // Deleting the live profile would drop the station link with no
+        // replacement; the operator has to switch first.
+        return Err("cannot delete the active profile; switch to another network first".to_owned());
+    }
+    run(&["connection", "delete", "uuid", uuid]).await?;
+    Ok(format!("deleted {}", profile.ssid))
+}
+
+async fn station_profile(uuid: &str) -> Result<SavedProfile, String> {
+    if !is_uuid(uuid) {
+        return Err("invalid profile id".to_owned());
+    }
+    saved_profiles()
+        .await?
+        .into_iter()
+        .find(|profile| profile.uuid == uuid)
+        .ok_or_else(|| "unknown saved Wi-Fi profile".to_owned())
+}
+
+fn is_uuid(text: &str) -> bool {
+    text.len() == 36
+        && text.char_indices().all(|(index, character)| {
+            if matches!(index, 8 | 13 | 18 | 23) {
+                character == '-'
+            } else {
+                character.is_ascii_hexdigit()
+            }
+        })
+}
+
+async fn profile_wifi(uuid: &str) -> (String, String) {
+    let Ok(text) = run(&[
+        "-t",
+        "-g",
+        "802-11-wireless.mode,802-11-wireless.ssid",
+        "connection",
+        "show",
+        "uuid",
+        uuid,
+    ])
+    .await
+    else {
+        return (String::new(), String::new());
+    };
+    parse_profile_wifi(&text)
+}
+
+fn parse_profile_wifi(text: &str) -> (String, String) {
+    let mut lines = text.lines();
+    let first = lines.next().unwrap_or_default();
+    // Terse output puts every requested field on one colon-separated line; a
+    // build without terse support would return one value per line instead.
+    if let Some(second) = lines.next() {
+        return (first.trim().to_owned(), unescape_terse(second.trim()));
+    }
+    let (mode, ssid) = first.split_once(':').unwrap_or((first, ""));
+    (mode.trim().to_owned(), unescape_terse(ssid.trim()))
+}
+
+fn parse_active_profiles(text: &str) -> HashMap<String, String> {
+    text.lines()
+        .filter_map(|line| {
+            let (uuid, device) = line.rsplit_once(':')?;
+            let device = device.trim();
+            (!device.is_empty()).then(|| (uuid.trim().to_owned(), device.to_owned()))
+        })
+        .collect()
+}
+
+fn parse_profile_line(line: &str) -> Option<ProfileRow> {
+    // The profile name is the only field that may contain an escaped colon, so
+    // split the four fixed fields off the right.
+    let mut fields = line.rsplitn(5, ':');
+    let timestamp = fields.next()?.trim();
+    let autoconnect = fields.next()?.trim() == "yes";
+    let kind = fields.next()?.trim().to_owned();
+    let uuid = fields.next()?.trim().to_owned();
+    let name = unescape_terse(fields.next()?.trim());
+    if uuid.is_empty() {
+        return None;
+    }
+    Some(ProfileRow {
+        name,
+        uuid,
+        kind,
+        autoconnect,
+        last_used: timestamp.parse::<i64>().ok().filter(|value| *value > 0),
+    })
 }
 
 pub async fn connect(ssid: &str, password: &str) -> Result<String, String> {
@@ -258,6 +493,8 @@ async fn interface(name: &str) -> Result<InterfaceInfo, String> {
     if state.is_empty() && mac.is_empty() {
         return Err(format!("interface {name} is not present"));
     }
+    let radio = iw_info(name).await;
+    let rssi_dbm = station_link(name).await;
     Ok(InterfaceInfo {
         name: name.to_owned(),
         state: if state.is_empty() {
@@ -274,7 +511,162 @@ async fn interface(name: &str) -> Result<InterfaceInfo, String> {
             .to_owned(),
         mac,
         connection: connection.unwrap_or_default(),
+        channel: radio.channel,
+        frequency_mhz: radio.frequency_mhz,
+        signal: rssi_dbm.map(signal_percent),
+        rssi_dbm,
     })
+}
+
+async fn iw_info(name: &str) -> IwInfo {
+    command_output("iw", &["dev", name, "info"])
+        .await
+        .as_deref()
+        .map(parse_iw_info)
+        .unwrap_or_default()
+}
+
+fn parse_iw_info(text: &str) -> IwInfo {
+    for line in text.lines() {
+        let Some(rest) = line.trim().strip_prefix("channel ") else {
+            continue;
+        };
+        let mut parts = rest.split_whitespace();
+        let channel = parts.next().and_then(|value| value.parse().ok());
+        let frequency_mhz = parts
+            .next()
+            .and_then(|value| value.trim_start_matches('(').parse().ok());
+        return IwInfo {
+            channel,
+            frequency_mhz,
+        };
+    }
+    IwInfo::default()
+}
+
+/// Station link quality of a Wi-Fi interface. An access point reports "Not
+/// connected", so the access-point role gets no uplink value.
+async fn station_link(name: &str) -> Option<i16> {
+    let link = command_output("iw", &["dev", name, "link"]).await?;
+    parse_link_signal(&link)
+}
+
+/// Interface currently serving the access point. The manager prefers the
+/// virtual `uap0`; `wlan0` only carries the AP when the radio cannot split.
+async fn ap_interface() -> Option<String> {
+    if let Some(listing) = command_output("iw", &["dev"]).await {
+        let interfaces = parse_ap_interfaces(&listing);
+        let preferred = interfaces
+            .iter()
+            .find(|name| name.as_str() == "uap0")
+            .cloned()
+            .or_else(|| interfaces.into_iter().next());
+        if preferred.is_some() {
+            return preferred;
+        }
+    }
+    // `iw dev` reports the real nl80211 type, which is "AP" even for an
+    // interface created with the `type __ap` spelling.
+    let info = command_output("iw", &["dev", "wlan0", "info"]).await?;
+    info.lines()
+        .any(|line| {
+            let line = line.trim();
+            line.eq_ignore_ascii_case("type ap") || line == "type __ap"
+        })
+        .then(|| "wlan0".to_owned())
+}
+
+fn parse_ap_interfaces(text: &str) -> Vec<String> {
+    let mut interfaces = Vec::new();
+    let mut current: Option<&str> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(name) = line.strip_prefix("Interface ") {
+            current = Some(name);
+        } else if line.eq_ignore_ascii_case("type ap") || line == "type __ap" {
+            if let Some(name) = current {
+                interfaces.push(name.to_owned());
+            }
+        }
+    }
+    interfaces
+}
+
+async fn ap_clients(interface: &str) -> Vec<ApClient> {
+    let Some(dump) = command_output("iw", &["dev", interface, "station", "dump"]).await else {
+        return Vec::new();
+    };
+    let neighbors = command_output("ip", &["-4", "neigh", "show", "dev", interface])
+        .await
+        .map(|text| parse_neighbor_ips(&text))
+        .unwrap_or_default();
+    let mut clients = parse_station_dump(&dump);
+    for client in &mut clients {
+        client.ip = neighbors.get(&client.mac).cloned();
+    }
+    clients.sort_by_key(|client| std::cmp::Reverse(client.rssi_dbm));
+    clients
+}
+
+fn parse_station_dump(text: &str) -> Vec<ApClient> {
+    let mut clients: Vec<ApClient> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Station ") {
+            if let Some(mac) = rest.split_whitespace().next() {
+                clients.push(ApClient {
+                    mac: mac.to_ascii_lowercase(),
+                    ip: None,
+                    rssi_dbm: 0,
+                    signal_percent: 0,
+                    connected_seconds: None,
+                    rx_bitrate_mbps: None,
+                    tx_bitrate_mbps: None,
+                });
+            }
+            continue;
+        }
+        let Some(client) = clients.last_mut() else {
+            continue;
+        };
+        if let Some(value) = line.strip_prefix("signal:") {
+            if let Some(rssi_dbm) = parse_dbm(value) {
+                client.rssi_dbm = rssi_dbm;
+                client.signal_percent = signal_percent(rssi_dbm);
+            }
+        } else if let Some(value) = line.strip_prefix("connected time:") {
+            client.connected_seconds = value
+                .split_whitespace()
+                .next()
+                .and_then(|value| value.parse().ok());
+        } else if let Some(value) = line.strip_prefix("rx bitrate:") {
+            client.rx_bitrate_mbps = parse_mbps(value);
+        } else if let Some(value) = line.strip_prefix("tx bitrate:") {
+            client.tx_bitrate_mbps = parse_mbps(value);
+        }
+    }
+    clients
+}
+
+fn parse_neighbor_ips(text: &str) -> HashMap<String, String> {
+    let mut addresses = HashMap::new();
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        let Some(ip) = tokens.first() else {
+            continue;
+        };
+        let Some(position) = tokens.iter().position(|token| *token == "lladdr") else {
+            continue;
+        };
+        if let Some(mac) = tokens.get(position + 1) {
+            addresses.insert(mac.to_ascii_lowercase(), (*ip).to_owned());
+        }
+    }
+    addresses
+}
+
+fn parse_mbps(text: &str) -> Option<f64> {
+    text.split_whitespace().next()?.parse().ok()
 }
 
 async fn value(args: &[&str]) -> Result<String, String> {
@@ -321,6 +713,15 @@ async fn wifi_status(connection: &str) -> Option<WifiInfo> {
     .await
     .unwrap_or_default();
     let access_point = mode == "ap";
+    let mut radio = iw_info(if access_point { "uap0" } else { "wlan0" }).await;
+    if radio.channel.is_none() {
+        radio = iw_info("wlan0").await;
+    }
+    let rssi_dbm = if access_point {
+        None
+    } else {
+        station_link("wlan0").await
+    };
     Some(WifiInfo {
         mode: if access_point {
             "access-point"
@@ -335,8 +736,11 @@ async fn wifi_status(connection: &str) -> Option<WifiInfo> {
         signal: if access_point {
             None
         } else {
-            active_signal().await
+            rssi_dbm.map(signal_percent).or(active_signal().await)
         },
+        rssi_dbm,
+        channel: radio.channel,
+        frequency_mhz: radio.frequency_mhz,
     })
 }
 
@@ -390,7 +794,8 @@ fn command_error(output: &std::process::Output) -> String {
 }
 
 fn parse_scan_line(line: &str) -> Option<WifiNetwork> {
-    let mut fields = line.rsplitn(3, ':');
+    let mut fields = line.rsplitn(4, ':');
+    let channel = parse_channel(fields.next()?.trim());
     let security = unescape_terse(fields.next()?.trim());
     let signal = fields.next()?.trim().parse::<u8>().ok()?;
     let ssid = unescape_terse(fields.next().unwrap_or_default().trim());
@@ -401,7 +806,13 @@ fn parse_scan_line(line: &str) -> Option<WifiNetwork> {
         ssid,
         signal,
         security,
+        channel,
     })
+}
+
+fn parse_channel(text: &str) -> Option<u16> {
+    // nmcli prints a bare number, but some builds append the band.
+    text.split_whitespace().next()?.parse().ok()
 }
 
 fn unescape_terse(text: &str) -> String {
@@ -439,16 +850,125 @@ mod tests {
 
     #[test]
     fn scan_lines_drop_empty_ssids_and_unescape_colons() {
-        let first = parse_scan_line("XBOT_1A2B:74:WPA2").unwrap();
+        let first = parse_scan_line("XBOT_1A2B:74:WPA2:6").unwrap();
         assert_eq!(first.ssid, "XBOT_1A2B");
         assert_eq!(first.signal, 74);
         assert_eq!(first.security, "WPA2");
+        assert_eq!(first.channel, Some(6));
 
-        let escaped = parse_scan_line("Lab\\:bench:55:WPA2").unwrap();
+        let escaped = parse_scan_line("Lab\\:bench:55:WPA2:11").unwrap();
         assert_eq!(escaped.ssid, "Lab:bench");
 
-        assert!(parse_scan_line(":10:WPA2").is_none());
+        assert_eq!(parse_scan_line("Open:42::3").unwrap().channel, Some(3));
+        assert_eq!(parse_scan_line("NoChan:42:WPA2:").unwrap().channel, None);
+        assert!(parse_scan_line(":10:WPA2:1").is_none());
         assert!(parse_scan_line("bad").is_none());
+    }
+
+    #[test]
+    fn iw_info_reports_channel_and_frequency() {
+        let info = parse_iw_info(
+            "Interface wlan0\n\taddr aa:bb:cc:dd:ee:ff\n\ttype managed\n\
+             \tchannel 7 (2442 MHz), width: 20 MHz, center1: 2442 MHz\n",
+        );
+        assert_eq!(info.channel, Some(7));
+        assert_eq!(info.frequency_mhz, Some(2442));
+        assert_eq!(parse_iw_info("Interface eth0\n").channel, None);
+    }
+
+    #[test]
+    fn only_ap_interfaces_are_listed() {
+        let listing = "\
+phy#0
+\tInterface wlan0
+\t\tifindex 3
+\t\ttype managed
+phy#1
+\tInterface uap0
+\t\tifindex 4
+\t\ttype AP
+";
+        assert_eq!(parse_ap_interfaces(listing), vec!["uap0".to_owned()]);
+    }
+
+    #[test]
+    fn station_dump_yields_one_client_per_station() {
+        let dump = "\
+Station aa:bb:cc:dd:ee:01 (on uap0)
+\tsignal: -80 [-83, -81] dBm
+\tconnected time: 120 seconds
+\trx bitrate: 72.2 MBit/s
+\ttx bitrate: 65.0 MBit/s
+Station aa:bb:cc:dd:ee:ff (on uap0)
+\tsignal: -47 [-52, -48] dBm
+\tconnected time: 5 seconds
+";
+        let clients = parse_station_dump(dump);
+        assert_eq!(clients.len(), 2);
+        assert_eq!(clients[0].mac, "aa:bb:cc:dd:ee:01");
+        assert_eq!(clients[0].rssi_dbm, -80);
+        assert_eq!(clients[0].signal_percent, 40);
+        assert_eq!(clients[0].connected_seconds, Some(120));
+        assert_eq!(clients[0].rx_bitrate_mbps, Some(72.2));
+        assert_eq!(clients[1].signal_percent, 100);
+        assert_eq!(clients[1].tx_bitrate_mbps, None);
+    }
+
+    #[test]
+    fn neighbour_table_maps_mac_to_ipv4() {
+        let listing = "\
+192.168.11.23 dev uap0 lladdr AA:BB:CC:DD:EE:FF REACHABLE
+192.168.11.24 dev uap0 FAILED
+";
+        let addresses = parse_neighbor_ips(listing);
+        assert_eq!(
+            addresses.get("aa:bb:cc:dd:ee:ff").map(String::as_str),
+            Some("192.168.11.23")
+        );
+        assert_eq!(addresses.len(), 1);
+    }
+
+    #[test]
+    fn profile_lines_split_off_the_fixed_fields() {
+        let row = parse_profile_line(
+            "Lab\\:bench:0f2e3d4c-1111-2222-3333-444455556666:802-11-wireless:yes:1712345678",
+        )
+        .unwrap();
+        assert_eq!(row.name, "Lab:bench");
+        assert_eq!(row.uuid, "0f2e3d4c-1111-2222-3333-444455556666");
+        assert_eq!(row.kind, "802-11-wireless");
+        assert!(row.autoconnect);
+        assert_eq!(row.last_used, Some(1_712_345_678));
+
+        let unused =
+            parse_profile_line("Home:0f2e3d4c-1111-2222-3333-444455556666:802-11-wireless:no:0")
+                .unwrap();
+        assert!(!unused.autoconnect);
+        assert_eq!(unused.last_used, None);
+    }
+
+    #[test]
+    fn only_canonical_uuids_are_accepted() {
+        assert!(is_uuid("0f2e3d4c-1111-2222-3333-444455556666"));
+        assert!(!is_uuid("0f2e3d4c111122223333444455556666"));
+        assert!(!is_uuid("0f2e3d4c-1111-2222-3333-44445555666g"));
+        assert!(!is_uuid("--delete-everything--"));
+    }
+
+    #[test]
+    fn profile_wifi_reads_terse_and_plain_field_output() {
+        assert_eq!(
+            parse_profile_wifi("infrastructure:Lab\\:bench\n"),
+            ("infrastructure".to_owned(), "Lab:bench".to_owned())
+        );
+        assert_eq!(
+            parse_profile_wifi("infrastructure\nHome\n"),
+            ("infrastructure".to_owned(), "Home".to_owned())
+        );
+        assert_eq!(
+            parse_profile_wifi("ap:XBOT_1A2B\n"),
+            ("ap".to_owned(), "XBOT_1A2B".to_owned())
+        );
     }
 
     #[test]
