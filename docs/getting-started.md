@@ -31,6 +31,7 @@ and [`flashing.md`](flashing.md).
 | Rust 1.99+ | host tests, Pico firmware | `rust-version` in every `Cargo.toml` |
 | `rustup target add thumbv8m.main-none-eabihf` | Pico cross-build | target is always passed explicitly with `--target` |
 | `picotool` | converting the Pico ELF to UF2 and verifying flash | `--platform rp2350` selects family ID `0xe48bff59` |
+| `openocd` | flashing the Pico over SWD from a Raspberry Pi | bench option only; installed by [`deploy/swd/install.sh`](../deploy/swd/install.sh) |
 | `make` and `arm-none-eabi-gcc` | STM32 C build | `PREFIX = arm-none-eabi-` in the Makefile |
 | `st-flash` (stlink tools) | STM32 flash | the `flash` target runs `st-flash --reset write build/hover.bin 0x8000000` |
 | `xbot-console` or a serial terminal | console smoke test | see [`app/README.md`](../app/README.md) |
@@ -100,8 +101,8 @@ wheels lifted, exercise speed commands and hall feedback before proceeding.
 
 ## 6. Flash the Pico 2 W
 
-The Pico is flashed only over USB BOOTSEL as UF2; SWD/probe-rs is not a flashing
-method here. Build and convert from the repository root:
+The default method is USB BOOTSEL as UF2. Build and convert from the repository
+root:
 
 ```sh
 cargo build --release --manifest-path firmware/pico2w/fw/Cargo.toml \
@@ -129,6 +130,18 @@ picotool verify -t elf \
 
 The full flashing procedure, target-directory note and verification steps are in
 [`firmware/pico2w/fw/README.md`](../firmware/pico2w/fw/README.md).
+
+The assembled robot has no SWD link to the mission computer. For bench work, a
+separate Raspberry Pi wired to the Pico can write the same ELF over SWD with
+OpenOCD:
+
+```sh
+sudo deploy/swd/install.sh --with-probe-rs      # once per bench host
+deploy/swd/flash-pico.sh releases/pico2w/v0.02/xbot-fw-v0.02.elf
+```
+
+Wiring, power rules and the `probe-rs` limitation are in
+[`flashing.md` §6](flashing.md#6-flash-the-pico-2-w-over-swd-bench-alternative).
 
 ## 7. Console smoke test
 

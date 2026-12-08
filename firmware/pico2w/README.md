@@ -52,9 +52,13 @@ picotool uf2 convert -t elf \
 
 ## Flashing
 
-The Pico 2 W is flashed **only** over USB BOOTSEL as a UF2 file. SWD/probe-rs is
-not a flashing method for this project; the runner in `.cargo/config.toml` is
-not used for flashing. Flashing requires explicit approval.
+The Pico 2 W is flashed over USB BOOTSEL as a UF2 file. The runner in
+`.cargo/config.toml` is not used for flashing. Flashing requires explicit approval.
+
+A bench Raspberry Pi wired to the Pico can write the same ELF over SWD with
+OpenOCD (`deploy/swd/install.sh`, then `deploy/swd/flash-pico.sh`); the assembled
+robot has no such link. See
+[`docs/flashing.md` §6](../../docs/flashing.md#6-flash-the-pico-2-w-over-swd-bench-alternative).
 
 For the frozen release, copy
 [`releases/pico2w/v0.02/xbot-fw-v0.02.uf2`](../../releases/pico2w/v0.02/xbot-fw-v0.02.uf2)

@@ -72,9 +72,14 @@ cargo clippy --manifest-path firmware/pico2w/fw/Cargo.toml \
 
 ## Flashing
 
-The Pico 2 W is flashed **only** over USB BOOTSEL as a UF2 file. SWD/probe-rs is
-not a flashing method for this project; the runner in `.cargo/config.toml` is
-not used for flashing. Flashing requires explicit approval.
+The Pico 2 W is flashed over USB BOOTSEL as a UF2 file. The runner in
+`.cargo/config.toml` is not used for flashing. Flashing requires explicit approval.
+
+For bench work, a separate Raspberry Pi wired to the Pico writes the same ELF over
+SWD with OpenOCD: `sudo deploy/swd/install.sh --with-probe-rs` once per host, then
+`deploy/swd/flash-pico.sh <image>`. The assembled robot has no SWD link between the
+mission computer and the Pico. Detail is in
+[`docs/flashing.md` §6](../../../docs/flashing.md#6-flash-the-pico-2-w-over-swd-bench-alternative).
 
 From the repository root, build the ELF and convert it to UF2. `picotool`
 selects the RP2350 family ID (`0xe48bff59`) from `--platform`:

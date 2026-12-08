@@ -99,17 +99,18 @@ harness are recorded as reserved below and carry no active signal.
 | GP12 | PIO UART RX | STM32 PB10 | Optional debug bridge, right cable |
 | GP13 | PIO UART TX | STM32 PB11 | Optional debug bridge, right cable |
 | USB | CDC-ACM | Host PC | `xbot-console`, debug only |
-| USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing |
-| SWD | SWDIO / SWCLK | Probe | Debug/RTT only; not used for flashing |
+| USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; default method |
+| DEBUG SWDIO / SWCLK | SWD | Bench Raspberry Pi | Bench flashing and debug; the assembled harness has no RPi-to-Pico SWD link |
 
 Spare GPIOs: GP0/GP1 (do not reuse the old jbot torque-link mapping), GP8/GP9,
 GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
 
 ## Raspberry Pi pin map
 
-Board: Raspberry Pi Zero 2 W, 40-pin header. Only the mission-link pins below
-are assigned; every other header pin stays free. Header numbering and GPIO names
-follow the reference diagram in [`hardware.md`](hardware.md).
+Board: Raspberry Pi Zero 2 W, 40-pin header. On the robot only the mission-link
+pins below are assigned; every other header pin stays free. The bench SWD link
+uses separate pins and is described in the next section. Header numbering and GPIO
+names follow the reference diagram in [`hardware.md`](hardware.md).
 
 | Header pin | GPIO | Function | Peer | Notes |
 |---|---|---|---|---|
@@ -120,6 +121,24 @@ follow the reference diagram in [`hardware.md`](hardware.md).
 Signal conductors are 3.3 V logic. The Pi UART is enabled with the serial
 console removed, as [`deploy/mission/install.sh`](../deploy/mission/install.sh)
 configures; the link rate lives in `robot.toml`.
+
+## Pico SWD bench link (Raspberry Pi)
+
+Bench only: the assembled harness carries no SWD conductors between the two
+boards. A separate Raspberry Pi and Pico 2 W are wired together on the bench, the
+Pico runs from its own USB supply, and the boards share only ground and the two
+SWD signals.
+
+| RPi header pin | GPIO | Pico DEBUG pad | Note |
+|---|---|---|---|
+| 19 | GPIO10 (SPI0 MOSI) | SWDIO | Through a 1 kOhm resistor |
+| 21 | GPIO9 (SPI0 MISO) | SWDIO | Direct; the resistor ties both SPI data lines into the bidirectional SWDIO |
+| 23 | GPIO11 (SPI0 SCLK) | SWCLK | Direct |
+| 25 | GND | GND | Single return; no USB data cable between the boards |
+
+The resistor is what lets one SPI data line drive SWDIO while the other reads it.
+Do not connect the Pi 3.3 V rail to the Pico. SPI0 is bit-banged into an SWD
+transport by OpenOCD's `linuxspidev` driver, so header pin 24 (CE0) stays free.
 
 ## Connection facts
 
@@ -134,4 +153,5 @@ configures; the link rate lives in `robot.toml`.
 - Hall sensors are active low on both motors.
 - Pico, mainboard and mission computer share one star-point ground, with no USB
   ground loop.
-- The Pico is flashed over USB BOOTSEL. SWD has no NRST wire and is not used for flashing.
+- The Pico is flashed over USB BOOTSEL by default. SWD needs no NRST wire: the
+  bench link in this file flashes through OpenOCD and is not part of the harness.

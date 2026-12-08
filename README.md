@@ -143,7 +143,8 @@ xbot/
 │   ├── xbot-sim/           # Balance-gain design from a measured plant
 │   └── README.md
 ├── deploy/
-│   └── mission/            # SD provisioning, install and systemd units
+│   ├── mission/            # SD provisioning, install and systemd units
+│   └── swd/                # Bench SWD flashing path for the Pico 2 W
 └── docs/
     ├── wiring.md           # THE single pin/cable table
     ├── hardware.md
@@ -194,6 +195,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/flashing.md`](docs/flashing.md) | Detailed STM32 and Pico flash, verify and recovery procedure |
 | [`docs/plan.md`](docs/plan.md) | Task plan, milestones, open decisions |
 | [`deploy/mission/README.md`](deploy/mission/README.md) | Pi image provisioning, network fallback, service operations |
+| [`deploy/swd/README.md`](deploy/swd/README.md) | Bench SWD flashing path: host setup and the OpenOCD writer |
 | [`releases/README.md`](releases/README.md) | Frozen firmware pairs, hashes and rollback |
 | [`robot.toml`](robot.toml) | The only owner of tunable numbers |
 
