@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Installs the bench SWD flashing path for the Pico 2 W on a Raspberry Pi.
+# Installs the SWD flashing path for the Pico 2 W and the STM32F103 on a Raspberry Pi.
 # Safe to re-run: packages, SPI and the spidev link are idempotent.
 
 set -euo pipefail
@@ -50,6 +50,11 @@ if [[ ! -f ${OPENOCD_SCRIPTS}/target/rp2350.cfg ]]; then
   exit 1
 fi
 
+if [[ ! -f ${OPENOCD_SCRIPTS}/target/stm32f1x.cfg ]]; then
+  echo "openocd has no STM32F1 target script in ${OPENOCD_SCRIPTS}; install a newer build" >&2
+  exit 1
+fi
+
 # SPI0 must be enabled before /dev/spidev0.0 exists; raspi-config handles the
 # firmware overlays and is present only on Raspberry Pi OS.
 if [[ ! -c ${SPIDEV} ]]; then
@@ -89,8 +94,9 @@ if [[ ${WITH_PROBE_RS} -eq 1 ]]; then
 fi
 
 log "done"
-log "wire the bench link as described in docs/flashing.md section 6"
+log "wire the link as described in docs/flashing.md section 5"
 if [[ ! -c ${SPIDEV} ]]; then
   log "reboot now, then rerun: sudo ./install.sh --with-probe-rs"
 fi
-log "flash with: deploy/swd/flash-pico.sh <image.elf>"
+log "flash the Pico with: deploy/swd/flash-pico.sh <image.elf>"
+log "flash the STM32 with: deploy/swd/flash-stm32.sh <image.bin> (hold the power button)"

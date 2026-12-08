@@ -54,29 +54,29 @@ picotool uf2 convert -t elf \
 
 ## Flashing
 
-The Pico 2 W is flashed over USB BOOTSEL as a UF2 file. The runner in
-`.cargo/config.toml` is not used for flashing. Flashing requires explicit approval.
+The primary path is SWD from the Raspberry Pi: `deploy/swd/install.sh` once per
+host, then `deploy/swd/flash-pico.sh` with the ELF. It writes the image, verifies
+flash against the file, and resets into it; no USB data cable or BOOTSEL button is
+needed. Flashing requires explicit approval. See
+[`docs/flashing.md` §5](../../docs/flashing.md#5-flash-the-pico-2-w-over-swd-primary).
 
-A bench Raspberry Pi wired to the Pico can write the same ELF over SWD with
-OpenOCD (`deploy/swd/install.sh`, then `deploy/swd/flash-pico.sh`); the assembled
-robot has no such link. See
-[`docs/flashing.md` §6](../../docs/flashing.md#6-flash-the-pico-2-w-over-swd-bench-alternative).
-
-For the frozen release, copy
+USB BOOTSEL is the fallback when the SWD link is unavailable. For the frozen
+release, copy
 [`releases/pico2w/v0.03/xbot-fw-v0.03.uf2`](../../releases/pico2w/v0.03/xbot-fw-v0.03.uf2)
 to the mounted BOOTSEL volume. For a local build, copy
 `firmware/pico2w/fw/target/xbot-fw.uf2`. Hold BOOTSEL while connecting USB; the
 volume is normally `/Volumes/RP2350` on macOS and under `/media/$USER/` or
 `/run/media/$USER/` on Linux.
 
-Verify a flashed board by re-entering BOOTSEL and comparing flash with the ELF:
+Verify a USB-flashed board by re-entering BOOTSEL and comparing flash with the
+ELF:
 
 ```sh
 picotool verify -t elf releases/pico2w/v0.03/xbot-fw-v0.03.elf
 ```
 
 The complete procedure, including power/ground rules, build-from-source,
-recovery and rollback, is in [`docs/flashing.md`](../../docs/flashing.md#5-flash-the-pico-2-w).
+recovery and rollback, is in [`docs/flashing.md`](../../docs/flashing.md#5-flash-the-pico-2-w-over-swd-primary).
 
 ## After flashing
 

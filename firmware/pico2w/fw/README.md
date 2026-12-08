@@ -40,8 +40,9 @@ Only these connections are populated on the bench so far:
   optional debug bridge. The active pinned mainboard variant has USART3
   disabled, and `docs/protocol.md` defines no byte contract for this link, so
   step 4 does not drive it: no baud or frame format is invented.
-- USB CDC-ACM → host PC, `xbot-console` only. Flashing uses the USB BOOTSEL
-  mass-storage interface, not CDC-ACM. The console accepts
+- USB CDC-ACM → host PC, `xbot-console` only. Flashing uses SWD from the
+  Raspberry Pi (primary) or the USB BOOTSEL mass-storage interface (fallback),
+  not CDC-ACM. The console accepts
   `OPERATOR ON/OFF` for debug setpoint consent, structured `TELEM CORE|IMU|MB`
   sections and `LOG ON/OFF|DUMP` for the deferred log ring. `OPERATOR ON` plus
   `ARM` is the console arming path; consent alone does not arm.
@@ -72,17 +73,15 @@ cargo clippy --manifest-path firmware/pico2w/fw/Cargo.toml \
 
 ## Flashing
 
-The Pico 2 W is flashed over USB BOOTSEL as a UF2 file. The runner in
-`.cargo/config.toml` is not used for flashing. Flashing requires explicit approval.
+The primary path is SWD from the Raspberry Pi: `sudo deploy/swd/install.sh
+--with-probe-rs` once per host, then `deploy/swd/flash-pico.sh <image>`. It writes
+the image, verifies flash against the file, and resets into it; no USB data cable
+or BOOTSEL button is needed. Flashing requires explicit approval. Detail is in
+[`docs/flashing.md` §5](../../../docs/flashing.md#5-flash-the-pico-2-w-over-swd-primary).
 
-For bench work, a separate Raspberry Pi wired to the Pico writes the same ELF over
-SWD with OpenOCD: `sudo deploy/swd/install.sh --with-probe-rs` once per host, then
-`deploy/swd/flash-pico.sh <image>`. The assembled robot has no SWD link between the
-mission computer and the Pico. Detail is in
-[`docs/flashing.md` §6](../../../docs/flashing.md#6-flash-the-pico-2-w-over-swd-bench-alternative).
-
-From the repository root, build the ELF and convert it to UF2. `picotool`
-selects the RP2350 family ID (`0xe48bff59`) from `--platform`:
+USB BOOTSEL is the fallback when the SWD link is unavailable. From the repository
+root, build the ELF and convert it to UF2. `picotool` selects the RP2350 family ID
+(`0xe48bff59`) from `--platform`:
 
 ```sh
 cargo build --release --manifest-path firmware/pico2w/fw/Cargo.toml \
@@ -101,7 +100,7 @@ the bootloader writes it and reboots into the application automatically:
 cp firmware/pico2w/fw/target/xbot-fw.uf2 /Volumes/RP2350/
 ```
 
-To verify what was written, re-enter BOOTSEL and compare flash against the ELF:
+To verify a USB-flashed board, re-enter BOOTSEL and compare flash against the ELF:
 
 ```sh
 picotool verify -t elf \

@@ -40,8 +40,8 @@ Package: STM32F103RCT6.
 | PA3 | USART2 RX | Left cable: command in from Pico GP16; 3.3 V only, not 5 V tolerant |
 | PB10 | USART3 TX / I2C2 SCL | Right cable: debug bridge / future hip link; 5 V tolerant |
 | PB11 | USART3 RX / I2C2 SDA | Right cable: debug bridge / future hip link; 5 V tolerant |
-| PA13 | SWDIO | ST-Link |
-| PA14 | SWCLK | ST-Link |
+| PA13 | SWDIO | ST-Link, or the Pi SWD fallback |
+| PA14 | SWCLK | ST-Link, or the Pi SWD fallback |
 | PA1 | GPIO input | Power button, active high |
 | PA4 | GPIO output | Buzzer, active high |
 | PB2 | GPIO output | Status LED, lit after startup melody |
@@ -99,18 +99,18 @@ harness are recorded as reserved below and carry no active signal.
 | GP12 | PIO UART RX | STM32 PB10 | Optional debug bridge, right cable |
 | GP13 | PIO UART TX | STM32 PB11 | Optional debug bridge, right cable |
 | USB | CDC-ACM | Host PC | `xbot-console`, debug only |
-| USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; default method |
-| DEBUG SWDIO / SWCLK | SWD | Bench Raspberry Pi | Bench flashing and debug; the assembled harness has no RPi-to-Pico SWD link |
+| USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; fallback method |
+| DEBUG SWDIO / SWCLK | SWD | Mission Raspberry Pi | Primary flashing path and debug |
 
 Spare GPIOs: GP0/GP1 (do not reuse the old jbot torque-link mapping), GP8/GP9,
 GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
 
 ## Raspberry Pi pin map
 
-Board: Raspberry Pi Zero 2 W, 40-pin header. On the robot only the mission-link
-pins below are assigned; every other header pin stays free. The bench SWD link
-uses separate pins and is described in the next section. Header numbering and GPIO
-names follow the reference diagram in [`hardware.md`](hardware.md).
+Board: Raspberry Pi Zero 2 W, 40-pin header. On the robot the mission-link pins
+below and the SWD link in the next section are assigned; every other header pin
+stays free. Header numbering and GPIO names follow the reference diagram in
+[`hardware.md`](hardware.md).
 
 | Header pin | GPIO | Function | Peer | Notes |
 |---|---|---|---|---|
@@ -122,11 +122,12 @@ Signal conductors are 3.3 V logic. The Pi UART is enabled with the serial
 console removed, as [`deploy/mission/install.sh`](../deploy/mission/install.sh)
 configures; the link rate lives in `robot.toml`.
 
-## Pico SWD bench link (Raspberry Pi)
+## Pico SWD link (Raspberry Pi)
 
-Bench only: the assembled harness carries no SWD conductors between the two
-boards. A separate Raspberry Pi and Pico 2 W are wired together on the bench, the
-Pico runs from its own USB supply, and the boards share only ground and the two
+The mission Raspberry Pi drives the Pico's SWDIO and SWCLK, so the Pico is flashed
+from the Pi as the primary path; USB BOOTSEL is the fallback. On the bench a
+separate Pi and Pico 2 W are wired the same way. The Pico runs from its own
+supply, the Pi from its own supply, and the SWD link is only ground and the two
 SWD signals.
 
 | RPi header pin | GPIO | Pico DEBUG pad | Note |
@@ -139,6 +140,9 @@ SWD signals.
 The resistor is what lets one SPI data line drive SWDIO while the other reads it.
 Do not connect the Pi 3.3 V rail to the Pico. SPI0 is bit-banged into an SWD
 transport by OpenOCD's `linuxspidev` driver, so header pin 24 (CE0) stays free.
+
+The same conductors serve the mainboard when no ST-Link is available: PA13 is
+SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
 
 ## Connection facts
 
@@ -153,5 +157,6 @@ transport by OpenOCD's `linuxspidev` driver, so header pin 24 (CE0) stays free.
 - Hall sensors are active low on both motors.
 - Pico, mainboard and mission computer share one star-point ground, with no USB
   ground loop.
-- The Pico is flashed over USB BOOTSEL by default. SWD needs no NRST wire: the
-  bench link in this file flashes through OpenOCD and is not part of the harness.
+- The Pico is flashed over SWD from the mission Raspberry Pi by default; USB
+  BOOTSEL is the fallback. SWD needs no NRST wire: the link in this file flashes
+  through OpenOCD.

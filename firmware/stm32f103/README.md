@@ -53,8 +53,8 @@ frozen manifest records the released numbers.
 ## Flash
 
 Flashing needs explicit approval. Wheels lifted, kill switch reachable, and the
-Pico USB disconnected so the ST-Link is the only host ground path. The board has
-no NRST wire: hold the mainboard power button through the entire write.
+Pico USB disconnected so the probe or the Pi is the only host ground path. The
+board has no NRST wire: hold the mainboard power button through the entire write.
 
 ### 1. Connect the probe
 
@@ -90,6 +90,11 @@ The make target runs exactly `st-flash --reset write build/hover.bin
 3. Run one of the write commands above.
 4. Keep holding until `st-flash` reports success.
 5. Release the button and power-cycle the board.
+
+Without an ST-Link, `deploy/swd/flash-stm32.sh` writes the same BIN over the
+Raspberry Pi SWD link and verifies flash against the file. Hold the power button
+the same way. Detail is in
+[`docs/flashing.md` §4.5](../../docs/flashing.md#45-swd-fallback-from-the-raspberry-pi-no-st-link).
 
 ### 4. Verify
 

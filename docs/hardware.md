@@ -120,7 +120,7 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | UARTs | 2 hardware PL011 UARTs plus PIO-based UARTs |
 | I2C | Hardware controllers, rate in `robot.toml` |
 | PIO | Extra UART for the mission link |
-| USB | Full-speed device, debug console; BOOTSEL mass storage is used for flashing |
+| USB | Full-speed device, debug console; BOOTSEL mass storage is the fallback flashing path |
 | Watchdog | On-chip watchdog, fed only after a healthy balance step, fresh IMU sample and valid mainboard link |
 | Wireless | CYW43439 present on the 2 W variant; not initialised in the current firmware |
 | Logic level | 3.3 V; GPIO are not 5 V tolerant |
@@ -137,7 +137,7 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | Charge detect | GP11 in | STM32 PA12 candidate | Reserved, unimplemented in step 4 |
 | Debug bridge | PIO UART on GP12 RX / GP13 TX | STM32 PB10 / PB11 | Optional |
 | Console | USB CDC-ACM | Host PC | `xbot-console`, debug only |
-| Programming | USB mass storage (BOOTSEL) | Host PC | UF2; `picotool` converts and verifies |
+| Programming | SWD from the Raspberry Pi (primary); USB mass storage (BOOTSEL) fallback | Pi / host PC | OpenOCD writes and verifies the ELF; `picotool` converts and verifies the UF2 fallback |
 
 GP0/GP1 are spare; the former torque-link mapping must not be reused. Full pin
 table and spare GPIO list are in [`wiring.md`](wiring.md).
@@ -298,7 +298,7 @@ reachable. The full command sequence is in [`getting-started.md`](getting-starte
 - [x] Host quality gates pass (`README.md`) and `xbot-fw` cross-builds (`firmware/pico2w/fw/README.md`).
 - [x] STM32F103 is built and flashed from `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
 - [x] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
-- [x] Pico is flashed over USB BOOTSEL as UF2 and checked with `picotool verify` (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
+- [x] Pico is flashed over SWD from the Raspberry Pi and verified against flash (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
 - [x] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.
 - [ ] Radio is bound on the same ELRS major version; channel map, arm gate and failsafe verified; `[radio]` in `robot.toml` updated from the channel monitor. Optional for bench work: the console is the arming authority until this is done.
 - [x] Equilibrium pitch recorded as `[control] pitch_trim_deg` and `[control]` gains present, before arming is enabled.

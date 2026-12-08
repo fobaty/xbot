@@ -1,17 +1,18 @@
-# SWD flashing path (bench)
+# SWD flashing path
 
-The Pico 2 W is normally flashed over USB BOOTSEL. This directory holds the
-second option: writing the image over SWD from a Raspberry Pi, without touching
-the BOOTSEL button and without a USB data path.
+The Pico 2 W is flashed over SWD from the Raspberry Pi as the primary path; USB
+BOOTSEL is the fallback. The same link also writes the STM32F103 mainboard when no
+ST-Link is at hand. This directory holds the OpenOCD writers: they write the image
+without a USB data path and without the Pico BOOTSEL button.
 
-The assembled robot does **not** have an RPi-to-Pico SWD link; the harness carries
-only the mission UART and ground. This path exists for bench work, where a separate
-Raspberry Pi and Pico are wired together on the bench, and for a Pico whose USB
-port is unreachable.
+The mission Raspberry Pi carries the SWD link, so the assembled robot flashes both
+targets from the Pi. On the bench a separate Raspberry Pi and Pico are wired
+together the same way, and the path also covers a Pico whose USB port is
+unreachable.
 
-Pins and the resistor belong to [`docs/wiring.md`](../../docs/wiring.md#pico-swd-bench-link-raspberry-pi).
+Pins and the resistor belong to [`docs/wiring.md`](../../docs/wiring.md#pico-swd-link-raspberry-pi).
 The procedure, power rules and troubleshooting are in
-[`docs/flashing.md`](../../docs/flashing.md#6-flash-the-pico-2-w-over-swd-bench-alternative).
+[`docs/flashing.md`](../../docs/flashing.md#5-flash-the-pico-2-w-over-swd-primary).
 
 ## What the install script does
 
@@ -50,6 +51,21 @@ RP2350 rev 2, QSPI Flash win w25q32fv/jv id = 0x1640ef size = 4096 KiB in 1024 s
 wrote 174592 bytes ... in 6.7s (25.5 KiB/s)
 verified 174592 bytes in 0.4s (433.6 KiB/s)
 ```
+
+## STM32F103 fallback
+
+With no ST-Link, `flash-stm32.sh` writes the mainboard BIN over the same link. The
+target script and image format differ: STM32 PA13 is SWDIO, PA14 is SWCLK, and the
+image is a raw BIN written and verified at `0x08000000`.
+
+```sh
+./flash-stm32.sh ../../releases/stm32f103/v0.03/hover-v0.03.bin
+```
+
+Hold the mainboard power button through the whole write: the application is erased,
+so its power latch cannot keep the board alive. The script forces the reset through
+`SYSRESETREQ` because the link carries no NRST wire. `--no-reset`, `--speed KHZ`
+and `--device PATH` behave as for the Pico.
 
 ## Inspection without flashing
 

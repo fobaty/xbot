@@ -36,24 +36,25 @@ and no second ground path through USB.
 
 | Target | Robot power while flashing | Host connection |
 |---|---|---|
-| STM32F103 | Battery connected through the kill switch; board powered by the power button | ST-Link on SWDIO, SWCLK and GND; no Pico USB |
-| Pico 2 W | Robot power off; USB is the only source, or use a USB isolator | USB data cable to the host; no battery ground loop |
+| STM32F103 | Battery connected through the kill switch; board powered by the power button | ST-Link on SWDIO, SWCLK and GND, or the Pi SWD link (§4.5); no Pico USB |
+| Pico 2 W (SWD, primary) | Pico on its own supply, Pi on its own supply | GND, SWDIO and SWCLK only; no USB data cable |
+| Pico 2 W (USB, fallback) | Robot power off; USB is the only source, or use a USB isolator | USB data cable to the host; no battery ground loop |
 
-For the Pico, do not connect USB while the Pico's 5 V feed is also live from the
-robot rail unless the USB path is isolated. Use one of: robot power off with the
-Pico feed isolated, a USB isolator, or a battery-powered host with no charger
-connected. Reconnect the normal feed only after flashing.
+For the SWD path, the Pico runs from its own supply and the Raspberry Pi from its
+own supply; flashing adds only GND, SWDIO and SWCLK. Do not add a USB data cable
+or a 3.3 V wire.
 
-The SWD bench option in §6 is a separate arrangement: the Pico runs from its own
-supply, the Raspberry Pi from its own supply, and the only conductors between them
-are GND, SWDIO and SWCLK. It never applies to the assembled robot, whose harness
-carries no SWD link.
+For the USB fallback, do not connect USB while the Pico's 5 V feed is also live
+from the robot rail unless the USB path is isolated. Use one of: robot power off
+with the Pico feed isolated, a USB isolator, or a battery-powered host with no
+charger connected. Reconnect the normal feed only after flashing.
 
 For the STM32, the board must be powered for SWD access. Because the write erases
 the application, hold the power button during the whole write: the
 firmware-maintained latch is not available to keep the board alive. Disconnect
-the Pico USB first so the ST-Link is the only host ground path. Connect only
-SWDIO, SWCLK and GND; do not tie the ST-Link 3.3 V output to the board rail.
+the Pico USB first so the probe or the Pi is the only host ground path. Connect
+only SWDIO, SWCLK and GND; do not tie the probe's or the Pi's 3.3 V rail to the
+board.
 
 ## 3. Host tools
 
@@ -68,8 +69,9 @@ st-flash --version
 openocd --version
 ```
 
-`openocd` is only needed for the SWD bench option in §6; the BOOTSEL path does not
-use it.
+`openocd` drives the primary Pico SWD path in §5 and the STM32 fallback in §4.5.
+`picotool` is only needed for the USB fallback in §6, where it converts the ELF to
+UF2 and verifies the flash.
 
 The Pico target must be installed:
 
@@ -164,7 +166,37 @@ the wheels lifted and operator consent, use the console motor bench test to
 confirm commands and hall feedback before any balance run; see
 [`getting-started.md` §7](getting-started.md#7-console-smoke-test).
 
-### 4.5 STM32 troubleshooting
+### 4.5 SWD fallback from the Raspberry Pi (no ST-Link)
+
+When no ST-Link is at hand, the same Raspberry Pi link that flashes the Pico 2 W
+writes the mainboard. The wiring, host setup and resistor are the Pico SWD link in
+§5.1: STM32 PA13 is SWDIO, PA14 is SWCLK, plus a common GND. The board runs from
+the battery and the Pi from its own supply; do not add a USB data cable or a 3.3 V
+wire.
+
+With the wheels lifted, the kill switch reachable, and the battery connected, hold
+the power button and run:
+
+```sh
+# Frozen release
+deploy/swd/flash-stm32.sh releases/stm32f103/v0.03/hover-v0.03.bin
+
+# Local build
+deploy/swd/flash-stm32.sh firmware/stm32f103/xbot-fork/build/hover.bin
+```
+
+The script writes the BIN at `0x08000000`, verifies flash against the file, and
+resets into the image through `SYSRESETREQ`, because the Pi link carries no NRST
+wire. Keep holding the power button until it exits: the application is erased
+during the write, so its power latch cannot keep the board alive.
+
+This path has no `st-flash read` read-back; `verify_image` is the check. For a
+frozen release the file must match
+[`releases/stm32f103/v0.03/SHA256SUMS`](../releases/stm32f103/v0.03/SHA256SUMS).
+`--no-reset` leaves the core halted, `--speed KHZ` changes the SWD clock, and
+`--device PATH` selects another spidev node.
+
+### 4.6 STM32 troubleshooting
 
 | Symptom | Check |
 |---|---|
@@ -173,13 +205,113 @@ confirm commands and hall feedback before any balance run; see
 | Write completes but no feedback | Power-cycle, confirm `VARIANT_USART` build, check the left-cable UART pins against `wiring.md` |
 | Board resets during write | The power button was released too early; repeat with it held through the whole write |
 | Old behaviour returns | The board was not written, or the wrong BIN was used; compare the read-back hash |
+| `Error connecting DP: cannot read IDR` on the Pi link | SWDIO/SWCLK swapped, missing 1 kOhm resistor, no common ground, or a stale link after a halted session; power-cycle the board and retry |
+| Pi link attaches but the write fails | Power button released early, or `target/stm32f1x.cfg` is missing from the OpenOCD install; rerun `deploy/swd/install.sh` |
 
-## 5. Flash the Pico 2 W
+## 5. Flash the Pico 2 W over SWD (primary)
 
-### 5.1 Enter BOOTSEL
+This is the default path: the Pico is flashed from the Raspberry Pi over SWD, with
+no USB data cable and no BOOTSEL button. It writes the ELF directly and verifies
+flash against it, so the release pairing rule in §1 is unchanged. USB BOOTSEL in
+§6 is the fallback when the SWD link is unavailable.
 
-The default method is USB BOOTSEL as a UF2. The SWD bench alternative is in §6.
-With the robot power off and the Pico feed isolated:
+The writer is OpenOCD, not `probe-rs`. On this link the RP2350 reset sequence in
+`probe-rs` clears the debug power request and the bit-bang SPI driver retries the
+resulting `WAIT` only once, so `probe-rs download` fails deterministically.
+`probe-rs` stays useful for identification and memory reads.
+
+### 5.1 Wire the link
+
+The Pico runs from its own supply, the Raspberry Pi from its own supply.
+Flashing adds only ground and the two SWD signals: on the robot the mission Pi
+carries this link, and on the bench a separate Pi is wired the same way.
+
+| RPi header | Pico DEBUG | Note |
+|---|---|---|
+| 19 (GPIO10, SPI0 MOSI) | SWDIO | Through 1 kOhm |
+| 21 (GPIO9, SPI0 MISO) | SWDIO | Direct, same point as header 19 |
+| 23 (GPIO11, SPI0 SCLK) | SWCLK | Direct |
+| 25 (GND) | GND | Single return |
+
+No USB data cable between the boards and no 3.3 V wire. Check the board first: the
+image and the `rp2350` target below assume a Pico 2 or Pico 2 W. A Pico 1 (RP2040)
+needs a different image and target script and is not covered here.
+
+### 5.2 Prepare the host
+
+```sh
+sudo deploy/swd/install.sh --with-probe-rs
+```
+
+The script installs `openocd`, checks that it carries the `linuxspidev` adapter and
+the `rp2350` target, enables SPI0 through `raspi-config`, links
+`/dev/spidev0.0` to `/dev/spidev_swd0`, and optionally installs the `probe-rs` CLI.
+Reboot once if SPI was just enabled. Details, including what each step changes on
+the host, are in [`deploy/swd/README.md`](../deploy/swd/README.md).
+
+Confirm the link before writing anything:
+
+```sh
+probe-rs info --probe 0:0:/dev/spidev0.0 --protocol swd --chip RP235x --speed 1000 -v
+```
+
+A working link reports `DPv3`, two Cortex-M33 cores and the RP235x CoreSight ROM.
+The chip ID at `0x40000000` on an RP2350 reads `0x20004927`.
+
+### 5.3 Write and verify
+
+```sh
+# Frozen release
+deploy/swd/flash-pico.sh releases/pico2w/v0.03/xbot-fw-v0.03.elf
+
+# Local build
+deploy/swd/flash-pico.sh \
+  firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw
+```
+
+The script writes the image, verifies flash against the file, and resets into it.
+`--no-reset` leaves the core halted, `--speed KHZ` changes the SWD clock, and
+`--device PATH` selects another spidev node. A measured run at 1000 kHz on a Pi
+Zero 2 W wrote 174592 bytes in 6.7 s and verified them at 434 KiB/s.
+
+The `verify_image` line of the log is the verification; this path produces no
+read-back file. For a frozen release the ELF hash in
+[`releases/pico2w/v0.03/SHA256SUMS`](../releases/pico2w/v0.03/SHA256SUMS) must
+match the file that was written.
+
+### 5.4 Verify the console
+
+After the reset, boot the application and check the USB console:
+
+```sh
+cargo run -p xbot-console -- --list
+cargo run -p xbot-console -- --port /dev/cu.usbmodemXXXX   # Linux: /dev/ttyACM0
+```
+
+`PING` must reply `PONG`; `STATUS` must report a state; `TELEM ALL` must show
+populated sections. `ARM` remains refused until the console path is armed with
+`OPERATOR ON`, a valid heartbeat, the gains block and a home pitch (compiled or
+captured until reboot).
+Commands and replies are owned by [`protocol.md`](protocol.md#usb-console-text-protocol).
+
+### 5.5 SWD troubleshooting
+
+| Symptom | Check |
+|---|---|
+| `... is missing; enable SPI0 and reboot` | SPI0 is disabled; rerun `deploy/swd/install.sh` and reboot |
+| `openocd has no linuxspidev adapter` | The distribution OpenOCD is too old; it must list `linuxspidev` in `openocd -c "adapter list"` |
+| `Error connecting DP: cannot read IDR` | SWDIO/SWCLK swapped, missing resistor, no common ground, or a stale link after a halted session; power-cycle the Pico and retry |
+| `SWD DPIDR` printed but no flash bank | Not an RP2350 board, or the wrong OpenOCD target script |
+| Write succeeds but the image does not run | Pico 1 (RP2040), or an image from another release |
+
+## 6. Flash the Pico 2 W over USB BOOTSEL (fallback)
+
+Use this path when the SWD link is unavailable: a bench Pico with no debug wiring,
+a Pico whose SWD pads are unreachable, or a host without the Pi's SPI0 setup. It
+writes the same image as §5 through the RP2350 bootloader. With the robot power
+off and the Pico feed isolated:
+
+### 6.1 Enter BOOTSEL
 
 1. Hold the **BOOTSEL** button.
 2. Connect the Pico USB data cable to the host.
@@ -189,7 +321,7 @@ On macOS the volume is normally `/Volumes/RP2350`. On Linux it is normally under
 `/media/$USER/` or `/run/media/$USER/`; check `lsblk` instead of assuming a path.
 A charge-only cable or a hub can prevent enumeration.
 
-### 5.2 Get the image
+### 6.2 Get the image
 
 For the frozen release, use the stored UF2:
 
@@ -211,7 +343,7 @@ picotool uf2 convert -t elf \
 The Pico is a separate target workspace, so its default output directory is
 `firmware/pico2w/fw/target/`; adjust the paths if `CARGO_TARGET_DIR` is set.
 
-### 5.3 Copy the UF2
+### 6.3 Copy the UF2
 
 Copy the frozen or freshly built UF2 to the mounted volume and wait for the
 bootloader to write it and reboot:
@@ -227,7 +359,7 @@ cp firmware/pico2w/fw/target/xbot-fw.uf2 /Volumes/RP2350/
 Do not unplug the cable while the volume is being written. The volume
 disappears when the bootloader reboots into the application.
 
-### 5.4 Verify the flash
+### 6.4 Verify the flash
 
 Re-enter BOOTSEL and compare flash with the ELF:
 
@@ -238,20 +370,9 @@ picotool verify -t elf releases/pico2w/v0.03/xbot-fw-v0.03.elf
 For a local build, use
 `firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw` instead.
 
-Then boot the application and check the USB console:
+The console check in §5.4 applies unchanged.
 
-```sh
-cargo run -p xbot-console -- --list
-cargo run -p xbot-console -- --port /dev/cu.usbmodemXXXX   # Linux: /dev/ttyACM0
-```
-
-`PING` must reply `PONG`; `STATUS` must report a state; `TELEM ALL` must show
-populated sections. `ARM` remains refused until the console path is armed with
-`OPERATOR ON`, a valid heartbeat, the gains block and a home pitch (compiled or
-captured until reboot).
-Commands and replies are owned by [`protocol.md`](protocol.md#usb-console-text-protocol).
-
-### 5.5 Pico troubleshooting
+### 6.5 USB troubleshooting
 
 | Symptom | Check |
 |---|---|
@@ -262,99 +383,16 @@ Commands and replies are owned by [`protocol.md`](protocol.md#usb-console-text-p
 | No serial port or `PING` fails | Check the USB cable and port, reconnect, and confirm the Pico is not stuck in BOOTSEL |
 | Console opens but `STATUS` is wrong | The wrong image or a mixed release is flashed; reflash the full pair from one tag |
 
-## 6. Flash the Pico 2 W over SWD (bench alternative)
-
-The assembled robot carries no SWD link between the mission computer and the Pico:
-the harness has only the mission UART and ground. This option is for a bench
-Raspberry Pi wired to a Pico 2 W, or for a Pico whose USB port is unreachable. It
-writes the same ELF as the UF2 path, so the release pairing rule in §1 is
-unchanged. Pins and the resistor are owned by
-[`wiring.md`](wiring.md#pico-swd-bench-link-raspberry-pi).
-
-The writer is OpenOCD, not `probe-rs`. On this link the RP2350 reset sequence in
-`probe-rs` clears the debug power request and the bit-bang SPI driver retries the
-resulting `WAIT` only once, so `probe-rs download` fails deterministically.
-`probe-rs` stays useful for identification and memory reads.
-
-### 6.1 Wire the bench link
-
-Power the Pico from its own USB supply or a separate 5 V source, and the Pi from
-its own supply. Between the boards connect only:
-
-| RPi header | Pico DEBUG | Note |
-|---|---|---|
-| 19 (GPIO10, SPI0 MOSI) | SWDIO | Through 1 kOhm |
-| 21 (GPIO9, SPI0 MISO) | SWDIO | Direct, same point as header 19 |
-| 23 (GPIO11, SPI0 SCLK) | SWCLK | Direct |
-| 25 (GND) | GND | Single return |
-
-No USB data cable between the boards and no 3.3 V wire. Check the board first: the
-image and the `rp2350` target below assume a Pico 2 or Pico 2 W. A Pico 1 (RP2040)
-needs a different image and target script and is not covered here.
-
-### 6.2 Prepare the host
-
-```sh
-sudo deploy/swd/install.sh --with-probe-rs
-```
-
-The script installs `openocd`, checks that it carries the `linuxspidev` adapter and
-the `rp2350` target, enables SPI0 through `raspi-config`, links
-`/dev/spidev0.0` to `/dev/spidev_swd0`, and optionally installs the `probe-rs` CLI.
-Reboot once if SPI was just enabled. Details, including what each step changes on
-the host, are in [`deploy/swd/README.md`](../deploy/swd/README.md).
-
-Confirm the link before writing anything:
-
-```sh
-probe-rs info --probe 0:0:/dev/spidev0.0 --protocol swd --chip RP235x --speed 1000 -v
-```
-
-A working link reports `DPv3`, two Cortex-M33 cores and the RP235x CoreSight ROM.
-The chip ID at `0x40000000` on an RP2350 reads `0x20004927`.
-
-### 6.3 Write and verify
-
-```sh
-# Frozen release
-deploy/swd/flash-pico.sh releases/pico2w/v0.03/xbot-fw-v0.03.elf
-
-# Local build
-deploy/swd/flash-pico.sh \
-  firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw
-```
-
-The script writes the image, verifies flash against the file, and resets into it.
-`--no-reset` leaves the core halted, `--speed KHZ` changes the SWD clock, and
-`--device PATH` selects another spidev node. A measured run at 1000 kHz on a Pi
-Zero 2 W wrote 174592 bytes in 6.7 s and verified them at 434 KiB/s.
-
-The `verify_image` line of the log is the verification; this path produces no
-read-back file. For a frozen release the ELF hash in
-[`releases/pico2w/v0.03/SHA256SUMS`](../releases/pico2w/v0.03/SHA256SUMS) must
-match the file that was written.
-
-The console check in §5.4 applies unchanged: `PING`, `STATUS` and `TELEM ALL` over
-USB.
-
-### 6.4 SWD troubleshooting
-
-| Symptom | Check |
-|---|---|
-| `... is missing; enable SPI0 and reboot` | SPI0 is disabled; rerun `deploy/swd/install.sh` and reboot |
-| `openocd has no linuxspidev adapter` | The distribution OpenOCD is too old; it must list `linuxspidev` in `openocd -c "adapter list"` |
-| `Error connecting DP: cannot read IDR` | SWDIO/SWCLK swapped, missing resistor, no common ground, or a stale link after a halted session; power-cycle the Pico and retry |
-| `SWD DPIDR` printed but no flash bank | Not an RP2350 board, or the wrong OpenOCD target script |
-| Write succeeds but the image does not run | Pico 1 (RP2040), or an image from another release |
-
 ## 7. Flash both targets in order
 
 For a full release or rollback, use this order:
 
 1. Power off and disconnect Pico USB.
-2. Flash the STM32F103 and verify the read-back hash.
+2. Flash the STM32F103 and verify the read-back hash (§4.3, or §4.5 over the Pi
+   when no ST-Link is available; that path verifies flash against the file).
 3. Power off the robot and isolate the Pico feed.
-4. Flash the Pico 2 W and verify the ELF against flash (§5, or §6 on the bench).
+4. Flash the Pico 2 W over SWD and verify the ELF against flash (§5, or §6 over
+   USB when the SWD link is unavailable).
 5. Reconnect the normal supply and USB only after the single-ground rule is
    satisfied.
 6. Run the console smoke test and the bench checks with wheels lifted.

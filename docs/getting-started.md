@@ -10,8 +10,8 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 STM32F103 tree builds, is flashed and read-back-verified, and runs the patched
 `SPD_MODE` build with tank steering; its serial link, wheel feedback and
 non-blocking enable cue all work on the bench. The Pico `core/` and `fw/codec/`
-host tests are green, `xbot-fw` cross-builds, and the ELF was written over USB
-BOOTSEL and checked with `picotool verify`. The console smoke test passes:
+host tests are green, `xbot-fw` cross-builds, and the ELF was written over SWD
+and verified against flash. The console smoke test passes:
 `PING`, `STATUS`, every telemetry section and the arm rejections. Console arming
 is implemented, and each session starts with `arm_settle_ms` of zero wheel
 command. A settled hold keeps the chassis inside 1.3° rms and averages 19/1000
@@ -31,7 +31,7 @@ and [`flashing.md`](flashing.md).
 | Rust 1.99+ | host tests, Pico firmware | `rust-version` in every `Cargo.toml` |
 | `rustup target add thumbv8m.main-none-eabihf` | Pico cross-build | target is always passed explicitly with `--target` |
 | `picotool` | converting the Pico ELF to UF2 and verifying flash | `--platform rp2350` selects family ID `0xe48bff59` |
-| `openocd` | flashing the Pico over SWD from a Raspberry Pi | bench option only; installed by [`deploy/swd/install.sh`](../deploy/swd/install.sh) |
+| `openocd` | SWD flashing from a Raspberry Pi | primary Pico path, and the STM32 fallback when no ST-Link is at hand; installed by [`deploy/swd/install.sh`](../deploy/swd/install.sh) |
 | `make` and `arm-none-eabi-gcc` | STM32 C build | `PREFIX = arm-none-eabi-` in the Makefile |
 | `st-flash` (stlink tools) | STM32 flash | the `flash` target runs `st-flash --reset write build/hover.bin 0x8000000` |
 | `xbot-console` or a serial terminal | console smoke test | see [`app/README.md`](../app/README.md) |
@@ -99,25 +99,42 @@ including what the `flash` target runs and the recorded build result, is in
 [`firmware/stm32f103/README.md`](../firmware/stm32f103/README.md). With the
 wheels lifted, exercise speed commands and hall feedback before proceeding.
 
+Without an ST-Link, the same Raspberry Pi SWD link that flashes the Pico writes the
+BIN. Keep the power button held through the write:
+
+```sh
+deploy/swd/flash-stm32.sh releases/stm32f103/v0.03/hover-v0.03.bin
+```
+
+Wiring, power rules and the reset difference are in
+[`flashing.md` §4.5](flashing.md#45-swd-fallback-from-the-raspberry-pi-no-st-link).
+
 ## 6. Flash the Pico 2 W
 
-The default method is USB BOOTSEL as UF2. Build and convert from the repository
-root:
+The primary path is SWD from the Raspberry Pi: it writes the ELF directly and
+needs no USB data cable or BOOTSEL button. Build from the repository root:
 
 ```sh
 cargo build --release --manifest-path firmware/pico2w/fw/Cargo.toml \
   --target thumbv8m.main-none-eabihf -p xbot-fw
+sudo deploy/swd/install.sh --with-probe-rs      # once per host
+deploy/swd/flash-pico.sh \
+  firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw
+```
+
+Wiring, power rules and the `probe-rs` limitation are in
+[`flashing.md` §5](flashing.md#5-flash-the-pico-2-w-over-swd-primary).
+
+USB BOOTSEL is the fallback when the SWD link is unavailable. Build and convert
+the ELF, then hold BOOTSEL while connecting USB; the board mounts as
+`/Volumes/RP2350` on macOS. Copy the UF2 to that volume — the bootloader writes it
+and reboots into the application automatically:
+
+```sh
 picotool uf2 convert -t elf \
   firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw \
   firmware/pico2w/fw/target/xbot-fw.uf2 \
   --platform rp2350 --family 0xe48bff59
-```
-
-Hold BOOTSEL while connecting USB; the board mounts as `/Volumes/RP2350` on
-macOS. Copy the UF2 to that volume — the bootloader writes it and reboots into
-the application automatically:
-
-```sh
 cp firmware/pico2w/fw/target/xbot-fw.uf2 /Volumes/RP2350/
 ```
 
@@ -130,18 +147,6 @@ picotool verify -t elf \
 
 The full flashing procedure, target-directory note and verification steps are in
 [`firmware/pico2w/fw/README.md`](../firmware/pico2w/fw/README.md).
-
-The assembled robot has no SWD link to the mission computer. For bench work, a
-separate Raspberry Pi wired to the Pico can write the same ELF over SWD with
-OpenOCD:
-
-```sh
-sudo deploy/swd/install.sh --with-probe-rs      # once per bench host
-deploy/swd/flash-pico.sh releases/pico2w/v0.03/xbot-fw-v0.03.elf
-```
-
-Wiring, power rules and the `probe-rs` limitation are in
-[`flashing.md` §6](flashing.md#6-flash-the-pico-2-w-over-swd-bench-alternative).
 
 ## 7. Console smoke test
 
