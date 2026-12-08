@@ -247,6 +247,11 @@ it.
 
 ## 8. Mission computer
 
+Raspberry Pi 40-pin header pinout (reference diagram; the authoritative XBOT pin
+map is in [`wiring.md`](wiring.md)):
+
+![Raspberry Pi 40-pin header pinout](images/rpi-pinout.png)
+
 | Parameter | Value |
 |---|---|
 | Role | Web UI, mission transport, telemetry and mission-arm heartbeat |

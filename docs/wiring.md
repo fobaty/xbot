@@ -105,6 +105,22 @@ harness are recorded as reserved below and carry no active signal.
 Spare GPIOs: GP0/GP1 (do not reuse the old jbot torque-link mapping), GP8/GP9,
 GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
 
+## Raspberry Pi pin map
+
+Board: Raspberry Pi Zero 2 W, 40-pin header. Only the mission-link pins below
+are assigned; every other header pin stays free. Header numbering and GPIO names
+follow the reference diagram in [`hardware.md`](hardware.md).
+
+| Header pin | GPIO | Function | Peer | Notes |
+|---|---|---|---|---|
+| 8 | GPIO14 | UART0 TX | Pico GP7 RX | Mission link, RPi transmit direction |
+| 10 | GPIO15 | UART0 RX | Pico GP6 TX | Mission link, RPi receive direction |
+| 6 | GND | Ground | Battery star point | Shared return; no second path through USB |
+
+Signal conductors are 3.3 V logic. The Pi UART is enabled with the serial
+console removed, as [`deploy/mission/install.sh`](../deploy/mission/install.sh)
+configures; the link rate lives in `robot.toml`.
+
 ## Connection facts
 
 - The 12/15 V conductor in each 4-pin cable is identified and insulated.
