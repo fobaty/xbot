@@ -566,6 +566,10 @@ mod tests {
             status_code: 3,
             charging: true,
             last_fault: Some("tilt_cutoff"),
+            imu_timeout_count: 0,
+            mainboard_link_lost_count: 0,
+            crc_failure_count: 0,
+            radio_failsafe_count: 0,
         };
         recorder.record_detail(2, &detail);
         settle(&recorder, 2).await;

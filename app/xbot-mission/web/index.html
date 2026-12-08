@@ -42,6 +42,11 @@
       </div>
     </header>
 
+    <div id="alert-banner" class="alert-banner hidden" role="alert" aria-live="assertive">
+      <span id="alert-text"></span>
+      <button id="alert-dismiss" class="ghost small" type="button" title="Hide until the next fault">Dismiss</button>
+    </div>
+
     <main id="drive-view" class="grid">
       <section class="card control-card">
         <div class="card-head">
@@ -103,6 +108,10 @@
         <div class="authority">
           <span class="muted">Last fault</span>
           <b id="last-fault">none</b>
+        </div>
+        <div class="authority">
+          <span class="muted">Fault counters</span>
+          <b id="fault-counters">--</b>
         </div>
       </section>
 

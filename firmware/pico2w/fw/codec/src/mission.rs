@@ -9,7 +9,7 @@ use xbot_core::units::{checked, clamp};
 
 pub const SETPOINT_PAYLOAD_LEN: usize = 4;
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
-pub const DETAIL_PAYLOAD_LEN: usize = 31;
+pub const DETAIL_PAYLOAD_LEN: usize = 47;
 pub const RADIO_PAYLOAD_LEN: usize = 10;
 pub const HOME_CMD_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
@@ -127,6 +127,13 @@ pub struct DetailSnapshot {
     pub charging: u8,
     /// `FaultCode::index` of the most recent fault, or `DETAIL_NO_FAULT`.
     pub last_fault: u8,
+    /// Cumulative counters for the faults that only bump a counter instead of
+    /// entering the fault log. Without them the host sees the total climb but
+    /// cannot tell which guard is firing.
+    pub imu_timeout: u32,
+    pub mainboard_link_lost: u32,
+    pub crc_failure: u32,
+    pub radio_failsafe: u32,
 }
 
 /// Values encoded into a HOME payload. `trim_deg` is the trim currently in use
@@ -266,6 +273,10 @@ pub fn encode_detail_payload(
     output[28] = snapshot.status_code;
     output[29] = snapshot.charging;
     output[30] = snapshot.last_fault;
+    output[31..35].copy_from_slice(&snapshot.imu_timeout.to_le_bytes());
+    output[35..39].copy_from_slice(&snapshot.mainboard_link_lost.to_le_bytes());
+    output[39..43].copy_from_slice(&snapshot.crc_failure.to_le_bytes());
+    output[43..47].copy_from_slice(&snapshot.radio_failsafe.to_le_bytes());
     Ok(())
 }
 
@@ -350,6 +361,10 @@ mod tests {
             status_code: 3,
             charging: 1,
             last_fault: 2,
+            imu_timeout: 17,
+            mainboard_link_lost: 2,
+            crc_failure: 340,
+            radio_failsafe: 0,
         }
     }
 
@@ -378,6 +393,22 @@ mod tests {
         assert_eq!(output[28], 3);
         assert_eq!(output[29], 1);
         assert_eq!(output[30], 2);
+        assert_eq!(
+            u32::from_le_bytes([output[31], output[32], output[33], output[34]]),
+            17
+        );
+        assert_eq!(
+            u32::from_le_bytes([output[35], output[36], output[37], output[38]]),
+            2
+        );
+        assert_eq!(
+            u32::from_le_bytes([output[39], output[40], output[41], output[42]]),
+            340
+        );
+        assert_eq!(
+            u32::from_le_bytes([output[43], output[44], output[45], output[46]]),
+            0
+        );
     }
 
     #[test]

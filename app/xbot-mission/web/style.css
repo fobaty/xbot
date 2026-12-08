@@ -182,6 +182,22 @@ input:focus, select:focus, button:focus-visible {
   color: #ffb3ba;
   font-size: 12px;
 }
+.rejection.hidden { display: none; }
+
+.alert-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: rgba(239, 68, 68, 0.15);
+  border: 1px solid #ef4444;
+  color: #ffb3ba;
+  padding: 10px 14px;
+  border-radius: 8px;
+  font-weight: 500;
+  font-size: 13px;
+}
+.alert-banner.hidden { display: none; }
 
 .ok-text { color: var(--good); }
 

@@ -184,6 +184,12 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                     .faults
                     .latest()
                     .map_or(DETAIL_NO_FAULT, |fault| fault.code.index()),
+                // Counter-only faults never enter the fault log, so DETAIL is
+                // the only place the host can tell which guard is firing.
+                imu_timeout: runtime.faults.counters.imu_timeout,
+                mainboard_link_lost: runtime.faults.counters.mainboard_link_lost,
+                crc_failure: runtime.faults.counters.crc_failure,
+                radio_failsafe: runtime.faults.counters.radio_failsafe,
             };
             let radio = RadioSnapshot {
                 present: runtime.radio_link.is_some(),

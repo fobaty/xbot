@@ -169,7 +169,7 @@ Message types:
 | `0x01` | SETPOINT | throttle `i16`, steer `i16`, little-endian, -1000..1000; flag bit 0 requests mission arming, bit 1 requests an explicit stop |
 | `0x02` | TELEMETRY | state, attitude, wheel speeds, battery, faults, authority and rejection (17 bytes) |
 | `0x03` | PING | Empty |
-| `0x04` | DETAIL | compass heading, gyro rates, sensor ages, mainboard feedback and the last fault (31 bytes), sent at 10 Hz |
+| `0x04` | DETAIL | compass heading, gyro rates, sensor ages, mainboard feedback, the last fault and the counter-only fault totals (47 bytes), sent at 10 Hz |
 | `0x05` | RADIO | CRSF uplink RSSI, link quality, SNR and sample age (10 bytes), sent at 5 Hz |
 | `0x06` | HOME_CMD | capture mode or baseline restore requested by the host (1 byte), repeated over three control periods |
 | `0x07` | HOME | capture phase, progress, reject reason and the effective trim (7 bytes), sent at 10 Hz |
@@ -225,6 +225,14 @@ than trust the zero:
 | 28 | 1 | mainboard status code, raw |
 | 29 | 1 | charging flag, 0 or 1 |
 | 30 | 1 | last fault index, `0xFF` when none; order is `imu_timeout`, `mainboard_link_lost`, `tilt_cutoff`, `watchdog_bite`, `battery_critical`, `radio_failsafe`, `charger_interlock`, `crc_failure`; values above 7 are reserved and decode as no fault |
+| 31 | 4 | `imu_timeout` counter total, `u32`, cumulative since boot |
+| 35 | 4 | `mainboard_link_lost` counter total, `u32`, cumulative since boot |
+| 39 | 4 | `crc_failure` counter total, `u32`, cumulative since boot |
+| 43 | 4 | `radio_failsafe` counter total, `u32`, cumulative since boot |
+
+The last four fields are the guards that only bump a counter and never enter
+the fault log; the TELEMETRY `faults` total alone cannot say which one fired.
+Counters live in RAM and restart at zero on a Pico reboot.
 
 RADIO payload, offsets relative to the payload start. Until the receiver emits
 its first link statistics frame, `flags` is zero and the host must show "no
@@ -342,11 +350,13 @@ cobs:   03 02 01 02 01 01 01 01 01 07 e8 03 06 ff d5 22 00
 Golden vector (DETAIL payload, heading 359.5 deg, gyro 1200 / -340 / 0 mrad/s,
 IMU 24.5 C and 18 ms old, mainboard absent, positions -123456 / 654321,
 currents -1.20 / 3.40 A, board 41.2 C, status 3, charging, last fault
-`tilt_cutoff`):
+`tilt_cutoff`, counters `imu_timeout` 17, `mainboard_link_lost` 2,
+`crc_failure` 340, `radio_failsafe` 0):
 
 ```
 payload: 6e 8c b0 04 ac fe 00 00 92 09 12 00 ff ff
          c0 1d fe ff f1 fb 09 00 88 ff 54 01 9c 01 03 01 02
+         11 00 00 00 02 00 00 00 54 01 00 00 00 00 00 00
 ```
 
 ## USB console text protocol

@@ -12,7 +12,7 @@ use xbot_core::protocol::{
 use xbot_core::state::State;
 
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
-pub const DETAIL_PAYLOAD_LEN: usize = 31;
+pub const DETAIL_PAYLOAD_LEN: usize = 47;
 pub const RADIO_PAYLOAD_LEN: usize = 10;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
@@ -81,9 +81,25 @@ pub struct Detail {
     /// Most recent Pico fault label; `None` when the Pico recorded none or sent
     /// an index this host does not know yet.
     pub last_fault: Option<&'static str>,
+    /// Cumulative totals for the guards that only bump a counter. The plain
+    /// `Telemetry::faults` total cannot say which guard is firing.
+    pub imu_timeout_count: u32,
+    pub mainboard_link_lost_count: u32,
+    pub crc_failure_count: u32,
+    pub radio_failsafe_count: u32,
 }
 
 impl Detail {
+    /// Named counter totals in the order the UI shows them.
+    pub fn fault_counters(&self) -> [(&'static str, u32); 4] {
+        [
+            ("imu_timeout", self.imu_timeout_count),
+            ("mainboard_link_lost", self.mainboard_link_lost_count),
+            ("crc_failure", self.crc_failure_count),
+            ("radio_failsafe", self.radio_failsafe_count),
+        ]
+    }
+
     pub fn compass_point(&self) -> &'static str {
         const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
         let index = ((self.heading_deg + 22.5) / 45.0) as usize % POINTS.len();
@@ -332,6 +348,20 @@ pub fn decode_detail(payload: &[u8]) -> Result<Detail, CoreError> {
         status_code: payload[28],
         charging: payload[29] != 0,
         last_fault: fault_name(payload[30]),
+        imu_timeout_count: u32::from_le_bytes([payload[31], payload[32], payload[33], payload[34]]),
+        mainboard_link_lost_count: u32::from_le_bytes([
+            payload[35],
+            payload[36],
+            payload[37],
+            payload[38],
+        ]),
+        crc_failure_count: u32::from_le_bytes([payload[39], payload[40], payload[41], payload[42]]),
+        radio_failsafe_count: u32::from_le_bytes([
+            payload[43],
+            payload[44],
+            payload[45],
+            payload[46],
+        ]),
     })
 }
 
@@ -557,6 +587,10 @@ mod tests {
         payload[28] = 3;
         payload[29] = 1;
         payload[30] = 4;
+        payload[31..35].copy_from_slice(&17u32.to_le_bytes());
+        payload[35..39].copy_from_slice(&2u32.to_le_bytes());
+        payload[39..43].copy_from_slice(&340u32.to_le_bytes());
+        payload[43..47].copy_from_slice(&0u32.to_le_bytes());
         payload
     }
 
@@ -576,6 +610,15 @@ mod tests {
         assert_eq!(detail.status_code, 3);
         assert!(detail.charging);
         assert_eq!(detail.last_fault, Some("battery_critical"));
+        assert_eq!(
+            detail.fault_counters(),
+            [
+                ("imu_timeout", 17),
+                ("mainboard_link_lost", 2),
+                ("crc_failure", 340),
+                ("radio_failsafe", 0),
+            ]
+        );
         assert_eq!(detail.compass_point(), "N");
     }
 

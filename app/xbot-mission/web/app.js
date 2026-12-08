@@ -68,7 +68,11 @@ const ui = {
   heading: el("heading"),
   attitude: el("attitude"),
   detailLine: el("detail-line"),
+  alertBanner: el("alert-banner"),
+  alertText: el("alert-text"),
+  alertDismiss: el("alert-dismiss"),
   lastFault: el("last-fault"),
+  faultCounters: el("fault-counters"),
   trend: el("trend"),
   logList: el("log-list"),
   logStatus: el("log-status"),
@@ -109,6 +113,10 @@ let clientLinkTimer = null;
 let logCursor = 0;
 let logLive = true;
 let logIncludeTelemetry = false;
+// The most recent warning or error event, kept so the banner can explain why
+// control stopped without the operator digging through the live log.
+let lastStop = null;
+let alertDismissed = false;
 const history = [];
 const stick = { x: 0, y: 0, pointer: null };
 const keys = new Set();
@@ -295,6 +303,10 @@ async function arm() {
     setSnapshot(await api("/api/arm", { method: "POST" }));
     controlActive = true;
     setRejection("");
+    // A successful arm means this session resumed; drop the previous stop
+    // reason so the banner describes the current attempt, not history.
+    lastStop = null;
+    alertDismissed = false;
     render();
   } catch (error) {
     if (error.message === "unauthorized") return;
@@ -444,6 +456,7 @@ function render() {
   ui.lease.classList.toggle("muted", !control.armRequested);
 
   renderDetail(detail, stale);
+  renderAlert();
   renderHome(snapshot.home, limits);
 
   if (link.lastError) setRejection(link.lastError);
@@ -616,6 +629,9 @@ function renderDetail(detail, telemetryStale) {
   // The last fault is history, not a live sample: it stays readable when the
   // compass stream goes stale, which is exactly when it is needed.
   ui.lastFault.textContent = detail ? detail.lastFault || "none" : "--";
+  // Counter-only guards never enter the fault log, so the totals are the only
+  // way to tell which of them is firing.
+  ui.faultCounters.textContent = detail ? counterSummary(detail) : "--";
   // DETAIL is produced at 10 Hz; two telemetry windows without one means the
   // firmware is old or the frame is lost, so the values must not look live.
   const fresh = detail && !telemetryStale && ageMs <= snapshot.limits.telemetryTimeoutMs * 2;
@@ -638,6 +654,90 @@ function renderDetail(detail, telemetryStale) {
 
 function snapshotDrift() {
   return snapshotAt ? Math.max(0, Date.now() - snapshotAt) : 0;
+}
+
+// Only non-zero totals are worth showing; an all-zero row means none of the
+// counter-only guards has fired since boot.
+function counterSummary(detail) {
+  const rows = [
+    ["crc", detail.crcFailureCount],
+    ["imu", detail.imuTimeoutCount],
+    ["mb", detail.mainboardLinkLostCount],
+    ["radio", detail.radioFailsafeCount],
+  ].filter(([, total]) => total > 0);
+  return rows.length ? rows.map(([name, total]) => `${name} ${total}`).join(" · ") : "none";
+}
+
+// Human-readable meanings for the Pico fault labels in docs/protocol.md. The
+// operator sees why the robot stopped, not a bare enum name.
+const FAULT_HINTS = {
+  imu_timeout: "IMU sample timeout",
+  mainboard_link_lost: "mainboard link lost",
+  tilt_cutoff: "tilt limit exceeded",
+  watchdog_bite: "watchdog bite: balance loop stalled",
+  battery_critical: "battery critically low",
+  radio_failsafe: "radio failsafe",
+  charger_interlock: "charger interlock",
+  crc_failure: "frame CRC failure",
+};
+
+function humanFault(text) {
+  return String(text).replace(
+    /\b(imu_timeout|mainboard_link_lost|tilt_cutoff|watchdog_bite|battery_critical|radio_failsafe|charger_interlock|crc_failure)\b/g,
+    (label) => `${label} (${FAULT_HINTS[label]})`,
+  );
+}
+
+// Operator intent ("ARM requested", "DISARM by web operator") is a warning but
+// not a stop reason; only automatic releases, faults and refused arms belong in
+// the banner so it stays about why control ended, not what the operator did.
+const STOP_HINTS = [
+  "fault",
+  "refused",
+  "expired",
+  "stale",
+  "released",
+  "link lost",
+  "link:",
+  "stopped",
+  "rejected",
+  "critical",
+  "failsafe",
+  "cutoff",
+  "interlock",
+];
+
+function isStopReason(level, text) {
+  if (level === "error") return true;
+  if (level !== "warn") return false;
+  const lower = String(text).toLowerCase();
+  // The batched counter summary names no cause and is not a stop; keep it out
+  // of the banner so a real release reason stays visible.
+  if (lower.startsWith("pico fault counters")) return false;
+  return STOP_HINTS.some((hint) => lower.includes(hint));
+}
+
+// The banner answers one question: why did control stop. It prefers the most
+// recent warning or error event because that is where the mission writes the
+// release reason, and falls back to the live fault label.
+function renderAlert() {
+  if (!snapshot) {
+    ui.alertBanner.classList.add("hidden");
+    return;
+  }
+  let reason = lastStop;
+  if (!reason) {
+    const fault = snapshot.detail && snapshot.detail.lastFault;
+    if (fault) reason = { level: "error", text: `Pico fault: ${fault}`, at: null };
+  }
+  if (!reason || alertDismissed) {
+    ui.alertBanner.classList.add("hidden");
+    return;
+  }
+  const when = reason.at ? ` · ${formatClock(reason.at)}` : "";
+  const tag = reason.level === "error" ? "STOP" : "WARNING";
+  ui.alertText.textContent = `${tag}: ${humanFault(reason.text)}${when}`;
+  ui.alertBanner.classList.remove("hidden");
 }
 
 function telemetryAge(telemetry) {
@@ -739,12 +839,17 @@ function appendLogLines(lines) {
     text.textContent = describeRecord(line.record);
     item.append(at, text);
     fragment.append(item);
+    if (line.kind === "event" && isStopReason(line.record.level, line.record.text)) {
+      lastStop = { level: line.record.level, text: line.record.text, at: line.record.t };
+      alertDismissed = false;
+    }
   }
   ui.logList.append(fragment);
   while (ui.logList.childElementCount > LOG_DOM_LIMIT) {
     ui.logList.firstElementChild.remove();
   }
   if (atBottom) ui.logList.scrollTop = ui.logList.scrollHeight;
+  renderAlert();
 }
 
 function describeRecord(record) {
@@ -1288,6 +1393,10 @@ function bindEvents() {
   ui.stop.addEventListener("click", stop);
   ui.homeCalibrate.addEventListener("click", calibrateHome);
   ui.homeRestore.addEventListener("click", restoreHome);
+  ui.alertDismiss.addEventListener("click", () => {
+    alertDismissed = true;
+    renderAlert();
+  });
 
   ui.logLive.addEventListener("change", () => {
     logLive = ui.logLive.checked;
