@@ -236,14 +236,21 @@ as evidence.
 | Mode | `IMUPLUS` (accelerometer + gyro); magnetometer heading is corrupted by motor current |
 | Outputs | Euler pitch/roll and calibrated gyro |
 | Sample period | in `robot.toml`; slower than the balance step |
-| Mounting | Rigidly fixed, low and centred between the wheels, axes aligned with the robot frame |
+| Mounting | Rigidly fixed, low and centred between the wheels; module X to the rear, Y to the right, Z up |
 | Calibration | Saved and restored at boot; re-run after any mechanical change |
 
 The BNO055 publishes one fused sample per `imu_period_ms`, which is slower than
 the balance tick, so the controller advances once per sample and takes its rate
-term from the raw X gyro instead of differencing the fused angle. `xbot-core::filter`
-implements gyro propagation between fusion samples; the shipped path does not use
-it.
+term from the mapped pitch-rate gyro instead of differencing the fused angle.
+`xbot-core::filter` implements gyro propagation between fusion samples; the
+shipped path does not use it.
+
+The module's chip frame is a quarter turn away from the chassis frame, so the
+chip reports chassis pitch as Euler roll. The BNO055 also reports Euler roll
+inverted against its own Y gyro, so the map flips that rate's sign as well.
+`xbot-fw-codec::imu::decode_sample` maps every sample into chassis axes before
+anything else sees it; the loop, telemetry and the web page stay in the chassis
+frame and never learn the mounting.
 
 ## 8. Mission computer
 

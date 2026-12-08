@@ -150,6 +150,9 @@ steering_gain = 0.30
 # correcting a lean that was not there: the held command averaged 0.046, which
 # is tilt_kp * 4 degrees, and the wheels rolled forward while the body was
 # pushed backwards. -1.4 removes that bias.
+# The value was measured before the module was rotated a quarter turn and
+# resoldered. That moves any mounting tilt between pitch and roll, so re-measure
+# it on the stand before arming.
 pitch_trim_deg = -1.4
 # Signed pitch reference at full speed-loop output, i.e. at full throttle, in
 # degrees. Positive means the measured pitch grows when the chassis leans toward

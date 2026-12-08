@@ -265,6 +265,9 @@ step 5 records why the integral is zero.
    `TELEM IMU <roll> <pitch> <heading> <gyro_x> <gyro_y> <gyro_z>`. Pitch must
    grow **positive** when the chassis leans forward, and a clean rock must give
    `d(pitch)/dt ≈ gyro_x`. `gyro_y` is roll and must not enter the pitch loop.
+   These are chassis axes: `xbot-fw-codec::imu::decode_sample` maps the chip
+   frame, which sits a quarter turn from the chassis, before anything reads the
+   sample, so a re-mounted module is fixed in that map and not here.
    If a forward lean reads negative, negate `tilt_kp`, `tilt_ki`, `tilt_kd`
    **and** `drive_tilt_limit_deg` together: the loop inherits the sensor sign,
    and this is a mapping fix, not tuning.

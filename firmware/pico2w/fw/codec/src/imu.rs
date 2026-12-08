@@ -4,6 +4,11 @@
 //! not tunable numbers. Bus rate and sample period live in `robot.toml`.
 //! The I2C address is UNVERIFIED in `docs/hardware.md` and is always supplied
 //! by the caller; the default mode is `IMUPLUS` as required there.
+//!
+//! The chip frame and the chassis frame differ: the module is soldered with its
+//! printed X axis to the rear and its Y axis to the right. [`decode_sample`]
+//! maps every sample into the chassis frame, so no consumer of [`ImuSample`]
+//! knows how the module is mounted.
 
 use xbot_core::error::CoreError;
 
@@ -73,10 +78,10 @@ pub struct ImuSample {
 impl ImuSample {
     /// Angular rate that pairs with `pitch_rad`, in rad/s.
     ///
-    /// The BNO055 reports Euler pitch as a rotation about its X axis, so the
-    /// matching rate is the X gyro. The Y gyro is the roll axis: feeding it to
-    /// the pitch loop damps the wrong motion. Bench measurement on this chassis
-    /// confirmed `d(pitch)/dt = 0.97 * gyro_x` with an `r` of 0.998.
+    /// The mount map in `decode_sample` puts the chassis pitch rate into
+    /// `gyro_x_rad_s`, including the sign flip that the BNO055's inverted
+    /// Euler roll requires, so this field is always the one to use. Feeding
+    /// `gyro_y_rad_s` here would damp the wrong motion.
     pub const fn pitch_rate_rad_s(&self) -> f32 {
         self.gyro_x_rad_s
     }
@@ -104,9 +109,23 @@ impl Calibration {
     }
 }
 
+/// One sample in the chip's own frame, exactly as the registers report it.
+///
+/// Only `decode_sample` sees this type: everything else works in the chassis
+/// frame and must never learn the chip orientation.
+struct ChipSample {
+    heading_rad: f32,
+    roll_rad: f32,
+    pitch_rad: f32,
+    gyro_x_rad_s: f32,
+    gyro_y_rad_s: f32,
+    gyro_z_rad_s: f32,
+    temperature_c: f32,
+}
+
 /// Decodes a 12-byte burst starting at `0x14`: gyro XYZ then Euler H/R/P,
 /// all little-endian i16. `UNIT_SEL` must have been forced to `0x00`.
-pub fn decode_sample(motion: &[u8], temp_raw: i8) -> Result<ImuSample, CoreError> {
+fn decode_chip(motion: &[u8], temp_raw: i8) -> Result<ChipSample, CoreError> {
     if motion.len() < MOTION_BURST_LEN {
         return Err(CoreError::InvalidLength);
     }
@@ -115,7 +134,7 @@ pub fn decode_sample(motion: &[u8], temp_raw: i8) -> Result<ImuSample, CoreError
         |raw: i16| -> f32 { f32::from(raw) / LSB_PER_DEG * core::f32::consts::PI / 180.0 };
     let to_radians_per_second =
         |raw: i16| -> f32 { f32::from(raw) / LSB_PER_DEG_PER_S * core::f32::consts::PI / 180.0 };
-    Ok(ImuSample {
+    Ok(ChipSample {
         gyro_x_rad_s: to_radians_per_second(read(0)),
         gyro_y_rad_s: to_radians_per_second(read(2)),
         gyro_z_rad_s: to_radians_per_second(read(4)),
@@ -123,6 +142,33 @@ pub fn decode_sample(motion: &[u8], temp_raw: i8) -> Result<ImuSample, CoreError
         roll_rad: to_radians(read(8)),
         pitch_rad: to_radians(read(10)),
         temperature_c: f32::from(temp_raw) / LSB_PER_CELSIUS,
+    })
+}
+
+/// Decodes one sample and maps the chip frame into the chassis frame.
+///
+/// The module is soldered with its printed X axis pointing to the rear, its Y
+/// axis to the right and Z up, so the chip frame is a quarter turn away from
+/// the chassis frame. Bench measurement on the assembled robot fixes the signs:
+/// a nose-down lean raises the chip's Euler roll, and a lean to the right raises
+/// its Euler pitch. Chassis pitch is therefore the Euler roll unchanged and
+/// chassis roll is the negated Euler pitch.
+///
+/// The BNO055 reports Euler roll inverted against its own Y gyro, while Euler
+/// pitch and the X gyro do share a sign. The chassis pitch rate is therefore
+/// `-gyro_y`; remapping it into `gyro_x_rad_s` keeps
+/// [`ImuSample::pitch_rate_rad_s`] on the same side as `pitch_rad`, which is
+/// what the balance loop damps against.
+pub fn decode_sample(motion: &[u8], temp_raw: i8) -> Result<ImuSample, CoreError> {
+    let chip = decode_chip(motion, temp_raw)?;
+    Ok(ImuSample {
+        heading_rad: chip.heading_rad,
+        roll_rad: -chip.pitch_rad,
+        pitch_rad: chip.roll_rad,
+        gyro_x_rad_s: -chip.gyro_y_rad_s,
+        gyro_y_rad_s: -chip.gyro_x_rad_s,
+        gyro_z_rad_s: chip.gyro_z_rad_s,
+        temperature_c: chip.temperature_c,
     })
 }
 
@@ -153,16 +199,58 @@ mod tests {
     }
 
     #[test]
-    fn scales_match_bosch_datasheet_vectors() {
+    fn chip_scales_match_bosch_datasheet_vectors() {
         let mut motion = [0u8; MOTION_BURST_LEN];
         motion[0..2].copy_from_slice(&256i16.to_le_bytes());
         motion[8..10].copy_from_slice(&(-256i16).to_le_bytes());
         motion[10..12].copy_from_slice(&16i16.to_le_bytes());
-        let sample = decode_sample(&motion, 23).unwrap();
-        near(sample.gyro_x_rad_s, 0.279_252_68);
-        near(sample.roll_rad, -0.279_252_68);
-        near(sample.pitch_rad, 0.017_453_292);
-        near(sample.temperature_c, 23.0);
+        let chip = decode_chip(&motion, 23).unwrap();
+        near(chip.gyro_x_rad_s, 0.279_252_68);
+        near(chip.roll_rad, -0.279_252_68);
+        near(chip.pitch_rad, 0.017_453_292);
+        near(chip.temperature_c, 23.0);
+    }
+
+    /// The module is soldered X-to-rear, Y-to-right, so the chassis pitch axis
+    /// is the chip's Y and the two Euler angles swap. The BNO055 reports Euler
+    /// roll inverted against its Y gyro, so a nose-down sample carries a
+    /// positive Euler roll and a negative Y rate; the mapped pitch and its rate
+    /// must still share a sign, or the balance loop would run as positive
+    /// feedback.
+    #[test]
+    fn quarter_turn_mount_moves_pitch_onto_the_lateral_axis() {
+        let angle = (20.0 * LSB_PER_DEG) as i16;
+        let rate = (-20.0 * LSB_PER_DEG_PER_S) as i16;
+        let mut motion = [0u8; MOTION_BURST_LEN];
+        motion[2..4].copy_from_slice(&rate.to_le_bytes());
+        motion[8..10].copy_from_slice(&angle.to_le_bytes());
+        let sample = decode_sample(&motion, 0).unwrap();
+        near(sample.pitch_rad, 0.349_065_85);
+        near(sample.gyro_x_rad_s, 0.349_065_85);
+        near(sample.roll_rad, 0.0);
+        near(sample.gyro_y_rad_s, 0.0);
+        assert_eq!(
+            sample.pitch_rad.signum(),
+            sample.pitch_rate_rad_s().signum()
+        );
+    }
+
+    /// The roll axis comes from the chip's Euler pitch, which does share a sign
+    /// with the X gyro. A right-side-down sample carries a negative Euler pitch
+    /// and a negative X rate, so the mapped roll and its rate are both positive.
+    #[test]
+    fn roll_maps_to_the_negated_chip_pitch() {
+        let angle = (-20.0 * LSB_PER_DEG) as i16;
+        let rate = (-20.0 * LSB_PER_DEG_PER_S) as i16;
+        let mut motion = [0u8; MOTION_BURST_LEN];
+        motion[0..2].copy_from_slice(&rate.to_le_bytes());
+        motion[10..12].copy_from_slice(&angle.to_le_bytes());
+        let sample = decode_sample(&motion, 0).unwrap();
+        near(sample.roll_rad, 0.349_065_85);
+        near(sample.gyro_y_rad_s, 0.349_065_85);
+        near(sample.pitch_rad, 0.0);
+        near(sample.gyro_x_rad_s, 0.0);
+        assert_eq!(sample.roll_rad.signum(), sample.gyro_y_rad_s.signum());
     }
 
     #[test]
