@@ -573,11 +573,25 @@ impl Inner {
         }
         let now_armed = telemetry.mission_armed();
         if self.mission_was_armed && !now_armed {
-            self.control.arm_requested = false;
-            self.control.arm_requested_at = None;
-            self.control.lease_until = None;
-            self.control.zero();
-            self.record_event(now, "warn", "Pico released mission authority");
+            // A drop we did not ask for: the mission still held the heartbeat,
+            // so the Pico refused it or left BALANCE. When the mission released
+            // first (`release_arm`, `disarm`, `stop`) the reason is already in
+            // the log; repeating it here would push the actual cause out of the
+            // newest-event position the banner reads.
+            if self.control.arm_requested {
+                self.control.arm_requested = false;
+                self.control.arm_requested_at = None;
+                self.control.lease_until = None;
+                self.control.zero();
+                self.record_event(
+                    now,
+                    "warn",
+                    format!(
+                        "Pico released mission authority while armed: state {}",
+                        crate::protocol::state_name(telemetry.state)
+                    ),
+                );
+            }
         }
         self.mission_was_armed = now_armed;
         if previous_authority != telemetry.authority {
@@ -1305,6 +1319,46 @@ mod tests {
         inner.arm(now).unwrap();
         assert!(!inner.control.disarm_pending);
         assert!(!inner.next_frame(now).3);
+    }
+
+    #[test]
+    fn an_operator_disarm_does_not_also_report_a_pico_release() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_MISSION, 0));
+        inner.disarm(now);
+        inner.update_telemetry(now, telemetry(2, 0, 0));
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("DISARM by web operator"), "{text}");
+        // The release follows from the operator's stop, so repeating it as a
+        // warning would hide the reason the banner should show.
+        assert!(!text.contains("released mission authority"), "{text}");
+    }
+
+    #[test]
+    fn a_pico_release_while_the_mission_is_armed_names_the_state() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_MISSION, 0));
+        inner.update_telemetry(now, telemetry(2, 0, 0));
+        assert!(!inner.control.arm_requested);
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains("Pico released mission authority while armed: state IDLE"),
+            "{text}"
+        );
     }
 
     #[test]

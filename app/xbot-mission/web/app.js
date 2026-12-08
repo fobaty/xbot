@@ -124,8 +124,11 @@ const keys = new Set();
 const LOG_POLL_MS = 500;
 const LOG_DOM_LIMIT = 400;
 // A stuck request must not hold the single in-flight slot forever: without
-// this timeout one Wi-Fi stall would stop the arm heartbeat until reload.
-const TICK_TIMEOUT_MS = 800;
+// this timeout one Wi-Fi stall would stop the arm heartbeat until reload. It
+// must stay below the mission authority window (600 ms in robot.toml), or the
+// lease expires while the stalled request still owns the slot and a short
+// glitch turns into a release that needs a new ARM click.
+const TICK_TIMEOUT_MS = 400;
 
 // ---------------------------------------------------------------- transport
 
