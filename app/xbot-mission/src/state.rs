@@ -39,9 +39,14 @@ const DISARM_RETRY_FRAMES: u16 = 50;
 const HOME_COMMAND_REPEAT: u8 = 3;
 /// Per-frame faults (CRC retries, short IMU or mainboard gaps) only bump the
 /// Pico counters and are too frequent to log one line per frame. The archive
-/// keeps the running total in telemetry; the human event log gets one summary
-/// per interval so a burst is still visible without burying real events.
+/// keeps the running total in telemetry, so the event log only speaks when the
+/// counters change behaviour. A minute is the comparison window.
 const FAULT_SUMMARY_INTERVAL: Duration = Duration::from_secs(60);
+/// A guard that was already ticking is a change worth a line when it moves at
+/// least this many increments faster than in the previous window, or three
+/// times as fast. A steady line-noise background must stay quiet.
+const FAULT_RATE_JUMP_ABS: u32 = 100;
+const FAULT_RATE_JUMP_FACTOR: u32 = 3;
 
 /// Why a control request was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -229,13 +234,15 @@ struct Inner {
     logger: Recorder,
     telemetry_every: u32,
     telemetry_frames: u64,
-    /// Counter increments since the last summary event; the Pico sends only a
-    /// total, so the mission batches them instead of logging every frame.
-    pending_faults: u64,
-    last_fault_summary: Option<Instant>,
-    /// Named counter totals captured when the last summary was written, so the
-    /// next one can say which guard moved. `None` until the first DETAIL frame.
-    last_summary_counters: Option<[u32; 4]>,
+    /// Start of the current one-minute fault window. `None` until the first
+    /// telemetry frame after start or after a Pico reboot.
+    fault_window_started: Option<Instant>,
+    /// Counter totals captured at the window start. Only DETAIL carries them,
+    /// so no window can be classified before the first DETAIL frame.
+    window_start_counters: Option<[u32; 4]>,
+    /// Per-counter deltas of the previous window. `None` until one full window
+    /// has been observed: "changed" needs a baseline.
+    previous_window_deltas: Option<[u32; 4]>,
 }
 
 impl Inner {
@@ -270,9 +277,9 @@ impl Inner {
             telemetry_every: logger.telemetry_every().max(1),
             logger,
             telemetry_frames: 0,
-            pending_faults: 0,
-            last_fault_summary: None,
-            last_summary_counters: None,
+            fault_window_started: None,
+            window_start_counters: None,
+            previous_window_deltas: None,
         };
         inner.record_event(now, "info", "mission service started");
         inner
@@ -538,55 +545,24 @@ impl Inner {
                 format!("state {}", crate::protocol::state_name(telemetry.state)),
             );
         }
-        if previous_faults != Some(telemetry.faults) {
-            let previous = previous_faults.unwrap_or(0);
-            if telemetry.faults < previous {
-                // Counters live in RAM: a drop means the Pico rebooted. Clear
-                // the batch, or the summary would report a delta against a
-                // total that no longer includes it.
-                self.pending_faults = 0;
-                self.last_fault_summary = None;
-                self.last_summary_counters = None;
-                self.record_event(
-                    now,
-                    "warn",
-                    format!(
-                        "Pico restarted: fault counters reset {} -> {}",
-                        previous, telemetry.faults
-                    ),
-                );
-            } else {
-                // Batch the increment: the total on its own cannot name the
-                // cause, and one line per CRC retry buries the events that can.
-                self.pending_faults += u64::from(telemetry.faults - previous);
-                match self.last_fault_summary {
-                    // Start the window silently; a single increment is not
-                    // worth a line, and the running total stays in telemetry.
-                    None => self.last_fault_summary = Some(now),
-                    Some(at) if now.saturating_duration_since(at) >= FAULT_SUMMARY_INTERVAL => {
-                        let breakdown = self.fault_breakdown();
-                        let text = if breakdown.is_empty() {
-                            format!(
-                                "Pico fault counters +{} in the last minute ({} total); the counter alone does not name the cause",
-                                self.pending_faults, telemetry.faults
-                            )
-                        } else {
-                            format!(
-                                "Pico fault counters +{} in the last minute ({} total): {}",
-                                self.pending_faults, telemetry.faults, breakdown
-                            )
-                        };
-                        self.record_event(now, "warn", text);
-                        self.pending_faults = 0;
-                        self.last_fault_summary = Some(now);
-                        self.last_summary_counters = self
-                            .detail
-                            .map(|detail| detail.fault_counters().map(|(_, n)| n));
-                    }
-                    Some(_) => {}
-                }
-            }
+        if previous_faults.is_some_and(|previous| telemetry.faults < previous) {
+            // Counters live in RAM: a drop means the Pico rebooted. The window
+            // baseline belongs to the previous session, so start over instead
+            // of reporting a delta against a total that no longer includes it.
+            self.fault_window_started = None;
+            self.window_start_counters = None;
+            self.previous_window_deltas = None;
+            self.record_event(
+                now,
+                "warn",
+                format!(
+                    "Pico restarted: fault counters reset {} -> {}",
+                    previous_faults.unwrap_or(0),
+                    telemetry.faults
+                ),
+            );
         }
+        self.update_fault_window(now, telemetry.faults);
         let now_armed = telemetry.mission_armed();
         if self.mission_was_armed && !now_armed {
             // A drop we did not ask for: the mission still held the heartbeat,
@@ -630,23 +606,88 @@ impl Inner {
         }
     }
 
-    /// Names the guards behind the accumulated counter delta since the last
-    /// summary. Empty when the DETAIL counters are unavailable, so the caller
-    /// can fall back to the anonymous wording.
-    fn fault_breakdown(&self) -> String {
-        let Some(detail) = self.detail else {
-            return String::new();
+    /// Closes a fault window and speaks only when the counters changed
+    /// behaviour: a guard that was quiet started, a guard that was ticking
+    /// stopped, or the rate jumped. A steady background of CRC retries is
+    /// normal on the mainboard line; repeating it every minute buries the
+    /// transitions that actually matter. The numbers stay in telemetry and on
+    /// the drive page.
+    fn update_fault_window(&mut self, now: Instant, total: u32) {
+        let Some(named) = self.detail.map(|detail| detail.fault_counters()) else {
+            return;
         };
-        let Some(previous) = self.last_summary_counters else {
-            return String::new();
+        let counters = named.map(|(_, value)| value);
+        let Some(base) = self.window_start_counters else {
+            self.window_start_counters = Some(counters);
+            self.fault_window_started = Some(now);
+            return;
         };
-        let mut parts = Vec::new();
-        for ((label, total), was) in detail.fault_counters().into_iter().zip(previous) {
-            if total > was {
-                parts.push(format!("{label} +{}", total - was));
+        let Some(started) = self.fault_window_started else {
+            self.fault_window_started = Some(now);
+            return;
+        };
+        if now.saturating_duration_since(started) < FAULT_SUMMARY_INTERVAL {
+            return;
+        }
+        let mut deltas = [0u32; 4];
+        for (index, delta) in deltas.iter_mut().enumerate() {
+            *delta = counters[index].saturating_sub(base[index]);
+        }
+        let mut started_guards = Vec::new();
+        let mut stopped_guards = Vec::new();
+        let mut jumped = false;
+        if let Some(previous) = self.previous_window_deltas {
+            for (index, (label, _)) in named.iter().enumerate() {
+                let delta = deltas[index];
+                let was = previous[index];
+                if was == 0 && delta > 0 {
+                    started_guards.push(*label);
+                }
+                if was > 0 && delta == 0 {
+                    stopped_guards.push(*label);
+                }
+                if delta >= was.saturating_add(FAULT_RATE_JUMP_ABS)
+                    || (was > 0 && delta >= was.saturating_mul(FAULT_RATE_JUMP_FACTOR))
+                {
+                    jumped = true;
+                }
             }
         }
-        parts.join(", ")
+        let pending = deltas
+            .iter()
+            .fold(0u32, |sum, &delta| sum.saturating_add(delta));
+        let window_s = now.saturating_duration_since(started).as_secs();
+        if !started_guards.is_empty() || jumped {
+            let breakdown = named
+                .iter()
+                .zip(deltas.iter())
+                .filter(|(_, &delta)| delta > 0)
+                .map(|((label, _), delta)| format!("{label} +{delta}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut text = if breakdown.is_empty() {
+                format!(
+                    "Pico fault counters +{pending} in the last {window_s} s ({total} total); the counter alone does not name the cause"
+                )
+            } else {
+                format!(
+                    "Pico fault counters +{pending} in the last {window_s} s ({total} total): {breakdown}"
+                )
+            };
+            if !stopped_guards.is_empty() {
+                text.push_str(&format!("; stopped: {}", stopped_guards.join(", ")));
+            }
+            self.record_event(now, "warn", text);
+        } else if !stopped_guards.is_empty() {
+            self.record_event(
+                now,
+                "info",
+                format!("Pico fault counters stopped: {}", stopped_guards.join(", ")),
+            );
+        }
+        self.fault_window_started = Some(now);
+        self.window_start_counters = Some(counters);
+        self.previous_window_deltas = Some(deltas);
     }
 
     fn update_detail(&mut self, now: Instant, detail: Detail) {
@@ -656,23 +697,19 @@ impl Inner {
             // recorded last. Without it a `state FAULT` row is undiagnosable.
             if let Some(label) = detail.last_fault {
                 self.record_event(now, "error", format!("Pico fault: {label}"));
-                // The labelled fault explains the counter bump; drop the batch
-                // so the periodic summary does not repeat it.
-                self.pending_faults = 0;
-                self.last_fault_summary = Some(now);
-                self.last_summary_counters = Some(counters);
             }
         }
-        match self.last_summary_counters {
-            // First DETAIL after start or after a Pico restart: no baseline to
-            // compare against, so just remember the totals.
-            None => self.last_summary_counters = Some(counters),
-            Some(previous) if counters.iter().zip(previous).any(|(&now, was)| now < was) => {
-                // Counters live in RAM; a drop is a reboot, not a delta.
-                self.pending_faults = 0;
-                self.last_summary_counters = Some(counters);
+        if let Some(previous) = self
+            .detail
+            .map(|old| old.fault_counters().map(|(_, total)| total))
+        {
+            if counters.iter().zip(previous).any(|(&now, was)| now < was) {
+                // Counters live in RAM; a drop is a reboot, not a delta. Drop
+                // the window so the new session is compared with itself.
+                self.fault_window_started = None;
+                self.window_start_counters = None;
+                self.previous_window_deltas = None;
             }
-            Some(_) => {}
         }
         self.last_detail_fault = detail.last_fault;
         self.detail = Some(detail);
@@ -1417,79 +1454,132 @@ mod tests {
         assert!(text.contains("Pico fault: watchdog_bite"), "{text}");
     }
 
+    fn fault_events(inner: &Inner) -> Vec<String> {
+        inner
+            .events
+            .iter()
+            .filter(|event| event.text.starts_with("Pico fault counters"))
+            .map(|event| event.text.clone())
+            .collect()
+    }
+
+    fn drive_counters(inner: &mut Inner, now: Instant, second: u64, crc: u32) {
+        let at = now + Duration::from_secs(second);
+        inner.update_detail(at, detail(None, crc));
+        let mut frame = telemetry(2, AUTHORITY_CONSOLE, 0);
+        frame.faults = crc;
+        inner.update_telemetry(at, frame);
+    }
+
     #[test]
-    fn counter_only_faults_are_summarised_once_per_interval() {
+    fn a_steady_fault_background_is_not_logged() {
         let now = Instant::now();
         let mut inner = inner_at(now);
-        let summaries = |inner: &Inner| -> usize {
+        // Five minutes of the same line noise: five CRC rejects per second,
+        // above the absolute jump threshold but perfectly steady. Nothing
+        // changed, so nothing is logged.
+        for second in 0..300u64 {
+            drive_counters(&mut inner, now, second, (second as u32 + 1) * 5);
+        }
+        assert!(
+            fault_events(&inner).is_empty(),
+            "{:?}",
+            fault_events(&inner)
+        );
+    }
+
+    #[test]
+    fn a_fault_rate_jump_is_summarised() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        drive_counters(&mut inner, now, 0, 0);
+        drive_counters(&mut inner, now, 60, 20);
+        drive_counters(&mut inner, now, 120, 40);
+        assert!(
+            fault_events(&inner).is_empty(),
+            "{:?}",
+            fault_events(&inner)
+        );
+
+        // The decoder wedges: every feedback frame is rejected.
+        drive_counters(&mut inner, now, 180, 3040);
+        let events = fault_events(&inner);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].contains("+3000"), "{}", events[0]);
+        assert!(events[0].contains("crc_failure +3000"), "{}", events[0]);
+    }
+
+    #[test]
+    fn a_guard_that_starts_and_stops_is_named() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        drive_counters(&mut inner, now, 0, 0);
+        drive_counters(&mut inner, now, 60, 0);
+        drive_counters(&mut inner, now, 120, 0);
+        assert!(
+            fault_events(&inner).is_empty(),
+            "{:?}",
+            fault_events(&inner)
+        );
+
+        // Silent so far, now ticking: that is a change.
+        drive_counters(&mut inner, now, 180, 10);
+        let events = fault_events(&inner);
+        assert_eq!(events.len(), 1, "{events:?}");
+        assert!(events[0].contains("crc_failure +10"), "{}", events[0]);
+        assert_eq!(
             inner
                 .events
                 .iter()
-                .filter(|event| event.text.starts_with("Pico fault counters"))
-                .count()
-        };
-        let at = |faults: u32, offset: u64| {
-            let mut t = telemetry(2, AUTHORITY_CONSOLE, 0);
-            t.faults = faults;
-            (now + Duration::from_secs(offset), t)
-        };
-
-        // The first increment opens the window without a line.
-        let (t0, frame) = at(1, 0);
-        inner.update_telemetry(t0, frame);
-        inner.update_detail(t0, detail(None, 0));
-        assert_eq!(summaries(&inner), 0);
-
-        // Further increments inside the interval stay batched.
-        let (t1, frame) = at(40, 30);
-        inner.update_telemetry(t1, frame);
-        inner.update_detail(t1, detail(None, 38));
-        assert_eq!(summaries(&inner), 0);
-
-        // The first delta after the interval writes one summary with the batch
-        // and names the guard that moved.
-        let (t2, frame) = at(41, 61);
-        inner.update_telemetry(t2, frame);
-        assert_eq!(summaries(&inner), 1);
-        let summary = inner
-            .events
-            .iter()
-            .find(|event| event.text.starts_with("Pico fault counters"))
-            .unwrap();
-        assert!(summary.text.contains("+41"), "{}", summary.text);
-        assert!(summary.text.contains("crc_failure +38"), "{}", summary.text);
-
-        // A labelled fault names the cause, so the batch is dropped instead of
-        // being repeated by the next summary.
-        inner.pending_faults = 7;
-        inner.update_detail(
-            now + Duration::from_secs(62),
-            detail(Some("watchdog_bite"), 38),
+                .find(|event| event.text.contains("Pico fault counters"))
+                .map(|event| event.level),
+            Some("warn")
         );
-        assert_eq!(inner.pending_faults, 0);
+
+        // Ticking so far, now quiet: also a change, but not a warning.
+        drive_counters(&mut inner, now, 240, 10);
+        let events = fault_events(&inner);
+        assert_eq!(events.len(), 2, "{events:?}");
+        assert!(events[1].contains("stopped: crc_failure"), "{}", events[1]);
+        assert_eq!(
+            inner
+                .events
+                .iter()
+                .find(|event| event.text.contains("Pico fault counters stopped"))
+                .map(|event| event.level),
+            Some("info")
+        );
     }
 
     #[test]
     fn a_counter_drop_is_a_pico_restart_not_a_huge_delta() {
         let now = Instant::now();
         let mut inner = inner_at(now);
+        drive_counters(&mut inner, now, 0, 360);
+        drive_counters(&mut inner, now, 60, 380);
+        assert!(
+            fault_events(&inner).is_empty(),
+            "{:?}",
+            fault_events(&inner)
+        );
 
-        let mut frame = telemetry(2, AUTHORITY_CONSOLE, 0);
-        frame.faults = 380;
-        inner.update_telemetry(now, frame);
-        assert_eq!(inner.pending_faults, 380);
-
-        // The Pico rebooted; counters are RAM and start over. The stale batch
+        // The Pico rebooted; counters are RAM and start over. The stale window
         // must be dropped instead of being reported against the new total.
-        let mut frame = telemetry(2, AUTHORITY_CONSOLE, 0);
-        frame.faults = 4;
-        inner.update_telemetry(now + Duration::from_secs(10), frame);
-        assert_eq!(inner.pending_faults, 0);
-        assert!(inner.last_fault_summary.is_none());
+        drive_counters(&mut inner, now, 70, 2);
+        assert!(inner.previous_window_deltas.is_none());
         assert!(inner
             .events
             .iter()
-            .any(|event| event.text == "Pico restarted: fault counters reset 380 -> 4"));
+            .any(|event| event.text == "Pico restarted: fault counters reset 380 -> 2"));
+
+        // New session, same steady noise: nothing to report.
+        drive_counters(&mut inner, now, 130, 4);
+        drive_counters(&mut inner, now, 190, 6);
+        assert!(
+            fault_events(&inner).is_empty(),
+            "{:?}",
+            fault_events(&inner)
+        );
     }
 
     #[test]
