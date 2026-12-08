@@ -55,8 +55,9 @@ The pair in [`releases/pico2w/v0.03/`](../releases/pico2w/v0.03/MANIFEST.md) and
 working balance, console drive and runtime home calibration of `v0.02`, fixes
 the watchdog re-arm path and grows `DETAIL` to 47 bytes so the host can name the
 counter-only guards. The STM32 image is byte-identical to `v0.02`, so only the
-Pico half changes. Mission service `v0.1.7` matches this pair and rejects the old
-31-byte frame.
+Pico half changes. Mission service `v0.1.7` introduced the 47-byte frame and
+rejects the old 31-byte one; `v0.1.8` clears that rejection once frames decode
+again instead of keeping the prompt on screen.
 
 ## Milestones
 

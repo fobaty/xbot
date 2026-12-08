@@ -127,6 +127,9 @@ let logIncludeTelemetry = false;
 // control stopped without the operator digging through the live log.
 let lastStop = null;
 let alertDismissed = false;
+// Text the mission link asked for, so a recovered link can take it back without
+// wiping an unrelated refusal line.
+let linkRejection = "";
 const history = [];
 const stick = { x: 0, y: 0, pointer: null };
 const keys = new Set();
@@ -480,8 +483,18 @@ function render() {
   renderAlert();
   renderHome(snapshot.home, limits);
 
-  if (link.lastError) setRejection(link.lastError);
-  else if (!control.armRequested && !telemetry) setRejection("");
+  // The mission stops reporting a layout mismatch once a frame decodes again,
+  // so the line must disappear then; otherwise it outlives the condition it
+  // describes. An unrelated refusal line is left alone.
+  if (link.lastError) {
+    linkRejection = link.lastError;
+    setRejection(linkRejection);
+  } else if (linkRejection) {
+    if (ui.rejection.textContent === linkRejection) setRejection("");
+    linkRejection = "";
+  } else if (!control.armRequested && !telemetry) {
+    setRejection("");
+  }
 
   recordTrend(telemetry, stale);
   drawHorizon(telemetry, stale);

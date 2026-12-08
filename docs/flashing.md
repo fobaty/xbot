@@ -381,8 +381,8 @@ rebuilding is not required. Do not rebuild from a later `robot.toml`: the image
 already contains the configuration it was validated with.
 
 The Pico `v0.02` image still sends the 31-byte `DETAIL` frame, so a mission host
-on 0.1.7 rejects it; roll the mission back to 0.1.2 or earlier as part of the
-rollback, or keep the Pico on `v0.03` and only roll back the other target.
+on 0.1.7 or newer rejects it; roll the mission back to 0.1.2 or earlier as part
+of the rollback, or keep the Pico on `v0.03` and only roll back the other target.
 
 ## 9. After flashing
 

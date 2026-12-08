@@ -23,7 +23,8 @@ are in [`docs/wiring.md`](../../docs/wiring.md), wire bytes in
 The current frozen pair, `v0.03`, balances and drives from the USB console,
 adds runtime home calibration, the CRSF link statistics, and the mission frames
 that report the compiled baseline. It also fixes the watchdog re-arm path and
-grows `DETAIL` to 47 bytes, so mission 0.1.7 can name the counter-only guards.
+grows `DETAIL` to 47 bytes, so mission 0.1.7 and newer can name the counter-only
+guards.
 The radio has not been bound or verified on hardware. The release manifest is
 [`releases/pico2w/v0.03/MANIFEST.md`](../../releases/pico2w/v0.03/MANIFEST.md).
 

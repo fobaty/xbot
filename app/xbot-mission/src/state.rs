@@ -735,6 +735,15 @@ impl Inner {
         self.radio_at = None;
     }
 
+    fn frame_received(&mut self, now: Instant) {
+        self.link.frames = self.link.frames.saturating_add(1);
+        self.link.last_frame_at = Some(now);
+        // Every caller decodes a frame with the current layout, so a recorded
+        // layout mismatch no longer applies. Leaving it set keeps the operator
+        // staring at a reflash prompt the peer already satisfies.
+        self.link.last_error = None;
+    }
+
     fn update_home(&mut self, now: Instant, home: HomeStatus) {
         let changed = self.home.map(|old| (old.phase, old.reject, old.trim_deg))
             != Some((home.phase, home.reject, home.trim_deg));
@@ -1054,9 +1063,7 @@ impl MissionState {
     }
 
     pub async fn frame_received(&self, now: Instant) {
-        let mut inner = self.inner.write().await;
-        inner.link.frames = inner.link.frames.saturating_add(1);
-        inner.link.last_frame_at = Some(now);
+        self.inner.write().await.frame_received(now);
     }
 
     pub async fn crc_error(&self) {
@@ -1652,6 +1659,17 @@ mod tests {
             telemetry(2, AUTHORITY_CONSOLE, 0),
         );
         assert!(!inner.control.arm_requested);
+    }
+
+    #[test]
+    fn a_decoded_frame_clears_a_stale_rejection() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.link.last_error =
+            Some("DETAIL frame rejected: reflash the Pico with this build".to_owned());
+        inner.frame_received(now + Duration::from_millis(10));
+        assert!(inner.link.last_error.is_none());
+        assert_eq!(inner.link.frames, 1);
     }
 
     #[test]
