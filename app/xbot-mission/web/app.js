@@ -48,6 +48,10 @@ const ui = {
   homeSummary: el("home-summary"),
   homePhase: el("home-phase"),
   lease: el("lease"),
+  webRtt: el("web-rtt"),
+  tickGap: el("tick-gap"),
+  leaseMs: el("lease-ms"),
+  picoTelem: el("pico-telem"),
   throttle: el("throttle"),
   steer: el("steer"),
   state: el("state"),
@@ -110,6 +114,12 @@ let serverLost = false;
 let clientRttMs = null;
 let clientSignal = null;
 let clientLinkTimer = null;
+// Accepted-tick aborts and the round-trip samples, both for the control-link
+// diagnostics. A failed poll already marks the page stale; the trend shows
+// whether the link is degrading before the lease actually dies.
+let tickAborts = 0;
+let lastAbortAt = null;
+const rttHistory = [];
 let logCursor = 0;
 let logLive = true;
 let logIncludeTelemetry = false;
@@ -229,6 +239,9 @@ function showLogin(message) {
   clientLinkTimer = null;
   clientSignal = null;
   clientRttMs = null;
+  rttHistory.length = 0;
+  tickAborts = 0;
+  lastAbortAt = null;
   clearInterval(logTimer);
   logTimer = null;
   ui.app.classList.add("hidden");
@@ -249,6 +262,9 @@ async function poll() {
     const started = performance.now();
     setSnapshot(await api("/api/state"));
     clientRttMs = performance.now() - started;
+    const at = Date.now();
+    rttHistory.push({ at, ms: clientRttMs });
+    while (rttHistory.length && at - rttHistory[0].at > 60_000) rttHistory.shift();
     render();
   } catch (error) {
     if (error.message !== "unauthorized") {
@@ -276,17 +292,18 @@ async function sendTick() {
     });
   } catch (error) {
     if (error.message === "unauthorized") return;
-    if (isTransportError(error)) {
-      // A lost request is not an operator decision: keep the heartbeat loop
-      // alive so the next tick can restore the lease when Wi-Fi returns.
-      setRejection(
-        "control link unstable: " +
-          (error.name === "AbortError" ? `tick timed out after ${TICK_TIMEOUT_MS} ms` : error.message),
-      );
-    } else {
+    if (!isTransportError(error)) {
       controlActive = false;
       setRejection(error.message);
+      return;
     }
+    // A lost request is not an operator decision: keep the heartbeat loop
+    // alive so the next tick can restore the lease when Wi-Fi returns. It is
+    // also not a stop reason: the mission logs the lease expiry if the gap is
+    // real, and a survivable stall must not raise a banner of its own. The
+    // diagnostics row still counts it, so a flaky link is not invisible.
+    tickAborts += 1;
+    lastAbortAt = Date.now();
   } finally {
     clearTimeout(cutoff);
     tickInFlight = false;
@@ -457,6 +474,7 @@ function render() {
     ? `lease ${Math.max(0, Math.round(control.leaseMs))} ms`
     : "no lease";
   ui.lease.classList.toggle("muted", !control.armRequested);
+  renderControlLink(control, telemetry, stale);
 
   renderDetail(detail, stale);
   renderAlert();
@@ -541,6 +559,66 @@ function renderHome(home, limits) {
     : home.baselineTrimDeg == null
       ? "robot.toml does not compile a [control] pitch_trim_deg"
       : "Only in IDLE with the motors off";
+}
+
+// The diagnostics answer "why did control stop or feel laggy" without reading
+// the log: browser→Pi latency and aborts, the lease margin the server enforces,
+// the widest gap it accepted, and the age of the newest Pico frame.
+function renderControlLink(control, telemetry, telemetryStale) {
+  const drift = snapshotDrift();
+  const rttMax = rttHistory.reduce((max, sample) => Math.max(max, sample.ms), 0);
+  if (clientRttMs == null) {
+    ui.webRtt.textContent = "--";
+    ui.webRtt.className = "";
+  } else {
+    ui.webRtt.textContent = `${Math.round(clientRttMs)} / ${Math.round(rttMax)} ms`;
+    ui.webRtt.className = rttMax > 400 ? "bad-text" : rttMax > 150 ? "warn-text" : "ok-text";
+  }
+  const aborts = tickAborts
+    ? `${tickAborts} aborted tick${tickAborts === 1 ? "" : "s"}`
+    : "no aborted ticks";
+  ui.webRtt.title =
+    `Round trip to the Raspberry Pi: now / worst in the last 60 s; ${aborts}` +
+    (lastAbortAt ? `, last ${formatClock(lastAbortAt)}` : "");
+
+  if (control.armRequested) {
+    const window = control.leaseWindowMs || 600;
+    const left = Math.max(0, Math.round(control.leaseMs - drift));
+    ui.leaseMs.textContent = `${left} / ${window} ms`;
+    ui.leaseMs.className = left < window * 0.25 ? "bad-text" : left < window * 0.5 ? "warn-text" : "ok-text";
+  } else {
+    ui.leaseMs.textContent = "--";
+    ui.leaseMs.className = "";
+  }
+  ui.leaseMs.title = control.armRequested
+    ? "Web lease remaining; the mission releases authority at zero"
+    : "No lease: press ARM to start one";
+
+  if (control.ticks > 0) {
+    const window = control.leaseWindowMs || 600;
+    ui.tickGap.textContent = `${control.tickGapMaxMs} ms`;
+    ui.tickGap.className =
+      control.tickGapMaxMs > window ? "bad-text" : control.tickGapMaxMs > window * 0.75 ? "warn-text" : "ok-text";
+    ui.tickGap.title =
+      `Widest gap between the ${control.ticks} ticks accepted since the last ARM; ` +
+      `the mission releases authority at ${window} ms` +
+      (control.tickAgeMs == null ? "" : `; last tick ${control.tickAgeMs} ms ago`);
+  } else {
+    ui.tickGap.textContent = "--";
+    ui.tickGap.className = "";
+    ui.tickGap.title = "No accepted ticks yet in this arm session";
+  }
+
+  // A stale Pico frame is what makes the state chip and the horizon disagree
+  // with the robot, so the age stays visible even when the link itself is open.
+  if (!telemetry || telemetryStale) {
+    ui.picoTelem.textContent = telemetry ? `${telemetryAge(telemetry)} ms` : "--";
+    ui.picoTelem.className = "warn-text";
+  } else {
+    ui.picoTelem.textContent = `${telemetryAge(telemetry)} ms`;
+    ui.picoTelem.className = "ok-text";
+  }
+  ui.picoTelem.title = "Age of the newest TELEMETRY frame over the Raspberry Pi ↔ Pico UART";
 }
 
 function renderLinkChips(detail, detailFresh, limits) {

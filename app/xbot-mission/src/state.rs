@@ -118,6 +118,11 @@ struct ControlState {
     /// UART frame cannot swallow an operator action.
     home_request: Option<HomeMode>,
     home_repeat: u8,
+    /// Accepted ticks and the widest gap between them since this ARM. The
+    /// browser cannot report a gap it never saw because the request aborted
+    /// before reaching the Pi, so the server keeps its own copy for the page.
+    ticks: u64,
+    tick_gap_max_ms: u64,
 }
 
 impl ControlState {
@@ -135,6 +140,8 @@ impl ControlState {
             disarm_retry: 0,
             home_request: None,
             home_repeat: 0,
+            ticks: 0,
+            tick_gap_max_ms: 0,
         }
     }
 
@@ -331,6 +338,8 @@ impl Inner {
         self.control.arm_requested = true;
         self.control.arm_requested_at = Some(now);
         self.control.last_tick_at = None;
+        self.control.ticks = 0;
+        self.control.tick_gap_max_ms = 0;
         self.control.lease_until =
             Some(now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64));
         self.control.clear_disarm();
@@ -407,6 +416,13 @@ impl Inner {
         }
         let throttle = clamp_axis(throttle).map_err(|_| ControlError::OutOfRange)?;
         let steer = clamp_axis(steer).map_err(|_| ControlError::OutOfRange)?;
+        // The gap since the previous accepted tick is what the lease really
+        // measures, so keep the worst one for the diagnostics row.
+        if let Some(previous) = self.control.last_tick_at.or(self.control.arm_requested_at) {
+            let gap = now.saturating_duration_since(previous).as_millis() as u64;
+            self.control.tick_gap_max_ms = self.control.tick_gap_max_ms.max(gap);
+        }
+        self.control.ticks = self.control.ticks.saturating_add(1);
         self.control.last_tick_at = Some(now);
         self.control.throttle = apply_deadband(throttle, MISSION_DEADBAND_FRACTION);
         self.control.steer = apply_deadband(steer, MISSION_DEADBAND_FRACTION);
@@ -811,6 +827,13 @@ impl Inner {
                     .is_some_and(|telemetry| telemetry.mission_armed()),
                 stop_latched: self.stop_latched,
                 lease_ms,
+                lease_window_ms: MISSION_AUTHORITY_WINDOW_MS.round() as u64,
+                ticks: self.control.ticks,
+                tick_gap_max_ms: self.control.tick_gap_max_ms,
+                tick_age_ms: self
+                    .control
+                    .last_tick_at
+                    .map(|at| now.saturating_duration_since(at).as_millis() as u64),
                 throttle: self.control.throttle,
                 steer: self.control.steer,
             },
@@ -1136,6 +1159,13 @@ pub struct ControlInfo {
     pub armed: bool,
     pub stop_latched: bool,
     pub lease_ms: u64,
+    /// Full lease window, so the page can show the remaining margin instead of
+    /// a number whose scale only exists in robot.toml.
+    pub lease_window_ms: u64,
+    /// Accepted ticks and the widest gap between them since this ARM.
+    pub ticks: u64,
+    pub tick_gap_max_ms: u64,
+    pub tick_age_ms: Option<u64>,
     pub throttle: f32,
     pub steer: f32,
 }
@@ -1484,6 +1514,29 @@ mod tests {
             .collect::<Vec<_>>()
             .join(" | ");
         assert!(text.contains(&format!("no tick for {gap} ms")), "{text}");
+    }
+
+    #[test]
+    fn ticks_and_the_widest_gap_are_counted_per_arm() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.tick(now, 0.1, 0.0).unwrap();
+        inner
+            .tick(now + Duration::from_millis(50), 0.1, 0.0)
+            .unwrap();
+        inner
+            .tick(now + Duration::from_millis(250), 0.1, 0.0)
+            .unwrap();
+        assert_eq!(inner.control.ticks, 3);
+        assert_eq!(inner.control.tick_gap_max_ms, 200);
+
+        // A new arm is a new session: the previous gap says nothing about it.
+        inner.disarm(now);
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
+        inner.arm(now).unwrap();
+        assert_eq!(inner.control.ticks, 0);
+        assert_eq!(inner.control.tick_gap_max_ms, 0);
     }
 
     #[test]
