@@ -18,6 +18,11 @@ pub async fn watchdog_task(mut watchdog: Watchdog, config: RobotConfig) -> ! {
     let poll = Duration::from_millis((config.timing.balance_period_ms * 4.0) as u64);
     watchdog.pause_on_debug(true);
     let mut started = false;
+    // Tracks the previous sample so entering BALANCE is treated as a fresh
+    // session. `last_healthy_ms` survives a disarm, so checking it on the
+    // first poll after a re-arm bites almost immediately (the timestamp is
+    // older than the timeout by then).
+    let mut balancing = false;
 
     loop {
         let mut feed = false;
@@ -33,6 +38,12 @@ pub async fn watchdog_task(mut watchdog: Watchdog, config: RobotConfig) -> ! {
                     watchdog.start(deadline);
                     started = true;
                     feed = true;
+                } else if !balancing {
+                    // A new BALANCE session after a disarm: the arm gate just
+                    // validated the sensors, so this poll may feed before the
+                    // balance loop records its first healthy cycle. The next
+                    // poll checks the fresh timestamp normally.
+                    feed = true;
                 } else if now_ms().wrapping_sub(runtime.last_healthy_ms) <= timeout_ms {
                     feed = true;
                 } else {
@@ -40,12 +51,14 @@ pub async fn watchdog_task(mut watchdog: Watchdog, config: RobotConfig) -> ! {
                     runtime.record(FaultCode::WatchdogBite);
                     runtime.apply(Event::WatchdogBite);
                 }
+                balancing = true;
             } else {
                 // A started RP2350 watchdog cannot be stopped, so keep feeding
                 // outside BALANCE; otherwise every normal disarm would reset
                 // the board. The Fault state already zeroes the command, which
                 // is why it is fed too.
                 feed = true;
+                balancing = false;
             }
         }
         if started && feed {
