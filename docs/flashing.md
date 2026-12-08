@@ -10,7 +10,7 @@ rules in [`safety.md`](safety.md). Frozen images and hashes are in
 
 | Situation | Use |
 |---|---|
-| Rollback, reproduction, or first bring-up | The frozen release pair, for example [`v0.02`](../releases/pico2w/v0.02/MANIFEST.md) |
+| Rollback, reproduction, or first bring-up | The frozen release pair, for example [`v0.03`](../releases/pico2w/v0.03/MANIFEST.md) |
 | Code or `robot.toml` changed locally | Build both targets from that tree |
 | Only one board needs recovery | Still use the matching target from the same release tag |
 
@@ -21,13 +21,13 @@ STM32 from another: they share the command/feedback contract and the
 The current frozen pair is:
 
 ```text
-releases/pico2w/v0.02/xbot-fw-v0.02.uf2
-releases/stm32f103/v0.02/hover-v0.02.bin
+releases/pico2w/v0.03/xbot-fw-v0.03.uf2
+releases/stm32f103/v0.03/hover-v0.03.bin
 ```
 
-The release tag is `fw-v0.02`. The firmware does not print a version string yet;
+The release tag is `fw-v0.03`. The firmware does not print a version string yet;
 identify a board by the release manifest and the image hash. The previous pair
-`v0.01` remains available under tag `fw-v0.01`.
+`v0.02` remains available under tag `fw-v0.02`, and `v0.01` under `fw-v0.01`.
 
 ## 2. Safety and power state
 
@@ -81,9 +81,9 @@ For a frozen release, fetch the tag and verify the artifacts:
 
 ```sh
 git fetch --tags
-git checkout fw-v0.02
-cd releases/pico2w/v0.02 && shasum -a 256 -c SHA256SUMS
-cd ../../stm32f103/v0.02 && shasum -a 256 -c SHA256SUMS
+git checkout fw-v0.03
+cd releases/pico2w/v0.03 && shasum -a 256 -c SHA256SUMS
+cd ../../stm32f103/v0.03 && shasum -a 256 -c SHA256SUMS
 ```
 
 Return to the repository root before running build commands.
@@ -109,7 +109,7 @@ st-info --probe
 For the frozen release, use the stored BIN directly:
 
 ```sh
-ls -l releases/stm32f103/v0.02/hover-v0.02.bin
+ls -l releases/stm32f103/v0.03/hover-v0.03.bin
 ```
 
 For a local build, use the pinned tree:
@@ -131,7 +131,7 @@ With the wheels lifted, the kill switch reachable, and the battery connected:
 
    ```sh
    # Frozen release
-   st-flash --reset write releases/stm32f103/v0.02/hover-v0.02.bin 0x8000000
+   st-flash --reset write releases/stm32f103/v0.03/hover-v0.03.bin 0x8000000
 
    # Local build
    st-flash --reset write firmware/stm32f103/xbot-fork/build/hover.bin 0x8000000
@@ -155,7 +155,7 @@ st-flash read .opencode-tmp/hover-readback.bin 0x8000000 0x10000
 head -c 32868 .opencode-tmp/hover-readback.bin | shasum -a 256
 ```
 
-The hash must match `hover-v0.02.bin` in the release manifest. For a local build,
+The hash must match `hover-v0.03.bin` in the release manifest. For a local build,
 compare it with `shasum -a 256 firmware/stm32f103/xbot-fork/build/hover.bin`.
 Remove the scratch file when done.
 
@@ -194,7 +194,7 @@ A charge-only cable or a hub can prevent enumeration.
 For the frozen release, use the stored UF2:
 
 ```sh
-ls -l releases/pico2w/v0.02/xbot-fw-v0.02.uf2
+ls -l releases/pico2w/v0.03/xbot-fw-v0.03.uf2
 ```
 
 For a local build, build and convert the ELF:
@@ -218,7 +218,7 @@ bootloader to write it and reboot:
 
 ```sh
 # Frozen release
-cp releases/pico2w/v0.02/xbot-fw-v0.02.uf2 /Volumes/RP2350/
+cp releases/pico2w/v0.03/xbot-fw-v0.03.uf2 /Volumes/RP2350/
 
 # Local build
 cp firmware/pico2w/fw/target/xbot-fw.uf2 /Volumes/RP2350/
@@ -232,7 +232,7 @@ disappears when the bootloader reboots into the application.
 Re-enter BOOTSEL and compare flash with the ELF:
 
 ```sh
-picotool verify -t elf releases/pico2w/v0.02/xbot-fw-v0.02.elf
+picotool verify -t elf releases/pico2w/v0.03/xbot-fw-v0.03.elf
 ```
 
 For a local build, use
@@ -317,7 +317,7 @@ The chip ID at `0x40000000` on an RP2350 reads `0x20004927`.
 
 ```sh
 # Frozen release
-deploy/swd/flash-pico.sh releases/pico2w/v0.02/xbot-fw-v0.02.elf
+deploy/swd/flash-pico.sh releases/pico2w/v0.03/xbot-fw-v0.03.elf
 
 # Local build
 deploy/swd/flash-pico.sh \
@@ -327,11 +327,11 @@ deploy/swd/flash-pico.sh \
 The script writes the image, verifies flash against the file, and resets into it.
 `--no-reset` leaves the core halted, `--speed KHZ` changes the SWD clock, and
 `--device PATH` selects another spidev node. A measured run at 1000 kHz on a Pi
-Zero 2 W wrote 174592 bytes in 6.4 s and verified them at 425 KiB/s.
+Zero 2 W wrote 174592 bytes in 6.7 s and verified them at 434 KiB/s.
 
 The `verify_image` line of the log is the verification; this path produces no
 read-back file. For a frozen release the ELF hash in
-[`releases/pico2w/v0.02/SHA256SUMS`](../releases/pico2w/v0.02/SHA256SUMS) must
+[`releases/pico2w/v0.03/SHA256SUMS`](../releases/pico2w/v0.03/SHA256SUMS) must
 match the file that was written.
 
 The console check in §5.4 applies unchanged: `PING`, `STATUS` and `TELEM ALL` over
@@ -363,6 +363,10 @@ The order is a convenience: the Pico console is easier to validate when the
 mainboard already answers. It does not relax the rule that both images come from
 the same release.
 
+A target that did not change between two releases is stored again but does not
+need a write. In `v0.03` the STM32 BIN is byte-identical to `v0.02`, so moving
+between those two tags is a Pico-only flash.
+
 ## 8. Rollback
 
 ```sh
@@ -375,6 +379,10 @@ cd ../../stm32f103/v0.02 && shasum -a 256 -c SHA256SUMS
 Then flash both images from that tag. The stored images are the rollback target;
 rebuilding is not required. Do not rebuild from a later `robot.toml`: the image
 already contains the configuration it was validated with.
+
+The Pico `v0.02` image still sends the 31-byte `DETAIL` frame, so a mission host
+on 0.1.7 rejects it; roll the mission back to 0.1.2 or earlier as part of the
+rollback, or keep the Pico on `v0.03` and only roll back the other target.
 
 ## 9. After flashing
 

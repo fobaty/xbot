@@ -20,11 +20,12 @@ are in [`docs/wiring.md`](../../docs/wiring.md), wire bytes in
 
 ## Current state
 
-The current frozen pair, `v0.02`, balances and drives from the USB console and
+The current frozen pair, `v0.03`, balances and drives from the USB console,
 adds runtime home calibration, the CRSF link statistics, and the mission frames
-that report the compiled baseline. The radio has not been bound or verified on
-hardware. The release manifest is
-[`releases/pico2w/v0.02/MANIFEST.md`](../../releases/pico2w/v0.02/MANIFEST.md).
+that report the compiled baseline. It also fixes the watchdog re-arm path and
+grows `DETAIL` to 47 bytes, so mission 0.1.7 can name the counter-only guards.
+The radio has not been bound or verified on hardware. The release manifest is
+[`releases/pico2w/v0.03/MANIFEST.md`](../../releases/pico2w/v0.03/MANIFEST.md).
 
 ## Build and verification
 
@@ -61,7 +62,7 @@ robot has no such link. See
 [`docs/flashing.md` §6](../../docs/flashing.md#6-flash-the-pico-2-w-over-swd-bench-alternative).
 
 For the frozen release, copy
-[`releases/pico2w/v0.02/xbot-fw-v0.02.uf2`](../../releases/pico2w/v0.02/xbot-fw-v0.02.uf2)
+[`releases/pico2w/v0.03/xbot-fw-v0.03.uf2`](../../releases/pico2w/v0.03/xbot-fw-v0.03.uf2)
 to the mounted BOOTSEL volume. For a local build, copy
 `firmware/pico2w/fw/target/xbot-fw.uf2`. Hold BOOTSEL while connecting USB; the
 volume is normally `/Volumes/RP2350` on macOS and under `/media/$USER/` or
@@ -70,7 +71,7 @@ volume is normally `/Volumes/RP2350` on macOS and under `/media/$USER/` or
 Verify a flashed board by re-entering BOOTSEL and comparing flash with the ELF:
 
 ```sh
-picotool verify -t elf releases/pico2w/v0.02/xbot-fw-v0.02.elf
+picotool verify -t elf releases/pico2w/v0.03/xbot-fw-v0.03.elf
 ```
 
 The complete procedure, including power/ground rules, build-from-source,

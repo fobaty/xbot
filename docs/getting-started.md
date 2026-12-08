@@ -137,7 +137,7 @@ OpenOCD:
 
 ```sh
 sudo deploy/swd/install.sh --with-probe-rs      # once per bench host
-deploy/swd/flash-pico.sh releases/pico2w/v0.02/xbot-fw-v0.02.elf
+deploy/swd/flash-pico.sh releases/pico2w/v0.03/xbot-fw-v0.03.elf
 ```
 
 Wiring, power rules and the `probe-rs` limitation are in

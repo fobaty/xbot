@@ -35,20 +35,20 @@ user: the Pi user is in the `spi` group and `/dev/spidev0.0` is `root:spi`.
 sudo ./install.sh --with-probe-rs      # once per host
 sudo reboot                            # only if SPI was just enabled
 
-./flash-pico.sh ../../releases/pico2w/v0.02/xbot-fw-v0.02.elf
+./flash-pico.sh ../../releases/pico2w/v0.03/xbot-fw-v0.03.elf
 ```
 
 The script writes the image, verifies flash against the file, and resets into it.
 `--no-reset` leaves the core halted, `--speed KHZ` sets the SWD clock, and
 `--device PATH` selects another spidev node.
 
-A measured run on a Pi Zero 2 W at 1000 kHz wrote and verified the `v0.02` image:
+A measured run on a Pi Zero 2 W at 1000 kHz wrote and verified the `v0.03` image:
 
 ```text
 SWD DPIDR 0x4c013477 DPv3
 RP2350 rev 2, QSPI Flash win w25q32fv/jv id = 0x1640ef size = 4096 KiB in 1024 sectors
-wrote 174592 bytes ... in 6.4s (26.6 KiB/s)
-verified 174480 bytes in 0.4s (424.9 KiB/s)
+wrote 174592 bytes ... in 6.7s (25.5 KiB/s)
+verified 174592 bytes in 0.4s (433.6 KiB/s)
 ```
 
 ## Inspection without flashing
