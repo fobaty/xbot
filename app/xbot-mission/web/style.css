@@ -426,37 +426,32 @@ input:focus, select:focus, button:focus-visible {
   .events li.log { grid-template-columns: 1fr; gap: 1px; }
 }
 
-/* Desktop console: one viewport, no page scroll. The log spans the full width
-   at the bottom and scrolls inside its own card. */
+/* Desktop console: the drive card must show its whole control surface at once.
+   The page scrolls instead of the card, so the log stays below the fold and
+   never steals height from the controls. */
 @media (min-width: 1100px) {
-  body { overflow: hidden; }
+  body { overflow: auto; }
   .app {
-    height: 100dvh;
-    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 100dvh;
+    grid-template-rows: auto 1fr;
   }
   .grid {
     grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr);
-    grid-template-rows: auto minmax(0, 1fr) minmax(150px, 22vh);
+    grid-template-rows: auto auto auto;
     grid-template-areas:
       "drive chassis"
       "drive trends"
       "log   log";
-    min-height: 0;
-    align-items: stretch;
+    align-items: start;
   }
-  .control-card { grid-area: drive; min-height: 0; overflow: auto; align-content: start; }
+  .control-card { grid-area: drive; align-content: start; }
   .chassis-card { grid-area: chassis; align-content: start; }
-  .trends-card { grid-area: trends; grid-template-rows: auto minmax(0, 1fr) auto; min-height: 0; }
-  .log-card {
-    grid-area: log;
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    min-height: 0;
-    overflow: hidden;
-  }
+  .trends-card { grid-area: trends; min-height: 0; }
+  .log-card { grid-area: log; grid-template-rows: auto auto auto; }
 
   #stick { width: min(190px, 100%); }
   .hint { font-size: 11px; }
   .stat b { font-size: 15px; }
-  #trend { height: 100%; }
-  .events { max-height: none; height: 100%; }
+  #trend { height: 170px; }
+  .events { max-height: 320px; height: auto; }
 }
