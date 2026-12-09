@@ -223,6 +223,7 @@ safety margins.
 | V1c | Freeze the third pair | done | `fw-v0.03` tag and `releases/pico2w/v0.03/` plus `releases/stm32f103/v0.03/` contain both images, hashes and manifests; the STM32 BIN is byte-identical to `v0.02` |
 | V2 | Embed a version string in each image and report it over the console | planned | `STATUS` or a dedicated command identifies the flashed version; tests cover it |
 | V3 | Add a release checklist and automated artifact hashing | planned | A release cannot be tagged without both targets, checksums and test evidence |
+| V4 | Validate and freeze the Rust FOC port | planned | The bench checklist in `r-foc/PORT_PLAN.md` passes; a release pair ships the Rust BIN with size, hash and rollback |
 
 Until V2 lands, identify a board by the release tag and image hash, not by
 `STATUS`.
@@ -266,4 +267,5 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 - Remote internet control, OTA updates and any cloud dependency in the control
   path. A future cloud LLM may propose validated intents, but it never gains
   control authority.
-- Replacing the STM32 FOC loop before the balance and mission paths are stable.
+- Switching the robot to the Rust FOC port before it passes the bench checklist
+  and ships in a frozen pair. The port itself is tracked as V4.

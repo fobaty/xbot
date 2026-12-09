@@ -247,8 +247,17 @@ Decision (2026-12-08): keep the C behaviour exactly. Revisit before relying on
    feedback, `poweroffPressCheck`, `adcCalibLim`, `updateCurSpdLim`, the STM32
    flash backend (`fw/src/flash.rs`) and the buffer/current calculations
    (`core/src/control.rs`, `fw/src/control.rs`).
-9. **Hardware validation** — wheels lifted, kill switch reachable, compare
-   melody, LED, arming, feedback and FOC response against the C firmware.
+9. **Hardware validation** — wheels lifted, kill switch reachable, explicit
+   approval to flash. Flash the Rust BIN, then compare against `v0.03` with the
+   same bench script:
+   - [ ] Boot melody, LED and the button-release gate match.
+   - [ ] Power-button latch, inactivity poweroff and `poweroffPressCheck`.
+   - [ ] 230400 baud command decode and the 30-byte feedback frame at 10 ms.
+   - [ ] Arming, drive filter, tank steering and the beep/emergency chain.
+   - [ ] Current calibration, battery and board-temperature telemetry.
+   - [ ] FOC response at a low `motor_speed_limit`; no overcurrent, no heating.
+   - [ ] `saveConfig` survives a power cycle, or the EEPROM quirk below is
+         resolved first.
 
 Steps 2–8 are fully host-testable for the pure parts; the register glue is
 checked against the C source and compile-tested for the target, and needs the

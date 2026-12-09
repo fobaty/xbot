@@ -85,9 +85,14 @@ Nothing in this step is powered.
 
 ## 5. Flash the STM32F103 mainboard
 
-The only build tree is `firmware/stm32f103/xbot-fork/`. Its settings are derived
-from `robot.toml` through `patches/0002`, and its main-loop deltas live in
-`patches/0004`; do not edit `Inc/config.h` or `Src/` in place.
+The shipped build tree is `firmware/stm32f103/xbot-fork/`. Its settings are
+derived from `robot.toml` through `patches/0002`, and its main-loop deltas live
+in `patches/0004`; do not edit `Inc/config.h` or `Src/` in place.
+
+The Rust port in `firmware/stm32f103/r-foc/` builds and is host-tested, but it
+is not a release and has not been validated on the mainboard. This procedure
+stays on the C tree until it passes the checklist in
+[`r-foc/PORT_PLAN.md`](../firmware/stm32f103/r-foc/PORT_PLAN.md).
 
 ```sh
 make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART

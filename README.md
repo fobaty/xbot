@@ -129,6 +129,7 @@ xbot/
 │   ├── stm32f103/
 │   │   ├── eferu-foc/      # pristine pinned C snapshot
 │   │   ├── xbot-fork/      # the C tree that is built and flashed
+│   │   ├── r-foc/          # Rust port, bench validation pending
 │   │   ├── patches/        # recorded delta between the two trees
 │   │   ├── SOURCES.md      # hashes and regeneration steps
 │   │   └── README.md       # build/flash procedure
@@ -157,9 +158,11 @@ xbot/
 ```
 
 `firmware/stm32f103/eferu-foc/` and `firmware/stm32f103/xbot-fork/` hold the
-pinned C snapshot and the XBOT build tree. `firmware/pico2w/fw/` holds the
-Embassy tasks (IMU, mainboard link, balance tick, USB console, watchdog, XR1
-radio and RPi mission link); the pure `core/` layer and its host tests are green.
+pinned C snapshot and the XBOT build tree; `firmware/stm32f103/r-foc/` is the
+Rust port of that tree, host-tested but not yet validated on the mainboard.
+`firmware/pico2w/fw/` holds the Embassy tasks (IMU, mainboard link, balance
+tick, USB console, watchdog, XR1 radio and RPi mission link); the pure `core/`
+layer and its host tests are green.
 `app/xbot-console` opens the Pico's CDC-ACM port for live command/reply testing,
 telemetry capture and session recording. Arming needs the `[control]` gains and
 the equilibrium pitch present; the console arms on a 10 Hz heartbeat, the RC

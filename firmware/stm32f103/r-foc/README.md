@@ -114,17 +114,36 @@ chain, the inactivity counter and the end-of-iteration state update.
 - Hardware validation on the mainboard (step 9 in `PORT_PLAN.md`): wheels
   lifted, kill switch reachable, explicit approval required.
 
-## Commands
+## Build and verify
 
 From this directory:
 
 ```sh
-cargo test -p r-foc-core
-cargo build --release --target thumbv7m-none-eabi -p r-foc-fw
-cargo clippy --target thumbv7m-none-eabi -p r-foc-fw -- -D warnings
-cargo fmt --all -- --check
+make test      # host tests
+make clippy    # target clippy, -D warnings
+make fmt       # rustfmt check
+make bin       # cross-build + objcopy
+make size      # bin + size + SHA-256
 ```
 
-The cross-build produces an ELF; convert it to a raw image for `st-flash` the
-same way `docs/flashing.md` does for the C tree. Flashing the robot needs
-explicit approval, and bench work starts with the wheels lifted.
+`make bin` writes `target/thumbv7m-none-eabi/release/r-foc-fw.bin` next to the
+ELF. The current image is `text 31345 / data 1056 / bss 1232`, a 32425-byte BIN;
+the frozen C image is 32868 bytes, so both fit the same flash region.
+
+## Flash
+
+The procedure, power rules and read-back verification are the STM32 sections of
+[`docs/flashing.md`](../../../docs/flashing.md). Use the Rust BIN in place of
+`hover.bin` and read back its own length, not the C image's:
+
+From the repository root:
+
+```sh
+make -C firmware/stm32f103/r-foc bin
+st-flash --reset write firmware/stm32f103/r-foc/target/thumbv7m-none-eabi/release/r-foc-fw.bin 0x8000000
+# or over the Pi SWD fallback
+deploy/swd/flash-stm32.sh firmware/stm32f103/r-foc/target/thumbv7m-none-eabi/release/r-foc-fw.bin
+```
+
+Flashing the robot needs explicit approval, and bench work starts with the
+wheels lifted and the kill switch reachable.

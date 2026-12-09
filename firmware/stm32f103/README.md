@@ -1,14 +1,18 @@
-# STM32F103 firmware (pinned C tree)
+# STM32F103 firmware
 
-The STM32F103 keeps the power stage and FOC/current loop. During bring-up it
-runs a patched third-party C firmware in speed/`SPD_MODE` configuration.
+The STM32F103 keeps the power stage and FOC/current loop. The robot ships the
+patched C tree in speed/`SPD_MODE` configuration; the Rust port under `r-foc/`
+is being brought up beside it.
 
 ## Split
 
 - `eferu-foc/`: pristine upstream snapshot at `efb438b`. Reference only; do not
   build or edit it.
-- `xbot-fork/`: the only tree XBOT builds. It is `eferu-foc/` plus the recorded
-  patches in `patches/`.
+- `xbot-fork/`: the tree XBOT builds and flashes. It is `eferu-foc/` plus the
+  recorded patches in `patches/`.
+- `r-foc/`: Rust port of the active `VARIANT_USART` build. Host-tested and
+  cross-built, not yet validated on the mainboard; see
+  [`r-foc/README.md`](r-foc/README.md).
 - `patches/`: applied on top of a pristine copy to regenerate `xbot-fork/`.
   Provenance and regeneration steps are in [`SOURCES.md`](SOURCES.md).
 
@@ -115,6 +119,27 @@ directory when done.
 
 After the power cycle the board must answer on the serial link and report hall
 feedback. With wheels lifted, exercise commands before any balance run.
+
+## Rust port (r-foc)
+
+`r-foc/` translates the active `VARIANT_USART` build to Rust 1:1, with the C
+tree as the oracle. `r-foc-core` is pure `no_std` logic with host tests and
+golden vectors from the C build; `r-foc-fw` is the register glue, cross-built
+for `thumbv7m-none-eabi`. From the repository root:
+
+```sh
+make -C firmware/stm32f103/r-foc test
+make -C firmware/stm32f103/r-foc clippy
+make -C firmware/stm32f103/r-foc bin
+```
+
+`make bin` writes `r-foc/target/thumbv7m-none-eabi/release/r-foc-fw.bin`. Flash
+it with the same probe, power-button hold and read-back rules as the C BIN, but
+read back the Rust image's own length (32425 bytes at the last check, not the C
+image's 32868). Per-function status, documented deviations and the bench
+checklist are in [`r-foc/PORT_PLAN.md`](r-foc/PORT_PLAN.md).
+
+The C tree remains the shipped build until the port passes that checklist.
 
 ## Troubleshooting
 
