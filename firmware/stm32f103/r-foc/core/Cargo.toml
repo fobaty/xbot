@@ -1,0 +1,11 @@
+[package]
+name = "r-foc-core"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "I/O-free, host-tested clock and timing core for the XBOT STM32F103 FOC firmware"
+
+[lib]
+path = "src/lib.rs"

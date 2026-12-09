@@ -1,0 +1,6 @@
+[target.thumbv7m-none-eabi]
+rustflags = ["-C", "link-arg=-Tlink.x"]
+runner = "probe-rs run --chip STM32F103RC"
+
+[env]
+DEFMT_LOG = "info"

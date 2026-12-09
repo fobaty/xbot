@@ -1,0 +1,18 @@
+[package]
+name = "r-foc-fw"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Rust bring-up firmware for the XBOT STM32F103 FOC mainboard"
+
+[dependencies]
+r-foc-core = { path = "../core" }
+
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
+cortex-m-rt = "0.7.7"
+stm32f1 = { version = "0.16.0", features = ["stm32f103"] }
+panic-halt = "0.2.0"
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"

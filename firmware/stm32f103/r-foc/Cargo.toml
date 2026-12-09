@@ -1,0 +1,18 @@
+[workspace]
+resolver = "2"
+members = ["core", "fw"]
+default-members = ["core"]
+
+[workspace.package]
+edition = "2021"
+rust-version = "1.99"
+# The Rust port is a derivative work of the GPLv3 `eferu-foc` tree pinned under
+# `firmware/stm32f103/`, so it keeps the same license.
+license = "GPL-3.0-only"
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+panic = "abort"
+debug = true
