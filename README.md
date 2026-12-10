@@ -46,7 +46,7 @@ Added to the robot:
 | Forward ToF | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O on I²C0 | Forward obstacle assist; optional, and an assist rather than a safety interlock |
 | DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module; everything except the mainboard |
 | Protection | Main fuse about 30–40 A plus a latching kill switch in the battery line | The only stop that works when firmware hangs |
-| Mission computer | Raspberry Pi Zero 2 W | Web UI, mission link, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
+| Mission computer | Raspberry Pi Zero 2 W | Wi-Fi access point or router client, web UI, mission link, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
 
 A single LM2596HVS buck steps the pack down to 5.0 V and feeds every added
 electronic load: the Pico 2 W, the Raspberry Pi Zero 2 W, the XR1 receiver, the
@@ -82,8 +82,11 @@ flowchart TB
     MCU["Hoverboard mainboard<br/>STM32F103RCT6 · FOC"]
     MOT["2× hub motors"]
     BAT["10s2p pack"]
-    PC["Mission computer<br/>web UI + arm heartbeat"]
+    OP["Operator<br/>browser or RC transmitter"]
+    PC["Raspberry Pi Zero 2 W<br/>mission computer · AP or router client"]
 
+    OP -->|"Wi-Fi · web UI"| PC
+    OP -->|"2.4 GHz · RC"| TX
     TX -->|"2.4 GHz"| RX
     RX -->|"UART1 · CRSF"| PICO
     IMU -->|"I2C1"| PICO
@@ -94,6 +97,12 @@ flowchart TB
     BAT --> MCU
     MCU --> MOT
 ```
+
+The mission computer serves the web UI over its own Wi-Fi access point, or over a
+saved uplink to a router while still serving the page, so the operator drives the
+robot from a browser on a phone or laptop. The other control path is the RC
+transmitter: it reaches the Pico through the XR1 receiver and never traverses the
+mission computer.
 
 The balance loop depends on neither external link: losing the radio or the
 mission computer zeroes setpoints, it does not cut the motor command. An
