@@ -82,12 +82,11 @@ flowchart TB
     MCU["Hoverboard mainboard<br/>STM32F103RCT6 · FOC"]
     MOT["2× hub motors"]
     BAT["10s2p pack"]
-    OP["Operator<br/>browser or RC transmitter"]
+    OP["Operator<br/>phone, tablet or PC"]
     PC["Raspberry Pi Zero 2 W<br/>mission computer · AP or router client"]
 
-    OP -->|"Wi-Fi · web UI"| PC
-    OP -->|"2.4 GHz · RC"| TX
-    TX -->|"2.4 GHz"| RX
+    OP -->|"Wi-Fi · browser"| PC
+    TX -->|"2.4 GHz · RC"| RX
     RX -->|"UART1 · CRSF"| PICO
     IMU -->|"I2C1"| PICO
     TOF -->|"I2C0 · 4×4"| PICO
@@ -98,11 +97,11 @@ flowchart TB
     MCU --> MOT
 ```
 
-The mission computer serves the web UI over its own Wi-Fi access point, or over a
-saved uplink to a router while still serving the page, so the operator drives the
-robot from a browser on a phone or laptop. The other control path is the RC
-transmitter: it reaches the Pico through the XR1 receiver and never traverses the
-mission computer.
+The operator opens the web UI in a browser on a phone, tablet or PC over Wi-Fi:
+the mission computer serves its own access point, or joins a saved uplink to a
+router while still serving the page. The RC path is separate: the LiteRadio 3 Pro
+transmits to the XR1 receiver, which feeds the Pico over CRSF and never traverses
+the mission computer.
 
 The balance loop depends on neither external link: losing the radio or the
 mission computer zeroes setpoints, it does not cut the motor command. An
