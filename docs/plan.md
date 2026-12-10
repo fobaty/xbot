@@ -74,9 +74,9 @@ yet.
 | G3 | AP+STA network and responsive web dashboard/control | M5–M8 |
 | A | Scheduled tasks, audit and a validated app catalog run locally without gaining control authority | M6–M8 |
 | G4 | Camera stream integrated in the dashboard | C1–C4 |
-| G5 | LiDAR mapping and waypoint navigation with manual takeover | L1–L7 |
+| G5 | LiDAR mapping and waypoint navigation with manual takeover | N1–N7 |
 | G6 | Mission sleep/wake and power-cut resilience | W4–W6 |
-| G7 | Compute upgrade decision if Zero 2 W is saturated | L7 |
+| G7 | Compute upgrade decision if Zero 2 W is saturated | N4, N7 |
 
 ## R — Radio control
 
@@ -202,22 +202,41 @@ needs measurement, not an assumption.
 Camera is read-only perception. It must never feed the balance loop or hold
 arming authority.
 
-## L — LiDAR and navigation
+## N — LiDAR and navigation
+
+Goal: a 360° LiDAR on the mission computer feeds an own Rust navigation stack.
+Perception and safety stay on the robot; SLAM and planning may run on the robot
+or on a command post over Wi-Fi, because the navigation engine only sees scans,
+odometry and a goal — never a serial port.
+
+The authority model does not change. The engine proposes `cmd_vel`; the mission
+service holds the operator lease; the Pico arbitrates and expires mission
+authority on its own; the radio stick always wins. A lost Wi-Fi link therefore
+stops autonomous motion without any special code on the robot.
+
+Sensor facts, wire format, mounting and angle convention: [`lidar.md`](lidar.md).
+The I/O-free driver core is `app/xbot-lidar`; the navigation engine is split into
+an I/O-free `xbot-nav-core` and an `xbot-nav` binary that can run on the robot or
+on the command post.
 
 | ID | Task | Status | Done when |
 |---|---|---|---|
-| L1 | Select a 5 V 2D LiDAR with a documented protocol and a usable indoor range | planned | Part is owned and in `bom.md`; interface and power are recorded |
-| L2 | Connect it without consuming the only USB data port unmanaged | planned | Powered hub or bridge is documented; 5 V rail is fused and filtered |
-| L3 | Rust driver with timestamping, health counters and golden-frame tests | planned | Driver recovers from unplug/replug and never blocks the mission loop |
-| L4 | Calibrate the LiDAR-to-base transform, angular offset and range bias | planned | Calibration procedure and stored values are documented |
-| L5 | Fuse wheel odometry, IMU yaw rate and scan matching into a pose estimate | planned | Pose drift is measured on a known path; slip and time sync are handled |
-| L6 | Build a map, localize in it and plan a path | planned | A room map is saved/loaded and the robot follows waypoints |
-| L7 | Navigation supervisor: speed limits, obstacle stop, manual takeover, CPU guard | planned | Stick deflection or console command takes over; low CPU/RAM degrades safely |
+| N1 | LiDAR driver: USB transport, frame parser, CRC, revolution builder, health counters, recording | partial | Thirty-minute soak: zero CRC errors and missed revolutions, hot-plug recovers, a recording replays; parser and scan tests green |
+| N2 | Odometry from wheel ticks and gyro yaw, calibration values in `robot.toml`, one monotonic clock for scan and pose | planned | Drift is measured on a known path; scan and odometry stamps agree within 20 ms |
+| N3 | Scan matching on a distance field, keyframes and pose output | planned | Synthetic room: pose within ±2 cm and ±1°; CPU measured on the Zero 2 W |
+| N4 | Occupancy map, localization, path planning, pure-pursuit control and supervisor | planned | A room map is saved/loaded and the robot reaches three waypoints; stick takeover and link loss produce zero |
+| N5 | Loop closure and pose-graph optimisation | planned | A 20 m loop closes within 0.2 m; one-room maps work without it |
+| N6 | Command post: the same navigation binary on a PC or second Pi, robot only executes | planned | Mapping and planning run over Wi-Fi; the robot still balances without the host |
+| N7 | Field runs, map reuse and the compute decision | planned | An apartment map is reused on a later run; G7 picks a larger Pi only if measured CPU or RAM demand it |
+
+Order matters: N4 gives "drives around one room" without loop closure, N5 makes
+larger maps consistent, N6 moves the heavy part off the robot. The first three
+steps are identical whether SLAM later runs on the robot or on the command post,
+so work starts there and the host choice stays open.
 
 The Zero 2 W has 512 MB RAM and no PCIe. A full ROS 2 Nav2/SLAM stack is not a
-safe assumption. The first implementation is a lightweight Rust stack; if it
-saturates the board, G7 chooses a larger Pi or compute module instead of removing
-safety margins.
+safe assumption; the Rust stack is sized to fit, and G7 chooses a larger Pi or
+compute module if measurements say otherwise — the same binary, a bigger host.
 
 ## T — Forward ToF (VL53L5CX)
 
@@ -282,13 +301,13 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | # | Decision | Recommendation |
 |---|---|---|
 | D1 | Human radio stick vs mission setpoint precedence | Radio deflection overrides mission for `radio_reassert_ms`; this is the safer default |
-| D2 | Keep Zero 2 W for v1? | Yes for dashboard, camera and LiDAR driver; revisit for full SLAM |
-| D3 | Camera and LiDAR models | Select only after power/interface budget; add to BOM only when owned |
+| D2 | Keep Zero 2 W for v1? | Yes: dashboard, camera, LiDAR driver and the Rust navigation core fit; the heavy map work may run on a command post (N6) |
+| D3 | Camera and LiDAR models | LiDAR decided: LDROBOT STL-27L on the Pi USB adapter, see `lidar.md`. Camera still open |
 | D4 | AP+STA support on the built-in radio | Not usable on the Zero 2 W: a client beside the station link drops within seconds; the manager runs station or AP, never both |
 | D5 | Web auth model | Per-robot password plus session token over the local link; no cloud |
 | D6 | Mission sleep | Rail cut with cold boot; wake from console, radio or button; never sleep while armed |
 | D7 | Lost radio link while armed | Keep balancing with zero setpoints, or enter `DAMPING`/`FAULT` after a timeout |
-| D8 | Navigation stack | Lightweight Rust first; ROS 2 only after a compute upgrade |
+| D8 | Navigation stack | Own Rust stack (`xbot-lidar`, `xbot-nav-core`, `xbot-nav`). ROS 2 is not required; a larger Pi buys headroom, not a stack change, and the navigation host may be the command post |
 | D9 | Storage for tasks and runs | File-first TOML plus rotated JSONL; `redb` only if queries outgrow a bounded scan, never bundled C SQLite under the Zig/musl cross-build |
 | D10 | Automation scripting | Declarative `log`/`wait`/`emit` first; Rhai behind capabilities next; WASM only for third-party code |
 | D11 | Automation authority | No autonomous arming and no direct device access; a future motion step proposes only inside an operator-held lease |

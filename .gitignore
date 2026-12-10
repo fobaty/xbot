@@ -31,6 +31,10 @@ deploy/mission/dist/
 # Local browser-automation output from UI preview runs
 .playwright-mcp/
 
+# Vendor LiDAR drop (manual, PDFs, Windows drivers, SDK archive) stays local.
+# The facts the project depends on are recorded in docs/lidar.md.
+/docs/D800(STL-27L)/
+
 # Legacy bench scratch (probe scripts and captured runs) stays ignored at the
 # repository root; new scratch belongs under target/opencode-tmp/, which the
 # build-output rules above already ignore.

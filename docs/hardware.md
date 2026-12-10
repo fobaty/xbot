@@ -209,7 +209,7 @@ chosen path must prevent driving away with the cable attached.
 |---|---|---|
 | Main fuse | about 30–40 A | Protect pack and harness |
 | Kill switch | Latching, in the battery line, reachable in a fall | The only stop that works when firmware hangs |
-| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF; everything except the mainboard |
+| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF and the LiDAR adapter; everything except the mainboard |
 
 The buck is the only supply for added electronics. The STM32F103 mainboard stays
 on the pack directly, as in the donor. Because the Pico and the mission computer
@@ -276,6 +276,7 @@ map is in [`wiring.md`](wiring.md)):
 | Frame | Frozen COBS frame in [`protocol.md`](protocol.md) |
 | Authority | May request mission arming and propose setpoints inside the validity window in `robot.toml`; the Pico applies the safety gate; never commands the motors |
 | Network | AP fallback and optional uplink through NetworkManager; web UI on port 8080 |
+| Perception | LDROBOT STL-27L on the USB OTG port through its CP2102 adapter (`10c4:ea60`, `/dev/xbot-lidar`); one-way UART at 921 600 8N1, see [`lidar.md`](lidar.md) |
 | Deployment | [`deploy/mission/`](../deploy/mission/README.md): first-boot install, systemd units, provisioning |
 
 ## 9. Host debug console

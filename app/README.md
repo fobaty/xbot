@@ -84,6 +84,24 @@ equilibrium pitch.
 Parsing, state and recording are pure and host-tested without a port or a
 window.
 
+## `xbot-lidar`
+
+I/O-free driver core for the LDROBOT STL-27L (D800) spinning LiDAR. It turns the
+921 600 8N1 byte stream into one polar scan per revolution: vendor CRC-8 with a
+test against the full vendor table, a resynchronising frame parser, angle
+interpolation across the 360-degree wrap, mirroring so bins grow
+counter-clockwise, nearest-return binning and range filtering.
+
+```text
+bytes -> FrameParser -> ScanBuilder -> Scan { ranges_mm, intensities, stamp_ms }
+```
+
+The crate has no dependencies and opens no device: the mission service owns the
+port, writes `"1"` to start rotation, reads chunks in a dedicated task and hands
+them to the parser. That keeps the 50 ms control loop independent of a serial
+read and lets the same code replay a recording on a laptop. Sensor facts, the
+wire layout and the bench checks are in [`docs/lidar.md`](../docs/lidar.md).
+
 ## `xbot-mission`
 
 Raspberry Pi web service and mission-link transport. It serves an embedded
@@ -197,6 +215,6 @@ no robot numbers: every value comes from the command line, which keeps
 actuator delay and wheel slip, so a pass here is a precondition for a suspended
 bench run, not a substitute for it.
 
-`xbot-console` is self-contained; `xbot-mission`, `xbot-node` and `xbot-sim`
-depend on `xbot-core` for shared types and validation. Run all host tests with
-`cargo test --workspace`.
+`xbot-console` and `xbot-lidar` are self-contained; `xbot-mission`, `xbot-node`
+and `xbot-sim` depend on `xbot-core` for shared types and validation. Run all
+host tests with `cargo test --workspace`.

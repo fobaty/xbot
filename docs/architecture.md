@@ -36,6 +36,7 @@ arm, raise a limit or disable balancing, and a missing or stale frame opens it.
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
 | `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive |
 | `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
+| `xbot-lidar` | `app/xbot-lidar/` | I/O-free STL-27L frame parser and revolution builder; no dependencies, `forbid(unsafe_code)` |
 
 `xbot-mission` serves an embedded single-page UI, keeps a session cookie and
 streams SETPOINT frames at the configured control period. It decodes TELEMETRY

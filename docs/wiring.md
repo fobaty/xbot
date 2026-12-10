@@ -43,6 +43,7 @@ load:
 | RadioMaster XR1 | 5.0 V buck rail |
 | Bosch BNO055 | 5.0 V buck rail (module regulator) |
 | Forward ToF (VL53L5CX) | 5.0 V buck rail (`VIN`, module LDO) |
+| LiDAR STL-27L | 5.0 V buck rail through the Pi USB port (adapter VBUS) |
 
 The buck branch is fused at 2 A. The 12/15 V conductor in each 4-pin hoverboard
 cable stays insulated and is never used as a module or logic supply. The Pico
@@ -147,6 +148,25 @@ Signal conductors are 3.3 V logic. The Pi UART is enabled with the serial
 console removed, as [`deploy/mission/install.sh`](../deploy/mission/install.sh)
 configures; the link rate lives in `robot.toml`.
 
+### Raspberry Pi USB — LiDAR
+
+The 360° LiDAR hangs on the Pi micro-USB **OTG data port**, not the `PWR IN`
+port, through the kit adapter (CP2102 + ESP8266, USB ID `10c4:ea60`). The adapter
+is the only connection; no Pi GPIO, UART or PWM is used, so the GPIO14/15 mission
+link stays untouched.
+
+| Connection | Peer | Note |
+|---|---|---|
+| Pi micro-USB OTG | adapter USB plug | Stable name `/dev/xbot-lidar` from a udev rule |
+| adapter USB VBUS | LiDAR P5V, pin 4 | 5.0 V buck rail through the 2 A branch fuse |
+| adapter UART RX | LiDAR TX, pin 1 | 3.3 V, one-way, 921 600 8N1, no flow control |
+| adapter GND | LiDAR GND, pin 3 | Same supply domain through the Pi USB port |
+| adapter ESP8266 | LiDAR PWM, pin 2 | Motor speed; rotation commands `"0"`/`"1"` over USB |
+
+Sensor-side pinout, protocol and driver: [`lidar.md`](lidar.md). The adapter's
+ground arrives through the same Pi USB port, so it does not add a second return
+path. Plugging the adapter into a laptop while the robot is powered does.
+
 ## Pico SWD link (Raspberry Pi)
 
 The mission Raspberry Pi drives the Pico's SWDIO and SWCLK, so the Pico is flashed
@@ -186,6 +206,10 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
 - Hall sensors are active low on both motors.
 - Pico, mainboard and mission computer share one star-point ground, with no USB
   ground loop.
+- The LiDAR uses the Pi USB OTG data port only; its 5 V comes from the fused buck
+  rail through the adapter's VBUS, never from the Pi 3V3 rail.
+- The adapter enumerates as `10c4:ea60` and is bound to `/dev/xbot-lidar`; the
+  mission link keeps GPIO14/GPIO15.
 - The Pico is flashed over SWD from the mission Raspberry Pi by default; USB
   BOOTSEL is the fallback. SWD needs no NRST wire: the link in this file flashes
   through OpenOCD.

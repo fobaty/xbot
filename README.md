@@ -132,6 +132,7 @@ drives exactly as before.
 | Every pin, cable, pad and voltage | `docs/wiring.md` |
 | Every tunable number, limit and period | `robot.toml` |
 | Every byte on a wire | `docs/protocol.md` |
+| LiDAR sensor, protocol and driver | `docs/lidar.md` |
 | Inventory identity and specs | `docs/hardware.md` |
 | Safety state machine and watchdog chain | `docs/safety.md` |
 
@@ -219,6 +220,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/wiring.md`](docs/wiring.md) | Single cross-board pin/cable table |
 | [`docs/bom.md`](docs/bom.md) | Part counts; everything listed is physically owned |
 | [`docs/protocol.md`](docs/protocol.md) | Every byte on every link |
+| [`docs/lidar.md`](docs/lidar.md) | Spinning LiDAR: sensor facts, wire format, mounting, driver |
 | [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |
 | [`docs/architecture.md`](docs/architecture.md) | Components, crate split, build order |
 | [`docs/apps.md`](docs/apps.md) | Mission tasks, triggers, runs, app catalog and automation API |

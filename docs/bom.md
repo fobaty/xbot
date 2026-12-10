@@ -24,5 +24,6 @@ physically owned.
 | 16 | Multimeter | 1 | Owned | Required for `docs/wiring.md` verification |
 | 17 | Raspberry Pi Zero 2 W mission computer | 1 | Owned | Web UI and arm-flagged setpoint heartbeat; on the 5.0 V buck rail; the Pico decides |
 | 18 | VL53L5CX-class 8×8 ToF module | 1 | Owned | Forward assist on I2C0; 3.3 V I/O, onboard 5-pin LDO |
+| 19 | LDROBOT STL-27L (D800) 360° LiDAR with CP2102/ESP8266 adapter | 1 | Owned | Pi USB OTG, `/dev/xbot-lidar`; 5 V through adapter VBUS; [`lidar.md`](lidar.md) |
 
 Excluded: both donor sideboards, deck and plastic covers.

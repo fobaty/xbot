@@ -1,0 +1,8 @@
+[package]
+name = "xbot-lidar"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "LDROBOT STL-27L frame parser and scan builder for XBOT"
+
+[dependencies]
