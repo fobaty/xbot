@@ -30,6 +30,26 @@ Grounding rule: Pico, mainboard and mission computer share exactly one ground
 at the battery star point. Never add a second return path through USB while the
 system is powered.
 
+## Power distribution
+
+The STM32F103 mainboard runs from the pack directly, as in the donor. A single
+LM2596HVS buck steps the pack down to 5.0 V and feeds every added electronic
+load:
+
+| Load | Supply |
+|---|---|
+| Pico 2 W | 5.0 V buck rail |
+| Raspberry Pi Zero 2 W | 5.0 V buck rail |
+| RadioMaster XR1 | 5.0 V buck rail |
+| Bosch BNO055 | 5.0 V buck rail (module regulator) |
+| Forward ToF (VL53L5CX) | 5.0 V buck rail (`VIN`, module LDO) |
+
+The buck branch is fused at 2 A. The 12/15 V conductor in each 4-pin hoverboard
+cable stays insulated and is never used as a module or logic supply. The Pico
+and the mission computer share the same 5.0 V output, so a Raspberry Pi load
+spike is also a Pico supply disturbance; the planned rail split is W2 in
+[`plan.md`](plan.md).
+
 ## STM32F103 pin map
 
 Package: STM32F103RCT6.
@@ -159,9 +179,9 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
   as evidence.
 - The BNO055 is at 0x28 or 0x29; the firmware probes both at boot.
 - The ToF is fixed at 0x29 and never shares I2C1 with the BNO055.
-- The ToF module input is `VIN` from the fused 5 V DC-DC branch, not the Pico
-  3V3 rail; its 5-pin LDO output and the idle SDA/SCL levels must read 3.3 V
-  before the Pico is connected. Pico GPIO are not 5 V tolerant.
+- The ToF module input is `VIN` from the fused 5.0 V LM2596HVS branch, not the
+  Pico 3V3 rail; its 5-pin LDO output and the idle SDA/SCL levels must read
+  3.3 V before the Pico is connected. Pico GPIO are not 5 V tolerant.
 - PA12 charge detect reaches GP11; GP11 is reserved and unimplemented in step 4.
 - Hall sensors are active low on both motors.
 - Pico, mainboard and mission computer share one star-point ground, with no USB

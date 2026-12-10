@@ -6,9 +6,9 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (updated 2026-12-04).** The robot balances and drives. The
-STM32F103 tree builds, is flashed and read-back-verified, and runs the patched
-`SPD_MODE` build with tank steering; its serial link, wheel feedback and
+**Current state (updated 2026-12-09).** The robot balances and drives on the
+bench. The STM32F103 tree builds, is flashed and read-back-verified, and runs the
+patched `SPD_MODE` build with tank steering; its serial link, wheel feedback and
 non-blocking enable cue all work on the bench. The Pico `core/` and `fw/codec/`
 host tests are green, `xbot-fw` cross-builds, and the ELF was written over SWD
 and verified against flash. The console smoke test passes:
@@ -20,9 +20,15 @@ directions without a fall. The angle loop is a PI with `tilt_kd = 0.001` and the
 outer speed loop is proportional (`speed_kp = 0.01`, `speed_ki = 0`); §9 records
 why. Every powered step still requires explicit approval.
 
-The first frozen pair is `v0.01`; use it for rollback and reproduction. Images,
-hashes and the exact flash procedure are in [`releases/`](../releases/README.md)
-and [`flashing.md`](flashing.md).
+The current frozen pair is `v0.03`; `v0.01` remains the first working pair for
+rollback and reproduction. Images, hashes and the exact flash procedure are in
+[`releases/`](../releases/README.md) and [`flashing.md`](flashing.md). `main`
+also carries the forward ToF assist (Pico I2C0, `TOF 0x09`, dashboard tile),
+which is not part of a frozen release and whose physical bring-up is pending; it
+is optional, and an image built from `main` boots and drives exactly as `v0.03`
+with nothing attached. The radio has not been bound or verified on hardware. The
+STM32 Rust port in `firmware/stm32f103/r-foc/` builds and is host-tested, but it
+is not validated on the mainboard.
 
 ## 1. Install the tools
 
@@ -80,8 +86,10 @@ Work through [`docs/hardware.md` §10](hardware.md#10-bench-checklist). In short
 identify and insulate the 12/15 V conductors, leave both donor sideboards
 disconnected, confirm the single star-point ground, confirm the left-cable
 signals against `docs/wiring.md`, and check XR1 pads, BNO055 address and
-charge-detect routing. Keep the kill switch in the battery line and reachable.
-Nothing in this step is powered.
+charge-detect routing. Confirm the LM2596HVS output is 5.0 V before it reaches
+the Pico, the Raspberry Pi, the XR1, the BNO055 or the ToF; it feeds every added
+board except the mainboard. Keep the kill switch in the battery line and
+reachable. Nothing in this step is powered.
 
 ## 5. Flash the STM32F103 mainboard
 
@@ -357,7 +365,10 @@ The reference `MAX_ANGLE_CONTROL` was 10°; this robot uses
 
 Only after steps 1–9, and only with explicit approval: wheels lifted, kill
 switch reachable, no USB ground loop, and a clear record of what changed. Close
-the remaining items in [`docs/hardware.md` §10.3](hardware.md#103-open-powered-run-tests).
+the remaining items in [`docs/hardware.md` §10.4](hardware.md#104-open-powered-run-tests).
+The optional forward ToF has its own bring-up in
+[§10.3](hardware.md#103-forward-tof-bring-up); finish the throttle-sign check in
+§9 before trusting its gate in a powered run.
 
 The bench record so far, on the rope with the tether short: a settled hold keeps
 the chassis inside 1.3° rms and averages 19/1000 command. With the speed loop

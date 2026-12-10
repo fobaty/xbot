@@ -16,13 +16,13 @@ physically owned.
 | 8 | BetaFPV LiteRadio 3 Pro TX | 1 | Owned | Only arming source |
 | 9 | RadioMaster XR1 RX | 1 | Owned | Verify TX/RX pads on bench |
 | 10 | Bosch BNO055 module | 1 | Owned | Verify I2C address on bench |
-| 11 | DC-DC ≥60 V to 5 V / 1.5 A | 1 | Owned | 2 A branch fuse |
+| 11 | LM2596HVS buck, ≥60 V in to 5.0 V out | 1 | Owned | 2 A branch fuse; feeds everything except the mainboard |
 | 12 | Main fuse ~30–40 A | 1 | Owned | In battery line |
 | 13 | Latching kill switch | 1 | Owned | Hardware emergency stop |
 | 14 | ST-Link compatible probe | 1 | Owned | SWD, no NRST wire |
 | 15 | Logic analyser | 1 | Owned | GP10 jitter measurement |
 | 16 | Multimeter | 1 | Owned | Required for `docs/wiring.md` verification |
-| 17 | Raspberry Pi Zero 2 W mission computer | 1 | Owned | Web UI and arm-flagged setpoint heartbeat; the Pico decides |
+| 17 | Raspberry Pi Zero 2 W mission computer | 1 | Owned | Web UI and arm-flagged setpoint heartbeat; on the 5.0 V buck rail; the Pico decides |
 | 18 | VL53L5CX-class 8×8 ToF module | 1 | Owned | Forward assist on I2C0; 3.3 V I/O, onboard 5-pin LDO |
 
 Excluded: both donor sideboards, deck and plastic covers.

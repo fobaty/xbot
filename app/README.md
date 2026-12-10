@@ -88,8 +88,8 @@ window.
 
 Raspberry Pi web service and mission-link transport. It serves an embedded
 single-page UI, opens `/dev/serial0` at `[links] mission_baud`, sends a SETPOINT
-frame every `[mission] control_period_ms` and decodes continuous TELEMETRY and
-DETAIL into one JSON snapshot.
+frame every `[mission] control_period_ms` and decodes continuous TELEMETRY,
+DETAIL and TOF into one JSON snapshot.
 
 - **ARM** asks for mission authority with flag bit 0. The Pico applies the same
   gains, home, fresh-sensor and tilt gate as the console, and refuses while the
@@ -107,6 +107,11 @@ DETAIL into one JSON snapshot.
 - The Drive card shows the attitude horizon and the compass rose side by side,
   with the drive stick below them. The Chassis card carries the state, the
   battery, the last Pico fault and the pitch/roll/wheel detail.
+- The forward ToF card decodes the `TOF 0x09` frame: it shows the 4×4 grid, the
+  nearest masked distance, the frame age and whether forward motion is blocked.
+  With no sensor it reads `NO SENSOR` and the gate is open; a stale frame reads
+  `STALE` and is a warning, not a fault. The gate itself lives on the Pico, so a
+  mission host that predates this frame only loses the tile, not the assist.
 - Every accepted frame and every service event is appended to a rotating JSONL
   archive under `[logging] directory` and mirrored to the **Live log** panel;
   telemetry and detail rows can be hidden there. DETAIL is archived every tenth

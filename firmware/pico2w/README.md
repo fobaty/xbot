@@ -1,16 +1,17 @@
 # Pico 2 W firmware
 
 Target: `thumbv8m.main-none-eabihf`. Framework: Embassy with `embassy-time`.
-Shared dependencies: `defmt`, `heapless`, `micromath`, COBS and CRC-16.
+Shared dependencies: `defmt`, `heapless`, `micromath`, COBS, CRC-16 and the
+pinned `vl53-8x8` driver for the forward ToF.
 
 ## Split
 
 - `core/`: `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested. Owns units,
-  filters, PID/cascade control, protocol codecs, the state machine and the
-  config schema. It is a member of the host workspace.
+  filters, PID/cascade control, protocol codecs, the state machine, the config
+  schema and the forward ToF gate. It is a member of the host workspace.
 - `fw/`: Embassy hardware tasks in a separate target workspace. It implements
-  the IMU, mainboard link, balance tick, USB console, watchdog, CRSF radio and
-  mission-computer link.
+  the IMU, mainboard link, balance tick, USB console, watchdog, CRSF radio,
+  mission-computer link and the forward ToF assist.
 - `fw/codec/`: host-tested wire codecs shared by the hardware tasks.
 
 Numeric constants are generated from [`robot.toml`](../../robot.toml) by
@@ -20,13 +21,20 @@ are in [`docs/wiring.md`](../../docs/wiring.md), wire bytes in
 
 ## Current state
 
-The current frozen pair, `v0.03`, balances and drives from the USB console,
-adds runtime home calibration, the CRSF link statistics, and the mission frames
-that report the compiled baseline. It also fixes the watchdog re-arm path and
-grows `DETAIL` to 47 bytes, so mission 0.1.7 and newer can name the counter-only
-guards.
-The radio has not been bound or verified on hardware. The release manifest is
+The current frozen pair, `v0.03`, balances and drives from the USB console and
+adds runtime home calibration, CRSF link statistics, the baseline mission frame
+and the 47-byte `DETAIL` frame. The radio has not been bound or verified on
+hardware. The release manifest is
 [`releases/pico2w/v0.03/MANIFEST.md`](../../releases/pico2w/v0.03/MANIFEST.md).
+
+On top of that pair, `main` adds the forward ToF assist: a pinned pure-Rust
+`vl53-8x8` driver on I2C0 (GP0/GP1, `LPn` on GP8), a host-tested gate in `core/`
+and the `TOF 0x09` mission frame that mission 0.1.12 shows on the dashboard. The
+sensor is optional and its hardware bring-up is not done: with nothing attached
+the image boots, balances and drives as `v0.03`, and the gate stays open. This
+work is not part of a frozen release yet, so build the Pico from the committed
+tree until the next pair is frozen. The physical checklist is
+[`docs/hardware.md` §10.3](../../docs/hardware.md#103-forward-tof-bring-up).
 
 ## Build and verification
 

@@ -169,3 +169,7 @@ are defined only in `robot.toml`. No firmware module may hard-code a copy.
 - Regeneration is expected when leaning back; keep regen current limited and
   start runs near the configured charge limit.
 - Never introduce a second ground path through USB while powered.
+- The Pico and the mission computer share one LM2596HVS 5 V output. It is not
+  redundant: a Raspberry Pi load spike or brownout is also a Pico supply event,
+  so keep the Pi's peak loads inside the measured budget and respect W1/W2 in
+  [`plan.md`](plan.md).

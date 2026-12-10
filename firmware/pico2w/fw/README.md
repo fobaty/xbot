@@ -26,8 +26,10 @@ reboot returns to the compiled value.
 the IMU, and every task is spawned regardless of sensor health. The BNO055 task
 waits for its power-on time, then retries discovery and initialisation on its
 own; the state machine stays in self-test until the first good initialisation.
-A missing, slow or unresponsive sensor therefore never hides the USB console or
-the mainboard link.
+The ToF task follows the same rule: it retries I2C0 discovery and the microcode
+upload on its own, and the gate stays open while it has no fresh frame. A
+missing, slow or unresponsive sensor therefore never hides the USB console, the
+mainboard link or the balance loop.
 
 ## Assembled links
 
@@ -57,6 +59,11 @@ Only these connections are populated on the bench so far:
 GP10 timing marker and GP11 charge detect remain reserved, as recorded in
 `docs/wiring.md`. The RPi-side access point, web API and deployment scripts live
 in `app/xbot-mission/` and `deploy/mission/` and are not part of this firmware.
+
+The forward ToF is wired by `docs/wiring.md` (GP0 I2C0 SDA / GP1 SCL, `LPn` on
+GP8, optional `INT` on GP9) but is not populated on the bench yet. It is
+optional: the task retries independently and the gate stays open without it.
+Physical bring-up steps are in `docs/hardware.md` §10.3.
 
 ## Verification commands
 

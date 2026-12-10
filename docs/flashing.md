@@ -29,6 +29,11 @@ The release tag is `fw-v0.03`. The firmware does not print a version string yet;
 identify a board by the release manifest and the image hash. The previous pair
 `v0.02` remains available under tag `fw-v0.02`, and `v0.01` under `fw-v0.01`.
 
+`main` is ahead of this pair: it adds the forward ToF assist on the Pico and the
+SWD/mainboard diagnostics in the mission service. That work has no frozen image
+yet, so build the Pico from the committed tree when you want it; the pair above
+stays the rollback baseline.
+
 ## 2. Safety and power state
 
 Every powered step needs explicit approval. Wheels lifted, kill switch reachable,

@@ -40,8 +40,8 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Radio TX (**added**) | 1 | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 ch | Operator input; optional arming source |
 | Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
-| ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, about 3.3 V I/O | Forward obstacle assist |
-| DC-DC (**added**) | 1 | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1, BNO055 |
+| ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O, I²C `0x29`, `VIN` from the fused LM2596HVS 5.0 V branch | Forward obstacle assist |
+| DC-DC (**added**) | 1 | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module |
 | Protection (**added**) | 1 | Main fuse about 30–40 A, latching kill switch in the battery line | Hardware emergency stop |
 
 **Discarded:** both sideboards, the deck and the plastic covers. The sideboards
@@ -209,7 +209,12 @@ chosen path must prevent driving away with the cable attached.
 |---|---|---|
 | Main fuse | about 30–40 A | Protect pack and harness |
 | Kill switch | Latching, in the battery line, reachable in a fall | The only stop that works when firmware hangs |
-| DC-DC | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1, BNO055 |
+| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF; everything except the mainboard |
+
+The buck is the only supply for added electronics. The STM32F103 mainboard stays
+on the pack directly, as in the donor. Because the Pico and the mission computer
+share one LM2596HVS 5.0 V output, a Raspberry Pi load spike is also a Pico supply
+disturbance; hardening and splitting that rail is W2 in [`plan.md`](plan.md).
 
 Do not power the Pico from the mainboard's internal 5 V rail without measuring
 headroom and inrush. The power button is not an emergency stop: the firmware
@@ -315,7 +320,7 @@ without a fall. The measured distances and the cable caveat are in
 ### 10.3 Forward ToF bring-up
 
 - [ ] Power the Pico with the module unplugged: boot reaches `IDLE` and the dashboard shows `NO SENSOR`; there is no fault and no balance change.
-- [ ] Measure module `VIN`, its LDO output and idle `SDA`/`SCL`: all must read 3.3 V. Pico GPIO are not 5 V tolerant.
+- [ ] Measure module `VIN` at 5.0 V and its LDO output and idle `SDA`/`SCL` at 3.3 V. Pico GPIO are not 5 V tolerant.
 - [ ] Wire `SDA` GP0, `SCL` GP1, `LPn` GP8 and a common ground; the boot log reports the detected variant and frames appear at the configured rate.
 - [ ] Confirm the 4×4 rows map top-of-frame to row 0 and that `zone_mask` excludes the floor row; adjust the mask if the mounting angle differs.
 - [ ] With wheels lifted, approach from the front: forward is removed at `stop_mm`, steering and reverse still respond, and forward returns after `clear_mm` holds for `release_hold_ms`.

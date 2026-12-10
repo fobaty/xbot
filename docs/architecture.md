@@ -5,6 +5,7 @@
 ```
 RC TX ──CRSF──> XR1 ──UART1──┐
 BNO055 ──I2C1───────────────┤
+VL53L5CX ──I2C0─────────────┤
 USB ──CDC-ACM────────────────┼──> Pico 2 W ──USART2──> STM32F103 ──> hub motors
 RPi ──PIO UART───────────────┘         │
   │ web UI / AP+STA                     │
@@ -20,11 +21,17 @@ mission computer owns the web UI, the UART transport and the browser deadman;
 it proposes setpoints, requests mission arming and can ask for an explicit stop,
 and the Pico decides whether that request passes the shared safety gate.
 
+An optional forward VL53L5CX-class ToF lives on its own I2C0 bus. Its gate runs
+on the Pico after arbitration and before the controller, so it can withhold
+forward motion under console, radio or mission authority alike. It is an
+assist, not a safety-rated interlock: it may only remove forward motion, never
+arm, raise a limit or disable balancing, and a missing or stale frame opens it.
+
 ## Crate split
 
 | Crate | Path | Property |
 |---|---|---|
-| `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested |
+| `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested; owns the ToF gate |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
 | `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive |
@@ -48,10 +55,10 @@ and the same Pico gate. The data root is the systemd `StateDirectory`
 (`/var/lib/xbot`), with human-editable `tasks/` and `apps/` directories and a
 rotated `runs/history.jsonl` audit.
 
-`core/` owns units, filters, controllers, protocol codecs, the state machine
-and the config schema. `fw/` owns IMU, mainboard link, balance tick, USB
-console, radio, mission link and watchdog tasks. No hardware access exists in
-`core/`.
+`core/` owns units, filters, controllers, protocol codecs, the state machine,
+the config schema and the forward ToF gate. `fw/` owns IMU, mainboard link,
+balance tick, USB console, radio, mission link, forward ToF and watchdog tasks.
+No hardware access exists in `core/`.
 
 ### Mission modules (planned)
 
@@ -80,6 +87,8 @@ authority boundary a compile-time property rather than a convention.
   typed errors lead to a defined safe state.
 - Commands are latest-value; telemetry may drop. Bounded queues have an
   explicit overflow policy.
+- Assistive sensors may only remove motion. The forward ToF gate clamps speed
+  after arbitration; it never adds motion, arms the robot or widens a limit.
 - Validate before applying: length → version → CRC → sequence → age → range.
 - No blocking I/O, logging or flash writes in the balance path (period in
   `robot.toml`). Use deferred

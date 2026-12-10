@@ -45,7 +45,7 @@ milestones below track what has landed since.
 | Mission computer | Not integrated at the freeze | `deploy/mission/` now installs the service and page |
 | Network, web UI | Not started at the freeze | M5–M8 now run the service and page on the Pi |
 | Camera, LiDAR | Not selected or owned | [`bom.md`](bom.md) |
-| Power for mission hardware | Single 5 V rail; no mission switch | [`hardware.md`](hardware.md) §5 |
+| Power for mission hardware | Single LM2596HVS 5 V rail; no mission switch | [`hardware.md`](hardware.md) §5 |
 | Firmware release process | Frozen pair v0.03 | [`releases/README.md`](../releases/README.md) |
 
 ## Current v0.03
@@ -58,6 +58,11 @@ counter-only guards. The STM32 image is byte-identical to `v0.02`, so only the
 Pico half changes. Mission service `v0.1.7` introduced the 47-byte frame and
 rejects the old 31-byte one; `v0.1.8` clears that rejection once frames decode
 again instead of keeping the prompt on screen.
+
+`main` is ahead of that frozen pair. It adds the SWD and mainboard diagnostics in
+the mission service (now 0.1.12), the forward ToF assist described in section T,
+and the Rust FOC port beside the C tree. None of that is in a frozen release
+yet.
 
 ## Milestones
 
@@ -172,8 +177,8 @@ powered down and woken without risking the balance authority or the SD card.
 
 | ID | Task | Status | Done when |
 |---|---|---|---|
-| W1 | Measure idle and peak current for Pico, XR1, BNO055, RPi, camera, LiDAR and hub | planned | Budget is recorded in `hardware.md`/`bom.md`; peak has margin |
-| W2 | Design and build a dedicated fused 5 V mission rail, separate from the Pico safety rail; add load switch, TVS and reverse-polarity protection | planned | RPi boots from the pack; Wi-Fi/camera/LiDAR peaks do not brown out the Pico |
+| W1 | Measure idle and peak current for Pico, XR1, BNO055, ToF, RPi, camera, LiDAR and hub | planned | Budget is recorded in `hardware.md`/`bom.md`; peak has margin |
+| W2 | Harden the shared LM2596HVS 5 V rail and split a fused mission branch: load switch, TVS and reverse-polarity protection | planned | RPi boots from the pack; Wi-Fi/camera/LiDAR peaks do not brown out the Pico |
 | W3 | Implement the mission power handshake: Pico enables the rail, RPi reports alive and requests shutdown, Pico cuts after a grace timeout | planned | 100 power cycles without SD corruption; a hung RPi can be cut; the Pico is unaffected |
 | W4 | Define sleep policy and wake sources | planned | Armed state never sleeps; idle timeout, wake latency and false-wake behaviour are documented |
 | W5 | Battery and thermal policy: warning, derate, graceful mission shutdown, quiescent drain and storage procedure | planned | Mission shuts down before the BMS cutoff; temperatures and drain are measured |

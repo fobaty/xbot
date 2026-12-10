@@ -291,6 +291,9 @@ jq -c 'select(.state=="FAULT")' /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
   1 Hz; the page shows every frame. A new fault also produces a service event,
   so `jq -c 'select(.kind=="event")'` answers "why FAULT" without the Pico's
   own log ring.
+- The forward ToF snapshot (`TOF 0x09`) is decoded for the dashboard tile but is
+  not archived. It is live assist data, not a blackbox record; the gate and its
+  policy live on the Pico, under the same arbitration as every other setpoint.
 - The file rotates at `max_file_mb`; `max_files` archives are kept beside it.
   The writer never blocks the control loop: when its queue is full the record
   is counted in `logging.dropped` and visible in `/api/state`.
@@ -316,7 +319,9 @@ The Pico image and the host binary are a matched pair for the DETAIL layout:
 a 30-byte DETAIL from an older Pico is rejected and the service reports
 "reflash the Pico". Flash the Pico first: the old firmware rejects the new
 `MISSION_FLAG_DISARM` bit as a CRC error, while the new firmware still accepts
-frames from an old service.
+frames from an old service. `TOF 0x09` is additive: a host that does not know it
+ignores it, and a Pico with no sensor still sends an empty snapshot, so an older
+service only loses the tile.
 
 ## Safety contract
 

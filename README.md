@@ -7,7 +7,9 @@ authority and adds a Raspberry Pi Pico 2 W as the real-time bridge and safety
 authority. A Raspberry Pi Zero 2 W mission computer serves the web UI, proposes
 setpoints, requests mission arming and can ask for an explicit stop; it never
 commands motor torque directly, and the Pico decides whether every arm request
-passes its safety gate.
+passes its safety gate. An optional forward ToF sensor lets the Pico withhold
+forward motion near an obstacle, but it is an assist, not a safety-rated
+interlock.
 
 **New here?** Start with [`docs/getting-started.md`](docs/getting-started.md):
 tools, current status and the full bring-up sequence.
@@ -41,9 +43,15 @@ Added to the robot:
 | Radio transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels | Operator input; optional arming source |
 | Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF stream into Pico UART1 |
 | IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop |
-| DC-DC | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1 and BNO055 supply |
+| Forward ToF | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O on I²C0 | Forward obstacle assist; optional, and an assist rather than a safety interlock |
+| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module; everything except the mainboard |
 | Protection | Main fuse about 30–40 A plus a latching kill switch in the battery line | The only stop that works when firmware hangs |
 | Mission computer | Raspberry Pi Zero 2 W | Web UI, mission link, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
+
+A single LM2596HVS buck steps the pack down to 5.0 V and feeds every added
+electronic load: the Pico 2 W, the Raspberry Pi Zero 2 W, the XR1 receiver, the
+BNO055 and the ToF module. The STM32F103 mainboard is the only board that stays
+on the pack directly. The buck branch is fused at 2 A.
 
 The transmitter and receiver must be bound on the same ExpressLRS major version.
 The radio is a command and arming input, not a safety path. Full specifications
@@ -69,7 +77,8 @@ flowchart TB
     TX["LiteRadio 3 Pro<br/>ELRS 2.4 GHz"]
     RX["XR1 receiver<br/>CRSF"]
     IMU["BNO055<br/>I2C"]
-    PICO["Pico 2 W · RP2350<br/>balance, arbitration, safety"]
+    TOF["VL53L5CX ToF<br/>I2C0"]
+    PICO["Pico 2 W · RP2350<br/>balance, arbitration, safety, ToF gate"]
     MCU["Hoverboard mainboard<br/>STM32F103RCT6 · FOC"]
     MOT["2× hub motors"]
     BAT["10s2p pack"]
@@ -78,6 +87,7 @@ flowchart TB
     TX -->|"2.4 GHz"| RX
     RX -->|"UART1 · CRSF"| PICO
     IMU -->|"I2C1"| PICO
+    TOF -->|"I2C0 · 4×4"| PICO
     PC -->|"PIO UART · setpoints, arm heartbeat, stop"| PICO
     PICO -->|"UART0 · commands"| MCU
     MCU -->|"hall feedback"| PICO
@@ -97,6 +107,15 @@ after a command timeout even if the Pico watchdog fails. Rates, frame formats an
 limits are owned by [`robot.toml`](robot.toml) and
 [`docs/protocol.md`](docs/protocol.md); the state machine and watchdog chain are
 in [`docs/safety.md`](docs/safety.md).
+
+A forward ToF assist adds a third local input. While a fresh frame shows a masked
+zone at or below `[tof] stop_mm`, the Pico clamps the forward component of the
+arbitrated setpoint to zero; steering and reverse stay available so the operator
+can escape. It never adds motion, never arms, never raises a limit and never
+touches the speed controller directly. A stale or missing frame opens the gate,
+because losing the assist must not leave a balancing robot without forward
+authority. The sensor is optional: with nothing attached the firmware boots and
+drives exactly as before.
 
 ## Single source of truth
 
@@ -134,7 +153,7 @@ xbot/
 │   │   ├── SOURCES.md      # hashes and regeneration steps
 │   │   └── README.md       # build/flash procedure
 │   └── pico2w/
-│       ├── core/           # no_std, I/O-free, host-tested
+│       ├── core/           # no_std, I/O-free, host-tested; owns the ToF gate
 │       ├── fw/             # Embassy tasks
 │       └── README.md       # firmware split and build-order policy
 ├── app/
@@ -161,8 +180,8 @@ xbot/
 pinned C snapshot and the XBOT build tree; `firmware/stm32f103/r-foc/` is the
 Rust port of that tree, host-tested but not yet validated on the mainboard.
 `firmware/pico2w/fw/` holds the Embassy tasks (IMU, mainboard link, balance
-tick, USB console, watchdog, XR1 radio and RPi mission link); the pure `core/`
-layer and its host tests are green.
+tick, USB console, watchdog, XR1 radio, RPi mission link and the forward ToF
+assist); the pure `core/` layer and its host tests are green.
 `app/xbot-console` opens the Pico's CDC-ACM port for live command/reply testing,
 telemetry capture and session recording. Arming needs the `[control]` gains and
 the equilibrium pitch present; the console arms on a 10 Hz heartbeat, the RC
