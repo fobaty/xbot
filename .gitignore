@@ -24,6 +24,10 @@ deploy/mission/dist/
 .DS_Store
 *.swp
 
+# Local agent workspace configuration stays out of the shared tree
+/AGENTS.md
+/opencode.jsonc
+
 # Local browser-automation output from UI preview runs
 .playwright-mcp/
 
