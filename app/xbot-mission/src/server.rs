@@ -20,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use crate::network;
 use crate::protocol::HomeMode;
 use crate::state::{ControlError, MissionState};
+use crate::swd;
 
 const SESSION_COOKIE: &str = "xbot_session";
 
@@ -43,6 +44,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/stop", post(stop))
         .route("/api/tick", post(tick))
         .route("/api/network", get(network_snapshot))
+        .route("/api/swd", get(swd_snapshot))
         .route("/api/client-link", get(client_link))
         .route("/api/network/scan", post(network_scan))
         .route("/api/network/connect", post(network_connect))
@@ -343,6 +345,16 @@ async fn network_snapshot(State(state): State<Arc<MissionState>>, headers: Heade
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
     Json(network::snapshot().await).into_response()
+}
+
+/// Read-only Pico debug-port status for the Settings page. Slow by web
+/// standards (an OpenOCD attach plus two MEM-AP reads), so the page calls it on
+/// demand instead of polling.
+async fn swd_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(swd::snapshot(&state.swd).await).into_response()
 }
 
 async fn client_link(

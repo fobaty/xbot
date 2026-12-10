@@ -77,6 +77,11 @@ pub struct Detail {
     pub current_l_a: f32,
     pub board_temp_c: f32,
     pub status_code: u8,
+    /// `status_code` decoded through the pinned mainboard enum. `None` means
+    /// `NO_ERROR_MCB` or an index this host does not know.
+    pub mainboard_status: Option<&'static str>,
+    /// Compass point carried with the heading so the page does not re-derive it.
+    pub compass_point: &'static str,
     pub charging: bool,
     /// Most recent Pico fault label; `None` when the Pico recorded none or sent
     /// an index this host does not know yet.
@@ -101,9 +106,7 @@ impl Detail {
     }
 
     pub fn compass_point(&self) -> &'static str {
-        const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
-        let index = ((self.heading_deg + 22.5) / 45.0) as usize % POINTS.len();
-        POINTS[index]
+        compass_point_of(self.heading_deg)
     }
 }
 
@@ -317,6 +320,26 @@ pub fn fault_name(index: u8) -> Option<&'static str> {
     NAMES.get(usize::from(index)).copied()
 }
 
+/// Maps the mainboard `statusCode` byte from `status_code_mcb_t` to a label.
+/// The enum is part of the pinned STM32 tree, not a XBOT invention; zero is
+/// "no error" and unknown values stay `None` so an unexpected code is visible.
+pub fn mainboard_status_label(index: u8) -> Option<&'static str> {
+    match index {
+        1 => Some("battery low"),
+        2 => Some("over temperature"),
+        3 => Some("hall L"),
+        4 => Some("hall R"),
+        5 => Some("inactivity"),
+        _ => None,
+    }
+}
+
+fn compass_point_of(heading_deg: f32) -> &'static str {
+    const POINTS: [&str; 8] = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    let index = ((heading_deg + 22.5) / 45.0) as usize % POINTS.len();
+    POINTS[index]
+}
+
 /// Decodes a DETAIL payload. The age sentinel becomes `None` so a missing
 /// sensor cannot be mistaken for a healthy zero.
 pub fn decode_detail(payload: &[u8]) -> Result<Detail, CoreError> {
@@ -346,6 +369,8 @@ pub fn decode_detail(payload: &[u8]) -> Result<Detail, CoreError> {
         current_l_a: f32::from(i16::from_le_bytes([payload[24], payload[25]])) / 100.0,
         board_temp_c: f32::from(i16::from_le_bytes([payload[26], payload[27]])) / 10.0,
         status_code: payload[28],
+        mainboard_status: mainboard_status_label(payload[28]),
+        compass_point: compass_point_of(heading_deg),
         charging: payload[29] != 0,
         last_fault: fault_name(payload[30]),
         imu_timeout_count: u32::from_le_bytes([payload[31], payload[32], payload[33], payload[34]]),
@@ -608,6 +633,8 @@ mod tests {
         assert_eq!(detail.current_l_a, 3.4);
         assert_eq!(detail.board_temp_c, 41.2);
         assert_eq!(detail.status_code, 3);
+        assert_eq!(detail.mainboard_status, Some("hall L"));
+        assert_eq!(detail.compass_point, "N");
         assert!(detail.charging);
         assert_eq!(detail.last_fault, Some("battery_critical"));
         assert_eq!(
@@ -636,6 +663,28 @@ mod tests {
             payload[0..2].copy_from_slice(&centi_deg.to_le_bytes());
             assert_eq!(decode_detail(&payload).unwrap().compass_point(), point);
         }
+    }
+
+    #[test]
+    fn mainboard_status_codes_are_named_and_unknowns_stay_none() {
+        let mut payload = detail_payload();
+        payload[28] = 0;
+        assert_eq!(decode_detail(&payload).unwrap().mainboard_status, None);
+        for (index, label) in [
+            (1, "battery low"),
+            (2, "over temperature"),
+            (3, "hall L"),
+            (4, "hall R"),
+            (5, "inactivity"),
+        ] {
+            payload[28] = index;
+            assert_eq!(
+                decode_detail(&payload).unwrap().mainboard_status,
+                Some(label)
+            );
+        }
+        payload[28] = 0xFF;
+        assert_eq!(decode_detail(&payload).unwrap().mainboard_status, None);
     }
 
     #[test]

@@ -12,6 +12,7 @@ mod protocol;
 mod record;
 mod server;
 mod state;
+mod swd;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -57,6 +58,7 @@ fn main() -> ExitCode {
             config.ui.name.clone(),
             config.link.device.clone(),
             &config.logging,
+            config.swd.clone(),
         );
         if let Some(directory) = state.logs.directory() {
             log::info!("logging to {}", directory.display());

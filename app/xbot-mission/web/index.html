@@ -172,6 +172,46 @@
         </p>
       </section>
 
+      <section class="card settings-card mb-card">
+        <div class="card-head">
+          <h2>Mainboard (STM32)</h2>
+          <span id="mb-state" class="badge">--</span>
+        </div>
+        <p id="mb-status" class="muted small">Waiting for a Pico detail frame.</p>
+        <div class="mb-rows">
+          <div class="mb-row"><span>feedback</span><b id="mb-feedback">--</b></div>
+          <div class="mb-row"><span>board</span><b id="mb-board">--</b></div>
+          <div class="mb-row"><span>battery</span><b id="mb-battery">--</b></div>
+          <div class="mb-row"><span>position</span><b id="mb-position">--</b></div>
+        </div>
+        <p class="muted small hint">
+          Every value here comes from the STM32's 30-byte feedback frame, forwarded
+          by the Pico in DETAIL. Status names follow the pinned mainboard enum
+          (`status_code_mcb_t`); the battery thresholds are the robot.toml limits.
+          Position is the STM32's accumulated hall count per wheel.
+        </p>
+      </section>
+
+      <section class="card settings-card swd-card">
+        <div class="card-head">
+          <h2>Debug link (SWD)</h2>
+          <span id="swd-state" class="badge">--</span>
+        </div>
+        <p id="swd-summary" class="muted small">Not checked yet.</p>
+        <div id="swd-targets" class="swd-targets"></div>
+        <p id="swd-core" class="muted small"></p>
+        <p id="swd-flash" class="muted small"></p>
+        <div class="home-controls">
+          <button id="swd-refresh" class="ghost" type="button">Check link</button>
+          <span id="swd-status" class="muted small">--</span>
+        </div>
+        <p class="muted small hint">
+          Read-only: the service attaches OpenOCD on the Pi's SPI0 link and reads
+          the debug port without halting or writing the Pico. A wiring fault or a
+          core left halted shows up here before a flash attempt fails.
+        </p>
+      </section>
+
       <section class="card settings-card network-card">
         <div class="card-head"><h2>Network</h2><span class="muted small">Wi-Fi and uplink</span></div>
         <p id="net-summary" class="net-summary muted small"></p>

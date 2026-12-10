@@ -95,6 +95,19 @@ const ui = {
   apClientsCount: el("ap-clients-count"),
   profiles: el("profiles"),
   profilesStatus: el("profiles-status"),
+  swdState: el("swd-state"),
+  swdSummary: el("swd-summary"),
+  swdTargets: el("swd-targets"),
+  swdCore: el("swd-core"),
+  swdFlash: el("swd-flash"),
+  mbState: el("mb-state"),
+  mbStatus: el("mb-status"),
+  mbFeedback: el("mb-feedback"),
+  mbBoard: el("mb-board"),
+  mbBattery: el("mb-battery"),
+  mbPosition: el("mb-position"),
+  swdStatus: el("swd-status"),
+  swdRefresh: el("swd-refresh"),
   settings: el("settings"),
   clock: el("clock"),
 };
@@ -119,6 +132,8 @@ let clientLinkTimer = null;
 // whether the link is degrading before the lease actually dies.
 let tickAborts = 0;
 let lastAbortAt = null;
+// One debug-port attach at a time; the endpoint itself is slow.
+let swdInFlight = false;
 const rttHistory = [];
 let logCursor = 0;
 let logLive = true;
@@ -226,6 +241,7 @@ function showView(view) {
     controlActive = false;
     resetStick();
     refreshInterfaces();
+    refreshSwd();
   } else {
     redrawCanvases();
   }
@@ -480,6 +496,7 @@ function render() {
   renderControlLink(control, telemetry, stale);
 
   renderDetail(detail, stale);
+  renderMainboard(detail, telemetry, limits, detailFresh);
   renderAlert();
   renderHome(snapshot.home, limits);
 
@@ -649,6 +666,11 @@ function renderLinkChips(detail, detailFresh, limits) {
     ui.mbChip.textContent = "MB --";
     ui.mbChip.className = "chip bad";
     ui.mbChip.title = "Pico ↔ mainboard: no feedback frame";
+  } else if (detail.statusCode !== 0) {
+    ui.mbChip.textContent = "MB FAULT";
+    ui.mbChip.className = "chip bad";
+    ui.mbChip.title =
+      `mainboard reports ${detail.mainboardStatus || `code ${detail.statusCode}`}`;
   } else if (detail.mainboardAgeMs <= limits.commandTimeoutMs) {
     ui.mbChip.textContent = "MB OK";
     ui.mbChip.className = "chip ok";
@@ -752,6 +774,86 @@ function snapshotDrift() {
 
 // Only non-zero totals are worth showing; an all-zero row means none of the
 // counter-only guards has fired since boot.
+// The mainboard status byte is the only place its own guards surface: battery,
+// temperature, hall sensors and an inactivity watchdog. The Pico forwards the
+// raw code and the decoded label; the raw code keeps an unknown value visible
+// instead of letting it read as healthy.
+const MAINBOARD_HINTS = {
+  "battery low": "pack below the mainboard's low-battery level",
+  "over temperature": "mainboard above its temperature limit",
+  "hall L": "left wheel hall sensor missing",
+  "hall R": "right wheel hall sensor missing",
+  inactivity: "mainboard stopped receiving commands",
+};
+
+function renderMainboard(detail, telemetry, limits, fresh) {
+  if (!detail) {
+    ui.mbState.textContent = "--";
+    ui.mbState.className = "badge";
+    ui.mbStatus.textContent = "Waiting for a Pico detail frame.";
+    ui.mbStatus.className = "muted small";
+    for (const element of [ui.mbFeedback, ui.mbBoard, ui.mbBattery, ui.mbPosition]) {
+      element.textContent = "--";
+      element.className = "";
+      element.title = "";
+    }
+    return;
+  }
+
+  const label = detail.mainboardStatus;
+  const sentence =
+    detail.statusCode === 0
+      ? "No fault reported by the mainboard."
+      : `Mainboard reports ${label || `code ${detail.statusCode}`}: ` +
+        `${label ? MAINBOARD_HINTS[label] : "unrecognised status code"}.`;
+  if (detail.statusCode === 0) {
+    ui.mbState.textContent = fresh ? "OK" : "STALE";
+    ui.mbState.className = "badge" + (fresh ? " on" : "");
+    ui.mbStatus.textContent = fresh
+      ? sentence
+      : "No fresh DETAIL frame; showing the last one received.";
+    ui.mbStatus.className = "small" + (fresh ? " muted" : " warn-text");
+  } else {
+    ui.mbState.textContent = label ? label.toUpperCase() : `CODE ${detail.statusCode}`;
+    ui.mbState.className = "badge bad";
+    ui.mbStatus.textContent = fresh ? sentence : `${sentence} DETAIL is stale.`;
+    ui.mbStatus.className = "small bad-text";
+  }
+
+  const age = detail.mainboardAgeMs;
+  const lost = detail.mainboardLinkLostCount;
+  ui.mbFeedback.textContent =
+    `${age == null ? "no frame" : `${age} ms`} · limit ${limits.commandTimeoutMs} ms · ${lost} lost`;
+  ui.mbFeedback.className =
+    age == null ? "bad-text" : age > limits.commandTimeoutMs ? "warn-text" : "";
+  ui.mbFeedback.title =
+    "Age of the newest STM32 feedback frame as the Pico sees it, and the " +
+    "cumulative mainboard-link-lost counter since the Pico booted";
+
+  ui.mbBoard.textContent =
+    `board ${detail.boardTempC.toFixed(1)} °C · ` +
+    `current R ${detail.currentRA.toFixed(1)} / L ${detail.currentLA.toFixed(1)} A`;
+  ui.mbBoard.className = "";
+  ui.mbBoard.title = "Mainboard temperature and per-wheel phase current";
+
+  if (telemetry) {
+    ui.mbBattery.textContent =
+      `${telemetry.batteryV.toFixed(2)} V · ${detail.charging ? "charging" : "not charging"}`;
+    ui.mbBattery.className = batteryClass(telemetry.batteryV, limits);
+  } else {
+    ui.mbBattery.textContent = "--";
+    ui.mbBattery.className = "";
+  }
+  ui.mbBattery.title =
+    `Measured by the mainboard and forwarded by the Pico; ` +
+    `warn ${limits.voltageWarnV} V · derate ${limits.voltageDerateV} V · ` +
+    `stop ${limits.voltageStopV} V`;
+
+  ui.mbPosition.textContent = `R ${detail.posR} · L ${detail.posL}`;
+  ui.mbPosition.className = "";
+  ui.mbPosition.title = "Accumulated hall count per wheel, as the mainboard integrates it";
+}
+
 function counterSummary(detail) {
   const rows = [
     ["crc", detail.crcFailureCount],
@@ -819,10 +921,20 @@ function renderAlert() {
     ui.alertBanner.classList.add("hidden");
     return;
   }
-  let reason = lastStop;
-  if (!reason) {
-    const fault = snapshot.detail && snapshot.detail.lastFault;
-    if (fault) reason = { level: "error", text: `Pico fault: ${fault}`, at: null };
+  // A live mainboard fault outranks the previous stop reason: it is the
+  // hardware saying it will not drive, not history.
+  let reason = null;
+  const detail = snapshot.detail;
+  const fresh =
+    detail &&
+    snapshot.detailAgeMs + snapshotDrift() <= snapshot.limits.telemetryTimeoutMs * 2;
+  if (fresh && detail.statusCode !== 0) {
+    const label = detail.mainboardStatus || `code ${detail.statusCode}`;
+    reason = { level: "error", text: `Mainboard: ${label}`, at: null };
+  }
+  if (!reason) reason = lastStop;
+  if (!reason && detail && detail.lastFault) {
+    reason = { level: "error", text: `Pico fault: ${detail.lastFault}`, at: null };
   }
   if (!reason || alertDismissed) {
     ui.alertBanner.classList.add("hidden");
@@ -1569,6 +1681,7 @@ function bindEvents() {
 
   ui.netScan.addEventListener("click", scanNetworks);
   ui.netConnect.addEventListener("click", connectNetwork);
+  ui.swdRefresh.addEventListener("click", refreshSwd);
   ui.profiles.addEventListener("click", handleProfileAction);
   ui.settings.addEventListener("click", () => {
     location.hash = settingsVisible() ? "" : "#settings";
@@ -1577,6 +1690,114 @@ function bindEvents() {
   ui.netList.addEventListener("change", () => {
     if (ui.netList.value) ui.netSsid.value = ui.netList.value;
   });
+}
+
+// ----------------------------------------------------------------- debug link
+
+async function refreshSwd() {
+  if (!loggedIn || swdInFlight) return;
+  swdInFlight = true;
+  ui.swdRefresh.disabled = true;
+  ui.swdStatus.textContent = "checking…";
+  ui.swdStatus.className = "muted small";
+  try {
+    renderSwd(await api("/api/swd"));
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      setSwdBadge("error");
+      ui.swdSummary.textContent = "debug link unavailable";
+      ui.swdTargets.replaceChildren();
+      ui.swdCore.textContent = "";
+      ui.swdStatus.textContent = error.message;
+      ui.swdStatus.className = "muted small bad-text";
+    }
+  } finally {
+    swdInFlight = false;
+    ui.swdRefresh.disabled = false;
+  }
+}
+
+function renderSwd(data) {
+  const link = [data.device, data.clockKhz != null ? `${data.clockKhz} kHz` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  if (!data.available) {
+    setSwdBadge("error");
+    ui.swdSummary.textContent = link;
+    ui.swdTargets.replaceChildren();
+    ui.swdCore.textContent = "";
+    ui.swdCore.className = "muted small";
+    ui.swdFlash.textContent = "";
+    ui.swdFlash.className = "muted small";
+    ui.swdStatus.textContent = data.error || "no SWD response";
+    ui.swdStatus.className = "muted small bad-text";
+    return;
+  }
+
+  setSwdBadge("ok");
+  const identity = [data.dpVersion, data.dpidr ? `DPIDR ${data.dpidr}` : ""]
+    .filter(Boolean)
+    .join(" · ");
+  ui.swdSummary.textContent = [link, identity].filter(Boolean).join(" · ");
+
+  const fragment = document.createDocumentFragment();
+  for (const target of data.targets || []) {
+    const row = document.createElement("div");
+    row.className = "swd-target";
+    const name = document.createElement("b");
+    name.textContent = target.name;
+    const limits = [];
+    if (target.breakpoints != null) limits.push(`${target.breakpoints} bp`);
+    if (target.watchpoints != null) limits.push(`${target.watchpoints} wp`);
+    const detail = document.createElement("span");
+    detail.className = "swd-detail";
+    detail.textContent = [`${target.processor} ${target.revision}`, limits.join(" / ")]
+      .filter(Boolean)
+      .join(" · ");
+    row.append(name, detail);
+    fragment.append(row);
+  }
+  ui.swdTargets.replaceChildren(fragment);
+
+  const core = [
+    data.haltReason
+      ? `core ${data.coreState || "unknown"} (${data.haltReason})`
+      : `core ${data.coreState || "unknown"}`,
+  ];
+  if (data.uptimeMs != null) core.push(`up ${formatUptime(data.uptimeMs)}`);
+  if (data.resetCause) core.push(`last reset ${data.resetCause}`);
+  ui.swdCore.textContent = core.join(" · ");
+  ui.swdCore.className =
+    "muted small" + (data.resetCause && data.resetCause !== "power-on" ? " warn-text" : "");
+
+  if (data.imageValid != null) {
+    const flash = [data.imageValid ? "flash image valid" : "flash image not bootable"];
+    if (data.stackPointer) flash.push(`SP ${data.stackPointer}`);
+    if (data.resetVector) flash.push(`reset ${data.resetVector}`);
+    ui.swdFlash.textContent = flash.join(" · ");
+    ui.swdFlash.className =
+      "muted small" + (data.imageValid === false ? " bad-text" : "");
+  } else {
+    ui.swdFlash.textContent = "";
+    ui.swdFlash.className = "muted small";
+  }
+  ui.swdStatus.textContent = `checked ${new Date().toLocaleTimeString()}`;
+}
+
+function formatUptime(ms) {
+  const seconds = Math.floor(ms / 1000);
+  if (seconds < 60) return `${seconds} s`;
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return `${minutes} m`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) return `${hours} h ${minutes % 60} m`;
+  return `${Math.floor(hours / 24)} d ${hours % 24} h`;
+}
+
+function setSwdBadge(state) {
+  ui.swdState.textContent = state === "ok" ? "ok" : state === "error" ? "error" : "--";
+  ui.swdState.className =
+    "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
 }
 
 // ----------------------------------------------------------------- network

@@ -253,7 +253,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::LoggingConfig;
+    use crate::config::{LoggingConfig, SwdConfig};
     use crate::protocol::{
         HomeMode, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
         TELEMETRY_PAYLOAD_LEN,
@@ -305,6 +305,7 @@ mod tests {
             "test".to_owned(),
             "/dev/null".to_owned(),
             &logging,
+            SwdConfig::default(),
         )
     }
 

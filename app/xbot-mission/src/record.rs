@@ -222,6 +222,7 @@ impl Recorder {
             current_l_a: detail.current_l_a,
             board_temp_c: detail.board_temp_c,
             status_code: detail.status_code,
+            mainboard_status: detail.mainboard_status,
             charging: detail.charging,
             last_fault: detail.last_fault,
         };
@@ -344,6 +345,7 @@ struct DetailLine<'a> {
     current_l_a: f32,
     board_temp_c: f32,
     status_code: u8,
+    mainboard_status: Option<&'a str>,
     charging: bool,
     last_fault: Option<&'a str>,
 }
@@ -564,6 +566,8 @@ mod tests {
             current_l_a: 3.4,
             board_temp_c: 41.2,
             status_code: 3,
+            mainboard_status: Some("hall L"),
+            compass_point: "N",
             charging: true,
             last_fault: Some("tilt_cutoff"),
             imu_timeout_count: 0,

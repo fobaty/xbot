@@ -118,6 +118,24 @@ DETAIL into one JSON snapshot.
   signal quality; an Ethernet link shows its address instead. It also lists the
   clients associated with the access point and the saved station profiles, with
   actions to switch or delete them.
+- The **Mainboard (STM32)** card on the Settings page surfaces what the Pico
+  receives in the 30-byte feedback frame: the decoded `status_code_mcb_t`
+  fault (battery, over-temperature, either hall sensor, inactivity) with the
+  raw code kept visible when it is unknown, the feedback age against
+  `command_timeout_ms` and the link-lost total, the mainboard temperature and
+  per-wheel current, the pack voltage with the `robot.toml` thresholds, and the
+  accumulated hall position of each wheel. A non-zero status also turns the
+  top-bar `MB` chip into `MB FAULT` and raises the alert banner, so it is
+  visible while driving and not only on the Settings page.
+- The **Debug link (SWD)** card on the same page checks the Pico's debug port
+  from the Pi's SPI0 link without a shell. It attaches OpenOCD, reports the
+  DPIDR, both Cortex-M33 targets with their breakpoint and watchpoint counts,
+  the core state from `DHCSR` and the halt reason from `DFSR`, the timer uptime,
+  the latched `POWMAN_CHIP_RESET` cause (power-on, brown-out, watchdog,
+  debugger) and the reset vector from flash. It never halts, resets or writes
+  the Pico, so a wiring fault or a core left halted by another debugger is
+  visible before a flash attempt fails. `[swd] device` and `speed_khz` default
+  to the wiring in `docs/wiring.md`.
 - Sessions use an `HttpOnly`, `SameSite=Strict` cookie and a constant-time
   password check. The service is intended for a local AP or trusted bench LAN,
   not for internet exposure.

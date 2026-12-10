@@ -22,6 +22,8 @@ pub struct Config {
     pub ui: UiConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
+    #[serde(default)]
+    pub swd: SwdConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -89,6 +91,33 @@ impl Default for LoggingConfig {
     }
 }
 
+/// Read-only SWD diagnostics for the Pico link. The device is the same SPI0
+/// node the deployment scripts flash on; the service only ever attaches.
+#[derive(Clone, Debug, Deserialize)]
+pub struct SwdConfig {
+    #[serde(default = "default_swd_device")]
+    pub device: String,
+    #[serde(default = "default_swd_speed_khz")]
+    pub speed_khz: u32,
+}
+
+fn default_swd_device() -> String {
+    "/dev/spidev0.0".to_owned()
+}
+
+fn default_swd_speed_khz() -> u32 {
+    1000
+}
+
+impl Default for SwdConfig {
+    fn default() -> Self {
+        Self {
+            device: default_swd_device(),
+            speed_khz: default_swd_speed_khz(),
+        }
+    }
+}
+
 fn default_name() -> String {
     "XBOT".to_owned()
 }
@@ -140,6 +169,12 @@ impl Config {
         }
         if self.logging.directory.as_os_str().is_empty() {
             return Err("[logging] directory must not be empty".to_owned());
+        }
+        if self.swd.device.trim().is_empty() {
+            return Err("[swd] device must not be empty".to_owned());
+        }
+        if !(1..=24_000).contains(&self.swd.speed_khz) {
+            return Err("[swd] speed_khz must be in 1..=24000".to_owned());
         }
         if self.logging.max_file_mb == 0 {
             return Err("[logging] max_file_mb must be at least 1".to_owned());
@@ -211,6 +246,23 @@ name = "XBOT bench"
         let many_files = format!("{}\n[logging]\nmax_files = 100\n", sample());
         assert!(Config::parse(&many_files).is_err());
         let fast = format!("{}\n[logging]\ntelemetry_hz = 500\n", sample());
+        assert!(Config::parse(&fast).is_err());
+    }
+
+    #[test]
+    fn an_absent_swd_section_uses_the_robot_link() {
+        let config = Config::parse(sample()).unwrap();
+        assert_eq!(config.swd.device, "/dev/spidev0.0");
+        assert_eq!(config.swd.speed_khz, 1000);
+    }
+
+    #[test]
+    fn swd_settings_are_validated() {
+        let empty = format!("{}\n[swd]\ndevice = \" \"\n", sample());
+        assert!(Config::parse(&empty).is_err());
+        let zero = format!("{}\n[swd]\nspeed_khz = 0\n", sample());
+        assert!(Config::parse(&zero).is_err());
+        let fast = format!("{}\n[swd]\nspeed_khz = 50000\n", sample());
         assert!(Config::parse(&fast).is_err());
     }
 

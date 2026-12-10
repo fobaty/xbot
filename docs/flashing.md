@@ -296,6 +296,13 @@ Commands and replies are owned by [`protocol.md`](protocol.md#usb-console-text-p
 
 ### 5.5 SWD troubleshooting
 
+On the robot the same check costs one click: the **Settings** page of
+`xbot-mission` carries a read-only **Debug link (SWD)** card. It attaches
+OpenOCD on the Pi's SPI0 link, reports the DPIDR, both targets, the `DHCSR`
+core state, the uptime and the last reset cause, and never halts or writes the
+Pico. A red `cannot read IDR` there means the same wiring fault as a failed
+flash.
+
 | Symptom | Check |
 |---|---|
 | `... is missing; enable SPI0 and reboot` | SPI0 is disabled; rerun `deploy/swd/install.sh` and reboot |

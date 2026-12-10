@@ -366,6 +366,47 @@ input:focus, select:focus, button:focus-visible {
 .home-controls #home-status { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
 .hint { margin: 0; line-height: 1.5; }
 
+.mb-rows { display: grid; gap: 5px; }
+.mb-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.mb-row span {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 10px;
+}
+.mb-row b {
+  font-family: ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.swd-targets { display: grid; gap: 5px; }
+.swd-target {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.swd-target b { font-family: ui-monospace, monospace; }
+.swd-target .swd-detail { color: var(--muted); font-size: 11px; text-align: right; }
+.badge.bad { color: var(--bad); border-color: rgba(255, 92, 92, 0.5); }
+
 .events {
   list-style: none;
   margin: 0;

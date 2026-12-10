@@ -16,6 +16,14 @@ device = "/dev/serial0"
 [ui]
 name = "XBOT"
 
+[swd]
+# Read-only debug-port status on the Settings page. This is the same SPI0 link
+# the deployment scripts flash over; the service only attaches, reads and
+# detaches, and never halts or writes the Pico. Leave the defaults unless the
+# link was rewired.
+device = "/dev/spidev0.0"
+speed_khz = 1000
+
 [logging]
 # JSONL archive of telemetry and service events. The service always keeps an
 # in-memory tail for the page (400 events plus the newest 400 telemetry and

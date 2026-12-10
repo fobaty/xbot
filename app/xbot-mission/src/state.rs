@@ -15,7 +15,7 @@ use serde::Serialize;
 use tokio::sync::{Mutex, RwLock};
 use xbot_core::state::State;
 
-use crate::config::LoggingConfig;
+use crate::config::{LoggingConfig, SwdConfig};
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::protocol::{
     Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioLink, Telemetry, AUTHORITY_CONSOLE,
@@ -924,6 +924,8 @@ pub struct MissionState {
     inner: RwLock<Inner>,
     pub sessions: Mutex<HashMap<String, Instant>>,
     pub logs: Recorder,
+    /// Read-only diagnostics for the Pico link on SPI0.
+    pub swd: SwdConfig,
     password: String,
     name: String,
 }
@@ -934,6 +936,7 @@ impl MissionState {
         name: String,
         device: String,
         logging: &LoggingConfig,
+        swd: SwdConfig,
     ) -> Arc<Self> {
         // Logging is diagnostic, never a reason to keep the robot offline. A
         // read-only or missing directory downgrades to the in-memory tail only.
@@ -945,6 +948,7 @@ impl MissionState {
             inner: RwLock::new(Inner::new(device, Instant::now(), logger.clone())),
             sessions: Mutex::new(HashMap::new()),
             logs: logger,
+            swd,
             password,
             name,
         })
@@ -1280,6 +1284,8 @@ mod tests {
             current_l_a: 0.0,
             board_temp_c: 30.0,
             status_code: 0,
+            mainboard_status: None,
+            compass_point: "N",
             charging: false,
             last_fault,
             imu_timeout_count: 0,
