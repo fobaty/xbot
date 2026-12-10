@@ -10,11 +10,15 @@ mod mainboard;
 mod mission;
 mod radio;
 mod shared;
+mod tof;
 mod watchdog;
 
 use embassy_executor::Spawner;
 use embassy_futures::join::join3;
-use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, DMA_CH2, DMA_CH3, I2C1, PIO0, UART0, UART1, USB};
+use embassy_rp::gpio::{Level, Output};
+use embassy_rp::peripherals::{
+    DMA_CH0, DMA_CH1, DMA_CH2, DMA_CH3, I2C0, I2C1, PIO0, UART0, UART1, USB,
+};
 use embassy_rp::pio_programs::uart::{PioUartRx, PioUartRxProgram, PioUartTx, PioUartTxProgram};
 use embassy_rp::watchdog::Watchdog as RpWatchdog;
 use embassy_rp::{bind_interrupts, dma, i2c, pio, uart, usb};
@@ -44,6 +48,7 @@ bind_interrupts!(struct Irqs {
     UART1_IRQ => uart::InterruptHandler<UART1>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>, dma::InterruptHandler<DMA_CH2>, dma::InterruptHandler<DMA_CH3>;
     I2C1_IRQ => i2c::InterruptHandler<I2C1>;
+    I2C0_IRQ => i2c::InterruptHandler<I2C0>;
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
 });
 
@@ -166,6 +171,18 @@ async fn main(spawner: Spawner) {
     i2c_config.frequency = config.links.imu_i2c_hz;
     let i2c = i2c::I2c::new_async(p.I2C1, p.PIN_3, p.PIN_2, Irqs, i2c_config);
     spawn_task!(spawner, imu::imu_task(i2c, config));
+
+    // The ToF owns I2C0 (GP1 SCL / GP0 SDA) so its microcode upload can never
+    // stall the IMU. LPn is driven high explicitly: the module's I2C interface
+    // is only enabled while that line is high. Boot never waits for the sensor;
+    // the task retries and the gate stays open meanwhile.
+    let mut tof_i2c_config = i2c::Config::default();
+    tof_i2c_config.frequency = config.links.tof_i2c_hz;
+    let tof_i2c = i2c::I2c::new_async(p.I2C0, p.PIN_1, p.PIN_0, Irqs, tof_i2c_config);
+    spawn_task!(
+        spawner,
+        tof::tof_task(tof_i2c, Output::new(p.PIN_8, Level::High), config)
+    );
 
     spawn_task!(spawner, balance::balance_task(config));
     spawn_task!(

@@ -7,9 +7,10 @@
 //! literal. `robot.toml` remains the single source of truth.
 
 use xbot_core::config::{
-    ControlConfig, LimitConfig, LinkConfig, RobotConfig, TimingConfig, VoltageConfig,
+    ControlConfig, LimitConfig, LinkConfig, RobotConfig, TimingConfig, TofConfig, VoltageConfig,
 };
 use xbot_core::error::CoreError;
+use xbot_core::tof::GateConfig;
 use xbot_fw_codec::radio::ChannelMap;
 
 include!(concat!(env!("OUT_DIR"), "/robot_config.rs"));
@@ -50,6 +51,20 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
             radio_baud: RADIO_BAUD,
             mission_baud: MISSION_BAUD,
             imu_i2c_hz: IMU_I2C_HZ,
+            tof_i2c_hz: TOF_I2C_HZ,
+        },
+        tof: TofConfig {
+            enabled: TOF_ENABLED,
+            range_hz: TOF_RANGE_HZ,
+            gate: GateConfig {
+                stop_mm: TOF_STOP_MM,
+                clear_mm: TOF_CLEAR_MM,
+                min_valid_mm: TOF_MIN_VALID_MM,
+                max_valid_mm: TOF_MAX_VALID_MM,
+                release_hold_ms: TOF_RELEASE_HOLD_MS,
+                stale_ms: TOF_STALE_MS,
+                zone_mask: TOF_ZONE_MASK,
+            },
         },
         wheel_radius_m: WHEEL_RADIUS_M,
     };

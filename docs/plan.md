@@ -214,6 +214,36 @@ safe assumption. The first implementation is a lightweight Rust stack; if it
 saturates the board, G7 chooses a larger Pi or compute module instead of removing
 safety margins.
 
+## T — Forward ToF (VL53L5CX)
+
+Goal: a forward-facing multizone ToF gives the Pico a local obstacle-distance
+source, so a radio- or mission-driven robot can stop before a wall even when the
+Pi link is down. The final home is the Pico: radio control never traverses the
+mission computer, so a Pi-only sensor cannot protect a radio-driven robot. The
+Pi is a bring-up and dashboard consumer only.
+
+The shipped grid is 4×4: 16 zones with a status byte fit the frozen 53-byte
+mission payload exactly. 8×8 is a later option and needs a chunked frame; the
+gate already accepts 64-zone slices, so only the wire format would change.
+
+The sensor is an assist, not a safety-rated interlock. It may only remove
+forward motion; it never arms, never raises a speed limit and never replaces the
+kill switch. Sensor loss is a warning, not a fault that disables the robot,
+unless the safety review decides otherwise.
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| T1 | Identify the received module: supply and I/O voltage, `LPn`/`PWR_EN`/`INT`, factory address `0x29`; record it in `hardware.md` and `bom.md` | partial | Photos show `VIN GND SCL SDA INT LPn` and a 5-pin LDO; measure the LDO output and idle SDA/SCL before the first 5 V feed |
+| T2 | Assign a dedicated Pico I2C bus and the exposed `LPn`; record in `wiring.md` before wiring | done | I2C0 on GP1 SCL / GP0 SDA, `LPn` on GP8, `INT` optional on GP9; BNO055 stays alone on I2C1 |
+| T3 | Bring the module up on the Pi with ST ULD: 4×4 and 8×8, real range, FoV, current, floor false positives | planned | Range, current, FoV and a floor-zone mask recommendation are recorded; module firmware version is logged |
+| T4 | Pico task: pinned pure-Rust `vl53-8x8` driver on I2C0, boot-time upload off the balance path, latest-value snapshot and retry logging | code complete, hardware unverified | Boot never waits for the sensor; 4×4 at the configured rate; I2C errors retry without touching the control loop; GP10 jitter is unchanged |
+| T5 | Host-tested obstacle gate in `xbot-core`: masked zones, enter/clear hysteresis, staleness; applied after arbitration and before the controller | done | Tests cover trigger, hysteresis, floor mask, invalid target status and a stale sensor; the gate zeroes the setpoint, never the bridges |
+| T6 | `TOF` mission frame `0x09` (4×4 distance and status) plus a dashboard tile; no `DETAIL` change | done | Golden tests on both sides; unknown-type hosts ignore it; the tile shows frame age and the blocked flag |
+| T7 | Safety review: trigger semantics, reverse escape, sensor-loss policy and radio interaction | in review | `safety.md` defines the gate; operator takeover and kill switch are unchanged; `[tof] enabled` stays one flip away |
+
+T3 is a temporary bench step. It de-risks the module and the microcode upload but
+does not create a second control path.
+
 ## V — Firmware versions and rollback
 
 | ID | Task | Status | Done when |
@@ -258,6 +288,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D10 | Automation scripting | Declarative `log`/`wait`/`emit` first; Rhai behind capabilities next; WASM only for third-party code |
 | D11 | Automation authority | No autonomous arming and no direct device access; a future motion step proposes only inside an operator-held lease |
 | D12 | Task authoring | Structured UI form plus editable TOML; never a free-form shell or raw setpoint |
+| D13 | ToF gate while an obstacle is inside the stop distance | Implemented: clamp the forward component to zero, keep steering and allow reverse; release after `clear_mm` holds for `release_hold_ms`; stale or missing sensor opens the gate. Bench sign check remains |
 
 ## Out of scope for now
 

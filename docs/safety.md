@@ -94,6 +94,23 @@ open-loop way to energise the motors while disarmed. The web STOP is not an
 emergency stop: it zeroes mission setpoints and latches web ARM off, while the
 hardware kill switch remains the emergency path.
 
+## Forward obstacle assist
+
+The forward ToF is an assist, not a safety-rated interlock. While a fresh frame
+shows a masked zone at or below `[tof] stop_mm`, the balance task clamps the
+forward component of the arbitrated setpoint to zero. Steering and reverse stay
+available so the operator can escape, the bridges stay enabled and balancing is
+never disabled. Forward motion returns only after every masked zone stays beyond
+`clear_mm` for `release_hold_ms`.
+
+Sensor loss cannot stop the robot: a missing or stale frame (older than
+`[tof] stale_ms`) opens the gate, because losing the assist must not leave a
+balancing robot without forward authority. The gate runs after arbitration and
+before the controller, so it applies equally to console, radio and mission
+authority and can never add motion, raise a limit or arm the robot. `[tof]
+enabled = false` keeps the frame in telemetry but turns the clamp off entirely.
+The bottom grid row is masked because it sees the floor.
+
 ## Watchdog chain
 
 1. The Pico watchdog starts on the first armed cycle and is fed only after a

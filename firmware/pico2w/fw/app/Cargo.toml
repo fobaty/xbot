@@ -26,5 +26,8 @@ static_cell = "2.1"
 heapless = "0.9"
 embedded-hal-async = "1.0"
 embedded-io-async = { version = "0.7.0", features = ["defmt"] }
+# Pinned on purpose: the driver is new, so the exact revision is part of the
+# reviewed image. Pure Rust, no C toolchain; it uploads the ST microcode itself.
+vl53-8x8 = "=0.3.0"
 
 cortex-m-rt = "0.7"

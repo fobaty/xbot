@@ -63,6 +63,9 @@ wheel_radius_m = 0.0825
 radio_baud = 420000
 mission_baud = 460800
 imu_i2c_hz = 400000
+# Dedicated bus for the forward ToF on I2C0. The BNO055 keeps I2C1 to itself,
+# so the 84 KB ToF microcode upload can never stall the 100 Hz IMU.
+tof_i2c_hz = 400000
 # Read from the pinned STM32F103 build tree (firmware/stm32f103/xbot-fork/Inc/config.h,
 # USART2_BAUD). The physical left-cable rate is still on the bench checklist in
 # docs/wiring.md; the conflicting jbot value 115200 was not copied.
@@ -159,6 +162,28 @@ pitch_trim_deg = -1.4
 # the forward wheel direction; flip the sign after the bench push test if the
 # robot drives backwards.
 drive_tilt_limit_deg = 10.0
+
+[tof]
+# Forward obstacle assist (VL53L5CX class, 4x4, I2C0). It is not a safety-rated
+# interlock: while a fresh frame shows a masked zone at or below `stop_mm`, the
+# balance task removes the forward component of the arbitrated setpoint. It
+# never arms, never raises a limit and never touches reverse or steering.
+# Without a fresh frame the gate opens and the robot behaves exactly as before.
+enabled = true
+# 4x4 zones at 15 Hz. 8x8 would need a chunked mission frame; the forward mask
+# below is the 3 non-floor rows of the 4x4 grid.
+range_hz = 15
+stop_mm = 400
+clear_mm = 600
+min_valid_mm = 50
+max_valid_mm = 4000
+# The masked zones must stay clear this long before forward motion returns.
+release_hold_ms = 300
+# At 15 Hz a frame is 67 ms old; three missed frames mean the assist is gone.
+stale_ms = 200
+# Zone index = row * 4 + column, row 0 is the top of the frame. 0x0FFF covers
+# rows 0..2 and excludes the floor row (12..15), which sees the ground.
+zone_mask = 4095
 
 [bench]
 # Open-loop motor test driven from the console. The demand is normalised

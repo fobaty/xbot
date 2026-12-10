@@ -40,6 +40,7 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Radio TX (**added**) | 1 | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 ch | Operator input; optional arming source |
 | Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
+| ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, about 3.3 V I/O | Forward obstacle assist |
 | DC-DC (**added**) | 1 | At least 60 V input, 5 V / 1.5 A output, 2 A branch fuse | Pico, XR1, BNO055 |
 | Protection (**added**) | 1 | Main fuse about 30–40 A, latching kill switch in the battery line | Hardware emergency stop |
 
@@ -132,6 +133,7 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | Mainboard command/feedback | UART0 on GP16 TX / GP17 RX | STM32 PA3 / PA2 | [`protocol.md`](protocol.md) |
 | Radio | UART1 on GP4 TX / GP5 RX | XR1 RX / TX | CRSF in [`protocol.md`](protocol.md) |
 | IMU | I2C1 on GP2 SDA / GP3 SCL | BNO055 | `robot.toml` for rate |
+| Forward ToF | I2C0 on GP0 SDA / GP1 SCL, `LPn` on GP8 | VL53L5CX-class module | `robot.toml` for rate and gate |
 | Mission computer | PIO UART on GP6 TX / GP7 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
 | Timing marker | GP10 out | Logic analyser | One toggle per balance step |
 | Charge detect | GP11 in | STM32 PA12 candidate | Reserved, unimplemented in step 4 |
@@ -139,8 +141,10 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | Console | USB CDC-ACM | Host PC | `xbot-console`, debug only |
 | Programming | SWD from the Raspberry Pi (primary); USB mass storage (BOOTSEL) fallback | Pi / host PC | OpenOCD writes and verifies the ELF; `picotool` converts and verifies the UF2 fallback |
 
-GP0/GP1 are spare; the former torque-link mapping must not be reused. Full pin
-table and spare GPIO list are in [`wiring.md`](wiring.md).
+GP0/GP1 carry the dedicated ToF bus; the former torque-link mapping must not be
+reused. The sensor keeps its own bus so the 84 KB microcode upload can never
+stall the 100 Hz BNO055. Full pin table and spare GPIO list are in
+[`wiring.md`](wiring.md).
 
 ### 3.3 Mounting and wiring rules
 
@@ -308,7 +312,17 @@ the console joystick drives forward, backward and in both turn directions
 without a fall. The measured distances and the cable caveat are in
 [`getting-started.md` §10](getting-started.md#10-first-powered-run).
 
-### 10.3 Open powered-run tests
+### 10.3 Forward ToF bring-up
+
+- [ ] Power the Pico with the module unplugged: boot reaches `IDLE` and the dashboard shows `NO SENSOR`; there is no fault and no balance change.
+- [ ] Measure module `VIN`, its LDO output and idle `SDA`/`SCL`: all must read 3.3 V. Pico GPIO are not 5 V tolerant.
+- [ ] Wire `SDA` GP0, `SCL` GP1, `LPn` GP8 and a common ground; the boot log reports the detected variant and frames appear at the configured rate.
+- [ ] Confirm the 4×4 rows map top-of-frame to row 0 and that `zone_mask` excludes the floor row; adjust the mask if the mounting angle differs.
+- [ ] With wheels lifted, approach from the front: forward is removed at `stop_mm`, steering and reverse still respond, and forward returns after `clear_mm` holds for `release_hold_ms`.
+- [ ] Unplug the sensor while armed: the gate opens, the robot keeps balancing and reports a stale frame rather than a fault.
+- [ ] Only after the throttle sign check of `docs/getting-started.md` §9 and the T7 review, keep `[tof] enabled = true` for a powered run.
+
+### 10.4 Open powered-run tests
 
 - [ ] Measure continuous and peak torque per wheel and MOSFET temperature under load.
 - [ ] Verify pack cutoff and BMS behaviour under regeneration.

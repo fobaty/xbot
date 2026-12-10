@@ -18,6 +18,7 @@ pub mod error;
 pub mod filter;
 pub mod protocol;
 pub mod state;
+pub mod tof;
 pub mod units;
 
 pub use error::CoreError;

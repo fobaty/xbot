@@ -10,16 +10,17 @@ use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{
     decode_mission_block, encode_mission, MissionHeader, MISSION_FLAG_ARM, MISSION_FLAG_DISARM,
     TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_RADIO, TYPE_SETPOINT,
-    TYPE_TELEMETRY,
+    TYPE_TELEMETRY, TYPE_TOF,
 };
 use xbot_core::state::FaultCode;
+use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_4X4};
 use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
     decode_home_command, decode_setpoint_payload, encode_detail_payload, encode_home_base_payload,
-    encode_home_payload, encode_radio_payload, encode_telemetry_payload, DetailSnapshot,
-    HomeBaseSnapshot, HomeCommand, HomeSnapshot, RadioSnapshot, TelemetrySnapshot, DETAIL_NO_FAULT,
-    DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
-    TELEMETRY_PAYLOAD_LEN,
+    encode_home_payload, encode_radio_payload, encode_telemetry_payload, encode_tof_payload,
+    DetailSnapshot, HomeBaseSnapshot, HomeCommand, HomeSnapshot, RadioSnapshot, TelemetrySnapshot,
+    TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
+    RADIO_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
 };
 
 use crate::shared::{HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
@@ -130,12 +131,13 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
     let mut radio_sequence = 0u16;
     let mut home_sequence = 0u16;
     let mut home_base_sequence = 0u16;
+    let mut tof_sequence = 0u16;
     let mut tick = 0u32;
     loop {
         Timer::after(period).await;
         // Telemetry is independent of setpoint freshness: the web page must be
         // able to show state and arm rejection before it sends its first frame.
-        let (snapshot, detail, radio, home) = {
+        let (snapshot, detail, radio, home, tof) = {
             let runtime = RUNTIME.lock().await;
             let imu = runtime.last_imu;
             let feedback = runtime.last_feedback;
@@ -212,7 +214,20 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 progress: runtime.home.progress(),
                 mode: runtime.home.mode(),
             };
-            (snapshot, detail, radio, home)
+            let tof = TofSnapshot {
+                present: runtime.tof_zones.is_some(),
+                fresh: runtime.tof_fresh(config.tof.gate.stale_ms),
+                blocked: runtime.tof_blocked,
+                age_ms: runtime.tof_age_ms(),
+                distance_mm: runtime.tof_distance_mm,
+                zones: runtime.tof_zones.unwrap_or(
+                    [Zone {
+                        distance_mm: MAX_RANGE_MM,
+                        status: 255,
+                    }; ZONES_4X4],
+                ),
+            };
+            (snapshot, detail, radio, home, tof)
         };
         let mut payload = [0u8; TELEMETRY_PAYLOAD_LEN];
         if encode_telemetry_payload(&snapshot, &mut payload).is_err() {
@@ -295,6 +310,27 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
                 let _ = TELEMETRY_TX.try_send((encoded, length));
                 home_base_sequence = home_base_sequence.wrapping_add(1);
+            }
+        }
+
+        // The ToF grid is only useful while it is live; 10 Hz matches the
+        // detail cadence and leaves the 15 Hz sensor free to run faster.
+        if tick.is_multiple_of(5) {
+            let mut payload = [0u8; TOF_PAYLOAD_LEN];
+            if encode_tof_payload(&tof, &mut payload).is_err() {
+                continue;
+            }
+            let header = MissionHeader {
+                version: xbot_core::protocol::MISSION_VERSION,
+                kind: TYPE_TOF,
+                flags: 0,
+                seq: tof_sequence,
+                timestamp_us: Instant::now().as_micros() as u32,
+            };
+            let mut encoded = [0u8; ENCODED_CAPACITY];
+            if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
+                let _ = TELEMETRY_TX.try_send((encoded, length));
+                tof_sequence = tof_sequence.wrapping_add(1);
             }
         }
 

@@ -132,6 +132,11 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                         last_update_ms = Some(now);
                         let (throttle, steering) =
                             runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
+                        // The forward assist filters every authority equally:
+                        // radio, console and mission all pass through here. It
+                        // can only remove forward motion, never add any.
+                        let (throttle, steering) =
+                            runtime.gate_setpoint(&config, throttle, steering);
                         let measured_speed_rpm = runtime
                             .last_feedback
                             .map(|frame| frame.forward_speed_rpm())
@@ -165,6 +170,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 }
             } else if session_started_ms.take().is_some() {
                 last_update_ms = None;
+                // The gate is only meaningful while a setpoint can reach the
+                // controller; a disarmed robot must not show a stale block.
+                runtime.tof_blocked = false;
                 if let Some(active) = controller.as_mut() {
                     active.reset();
                 }

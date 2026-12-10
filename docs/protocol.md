@@ -174,6 +174,7 @@ Message types:
 | `0x06` | HOME_CMD | capture mode or baseline restore requested by the host (1 byte), repeated over three control periods |
 | `0x07` | HOME | capture phase, progress, reject reason and the effective trim (7 bytes), sent at 10 Hz |
 | `0x08` | HOME_BASE | compiled `[control] pitch_trim_deg` baseline, sent at 10 Hz |
+| `0x09` | TOF | forward 4×4 distances, the gate decision and the frame age (53 bytes), sent at 10 Hz |
 
 SETPOINT flags:
 
@@ -289,7 +290,32 @@ HOME_BASE payload:
 The host compares the effective trim in HOME with this baseline to show how far
 a RAM capture departed from `robot.toml`, and offers a restore when they differ.
 
-A host that does not know type `0x05` through `0x08` ignores it, so the frames
+TOF payload, offsets relative to the payload start. `flags` is the only field a
+host may use before checking the grid; the gate distance is the closest valid
+masked zone, so it never reports the floor row:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | flags: bit 0 snapshot present, bit 1 forward blocked, bit 2 fresh (inside `[tof] stale_ms`); other bits are reserved and must be zero. Fresh or blocked without present is invalid |
+| 1 | 2 | gate distance, `u16`, mm, `0xFFFF` when no masked zone is valid |
+| 3 | 2 | frame age, `u16`, ms, `0xFFFF` when no frame has arrived since boot |
+| 5 | 48 | 16 zones, row-major: distance `u16` little-endian in mm, then the ULD status byte. Row 0 is the top of the frame; zone index = row × 4 + column |
+
+Zone status 5 is a valid target, 6 is valid with a phase wrap, 9 is valid with a
+low signal and 255 means no target. Every other value is not trustworthy and
+the gate ignores the zone. The bottom row (zones 12–15) is masked because it
+sees the floor. The payload is exactly 53 bytes, the frozen maximum, so an 8×8
+grid would need a chunked frame. Golden vector: present and fresh, nearest
+1234 mm, age 67 ms, zone 0 at 1234 mm with status 5, every other zone at
+4000 mm with status 255:
+
+```
+05 D2 04 43 00  D2 04 05  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
+A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
+A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
+```
+
+A host that does not know type `0x05` through `0x09` ignores it, so the frames
 are additive to the existing version 2 mission link.
 
 Losing authority is not a stop. When the last authority (console heartbeat,

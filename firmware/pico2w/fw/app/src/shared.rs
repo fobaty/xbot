@@ -19,6 +19,7 @@ use xbot_core::config::RobotConfig;
 use xbot_core::control::SpeedBalanceConfig;
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
+use xbot_core::tof::{ObstacleGate, Zone, ZONES_4X4};
 use xbot_core::units::{home_relative_pitch, radians_to_degrees, setpoint_axis};
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::imu::ImuSample;
@@ -179,7 +180,20 @@ macro_rules! xdebug {
 pub static IMU_SAMPLES: Channel<CriticalSectionRawMutex, ImuSample, 4> = Channel::new();
 pub static FEEDBACK_FRAMES: Channel<CriticalSectionRawMutex, Feedback, 4> = Channel::new();
 pub static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new();
-pub static TELEMETRY_TX: Channel<CriticalSectionRawMutex, ([u8; 128], usize), 4> = Channel::new();
+/// Latest forward ToF grid. The balance task drains it before the gate update;
+/// a full channel means an older frame is superseded, which is intended.
+pub static TOF_SAMPLES: Channel<CriticalSectionRawMutex, TofSample, 4> = Channel::new();
+/// The producer may enqueue up to six frames in one tick (telemetry, detail,
+/// home, home baseline, ToF and radio), so the depth must exceed that burst or
+/// the trailing frames are discarded by `try_send` before the UART drains them.
+pub static TELEMETRY_TX: Channel<CriticalSectionRawMutex, ([u8; 128], usize), 8> = Channel::new();
+
+/// One converted 4×4 frame from the ToF task.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TofSample {
+    pub zones: [Zone; ZONES_4X4],
+    pub at_ms: u32,
+}
 
 /// Raw byte count from the right-cable debug bridge. The wire semantics are
 /// not defined in `docs/protocol.md`, so no frame is inferred here.
@@ -191,6 +205,15 @@ pub struct RuntimeState {
     pub last_healthy_ms: u32,
     pub last_imu_ms: u32,
     pub last_feedback_ms: u32,
+    /// Latest forward ToF grid, retained even while stale so the dashboard can
+    /// show how old the last frame is.
+    pub tof_zones: Option<[Zone; ZONES_4X4]>,
+    pub last_tof_ms: u32,
+    /// Gate state from the last balance update; telemetry reports it so the
+    /// page can distinguish "nothing in front" from "forward removed".
+    pub tof_blocked: bool,
+    pub tof_distance_mm: Option<u16>,
+    pub tof_gate: ObstacleGate,
     pub telemetry_enabled: bool,
     pub console_arm_attempts: u32,
     /// Last rejection reason reported to the log, so a 10 Hz heartbeat that
@@ -276,6 +299,11 @@ impl RuntimeState {
             last_healthy_ms: 0,
             last_imu_ms: 0,
             last_feedback_ms: 0,
+            tof_zones: None,
+            last_tof_ms: 0,
+            tof_blocked: false,
+            tof_distance_mm: None,
+            tof_gate: ObstacleGate::new(),
             telemetry_enabled: false,
             console_arm_attempts: 0,
             last_arm_rejection: None,
@@ -482,6 +510,10 @@ impl RuntimeState {
         let mut feedback = None;
         while let Ok(frame) = FEEDBACK_FRAMES.try_receive() {
             feedback = Some(frame);
+        }
+        while let Ok(sample) = TOF_SAMPLES.try_receive() {
+            self.tof_zones = Some(sample.zones);
+            self.last_tof_ms = sample.at_ms;
         }
         if imu.is_some() {
             self.last_imu_ms = now_ms();
@@ -706,6 +738,42 @@ impl RuntimeState {
 
     pub fn mainboard_age_ms(&self) -> u32 {
         now_ms().wrapping_sub(self.last_feedback_ms)
+    }
+
+    /// Age of the newest ToF frame, or `None` if the sensor never produced one.
+    pub fn tof_age_ms(&self) -> Option<u32> {
+        self.tof_zones
+            .map(|_| now_ms().wrapping_sub(self.last_tof_ms))
+    }
+
+    /// True when the newest frame is inside the configured freshness window.
+    pub fn tof_fresh(&self, stale_ms: u32) -> bool {
+        self.tof_age_ms().is_some_and(|age| age <= stale_ms)
+    }
+
+    /// Applies the stop-only forward assist to an arbitrated setpoint.
+    ///
+    /// The gate runs on the same update as the controller, so the release hold
+    /// is measured in controller steps. A stale or missing frame opens the gate:
+    /// losing the assist must not stop a balancing robot. `enabled = false`
+    /// keeps evaluating the zones for telemetry but returns the setpoint as is.
+    pub fn gate_setpoint(&mut self, config: &RobotConfig, throttle: f32, steer: f32) -> (f32, f32) {
+        let now = now_ms();
+        let zones = self.tof_zones;
+        let age = zones.map(|_| now.wrapping_sub(self.last_tof_ms));
+        let decision = self.tof_gate.update(
+            zones.as_ref().map(|zones| zones.as_slice()),
+            age,
+            now,
+            &config.tof.gate,
+        );
+        self.tof_distance_mm = decision.distance_mm;
+        self.tof_blocked = decision.blocked && config.tof.enabled;
+        if config.tof.enabled {
+            decision.limit_setpoint(throttle, steer)
+        } else {
+            (throttle, steer)
+        }
     }
 
     /// Starts or refreshes the open-loop bench motor test.

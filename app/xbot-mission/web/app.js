@@ -63,6 +63,11 @@ const ui = {
   wheelR: el("wheel-r"),
   wheelL: el("wheel-l"),
   age: el("age"),
+  tofState: el("tof-state"),
+  tofGrid: el("tof-grid"),
+  tofNearest: el("tof-nearest"),
+  tofAge: el("tof-age"),
+  tofGate: el("tof-gate"),
   authConsole: el("auth-console"),
   authRadio: el("auth-radio"),
   authMission: el("auth-mission"),
@@ -497,6 +502,7 @@ function render() {
 
   renderDetail(detail, stale);
   renderMainboard(detail, telemetry, limits, detailFresh);
+  renderTof(snapshot.tof);
   renderAlert();
   renderHome(snapshot.home, limits);
 
@@ -518,6 +524,75 @@ function render() {
   drawCompass(detail, stale);
   drawTrend();
   drawStick();
+}
+
+function renderTof(tof) {
+  if (!tof || !tof.present) {
+    ui.tofState.textContent = "NO SENSOR";
+    ui.tofState.className = "badge";
+    ui.tofNearest.textContent = "--";
+    ui.tofAge.textContent = "--";
+    ui.tofGate.textContent = "open";
+    ui.tofGate.className = "";
+    drawTofGrid(null, false);
+    return;
+  }
+  const fresh = tof.fresh && tof.ageMs < 60000;
+  ui.tofState.textContent = fresh ? "RANGING" : "STALE";
+  ui.tofState.className = "badge" + (fresh ? " on" : " bad-text");
+  ui.tofNearest.textContent =
+    tof.nearestMm == null ? "clear" : `${Math.round(tof.nearestMm)} mm`;
+  ui.tofAge.textContent = `${tof.ageMs} ms`;
+  ui.tofGate.textContent = tof.blocked ? "FORWARD BLOCKED" : "open";
+  ui.tofGate.className = tof.blocked ? "bad-text" : "";
+  drawTofGrid(tof, fresh);
+}
+
+function tofDistanceColor(distanceMm, maxMm) {
+  const fraction = clamp(distanceMm / maxMm, 0, 1);
+  // Red at the stop distance, amber in the hysteresis band, green when clear.
+  const hue = 0 + fraction * 130;
+  return `hsl(${hue.toFixed(0)} 68% 40%)`;
+}
+
+function drawTofGrid(tof, fresh) {
+  const frame = canvasFrame(ui.tofGrid);
+  if (!frame) return;
+  const { ctx, width, height } = frame;
+  ctx.clearRect(0, 0, width, height);
+  const size = Math.min(width, height);
+  const cell = size / 4;
+  const originX = (width - size) / 2;
+  const originY = (height - size) / 2;
+  ctx.font = `${Math.max(8, Math.round(cell * 0.24))}px ui-monospace, monospace`;
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  for (let index = 0; index < 16; index += 1) {
+    const row = Math.floor(index / 4);
+    const column = index % 4;
+    const x = originX + column * cell;
+    const y = originY + row * cell;
+    const zone = tof ? tof.zones[index] : null;
+    const valid = zone && [5, 6, 9].includes(zone.status);
+    // Rows 0..2 are the forward mask; row 3 sees the floor and is never used.
+    const masked = row < 3;
+    ctx.fillStyle = valid
+      ? tofDistanceColor(zone.distanceMm, 4000)
+      : masked
+        ? "#1a2430"
+        : "#111820";
+    ctx.globalAlpha = fresh ? 1 : 0.45;
+    ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
+    ctx.globalAlpha = 1;
+    ctx.strokeStyle = "#0b0f14";
+    ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
+    ctx.fillStyle = valid ? "#f5f7fa" : "#5c6b7a";
+    ctx.fillText(
+      valid ? String(zone.distanceMm) : masked ? "--" : "floor",
+      x + cell / 2,
+      y + cell / 2,
+    );
+  }
 }
 
 function renderHome(home, limits) {

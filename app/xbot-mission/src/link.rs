@@ -13,11 +13,11 @@ use tokio::time::MissedTickBehavior;
 use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
-    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_RADIO, TYPE_TELEMETRY,
+    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_RADIO, TYPE_TELEMETRY, TYPE_TOF,
 };
 
 use crate::protocol::{
-    decode_detail, decode_home, decode_home_base, decode_radio, decode_telemetry,
+    decode_detail, decode_home, decode_home_base, decode_radio, decode_telemetry, decode_tof,
     encode_home_command, encode_setpoint,
 };
 use crate::state::{MissionState, MISSION_BAUD, MISSION_CONTROL_PERIOD_MS};
@@ -159,6 +159,24 @@ async fn process_frame(frame: &[u8], state: &MissionState) {
                 state.crc_error().await;
             }
         },
+        Ok(decoded) if decoded.header.kind == TYPE_TOF => match decode_tof(decoded.payload) {
+            Ok(tof) => {
+                let now = Instant::now();
+                state.frame_received(now).await;
+                state.update_tof(now, tof).await;
+            }
+            Err(error) => {
+                if error == CoreError::InvalidLength {
+                    state
+                        .link_error(
+                            Instant::now(),
+                            "TOF frame rejected: reflash the Pico with this build".to_owned(),
+                        )
+                        .await;
+                }
+                state.crc_error().await;
+            }
+        },
         Ok(decoded) if decoded.header.kind == TYPE_HOME => match decode_home(decoded.payload) {
             Ok(home) => {
                 let now = Instant::now();
@@ -256,7 +274,7 @@ mod tests {
     use crate::config::{LoggingConfig, SwdConfig};
     use crate::protocol::{
         HomeMode, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
-        TELEMETRY_PAYLOAD_LEN,
+        TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
     };
     use xbot_core::protocol::TYPE_HOME_CMD;
     use xbot_core::protocol::{
@@ -446,6 +464,47 @@ mod tests {
 
         process_frame(&block(TYPE_RADIO, &radio_payload(false)), &state).await;
         assert!(state.snapshot(Instant::now()).await.radio.is_none());
+    }
+
+    fn tof_payload() -> [u8; TOF_PAYLOAD_LEN] {
+        let mut payload = [0u8; TOF_PAYLOAD_LEN];
+        payload[0] = 0x07; // present | blocked | fresh
+        payload[1..3].copy_from_slice(&321u16.to_le_bytes());
+        payload[3..5].copy_from_slice(&67u16.to_le_bytes());
+        for index in 0..xbot_core::tof::ZONES_4X4 {
+            let offset = 5 + index * 3;
+            payload[offset..offset + 2].copy_from_slice(&4000u16.to_le_bytes());
+            payload[offset + 2] = 255;
+        }
+        payload[5..7].copy_from_slice(&321u16.to_le_bytes());
+        payload[7] = 5;
+        payload
+    }
+
+    #[tokio::test]
+    async fn a_tof_frame_reaches_the_snapshot() {
+        let state = state();
+        process_frame(&block(TYPE_TOF, &tof_payload()), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        let tof = snapshot.tof.expect("tof frame");
+        assert!(tof.present && tof.fresh && tof.blocked);
+        assert_eq!(tof.nearest_mm, Some(321));
+        assert_eq!(tof.age_ms, 67);
+        assert_eq!(tof.zones[0].status, 5);
+        assert_eq!(snapshot.link.frames, 1);
+        // TOF must not fake an attitude sample either.
+        assert!(snapshot.telemetry.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_short_tof_frame_asks_for_a_reflash() {
+        let state = state();
+        process_frame(&block(TYPE_TOF, &[0u8; TOF_PAYLOAD_LEN - 1]), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.tof.is_none());
+        assert_eq!(snapshot.link.crc_errors, 1);
+        let text = snapshot.link.last_error.unwrap_or_default();
+        assert!(text.contains("reflash the Pico"), "{text}");
     }
 
     fn home_payload() -> [u8; HOME_PAYLOAD_LEN] {

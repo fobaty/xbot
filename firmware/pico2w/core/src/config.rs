@@ -2,6 +2,7 @@
 //! only validates already-decoded values.
 
 use crate::error::CoreError;
+use crate::tof::GateConfig;
 
 fn positive(value: f32) -> Result<(), CoreError> {
     if value.is_finite() && value > 0.0 {
@@ -82,6 +83,29 @@ pub struct LinkConfig {
     pub radio_baud: u32,
     pub mission_baud: u32,
     pub imu_i2c_hz: u32,
+    /// Dedicated I2C0 bus for the forward ToF.
+    pub tof_i2c_hz: u32,
+}
+
+/// Forward obstacle assist from `robot.toml`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TofConfig {
+    /// When false the gate is still evaluated for telemetry but never clamps.
+    pub enabled: bool,
+    /// Frame rate in the 4×4 grid, 1..=60 Hz.
+    pub range_hz: u8,
+    pub gate: GateConfig,
+}
+
+impl TofConfig {
+    /// Rejects a configuration the gate cannot enforce consistently.
+    pub fn validate(&self) -> Result<Self, CoreError> {
+        if !(1..=60).contains(&self.range_hz) {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        self.gate.validate()?;
+        Ok(*self)
+    }
 }
 
 /// Complete validated configuration schema.
@@ -92,6 +116,7 @@ pub struct RobotConfig {
     pub limits: LimitConfig,
     pub control: ControlConfig,
     pub links: LinkConfig,
+    pub tof: TofConfig,
     pub wheel_radius_m: f32,
 }
 
@@ -170,6 +195,10 @@ impl RobotConfig {
         {
             return Err(CoreError::InvalidConfiguration);
         }
+        if self.links.tof_i2c_hz == 0 {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        self.tof.validate()?;
         Ok(())
     }
 }
@@ -213,6 +242,20 @@ mod tests {
                 radio_baud: 420_000,
                 mission_baud: 460_800,
                 imu_i2c_hz: 400_000,
+                tof_i2c_hz: 400_000,
+            },
+            tof: TofConfig {
+                enabled: true,
+                range_hz: 15,
+                gate: GateConfig {
+                    stop_mm: 400,
+                    clear_mm: 600,
+                    min_valid_mm: 50,
+                    max_valid_mm: 4000,
+                    release_hold_ms: 300,
+                    stale_ms: 200,
+                    zone_mask: 0x0FFF,
+                },
             },
             wheel_radius_m: 0.0825,
         }
@@ -275,6 +318,23 @@ mod tests {
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         // A trim at or past the tilt limit is a mounting fault, not an offset.
         config.control.pitch_trim_deg = Some(30.0);
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn tof_gate_configuration_is_validated() {
+        assert_eq!(valid_config().validate(), Ok(()));
+        let mut config = valid_config();
+        config.tof.range_hz = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.tof.gate.zone_mask = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.tof.gate.stop_mm = 600;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.links.tof_i2c_hz = 0;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
     }
 }

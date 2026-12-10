@@ -23,6 +23,8 @@ pub const TYPE_HOME: u8 = 0x07;
 /// Compiled `[control] pitch_trim_deg` baseline, so the host can show the
 /// deviation of a captured trim and offer a restore.
 pub const TYPE_HOME_BASE: u8 = 0x08;
+/// Forward multizone ToF snapshot and the gate decision.
+pub const TYPE_TOF: u8 = 0x09;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.

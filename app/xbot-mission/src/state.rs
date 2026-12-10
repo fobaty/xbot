@@ -18,8 +18,8 @@ use xbot_core::state::State;
 use crate::config::{LoggingConfig, SwdConfig};
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::protocol::{
-    Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioLink, Telemetry, AUTHORITY_CONSOLE,
-    AUTHORITY_MISSION, AUTHORITY_RADIO,
+    Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioLink, Telemetry, TofFrame, TofZone,
+    AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
 };
 use crate::record::{telemetry_decimation, Recorder};
 
@@ -220,6 +220,8 @@ struct Inner {
     detail_at: Option<Instant>,
     radio: Option<RadioLink>,
     radio_at: Option<Instant>,
+    tof: Option<TofFrame>,
+    tof_at: Option<Instant>,
     home: Option<HomeStatus>,
     home_at: Option<Instant>,
     home_base: Option<HomeBaseStatus>,
@@ -255,6 +257,8 @@ impl Inner {
             detail_at: None,
             radio: None,
             radio_at: None,
+            tof: None,
+            tof_at: None,
             home: None,
             home_at: None,
             home_base: None,
@@ -744,6 +748,11 @@ impl Inner {
         self.link.last_error = None;
     }
 
+    fn update_tof(&mut self, now: Instant, tof: TofFrame) {
+        self.tof = Some(tof);
+        self.tof_at = Some(now);
+    }
+
     fn update_home(&mut self, now: Instant, home: HomeStatus) {
         let changed = self.home.map(|old| (old.phase, old.reject, old.trim_deg))
             != Some((home.phase, home.reject, home.trim_deg));
@@ -822,6 +831,18 @@ impl Inner {
                     .map(|at| now.saturating_duration_since(at).as_millis() as u64)
                     .unwrap_or(0),
         });
+        let tof = self.tof.map(|tof| TofInfo {
+            present: tof.present,
+            fresh: tof.fresh,
+            blocked: tof.blocked,
+            nearest_mm: tof.nearest_mm,
+            zones: tof.zones,
+            age_ms: u64::from(tof.age_ms.unwrap_or(u16::MAX))
+                + self
+                    .tof_at
+                    .map(|at| now.saturating_duration_since(at).as_millis() as u64)
+                    .unwrap_or(0),
+        });
         let home_base = self.home_base;
         let home = self.home.map(|home| HomeInfo {
             phase: home.phase,
@@ -861,6 +882,7 @@ impl Inner {
             telemetry,
             detail: self.detail,
             radio,
+            tof,
             home,
             detail_age_ms: self
                 .detail_at
@@ -1027,6 +1049,10 @@ impl MissionState {
         self.inner.write().await.update_radio(now, radio);
     }
 
+    pub async fn update_tof(&self, now: Instant, tof: TofFrame) {
+        self.inner.write().await.update_tof(now, tof);
+    }
+
     pub async fn update_home(&self, now: Instant, home: HomeStatus) {
         self.inner.write().await.update_home(now, home);
     }
@@ -1117,6 +1143,7 @@ pub struct Snapshot {
     pub telemetry: Option<TelemetryInfo>,
     pub detail: Option<Detail>,
     pub radio: Option<RadioInfo>,
+    pub tof: Option<TofInfo>,
     pub home: Option<HomeInfo>,
     pub detail_age_ms: u64,
     pub control: ControlInfo,
@@ -1172,6 +1199,18 @@ pub struct RadioInfo {
     pub active_antenna: u8,
     pub rf_mode: u8,
     pub tx_power: u8,
+    pub age_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TofInfo {
+    pub present: bool,
+    pub fresh: bool,
+    pub blocked: bool,
+    pub nearest_mm: Option<u16>,
+    pub zones: [TofZone; xbot_core::tof::ZONES_4X4],
+    /// Frame age reported by the Pico plus the time since this service saw it.
     pub age_ms: u64,
 }
 

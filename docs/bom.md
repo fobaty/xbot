@@ -23,5 +23,6 @@ physically owned.
 | 15 | Logic analyser | 1 | Owned | GP10 jitter measurement |
 | 16 | Multimeter | 1 | Owned | Required for `docs/wiring.md` verification |
 | 17 | Raspberry Pi Zero 2 W mission computer | 1 | Owned | Web UI and arm-flagged setpoint heartbeat; the Pico decides |
+| 18 | VL53L5CX-class 8×8 ToF module | 1 | Owned | Forward assist on I2C0; 3.3 V I/O, onboard 5-pin LDO |
 
 Excluded: both donor sideboards, deck and plastic covers.

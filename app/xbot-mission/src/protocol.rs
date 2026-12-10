@@ -10,14 +10,24 @@ use xbot_core::protocol::{
     TYPE_HOME_CMD, TYPE_SETPOINT,
 };
 use xbot_core::state::State;
+use xbot_core::tof::{MAX_RANGE_MM, ZONES_4X4};
 
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const DETAIL_PAYLOAD_LEN: usize = 47;
 pub const RADIO_PAYLOAD_LEN: usize = 10;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
+pub const TOF_PAYLOAD_LEN: usize = 53;
 /// RADIO flag bit 0: a CRSF link statistics sample is present.
 const RADIO_LINK_PRESENT: u8 = 0x01;
+/// TOF flag bit 0: the Pico has at least one frame since boot.
+const TOF_PRESENT: u8 = 0x01;
+/// TOF flag bit 1: the gate removed forward motion.
+const TOF_BLOCKED: u8 = 0x02;
+/// TOF flag bit 2: the frame is inside `[tof] stale_ms`.
+const TOF_FRESH: u8 = 0x04;
+const TOF_ZONE_OFFSET: usize = 5;
+const TOF_ZONE_LEN: usize = 3;
 /// HOME flag bit 0: the trim is recorded and the value is meaningful.
 const HOME_TRIM_PRESENT: u8 = 0x01;
 /// HOME_BASE flag bit 0: `robot.toml` carries a compiled baseline trim.
@@ -302,6 +312,76 @@ pub fn decode_radio(payload: &[u8]) -> Result<Option<RadioLink>, CoreError> {
         tx_power: payload[6],
         age_ms: u32::from(age),
     }))
+}
+
+/// One zone in the forward ToF grid.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TofZone {
+    pub distance_mm: u16,
+    pub status: u8,
+}
+
+/// Decoded TOF payload: at most one 4×4 forward snapshot and the gate state
+/// the Pico actually applied. `present` means a frame exists; `fresh` says
+/// whether it is still inside the sensor timeout.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TofFrame {
+    pub present: bool,
+    pub fresh: bool,
+    pub blocked: bool,
+    pub age_ms: Option<u16>,
+    /// Closest valid masked zone; the gate ignores the floor row.
+    pub nearest_mm: Option<u16>,
+    pub zones: [TofZone; ZONES_4X4],
+}
+
+/// Decodes a TOF payload. Reserved flag bits and out-of-range distances are
+/// refused rather than silently displayed as clear space.
+pub fn decode_tof(payload: &[u8]) -> Result<TofFrame, CoreError> {
+    if payload.len() != TOF_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    if payload[0] & !(TOF_PRESENT | TOF_BLOCKED | TOF_FRESH) != 0 {
+        return Err(CoreError::OutOfRange);
+    }
+    let present = payload[0] & TOF_PRESENT != 0;
+    let fresh = payload[0] & TOF_FRESH != 0;
+    let blocked = payload[0] & TOF_BLOCKED != 0;
+    if !present && (fresh || blocked) {
+        return Err(CoreError::OutOfRange);
+    }
+    let nearest = u16::from_le_bytes([payload[1], payload[2]]);
+    let age = u16::from_le_bytes([payload[3], payload[4]]);
+    let mut zones = [TofZone {
+        distance_mm: 0,
+        status: 0,
+    }; ZONES_4X4];
+    for (index, zone) in zones.iter_mut().enumerate() {
+        let offset = TOF_ZONE_OFFSET + index * TOF_ZONE_LEN;
+        zone.distance_mm = u16::from_le_bytes([payload[offset], payload[offset + 1]]);
+        zone.status = payload[offset + 2];
+        if zone.distance_mm > MAX_RANGE_MM {
+            return Err(CoreError::OutOfRange);
+        }
+    }
+    Ok(TofFrame {
+        present,
+        fresh,
+        blocked,
+        age_ms: if present && age != AGE_NONE {
+            Some(age)
+        } else {
+            None
+        },
+        nearest_mm: if present && nearest != AGE_NONE && nearest <= MAX_RANGE_MM {
+            Some(nearest)
+        } else {
+            None
+        },
+        zones,
+    })
 }
 
 /// Maps a wire fault index to its stable label. The order is `FaultCode` in
@@ -856,5 +936,62 @@ mod tests {
         payload = [0u8; HOME_BASE_PAYLOAD_LEN];
         payload[0] = 0x80;
         assert_eq!(decode_home_base(&payload), Err(CoreError::OutOfRange));
+    }
+
+    fn tof_payload() -> [u8; TOF_PAYLOAD_LEN] {
+        let mut payload = [0u8; TOF_PAYLOAD_LEN];
+        payload[0] = TOF_PRESENT | TOF_FRESH | TOF_BLOCKED;
+        payload[1..3].copy_from_slice(&321u16.to_le_bytes());
+        payload[3..5].copy_from_slice(&67u16.to_le_bytes());
+        for index in 0..ZONES_4X4 {
+            let offset = TOF_ZONE_OFFSET + index * TOF_ZONE_LEN;
+            payload[offset..offset + 2].copy_from_slice(&4000u16.to_le_bytes());
+            payload[offset + 2] = 255;
+        }
+        payload[TOF_ZONE_OFFSET..TOF_ZONE_OFFSET + 2].copy_from_slice(&321u16.to_le_bytes());
+        payload[TOF_ZONE_OFFSET + 2] = 5;
+        payload
+    }
+
+    #[test]
+    fn tof_decodes_the_grid_and_the_gate_decision() {
+        let tof = decode_tof(&tof_payload()).unwrap();
+        assert!(tof.present && tof.fresh && tof.blocked);
+        assert_eq!(tof.age_ms, Some(67));
+        assert_eq!(tof.nearest_mm, Some(321));
+        assert_eq!(tof.zones[0].distance_mm, 321);
+        assert_eq!(tof.zones[0].status, 5);
+        assert!(matches!(tof.zones[0].status, 5 | 6 | 9));
+        assert_eq!(tof.zones[15].distance_mm, 4000);
+        assert!(!matches!(tof.zones[15].status, 5 | 6 | 9));
+    }
+
+    #[test]
+    fn absent_tof_has_no_age_or_distance() {
+        let mut payload = [0u8; TOF_PAYLOAD_LEN];
+        payload[1..3].copy_from_slice(&u16::MAX.to_le_bytes());
+        payload[3..5].copy_from_slice(&u16::MAX.to_le_bytes());
+        let tof = decode_tof(&payload).unwrap();
+        assert!(!tof.present && !tof.fresh && !tof.blocked);
+        assert_eq!(tof.age_ms, None);
+        assert_eq!(tof.nearest_mm, None);
+    }
+
+    #[test]
+    fn tof_rejects_bad_lengths_flags_and_distances() {
+        assert_eq!(
+            decode_tof(&[0u8; TOF_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut payload = tof_payload();
+        payload[0] = 0x80;
+        assert_eq!(decode_tof(&payload), Err(CoreError::OutOfRange));
+        // Fresh or blocked without a present frame is contradictory.
+        payload[0] = TOF_FRESH;
+        assert_eq!(decode_tof(&payload), Err(CoreError::OutOfRange));
+        let mut payload = tof_payload();
+        payload[TOF_ZONE_OFFSET..TOF_ZONE_OFFSET + 2]
+            .copy_from_slice(&(MAX_RANGE_MM + 1).to_le_bytes());
+        assert_eq!(decode_tof(&payload), Err(CoreError::OutOfRange));
     }
 }

@@ -121,6 +121,27 @@
         </div>
       </section>
 
+      <section class="card tof-card">
+        <div class="card-head">
+          <h2>Forward ToF</h2>
+          <span id="tof-state" class="badge">--</span>
+        </div>
+        <div class="tof-body">
+          <canvas id="tof-grid" width="180" height="180" aria-label="Forward 4x4 ToF grid"></canvas>
+          <div class="stats tof-stats">
+            <div class="stat"><span>Nearest</span><b id="tof-nearest">--</b></div>
+            <div class="stat"><span>Frame age</span><b id="tof-age">--</b></div>
+            <div class="stat"><span>Gate</span><b id="tof-gate">--</b></div>
+          </div>
+        </div>
+        <p class="muted small hint">
+          Top row is the upper edge of the frame; the bottom row is masked out
+          because it sees the floor. The assist only removes forward motion:
+          steering and reverse stay available, and losing the sensor opens the
+          gate rather than stopping the robot.
+        </p>
+      </section>
+
       <section class="card trends-card">
         <div class="card-head"><h2>Trends</h2><span class="muted">60 s</span></div>
         <canvas id="trend" width="440" height="200" aria-label="Telemetry trends"></canvas>

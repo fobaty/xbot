@@ -88,6 +88,10 @@ harness are recorded as reserved below and carry no active signal.
 |---|---|---|---|
 | GP16 | UART0 TX | STM32 PA3 (USART2 RX) | Command frames, left cable |
 | GP17 | UART0 RX | STM32 PA2 (USART2 TX) | Feedback frames, left cable |
+| GP0 | I2C0 SDA | VL53L5CX SDA | Dedicated ToF bus; 3.3 V only |
+| GP1 | I2C0 SCL | VL53L5CX SCL | Dedicated ToF bus; rate in `robot.toml` |
+| GP8 | GPIO output | VL53L5CX `LPn` | High enables the sensor's I2C interface |
+| GP9 | reserved input | VL53L5CX `INT` | Optional; the firmware polls data-ready instead |
 | GP2 | I2C1 SDA | BNO055 SDA | Rate in `robot.toml`; module pull-ups |
 | GP3 | I2C1 SCL | BNO055 SCL | Rate in `robot.toml` |
 | GP4 | UART1 TX | XR1 RX | CRSF rate in `robot.toml`; XR1 pads as documented |
@@ -102,8 +106,9 @@ harness are recorded as reserved below and carry no active signal.
 | USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; fallback method |
 | DEBUG SWDIO / SWCLK | SWD | Mission Raspberry Pi | Primary flashing path and debug |
 
-Spare GPIOs: GP0/GP1 (do not reuse the old jbot torque-link mapping), GP8/GP9,
-GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
+Spare GPIOs: GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
+The old jbot torque-link mapping must not reuse GP0/GP1: they are the dedicated
+ToF bus now.
 
 ## Raspberry Pi pin map
 
@@ -153,6 +158,10 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
 - XR1 TX/RX pads are assigned as documented; receiver label order is not used
   as evidence.
 - The BNO055 is at 0x28 or 0x29; the firmware probes both at boot.
+- The ToF is fixed at 0x29 and never shares I2C1 with the BNO055.
+- The ToF module input is `VIN` from the fused 5 V DC-DC branch, not the Pico
+  3V3 rail; its 5-pin LDO output and the idle SDA/SCL levels must read 3.3 V
+  before the Pico is connected. Pico GPIO are not 5 V tolerant.
 - PA12 charge detect reaches GP11; GP11 is reserved and unimplemented in step 4.
 - Hall sensors are active low on both motors.
 - Pico, mainboard and mission computer share one star-point ground, with no USB

@@ -122,6 +122,7 @@ fn main() {
         ("RADIO_BAUD", "radio_baud"),
         ("MISSION_BAUD", "mission_baud"),
         ("IMU_I2C_HZ", "imu_i2c_hz"),
+        ("TOF_I2C_HZ", "tof_i2c_hz"),
         ("MAINBOARD_UART_BAUD", "mainboard_uart_baud"),
     ] {
         output.push_str(&format!(
@@ -156,6 +157,62 @@ fn main() {
     output.push_str(&format!(
         "pub const BENCH_SETTLE_MS: u32 = {bench_settle}u32;\n"
     ));
+
+    // Forward ToF assist. Every threshold is validated again by
+    // `xbot_core::config::TofConfig::validate` at boot; build.rs only refuses a
+    // missing or malformed key, because a silent default would change behaviour.
+    let tof_integer = |key: &str| -> u32 {
+        integer("tof", key).parse().unwrap_or_else(|_| {
+            panic!("robot.toml: [tof] {key} is not u32");
+        })
+    };
+    let enabled = get("tof", "enabled");
+    let enabled = match enabled.as_str() {
+        "true" => true,
+        "false" => false,
+        other => panic!("robot.toml: [tof] enabled is not a bool: {other}"),
+    };
+    let range_hz: u32 = tof_integer("range_hz");
+    assert!(
+        (1..=60).contains(&range_hz),
+        "robot.toml: [tof] range_hz must be in 1..=60"
+    );
+    let stop_mm: u32 = tof_integer("stop_mm");
+    let clear_mm: u32 = tof_integer("clear_mm");
+    let min_valid_mm: u32 = tof_integer("min_valid_mm");
+    let max_valid_mm: u32 = tof_integer("max_valid_mm");
+    let release_hold_ms: u32 = tof_integer("release_hold_ms");
+    let stale_ms: u32 = tof_integer("stale_ms");
+    let zone_raw = get("tof", "zone_mask");
+    let zone_mask: u64 = zone_raw
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [tof] zone_mask is not u64: {zone_raw}"));
+    for (key, value) in [
+        ("stop_mm", stop_mm),
+        ("clear_mm", clear_mm),
+        ("min_valid_mm", min_valid_mm),
+        ("max_valid_mm", max_valid_mm),
+    ] {
+        assert!(
+            value <= u32::from(u16::MAX),
+            "robot.toml: [tof] {key} exceeds u16"
+        );
+    }
+    output.push_str(&format!("pub const TOF_ENABLED: bool = {enabled};\n"));
+    output.push_str(&format!("pub const TOF_RANGE_HZ: u8 = {range_hz}u8;\n"));
+    output.push_str(&format!("pub const TOF_STOP_MM: u16 = {stop_mm}u16;\n"));
+    output.push_str(&format!("pub const TOF_CLEAR_MM: u16 = {clear_mm}u16;\n"));
+    output.push_str(&format!(
+        "pub const TOF_MIN_VALID_MM: u16 = {min_valid_mm}u16;\n"
+    ));
+    output.push_str(&format!(
+        "pub const TOF_MAX_VALID_MM: u16 = {max_valid_mm}u16;\n"
+    ));
+    output.push_str(&format!(
+        "pub const TOF_RELEASE_HOLD_MS: u32 = {release_hold_ms}u32;\n"
+    ));
+    output.push_str(&format!("pub const TOF_STALE_MS: u32 = {stale_ms}u32;\n"));
+    output.push_str(&format!("pub const TOF_ZONE_MASK: u64 = {zone_mask}u64;\n"));
 
     // Balance authority is capped in `robot.toml` so a first powered run can
     // start well below full wheel speed without touching the firmware.

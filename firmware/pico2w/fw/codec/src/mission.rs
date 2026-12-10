@@ -5,6 +5,7 @@
 
 use xbot_core::calibration::{HomeMode, HomePhase, HomeReject};
 use xbot_core::error::CoreError;
+use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_4X4};
 use xbot_core::units::{checked, clamp};
 
 pub const SETPOINT_PAYLOAD_LEN: usize = 4;
@@ -14,6 +15,17 @@ pub const RADIO_PAYLOAD_LEN: usize = 10;
 pub const HOME_CMD_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
+/// TOF: flags, the gate distance, age and 16 zones of (distance, status).
+/// 53 bytes is exactly the frozen mission payload ceiling.
+pub const TOF_PAYLOAD_LEN: usize = 53;
+pub const TOF_ZONE_OFFSET: usize = 5;
+pub const TOF_ZONE_LEN: usize = 3;
+/// TOF flag bit 0: a fresh snapshot is present.
+pub const TOF_PRESENT: u8 = 0x01;
+/// TOF flag bit 1: the gate removed forward motion for this snapshot.
+pub const TOF_BLOCKED: u8 = 0x02;
+/// TOF flag bit 2: the snapshot is inside `[tof] stale_ms`.
+pub const TOF_FRESH: u8 = 0x04;
 pub const COMMAND_SCALE: f32 = 1000.0;
 
 /// `last_fault` sentinel: no fault has been recorded since boot.
@@ -226,6 +238,49 @@ pub fn encode_radio_payload(
         output.fill(0);
         output[7..9].copy_from_slice(&u16::MAX.to_le_bytes());
         output[9] = 0;
+    }
+    Ok(())
+}
+
+/// Values encoded into a TOF payload. `present` means a fresh snapshot exists;
+/// `blocked` is the gate decision that was actually applied to the setpoint.
+pub struct TofSnapshot {
+    pub present: bool,
+    pub fresh: bool,
+    pub blocked: bool,
+    pub age_ms: Option<u32>,
+    /// Closest valid masked zone the gate used; `None` means nothing in range.
+    pub distance_mm: Option<u16>,
+    pub zones: [Zone; ZONES_4X4],
+}
+
+/// TOF payload per `docs/protocol.md`: one flag byte, the snapshot age and the
+/// 4×4 grid as little-endian millimetres plus the ULD status byte.
+pub fn encode_tof_payload(
+    snapshot: &TofSnapshot,
+    output: &mut [u8; TOF_PAYLOAD_LEN],
+) -> Result<(), CoreError> {
+    output.fill(0);
+    if !snapshot.present {
+        output[1..3].copy_from_slice(&u16::MAX.to_le_bytes());
+        output[3..5].copy_from_slice(&u16::MAX.to_le_bytes());
+        return Ok(());
+    }
+    let Some(age_ms) = snapshot.age_ms else {
+        return Err(CoreError::OutOfRange);
+    };
+    output[0] = TOF_PRESENT
+        | if snapshot.fresh { TOF_FRESH } else { 0 }
+        | if snapshot.blocked { TOF_BLOCKED } else { 0 };
+    output[1..3].copy_from_slice(&snapshot.distance_mm.unwrap_or(u16::MAX).to_le_bytes());
+    output[3..5].copy_from_slice(&age_u16(age_ms).to_le_bytes());
+    for (index, zone) in snapshot.zones.iter().enumerate() {
+        if zone.distance_mm > MAX_RANGE_MM {
+            return Err(CoreError::OutOfRange);
+        }
+        let offset = TOF_ZONE_OFFSET + index * TOF_ZONE_LEN;
+        output[offset..offset + 2].copy_from_slice(&zone.distance_mm.to_le_bytes());
+        output[offset + 2] = zone.status;
     }
     Ok(())
 }
@@ -591,5 +646,134 @@ mod tests {
         .unwrap();
         assert_eq!(output[0], 0);
         assert_eq!(i16::from_le_bytes([output[1], output[2]]), 0);
+    }
+
+    fn tof_zone(distance_mm: u16, status: u8) -> Zone {
+        Zone {
+            distance_mm,
+            status,
+        }
+    }
+
+    #[test]
+    fn tof_payload_matches_the_documented_layout() {
+        let mut zones = [tof_zone(4000, 255); ZONES_4X4];
+        zones[0] = tof_zone(321, 5);
+        zones[15] = tof_zone(1500, 9);
+        let mut output = [0u8; TOF_PAYLOAD_LEN];
+        encode_tof_payload(
+            &TofSnapshot {
+                present: true,
+                fresh: true,
+                blocked: true,
+                age_ms: Some(67),
+                distance_mm: Some(321),
+                zones,
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output[0], TOF_PRESENT | TOF_FRESH | TOF_BLOCKED);
+        assert_eq!(u16::from_le_bytes([output[1], output[2]]), 321);
+        assert_eq!(u16::from_le_bytes([output[3], output[4]]), 67);
+        assert_eq!(
+            u16::from_le_bytes([output[TOF_ZONE_OFFSET], output[TOF_ZONE_OFFSET + 1]]),
+            321,
+            "first zone distance"
+        );
+        assert_eq!(output[TOF_ZONE_OFFSET + 2], 5);
+        let last = TOF_ZONE_OFFSET + 15 * TOF_ZONE_LEN;
+        assert_eq!(u16::from_le_bytes([output[last], output[last + 1]]), 1500);
+        assert_eq!(output[last + 2], 9);
+    }
+
+    #[test]
+    fn tof_payload_matches_the_documented_golden_vector() {
+        let mut zones = [tof_zone(4000, 255); ZONES_4X4];
+        zones[0] = tof_zone(1234, 5);
+        let mut output = [0u8; TOF_PAYLOAD_LEN];
+        encode_tof_payload(
+            &TofSnapshot {
+                present: true,
+                fresh: true,
+                blocked: false,
+                age_ms: Some(67),
+                distance_mm: Some(1234),
+                zones,
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            [
+                0x05, 0xD2, 0x04, 0x43, 0x00, 0xD2, 0x04, 0x05, 0xA0, 0x0F, 0xFF, 0xA0, 0x0F, 0xFF,
+                0xA0, 0x0F, 0xFF, 0xA0, 0x0F, 0xFF, 0xA0, 0x0F, 0xFF, 0xA0, 0x0F, 0xFF, 0xA0, 0x0F,
+                0xFF, 0xA0, 0x0F, 0xFF, 0xA0, 0x0F, 0xFF, 0xA0, 0x0F, 0xFF, 0xA0, 0x0F, 0xFF, 0xA0,
+                0x0F, 0xFF, 0xA0, 0x0F, 0xFF, 0xA0, 0x0F, 0xFF, 0xA0, 0x0F, 0xFF,
+            ],
+            "the golden vector in docs/protocol.md must not drift"
+        );
+    }
+
+    #[test]
+    fn an_absent_tof_snapshot_is_flagged_and_dated() {
+        let mut output = [0u8; TOF_PAYLOAD_LEN];
+        encode_tof_payload(
+            &TofSnapshot {
+                present: false,
+                fresh: false,
+                blocked: false,
+                age_ms: None,
+                distance_mm: None,
+                zones: [tof_zone(0, 0); ZONES_4X4],
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output[0], 0);
+        assert_eq!(u16::from_le_bytes([output[1], output[2]]), u16::MAX);
+        assert_eq!(u16::from_le_bytes([output[3], output[4]]), u16::MAX);
+        assert!(output[TOF_ZONE_OFFSET..].iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn tof_distances_beyond_the_code_limit_are_rejected() {
+        let mut zones = [tof_zone(0, 255); ZONES_4X4];
+        zones[7].distance_mm = MAX_RANGE_MM + 1;
+        let mut output = [0u8; TOF_PAYLOAD_LEN];
+        assert_eq!(
+            encode_tof_payload(
+                &TofSnapshot {
+                    present: true,
+                    fresh: true,
+                    blocked: false,
+                    age_ms: Some(0),
+                    distance_mm: Some(0),
+                    zones,
+                },
+                &mut output,
+            ),
+            Err(CoreError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn a_present_snapshot_without_an_age_is_rejected() {
+        let mut output = [0u8; TOF_PAYLOAD_LEN];
+        assert_eq!(
+            encode_tof_payload(
+                &TofSnapshot {
+                    present: true,
+                    fresh: true,
+                    blocked: false,
+                    age_ms: None,
+                    distance_mm: None,
+                    zones: [tof_zone(0, 255); ZONES_4X4],
+                },
+                &mut output,
+            ),
+            Err(CoreError::OutOfRange)
+        );
     }
 }
