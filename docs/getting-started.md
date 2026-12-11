@@ -6,7 +6,7 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (updated 2026-12-09).** The robot balances and drives on the
+**Current state (updated 2026-12-10).** The robot balances and drives on the
 bench. The STM32F103 tree builds, is flashed and read-back-verified, and runs the
 patched `SPD_MODE` build with tank steering; its serial link, wheel feedback and
 non-blocking enable cue all work on the bench. The Pico `core/` and `fw/codec/`
@@ -26,7 +26,13 @@ rollback and reproduction. Images, hashes and the exact flash procedure are in
 also carries the forward ToF assist (Pico I2C0, `TOF 0x09`, dashboard tile),
 which is not part of a frozen release and whose physical bring-up is pending; it
 is optional, and an image built from `main` boots and drives exactly as `v0.03`
-with nothing attached. The radio has not been bound or verified on hardware. The
+with nothing attached. The mission service in `app/xbot-mission` serves the web
+UI, the arm lease and diagnostics, opens the LiDAR USB port and pumps the
+navigation loop in-process. The LiDAR driver, navigation core, JSONL recorder
+and offline mapping tool are code-complete and host-tested without the sensor;
+the 30-minute LiDAR soak, the `[geometry]` bench measurements and a room run are
+still pending, and nothing in that path can arm the robot or enter the balance
+loop. The radio has not been bound or verified on hardware. The
 STM32 Rust port in `firmware/stm32f103/r-foc/` builds and is host-tested, but it
 is not validated on the mainboard.
 

@@ -8,8 +8,8 @@ BNO055 ──I2C1───────────────┤
 VL53L5CX ──I2C0─────────────┤
 USB ──CDC-ACM────────────────┼──> Pico 2 W ──USART2──> STM32F103 ──> hub motors
 RPi ──PIO UART───────────────┘         │
-  │ web UI / AP+STA                     │
-                                       └──> telemetry / blackbox / defmt
+  ├── web UI / AP+STA                  └──> telemetry / blackbox / defmt
+  └── LiDAR (USB) · maps · navigation
 ```
 
 The Pico is the only real-time bridge and safety authority. It runs the
@@ -34,10 +34,11 @@ arm, raise a limit or disable balancing, and a missing or stale frame opens it.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested; owns the ToF gate |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
-| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive, LiDAR USB task |
+| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive, LiDAR USB task, in-process navigation pump |
 | `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
 | `xbot-lidar` | `app/xbot-lidar/` | I/O-free STL-27L frame parser and revolution builder; no dependencies, `forbid(unsafe_code)` |
-| `xbot-nav-core` | `app/xbot-nav-core/` | I/O-free pose and odometry math; no dependencies, `forbid(unsafe_code)` |
+| `xbot-nav-core` | `app/xbot-nav-core/` | I/O-free odometry, scan matching, occupancy map, localisation, planning and following; no dependencies, `forbid(unsafe_code)` |
+| `xbot-map` | `app/xbot-map/` | Offline mapping pass and goal check: a recorded run in, a checksummed map out |
 | `xbot-record` | `app/xbot-record/` | Versioned JSONL scan/odometry/health recording; no device access |
 
 `xbot-mission` serves an embedded single-page UI, keeps a session cookie and
@@ -57,6 +58,18 @@ send a setpoint. A future motion capability stays inside an operator-held lease
 and the same Pico gate. The data root is the systemd `StateDirectory`
 (`/var/lib/xbot`), with human-editable `tasks/` and `apps/` directories and a
 rotated `runs/history.jsonl` audit.
+
+Perception is a third mission module beside the transport and the UI. A LiDAR
+task owns `/dev/xbot-lidar`, parses the STL-27L stream through `xbot-lidar` and
+publishes the newest revolution and its health; `xbot-nav-core` localises that
+scan against a saved map, plans and follows a path, and the navigation pump
+writes the resulting wheel speeds through the ordinary mission gate. The map
+file is produced offline by `xbot-map` from a `xbot-record` run, so the
+reference never moves under a live plan. Scans, odometry and goals never grant
+authority: a stale scan, refused match, missing map or lost browser lease holds
+zero wheel speeds, and the Pico still arbitrates every frame and lets the radio
+stick win. The driver and navigation cores are I/O-free, so the same code can
+later run on a command post while the robot only executes.
 
 `core/` owns units, filters, controllers, protocol codecs, the state machine,
 the config schema and the forward ToF gate. `fw/` owns IMU, mainboard link,

@@ -19,8 +19,8 @@ The design keeps three separate concerns:
 | Layer | Owner | May do |
 |---|---|---|
 | Real-time and safety | Pico 2 W | Balance, motor command, arming gate, hard stop |
-| Mission | `xbot-mission` | Tasks, triggers, runs, app registry, audit, maps, UI |
-| Cognition | Pi or external host | Camera, audio, LiDAR, LLM, planning proposals |
+| Mission | `xbot-mission` | Tasks, triggers, runs, app registry, audit, LiDAR scans, maps, navigation, UI |
+| Cognition | Pi or external host | Camera, audio, LLM, planning proposals, command-post navigation |
 
 Automation lives in the mission layer. It is not a fourth arming authority.
 
@@ -73,9 +73,10 @@ Rules:
   overwritten by an upgrade.
 - The data root is `0750`; files are `0640`. The service must not store
   credentials, API keys or session tokens there.
-- `maps/`, `recordings/` and `models/` are reserved names. Their consumers are
-  added with the camera, LiDAR and audio work; they are not implemented by the
-  automation foundation.
+- `maps/` is written by `xbot-map` and read by `mission.toml [navigation]`;
+  `recordings/` and `models/` remain reserved names whose consumers are added
+  with the camera, audio and model work. None of them belongs to the automation
+  foundation.
 - Backup is a copy of `tasks/`, `apps/`, `maps/` and `scheduler.json`. The
   history is diagnostic and may be rotated away.
 
@@ -355,7 +356,9 @@ target contract those tasks implement. The intended order is:
 - Rhai scripts inside a sandbox with operation, memory and wall-clock limits;
   no filesystem, network or device access by default. Declarative tasks stay the
   readable default; scripts are added only when a task needs branching.
-- Maps and waypoint tasks after the LiDAR driver and a pose estimate exist.
+- Waypoint tasks that post a navigation goal, after the motion safety review.
+  The manual Navigation card already drives against a saved map, but no
+  automation step may post a goal or hold the arm lease.
 - Camera and audio steps after those devices exist, still advisory.
 - LLM integration returns validated intents, never free text to an actuator.
   Cloud and local backends sit behind the same intent schema and allowlist.

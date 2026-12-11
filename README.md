@@ -44,14 +44,15 @@ Added to the robot:
 | Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF stream into Pico UART1 |
 | IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop |
 | Forward ToF | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O on I²C0 | Forward obstacle assist; optional, and an assist rather than a safety interlock |
-| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module; everything except the mainboard |
+| 360° LiDAR | LDROBOT STL-27L (D800) with CP2102 adapter, 921 600 8N1 | Scan source for mapping and waypoint navigation on the mission computer; perception only, never in the balance path |
+| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module and LiDAR adapter; everything except the mainboard |
 | Protection | Main fuse about 30–40 A plus a latching kill switch in the battery line | The only stop that works when firmware hangs |
-| Mission computer | Raspberry Pi Zero 2 W | Wi-Fi access point or router client, web UI, mission link, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
+| Mission computer | Raspberry Pi Zero 2 W | Wi-Fi access point or router client, web UI, mission link, LiDAR ingest, offline mapping and navigation, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
 
 A single LM2596HVS buck steps the pack down to 5.0 V and feeds every added
 electronic load: the Pico 2 W, the Raspberry Pi Zero 2 W, the XR1 receiver, the
-BNO055 and the ToF module. The STM32F103 mainboard is the only board that stays
-on the pack directly. The buck branch is fused at 2 A.
+BNO055, the ToF module and the LiDAR adapter. The STM32F103 mainboard is the
+only board that stays on the pack directly. The buck branch is fused at 2 A.
 
 The transmitter and receiver must be bound on the same ExpressLRS major version.
 The radio is a command and arming input, not a safety path. Full specifications
@@ -83,13 +84,15 @@ flowchart TB
     MOT["2× hub motors"]
     BAT["10s2p pack"]
     OP["Operator<br/>phone, tablet or PC"]
-    PC["Raspberry Pi Zero 2 W<br/>mission computer · AP or router client"]
+    LIDAR["STL-27L LiDAR<br/>Pi USB OTG"]
+    PC["Raspberry Pi Zero 2 W<br/>mission computer · web UI<br/>LiDAR ingest, mapping, navigation"]
 
     OP -->|"Wi-Fi · browser"| PC
     TX -->|"2.4 GHz · RC"| RX
     RX -->|"UART1 · CRSF"| PICO
     IMU -->|"I2C1"| PICO
     TOF -->|"I2C0 · 4×4"| PICO
+    LIDAR -->|"USB · 921 600 8N1 scans"| PC
     PC -->|"PIO UART · setpoints, arm heartbeat, stop"| PICO
     PICO -->|"UART0 · commands"| MCU
     MCU -->|"hall feedback"| PICO
@@ -101,7 +104,14 @@ The operator opens the web UI in a browser on a phone, tablet or PC over Wi-Fi:
 the mission computer serves its own access point, or joins a saved uplink to a
 router while still serving the page. The RC path is separate: the LiteRadio 3 Pro
 transmits to the XR1 receiver, which feeds the Pico over CRSF and never traverses
-the mission computer.
+the mission computer. The LiDAR path is also local to the mission computer: a
+STL-27L on the Pi USB OTG port feeds scans to the in-process navigator, which
+localises against a saved map, plans a path and follows it with wheel speeds.
+Those speeds pass the same mission gate and Pico arbitration as the browser
+stick. The LiDAR is perception only: a missing sensor, stale scan, refused match
+or lost link yields zero setpoints, and neither the sensor nor the navigator can
+arm the robot or enter the balance loop. Recordings become maps offline with
+`xbot-map`; there is no live mapping mode.
 
 The balance loop depends on neither external link: losing the radio or the
 mission computer zeroes setpoints, it does not cut the motor command. An
@@ -168,8 +178,9 @@ xbot/
 ├── app/
 │   ├── xbot-console/       # Desktop bench console: telemetry, logs, setpoints
 │   ├── xbot-lidar/         # STL-27L frame parser and revolution builder
-│   ├── xbot-mission/       # RPi web UI, UART transport, deadman, LiDAR task
-│   ├── xbot-nav-core/      # Pose and odometry math, no I/O
+│   ├── xbot-map/           # Offline mapping pass: recorded run in, map out
+│   ├── xbot-mission/       # RPi web UI, UART transport, deadman, LiDAR, nav
+│   ├── xbot-nav-core/      # Pose, odometry, mapping, planning, following, no I/O
 │   ├── xbot-node/          # First RPi setpoint-mapping prototype
 │   ├── xbot-record/        # Versioned JSONL scans, odometry and health
 │   ├── xbot-sim/           # Balance-gain design from a measured plant
