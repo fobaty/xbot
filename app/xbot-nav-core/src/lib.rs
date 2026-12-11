@@ -23,6 +23,7 @@ mod navigate;
 mod occupancy;
 mod odometry;
 mod plan;
+mod scan;
 mod scan_match;
 mod supervise;
 
@@ -38,5 +39,6 @@ pub use navigate::{NavConfig, NavError, Navigator};
 pub use occupancy::{CellState, IntegrateReport, MapConfig, MapCounts, MapError, OccupancyMap};
 pub use odometry::{GeometryError, Odometry, WheelGeometry};
 pub use plan::{plan_path, Path, PlanConfig, PlanError};
+pub use scan::points_from_ranges;
 pub use scan_match::{match_scan, MatchConfig, MatchError, MatchResult};
 pub use supervise::{GuardOutput, GuardState, SuperviseConfig, SuperviseError, Supervisor};

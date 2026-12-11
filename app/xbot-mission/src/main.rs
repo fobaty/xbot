@@ -8,6 +8,7 @@ mod config;
 mod control;
 mod lidar;
 mod link;
+mod nav;
 mod network;
 mod odometry;
 mod protocol;
@@ -70,15 +71,16 @@ fn main() -> ExitCode {
     };
 
     runtime.block_on(async move {
-        let state = MissionState::new(
-            config.server.password.clone(),
-            config.ui.name.clone(),
-            config.link.device.clone(),
-            &config.lidar,
-            &config.logging,
-            config.swd.clone(),
-            &config.recording,
-        );
+        let state = MissionState::new(state::ServiceOptions {
+            password: config.server.password.clone(),
+            name: config.ui.name.clone(),
+            device: config.link.device.clone(),
+            lidar: config.lidar.clone(),
+            navigation: config.navigation.clone(),
+            logging: config.logging.clone(),
+            swd: config.swd.clone(),
+            recording: config.recording.clone(),
+        });
         if let Some(directory) = state.logs.directory() {
             log::info!("logging to {}", directory.display());
         }
@@ -102,13 +104,28 @@ fn main() -> ExitCode {
             None
         };
         log::info!("mission service {} starting", env!("CARGO_PKG_VERSION"));
+        let navigation = if config.navigation.enabled {
+            log::info!("navigation enabled against {}", config.navigation.map);
+            Some(tokio::spawn(nav::run(
+                state.clone(),
+                config.navigation.map.clone(),
+                shutdown.clone(),
+            )))
+        } else {
+            log::info!("navigation disabled in [navigation]");
+            None
+        };
         let served = server::bind(state.clone(), address).await;
         link.abort();
-        // Park the motor and release the port before the process exits; a
-        // timeout keeps a wedged adapter from holding the shutdown.
+        // Park the motor and drop the map before the process exits; the shared
+        // notify wakes both tasks, and a timeout keeps a wedged adapter from
+        // holding the shutdown.
+        shutdown.notify_waiters();
         if let Some(lidar) = lidar {
-            shutdown.notify_one();
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), lidar).await;
+        }
+        if let Some(navigation) = navigation {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), navigation).await;
         }
         state.runs.close().await;
         match served {

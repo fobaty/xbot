@@ -79,6 +79,20 @@ const ui = {
   lidarImplausible: el("lidar-implausible"),
   lidarReconnects: el("lidar-reconnects"),
   lidarNote: el("lidar-note"),
+  navState: el("nav-state"),
+  navPose: el("nav-pose"),
+  navGoal: el("nav-goal"),
+  navPath: el("nav-path"),
+  navWheels: el("nav-wheels"),
+  navSteps: el("nav-steps"),
+  navHolds: el("nav-holds"),
+  navScan: el("nav-scan"),
+  navMap: el("nav-map"),
+  navX: el("nav-x"),
+  navY: el("nav-y"),
+  navGo: el("nav-go"),
+  navStop: el("nav-stop"),
+  navNote: el("nav-note"),
   authConsole: el("auth-console"),
   authRadio: el("auth-radio"),
   authMission: el("auth-mission"),
@@ -132,6 +146,7 @@ const ui = {
 let snapshot = null;
 let loggedIn = false;
 let controlActive = false;
+let navEngaged = false;
 let tickInFlight = false;
 let pollTimer = null;
 let tickTimer = null;
@@ -323,7 +338,11 @@ async function sendTick() {
   try {
     await api("/api/tick", {
       method: "POST",
-      body: JSON.stringify({ throttle: stick.y, steer: stick.x }),
+      body: JSON.stringify(
+        navEngaged
+          ? { throttle: 0, steer: 0, nav: true }
+          : { throttle: stick.y, steer: stick.x },
+      ),
       signal: controller.signal,
     });
   } catch (error) {
@@ -388,6 +407,36 @@ async function stop() {
   resetStick();
   try {
     setSnapshot(await api("/api/stop", { method: "POST" }));
+    render();
+  } catch (error) {
+    if (error.message !== "unauthorized") setRejection(error.message);
+  }
+}
+
+async function sendGoal() {
+  const x = Number(ui.navX.value);
+  const y = Number(ui.navY.value);
+  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+    ui.navNote.textContent = "goal must be two finite numbers in map metres";
+    return;
+  }
+  try {
+    setSnapshot(
+      await api("/api/nav/goal", {
+        method: "POST",
+        body: JSON.stringify({ x, y }),
+      }),
+    );
+    render();
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    ui.navNote.textContent = error.message;
+  }
+}
+
+async function stopNavigation() {
+  try {
+    setSnapshot(await api("/api/nav/stop", { method: "POST" }));
     render();
   } catch (error) {
     if (error.message !== "unauthorized") setRejection(error.message);
@@ -516,6 +565,7 @@ function render() {
   renderMainboard(detail, telemetry, limits, detailFresh, snapshot.odometry);
   renderTof(snapshot.tof);
   renderLidar(snapshot.lidar);
+  renderNavigation(snapshot.navigation);
   renderRecording(snapshot.recording);
   renderAlert();
   renderHome(snapshot.home, limits);
@@ -602,6 +652,74 @@ function renderLidar(lidar) {
   ui.lidarNote.textContent =
     lidar.lastError ||
     `${lidar.bins} bins, ${lidar.points} points, stale after ${lidar.staleMs} ms.`;
+}
+
+function renderNavigation(nav) {
+  navEngaged = !!(nav && nav.engaged);
+  if (!nav) {
+    ui.navState.textContent = "--";
+    ui.navState.className = "badge";
+    ui.navNote.textContent = "No navigation block in this snapshot.";
+    return;
+  }
+
+  ui.navMap.textContent = nav.map ? nav.map.split("/").pop() : "--";
+  ui.navMap.title = nav.map || "";
+  ui.navSteps.textContent = String(nav.steps);
+  ui.navHolds.textContent = String(nav.holds);
+  ui.navPose.textContent =
+    nav.xM == null
+      ? "--"
+      : `${nav.xM.toFixed(2)}, ${nav.yM.toFixed(2)} @ ${nav.yawDeg.toFixed(0)}°`;
+  ui.navGoal.textContent =
+    nav.goalXM == null
+      ? "--"
+      : `${nav.goalXM.toFixed(2)}, ${nav.goalYM.toFixed(2)}`;
+  ui.navPath.textContent = nav.pathM == null ? "--" : `${nav.pathM.toFixed(2)} m`;
+  ui.navWheels.textContent =
+    nav.state === "driving"
+      ? `${signed(nav.leftMps, 2)} / ${signed(nav.rightMps, 2)}`
+      : "--";
+  ui.navScan.textContent =
+    nav.scanStampMs == null
+      ? "none"
+      : `${Math.max(0, snapshot.nowMs - nav.scanStampMs)} ms`;
+
+  if (!nav.enabled) {
+    ui.navState.textContent = "OFF";
+    ui.navState.className = "badge";
+    ui.navNote.textContent =
+      "Disabled in [navigation]; the manual path is unaffected.";
+    return;
+  }
+
+  const driving = nav.state === "driving";
+  const arrived = nav.state === "arrived";
+  ui.navState.textContent = !nav.engaged
+    ? "READY"
+    : driving
+      ? "DRIVING"
+      : arrived
+        ? "ARRIVED"
+        : (nav.state || "WAITING").toUpperCase();
+  ui.navState.className =
+    "badge" + (driving ? " on" : nav.engaged ? " warn-text" : "");
+
+  const notes = [];
+  if (nav.planError) notes.push(`plan refused: ${nav.planError}`);
+  if (nav.engaged && nav.xM == null) {
+    notes.push(
+      "no pose yet: odometry must be calibrated before the navigator can drive",
+    );
+  }
+  if (notes.length === 0) {
+    notes.push(
+      nav.engaged
+        ? `${nav.state || "waiting"}; the page keeps the arm lease alive, STOP always wins`
+        : "Post a goal in map metres, then ARM so the navigator can drive.",
+    );
+  }
+  ui.navNote.textContent = notes.join(" · ");
 }
 
 function tofDistanceColor(distanceMm, maxMm) {
@@ -1600,8 +1718,8 @@ function drawStick() {
   const cy = height / 2;
   const deadband = snapshot?.limits?.deadbandFraction ?? DEFAULT_DEADBAND;
   const magnitude = Math.hypot(stick.x, stick.y);
-  const held = stick.pointer !== null && controlActive;
-  const active = controlActive && magnitude > deadband;
+  const held = stick.pointer !== null && controlActive && !navEngaged;
+  const active = controlActive && !navEngaged && magnitude > deadband;
   ctx.clearRect(0, 0, width, height);
 
   ctx.strokeStyle = held ? "#3fb6ff" : "#233040";
@@ -1643,7 +1761,7 @@ function drawStick() {
   ctx.stroke();
 
   const knobRadius = Math.max(9, Math.min(width, height) * 0.045);
-  ctx.fillStyle = !controlActive ? "#1e2a36" : magnitude >= 0.85 ? "#ffb020" : active ? "#3fb6ff" : "#2a3a4c";
+  ctx.fillStyle = !controlActive || navEngaged ? "#1e2a36" : magnitude >= 0.85 ? "#ffb020" : active ? "#3fb6ff" : "#2a3a4c";
   ctx.beginPath();
   ctx.arc(knobX, knobY, knobRadius, 0, Math.PI * 2);
   ctx.fill();
@@ -1651,11 +1769,11 @@ function drawStick() {
   ctx.lineWidth = 3;
   ctx.stroke();
 
-  if (!controlActive) {
+  if (!controlActive || navEngaged) {
     ctx.fillStyle = "#8b9bab";
     ctx.font = "10px ui-monospace, monospace";
     ctx.textAlign = "center";
-    ctx.fillText("ARM TO DRIVE", cx, cy + radius * 0.62);
+    ctx.fillText(navEngaged ? "NAVIGATING" : "ARM TO DRIVE", cx, cy + radius * 0.62);
   }
 
   ui.throttle.textContent = signed(stick.y, 2);
@@ -1665,7 +1783,7 @@ function drawStick() {
 }
 
 function pointToStick(event) {
-  if (!controlActive) return;
+  if (!controlActive || navEngaged) return;
   const rect = ui.stick.getBoundingClientRect();
   const radius = Math.min(rect.width, rect.height) * 0.40;
   if (!(radius > 0)) return;
@@ -1710,7 +1828,7 @@ function resetStick() {
 }
 
 function keyboardAxes() {
-  if (!controlActive) {
+  if (!controlActive || navEngaged) {
     stick.x = 0;
     stick.y = 0;
     return;
@@ -1762,6 +1880,8 @@ function bindEvents() {
   ui.arm.addEventListener("click", arm);
   ui.disarm.addEventListener("click", disarm);
   ui.stop.addEventListener("click", stop);
+  ui.navGo.addEventListener("click", sendGoal);
+  ui.navStop.addEventListener("click", stopNavigation);
   ui.homeCalibrate.addEventListener("click", calibrateHome);
   ui.homeRestore.addEventListener("click", restoreHome);
   ui.alertDismiss.addEventListener("click", () => {

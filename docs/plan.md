@@ -226,7 +226,7 @@ calibration steps and the record schema are in [`navigation.md`](navigation.md).
 | N1 | LiDAR driver: USB transport, frame parser, CRC, revolution builder, health counters | partial | Thirty-minute soak: zero CRC errors and missed revolutions, hot-plug recovers, the dashboard tile shows the counters; parser and scan tests green |
 | N2 | Odometry from wheel ticks and gyro yaw, calibration values in `robot.toml`, one monotonic clock for scan, pose and recording | partial | Drift is measured on a known path; scan and odometry stamps agree within 20 ms; a recorded run replays through the same parser |
 | N3 | Scan matching on a distance field, keyframes and pose output | implemented, CPU measurement pending | Synthetic room: pose within ±2 cm and ±1°; CPU measured on the Zero 2 W |
-| N4 | Occupancy map, localization, path planning, pure-pursuit control and supervisor | partial: algorithms complete; binary pending | A room map is saved/loaded and the robot reaches three waypoints; stick takeover and link loss produce zero |
+| N4 | Occupancy map, localization, path planning, pure-pursuit control and supervisor | partial: algorithms complete and pumped by the mission service; mapping pass and room run pending | A room map is saved/loaded and the robot reaches three waypoints; stick takeover and link loss produce zero |
 | N5 | Loop closure and pose-graph optimisation | planned | A 20 m loop closes within 0.2 m; one-room maps work without it |
 | N6 | Command post: the same navigation binary on a PC or second Pi, robot only executes | planned | Mapping and planning run over Wi-Fi; the robot still balances without the host |
 | N7 | Field runs, map reuse and the compute decision | planned | An apartment map is reused on a later run; G7 picks a larger Pi only if measured CPU or RAM demand it |
@@ -262,8 +262,11 @@ scan localised on a map built from three revolutions, a path around the only
 gap, a refused diagonal squeeze, a corridor narrower than the clearance, a
 closed-loop drive along a straight path and around a wall with the odometry
 model, each supervisor hold, and a full loop from a deliberately wrong prior to
-arrival at the goal. What remains is the navigation binary that wires these to
-the LiDAR and the mission link, then the room map and waypoint run on the robot.
+arrival at the goal. The mission service now pumps that loop in-process when
+`[navigation]` is enabled: the map is loaded once, the page posts a goal and
+keeps the arm lease alive with a `nav` heartbeat, and every hold reaches the
+wheels as zero. What remains is the mapping pass that turns a recording into
+the map file, then the room run on the robot.
 
 Order matters: N4 gives "drives around one room" without loop closure, N5 makes
 larger maps consistent, N6 moves the heavy part off the robot. The first three

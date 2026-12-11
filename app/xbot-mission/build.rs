@@ -207,6 +207,35 @@ fn main() {
         "pub const DRIVE_SPEED_LIMIT_RPM: f32 = {}f32;\n",
         finite("control", "drive_speed_limit_rpm")
     ));
+    // The follower works in metres per second; the mission link carries the
+    // firmware's normalised axes. Both conversions need the differential gain,
+    // so it comes from the same file the firmware reads.
+    output.push_str(&format!(
+        "pub const STEERING_GAIN: f64 = {}f64;\n",
+        finite("control", "steering_gain")
+    ));
+    output.push_str(&format!(
+        "pub const MAINBOARD_RPM_PER_COMMAND: f64 = {}f64;\n",
+        finite("control", "mainboard_rpm_per_command")
+    ));
+
+    // Navigation tuning. It is a robot number like the rest: the follower and
+    // the planner take their defaults from the algorithm, the mission service
+    // takes the speeds from here.
+    for (constant, key) in [
+        ("NAV_DRIVE_MPS", "drive_mps"),
+        ("NAV_TURN_MPS", "turn_mps"),
+        ("NAV_LOOKAHEAD_M", "lookahead_m"),
+        ("NAV_ARRIVAL_M", "arrival_m"),
+        ("NAV_CLEARANCE_M", "clearance_m"),
+    ] {
+        let value = finite("navigation", key);
+        assert!(
+            value > 0.0,
+            "robot.toml: [navigation] {key} must be positive"
+        );
+        output.push_str(&format!("pub const {constant}: f64 = {value}f64;\n"));
+    }
 
     let deadband = finite("mission", "deadband_fraction");
     assert!(

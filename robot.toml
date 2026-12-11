@@ -143,6 +143,10 @@ drive_speed_limit_rpm = 40.0
 # authority and also bounds the damage if a gain is still wrong: the first
 # armed hold at 1.0 limit-cycled at ~6 Hz and tore the battery mount off.
 speed_limit = 0.5
+# Wheel speed at full command, measured on the bench: 100 units -> 38 rpm. The
+# host needs it to turn a wheel speed in metres per second back into the
+# differential command that `steering_gain` scales; the firmware never uses it.
+mainboard_rpm_per_command = 380.0
 # Zero-command hold at the start of a balance session. The mainboard enables
 # its bridges only while both commanded speeds are below 50 units, so the
 # wheels stay at zero for this long before the loop takes over.
@@ -209,6 +213,20 @@ mirror = true
 # Consumers must treat a scan older than this as no scan. Three revolutions at
 # the nominal 10 Hz.
 scan_stale_ms = 300
+
+[navigation]
+# Pure-pursuit speed and lookahead. Unmeasured as of this writing: the bench
+# drives with the wheels lifted first, and every value here stays inside the
+# balance controller's own limits. drive_mps is the cruise of a straight leg,
+# turn_mps the wheel speed of an in-place turn, arrival_m the radius at which a
+# waypoint counts as reached.
+drive_mps = 0.20
+turn_mps = 0.12
+lookahead_m = 0.35
+arrival_m = 0.08
+# Keep the path this far from any occupied cell. The planner subtracts half a
+# cell diagonal, so 0.15 m is about one hull radius plus the map quantisation.
+clearance_m = 0.15
 
 [bench]
 # Open-loop motor test driven from the console. The demand is normalised

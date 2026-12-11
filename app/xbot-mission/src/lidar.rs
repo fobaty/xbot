@@ -215,19 +215,17 @@ mod tests {
     use xbot_lidar::{FRAME_LEN, HEADER, POINTS_PER_FRAME, VERSION_LEN};
 
     fn state() -> Arc<MissionState> {
-        let logging = crate::config::LoggingConfig {
-            enabled: false,
-            ..Default::default()
-        };
-        MissionState::new(
-            "test-password".to_owned(),
-            "test".to_owned(),
-            "/dev/null".to_owned(),
-            &LidarConfig::default(),
-            &logging,
-            crate::config::SwdConfig::default(),
-            &crate::config::RecordingConfig::default(),
-        )
+        MissionState::new(crate::state::ServiceOptions {
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..crate::state::ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        })
     }
 
     /// Encodes one frame exactly as the vendor layout defines it, so the test
@@ -400,23 +398,21 @@ mod tests {
 
     #[tokio::test]
     async fn a_disabled_driver_reports_no_scan() {
-        let logging = crate::config::LoggingConfig {
-            enabled: false,
-            ..Default::default()
-        };
-        let lidar = LidarConfig {
-            enabled: false,
-            ..Default::default()
-        };
-        let state = MissionState::new(
-            "test-password".to_owned(),
-            "test".to_owned(),
-            "/dev/null".to_owned(),
-            &lidar,
-            &logging,
-            crate::config::SwdConfig::default(),
-            &crate::config::RecordingConfig::default(),
-        );
+        let state = MissionState::new(crate::state::ServiceOptions {
+            lidar: LidarConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..crate::state::ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
         let snapshot = state.snapshot(Instant::now()).await;
         assert!(!snapshot.lidar.enabled);
         assert!(snapshot.lidar.stale);

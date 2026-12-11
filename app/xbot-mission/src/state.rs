@@ -15,9 +15,10 @@ use serde::Serialize;
 use tokio::sync::{Mutex, RwLock};
 use xbot_core::state::State;
 use xbot_lidar::{ParserStats, Scan, ScanStats};
+use xbot_nav_core::{Point, Pose};
 use xbot_record::Record;
 
-use crate::config::{LidarConfig, LoggingConfig, RecordingConfig, SwdConfig};
+use crate::config::{LidarConfig, LoggingConfig, NavigationConfig, RecordingConfig, SwdConfig};
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
@@ -61,6 +62,12 @@ pub enum ControlError {
     Stopped,
     LeaseExpired,
     OutOfRange,
+    /// The navigation task owns the wheels; a manual setpoint is refused.
+    NavigationActive,
+    /// `[navigation] enabled` is false, so no goal can be accepted.
+    NavigationOff,
+    /// No goal is engaged, so a navigation setpoint has nothing to serve.
+    NavigationIdle,
 }
 
 impl ControlError {
@@ -72,6 +79,9 @@ impl ControlError {
             Self::Stopped => "STOP is latched; press ARM to release",
             Self::LeaseExpired => "web control lease expired",
             Self::OutOfRange => "setpoint must be within -1..=1",
+            Self::NavigationActive => "navigation owns the wheels; press NAV STOP first",
+            Self::NavigationOff => "navigation is disabled in [navigation]",
+            Self::NavigationIdle => "no navigation goal is engaged",
         }
     }
 }
@@ -132,6 +142,35 @@ struct ControlState {
     /// before reaching the Pi, so the server keeps its own copy for the page.
     ticks: u64,
     tick_gap_max_ms: u64,
+}
+
+/// Navigation possession requested from the page.
+///
+/// The page authorizes navigation instead of driving manually; the navigation
+/// task then owns the axes until the operator stops it, disarms, or the arm
+/// lease expires. There is no second control path: the task writes through the
+/// same [`MissionState::tick_navigation`] gate the manual stick uses.
+#[derive(Clone, Copy, Debug, Default)]
+struct NavState {
+    /// Goal in the map frame; `None` until the operator posts one.
+    goal: Option<Point>,
+    /// True while the page has engaged navigation and not stopped it.
+    authorized: bool,
+}
+
+/// What the navigation task last did, for the page.
+#[derive(Clone, Debug, Default)]
+pub struct NavigationReport {
+    pub pose: Option<Pose>,
+    /// Length of the current path, metres.
+    pub path_m: Option<f64>,
+    pub plan_error: Option<String>,
+    pub state: String,
+    pub left_mps: f64,
+    pub right_mps: f64,
+    pub steps: u64,
+    pub holds: u64,
+    pub scan_stamp_ms: Option<u64>,
 }
 
 impl ControlState {
@@ -299,6 +338,10 @@ struct Inner {
     last_detail_fault: Option<&'static str>,
     link: LinkStatus,
     control: ControlState,
+    nav: NavState,
+    navigation: NavigationReport,
+    navigation_enabled: bool,
+    navigation_map: String,
     stop_latched: bool,
     mission_was_armed: bool,
     events: VecDeque<EventEntry>,
@@ -321,6 +364,7 @@ impl Inner {
     fn new(
         device: String,
         lidar: LidarStatus,
+        navigation: &NavigationConfig,
         now: Instant,
         logger: Recorder,
         runs: RunLog,
@@ -353,6 +397,10 @@ impl Inner {
                 reconnects: 0,
             },
             control: ControlState::new(),
+            nav: NavState::default(),
+            navigation: NavigationReport::default(),
+            navigation_enabled: navigation.enabled,
+            navigation_map: navigation.map.clone(),
             stop_latched: false,
             mission_was_armed: false,
             events: VecDeque::new(),
@@ -405,6 +453,7 @@ impl Inner {
             self.control.arm_requested_at = None;
             self.control.lease_until = None;
             self.control.zero();
+            self.clear_navigation();
             self.record_event(now, "warn", reason);
         }
     }
@@ -472,6 +521,7 @@ impl Inner {
         self.control.lease_until = None;
         self.control.zero();
         self.control.request_disarm();
+        self.clear_navigation();
         self.stop_latched = false;
         self.record_event(now, "warn", "DISARM by web operator");
     }
@@ -483,6 +533,7 @@ impl Inner {
         self.control.lease_until = None;
         self.control.zero();
         self.control.request_disarm();
+        self.clear_navigation();
         self.stop_latched = true;
         self.record_event(
             now,
@@ -491,7 +542,87 @@ impl Inner {
         );
     }
 
-    fn tick(&mut self, now: Instant, throttle: f32, steer: f32) -> Result<(), ControlError> {
+    fn clear_navigation(&mut self) {
+        self.nav.goal = None;
+        self.nav.authorized = false;
+    }
+
+    fn engage_navigation(&mut self, now: Instant, goal: Point) -> Result<(), ControlError> {
+        if !self.navigation_enabled {
+            return Err(ControlError::NavigationOff);
+        }
+        self.nav.goal = Some(goal);
+        self.nav.authorized = true;
+        // The task owns the axes from here; a manual value left behind must not
+        // be the first thing the follower's failure surfaces.
+        self.control.zero();
+        let text = format!("NAV goal {:.2} m, {:.2} m engaged", goal.x_m, goal.y_m);
+        self.record_event(now, "info", &text);
+        Ok(())
+    }
+
+    fn disengage_navigation(&mut self, now: Instant) {
+        if self.nav.goal.is_some() || self.nav.authorized {
+            self.clear_navigation();
+            self.control.zero();
+            self.record_event(now, "info", "NAV stopped by web operator");
+        }
+    }
+
+    fn navigation_goal(&self) -> Option<Point> {
+        if self.nav.authorized {
+            self.nav.goal
+        } else {
+            None
+        }
+    }
+
+    /// A setpoint from the navigation task.
+    ///
+    /// It writes through the same state as the manual stick, so the Pico sees
+    /// one authority and one lease. Navigation does not extend the lease: the
+    /// page keeps that alive, and a page that stops ticking releases the arm
+    /// even while the task keeps proposing.
+    fn tick_navigation(
+        &mut self,
+        now: Instant,
+        throttle: f32,
+        steer: f32,
+    ) -> Result<(), ControlError> {
+        if self.nav.goal.is_none() || !self.nav.authorized {
+            return Err(ControlError::NavigationIdle);
+        }
+        if self.stop_latched {
+            return Err(ControlError::Stopped);
+        }
+        if !self.control.arm_requested {
+            return Err(ControlError::LeaseExpired);
+        }
+        if self
+            .control
+            .lease_until
+            .is_none_or(|until| now.saturating_duration_since(until) > Duration::ZERO)
+        {
+            self.release_arm(now, "web control lease expired during navigation");
+            return Err(ControlError::LeaseExpired);
+        }
+        let throttle = clamp_axis(throttle).map_err(|_| ControlError::OutOfRange)?;
+        let steer = clamp_axis(steer).map_err(|_| ControlError::OutOfRange)?;
+        // No deadband: the follower is already slow near the goal, and a
+        // deadband would turn its final approach into a series of jumps.
+        self.control.throttle = throttle;
+        self.control.steer = steer;
+        self.control.last_setpoint_at = Some(now);
+        Ok(())
+    }
+
+    fn tick(
+        &mut self,
+        now: Instant,
+        throttle: f32,
+        steer: f32,
+        nav: bool,
+    ) -> Result<(), ControlError> {
         if self.stop_latched {
             return Err(ControlError::Stopped);
         }
@@ -506,7 +637,11 @@ impl Inner {
             self.control.arm_requested = false;
             self.control.lease_until = None;
             self.control.zero();
+            self.clear_navigation();
             return Err(ControlError::LeaseExpired);
+        }
+        if self.nav.authorized && !nav {
+            return Err(ControlError::NavigationActive);
         }
         let throttle = clamp_axis(throttle).map_err(|_| ControlError::OutOfRange)?;
         let steer = clamp_axis(steer).map_err(|_| ControlError::OutOfRange)?;
@@ -518,9 +653,15 @@ impl Inner {
         }
         self.control.ticks = self.control.ticks.saturating_add(1);
         self.control.last_tick_at = Some(now);
-        self.control.throttle = apply_deadband(throttle, MISSION_DEADBAND_FRACTION);
-        self.control.steer = apply_deadband(steer, MISSION_DEADBAND_FRACTION);
-        self.control.last_setpoint_at = Some(now);
+        if nav {
+            // The task owns the axes only while there is a goal to serve; a
+            // heartbeat without one leaves the stick usable.
+            self.nav.authorized = self.nav.goal.is_some();
+        } else {
+            self.control.throttle = apply_deadband(throttle, MISSION_DEADBAND_FRACTION);
+            self.control.steer = apply_deadband(steer, MISSION_DEADBAND_FRACTION);
+            self.control.last_setpoint_at = Some(now);
+        }
         self.control.lease_until =
             Some(now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64));
         Ok(())
@@ -1017,6 +1158,24 @@ impl Inner {
             tof,
             lidar: self.lidar.snapshot(now),
             odometry: self.odometry.info(),
+            navigation: NavigationInfo {
+                enabled: self.navigation_enabled,
+                map: self.navigation_map.clone(),
+                engaged: self.nav.authorized,
+                goal_x_m: self.nav.goal.map(|goal| goal.x_m),
+                goal_y_m: self.nav.goal.map(|goal| goal.y_m),
+                x_m: self.navigation.pose.map(|pose| pose.x_m),
+                y_m: self.navigation.pose.map(|pose| pose.y_m),
+                yaw_deg: self.navigation.pose.map(|pose| pose.yaw_rad.to_degrees()),
+                path_m: self.navigation.path_m,
+                plan_error: self.navigation.plan_error.clone(),
+                state: self.navigation.state.clone(),
+                left_mps: self.navigation.left_mps,
+                right_mps: self.navigation.right_mps,
+                steps: self.navigation.steps,
+                holds: self.navigation.holds,
+                scan_stamp_ms: self.navigation.scan_stamp_ms,
+            },
             recording: self.runs.info(),
             home,
             detail_age_ms: self
@@ -1092,29 +1251,65 @@ pub struct MissionState {
     name: String,
 }
 
+/// Everything the service needs to start, in one value.
+///
+/// The fields come from `mission.toml`; the numbers behind them come from
+/// `robot.toml`. Grouping them keeps the constructor readable and makes a test
+/// state one literal.
+pub struct ServiceOptions {
+    pub password: String,
+    pub name: String,
+    pub device: String,
+    pub lidar: LidarConfig,
+    pub navigation: NavigationConfig,
+    pub logging: LoggingConfig,
+    pub swd: SwdConfig,
+    pub recording: RecordingConfig,
+}
+
+impl ServiceOptions {
+    /// A test state: production callers pass every field from `mission.toml`.
+    #[cfg(test)]
+    pub fn new(password: String, name: String, device: String) -> Self {
+        Self {
+            password,
+            name,
+            device,
+            lidar: LidarConfig::default(),
+            navigation: NavigationConfig::default(),
+            logging: LoggingConfig::default(),
+            swd: SwdConfig::default(),
+            recording: RecordingConfig::default(),
+        }
+    }
+}
+
 impl MissionState {
-    pub fn new(
-        password: String,
-        name: String,
-        device: String,
-        lidar: &LidarConfig,
-        logging: &LoggingConfig,
-        swd: SwdConfig,
-        recording: &RecordingConfig,
-    ) -> Arc<Self> {
+    pub fn new(options: ServiceOptions) -> Arc<Self> {
+        let ServiceOptions {
+            password,
+            name,
+            device,
+            lidar,
+            navigation,
+            logging,
+            swd,
+            recording,
+        } = options;
         // Logging is diagnostic, never a reason to keep the robot offline. A
         // read-only or missing directory downgrades to the in-memory tail only.
         let logger = Recorder::start(
-            logging,
+            &logging,
             telemetry_decimation(logging.telemetry_hz, ROBOT_TELEMETRY_PERIOD_MS),
         );
-        let lidar = LidarStatus::new(lidar.device.clone(), lidar.enabled);
-        let runs = RunLog::start(recording);
+        let lidar = LidarStatus::new(lidar.device, lidar.enabled);
+        let runs = RunLog::start(&recording);
         let started = Instant::now();
         Arc::new(Self {
             inner: RwLock::new(Inner::new(
                 device,
                 lidar,
+                &navigation,
                 started,
                 logger.clone(),
                 runs.clone(),
@@ -1183,7 +1378,56 @@ impl MissionState {
     }
 
     pub async fn tick(&self, now: Instant, throttle: f32, steer: f32) -> Result<(), ControlError> {
-        self.inner.write().await.tick(now, throttle, steer)
+        self.inner.write().await.tick(now, throttle, steer, false)
+    }
+
+    /// One setpoint from the navigation task. Refused unless the page engaged
+    /// navigation and the arm lease is still alive.
+    pub async fn tick_navigation(
+        &self,
+        now: Instant,
+        throttle: f32,
+        steer: f32,
+    ) -> Result<(), ControlError> {
+        self.inner
+            .write()
+            .await
+            .tick_navigation(now, throttle, steer)
+    }
+
+    /// The page's navigation heartbeat: authorization without axes.
+    pub async fn tick_navigation_authority(&self, now: Instant) -> Result<(), ControlError> {
+        self.inner.write().await.tick(now, 0.0, 0.0, true)
+    }
+
+    pub async fn engage_navigation(&self, now: Instant, goal: Point) -> Result<(), ControlError> {
+        self.inner.write().await.engage_navigation(now, goal)
+    }
+
+    pub async fn disengage_navigation(&self, now: Instant) {
+        self.inner.write().await.disengage_navigation(now);
+    }
+
+    /// Goal the page engaged, or `None` when navigation is not authorized.
+    pub async fn navigation_goal(&self) -> Option<Point> {
+        self.inner.read().await.navigation_goal()
+    }
+
+    pub async fn update_navigation(&self, report: NavigationReport) {
+        self.inner.write().await.navigation = report;
+    }
+
+    /// Newest complete revolution, whatever its age. The navigation task
+    /// checks the stamp itself so a stale scan is a visible hold, not silence.
+    pub async fn latest_scan(&self) -> Option<Scan> {
+        self.inner.read().await.lidar.scan.clone()
+    }
+
+    /// Odometry pose used as the matching prior. `None` until the geometry is
+    /// calibrated: an unmoving zero pose would look like a real measurement.
+    pub async fn localization_prior(&self) -> Option<Pose> {
+        let inner = self.inner.read().await;
+        inner.odometry.calibrated().then(|| inner.odometry.pose())
     }
 
     pub async fn next_frame(&self, now: Instant) -> (f32, f32, bool, bool) {
@@ -1370,6 +1614,7 @@ pub struct Snapshot {
     pub tof: Option<TofInfo>,
     pub lidar: LidarInfo,
     pub odometry: OdometryInfo,
+    pub navigation: NavigationInfo,
     pub recording: RunInfo,
     pub home: Option<HomeInfo>,
     pub detail_age_ms: u64,
@@ -1528,6 +1773,30 @@ pub struct LimitInfo {
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct NavigationInfo {
+    pub enabled: bool,
+    /// Map file the task loaded, for the page.
+    pub map: String,
+    /// The page has engaged navigation and not stopped it.
+    pub engaged: bool,
+    pub goal_x_m: Option<f64>,
+    pub goal_y_m: Option<f64>,
+    pub x_m: Option<f64>,
+    pub y_m: Option<f64>,
+    pub yaw_deg: Option<f64>,
+    pub path_m: Option<f64>,
+    pub plan_error: Option<String>,
+    /// Supervisor state of the last tick, or empty before the first one.
+    pub state: String,
+    pub left_mps: f64,
+    pub right_mps: f64,
+    pub steps: u64,
+    pub holds: u64,
+    pub scan_stamp_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct LoggingInfo {
     pub enabled: bool,
     pub directory: Option<String>,
@@ -1560,6 +1829,10 @@ mod tests {
         let mut inner = Inner::new(
             "/dev/null".to_owned(),
             lidar,
+            &NavigationConfig {
+                enabled: true,
+                ..NavigationConfig::default()
+            },
             now,
             Recorder::disabled(),
             RunLog::disabled(),
@@ -1602,6 +1875,7 @@ mod tests {
         let mut inner = Inner::new(
             "/dev/null".to_owned(),
             lidar,
+            &NavigationConfig::default(),
             now,
             Recorder::disabled(),
             RunLog::disabled(),
@@ -1625,6 +1899,7 @@ mod tests {
         let mut inner = Inner::new(
             "/dev/null".to_owned(),
             lidar,
+            &NavigationConfig::default(),
             now,
             Recorder::disabled(),
             RunLog::disabled(),
@@ -1655,10 +1930,10 @@ mod tests {
         let now = Instant::now();
         let mut inner = inner_at(now);
         inner.arm(now).unwrap();
-        inner.tick(now, 0.5, -0.5).unwrap();
+        inner.tick(now, 0.5, -0.5, false).unwrap();
         inner.stop(now);
         assert!(inner.stop_latched);
-        assert_eq!(inner.tick(now, 0.0, 0.0), Err(ControlError::Stopped));
+        assert_eq!(inner.tick(now, 0.0, 0.0, false), Err(ControlError::Stopped));
         inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
         assert_eq!(inner.arm(now), Ok(()));
         assert!(!inner.stop_latched);
@@ -1670,7 +1945,7 @@ mod tests {
         let mut inner = inner_at(now);
         inner.arm(now).unwrap();
         inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
-        inner.tick(now, 0.5, -0.5).unwrap();
+        inner.tick(now, 0.5, -0.5, false).unwrap();
         let (throttle, steer, arm, _) = inner.next_frame(now);
         assert!(arm);
         assert!((throttle - 0.45).abs() < 1e-6);
@@ -1716,6 +1991,105 @@ mod tests {
         assert!(!inner.next_frame(idle).3);
         assert!(!inner.control.disarm_pending);
         assert!(!inner.next_frame(idle).3);
+    }
+
+    #[test]
+    fn navigation_owns_the_setpoints_only_after_a_goal_is_engaged() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+
+        // No goal yet: the task has nothing to serve.
+        assert_eq!(
+            inner.tick_navigation(now, 0.2, 0.0),
+            Err(ControlError::NavigationIdle)
+        );
+
+        // A nav heartbeat without a goal keeps the lease but not the stick.
+        inner.tick(now, 0.0, 0.0, true).unwrap();
+        inner.tick(now, 0.4, 0.0, false).unwrap();
+
+        inner.engage_navigation(now, Point::new(1.0, -0.5)).unwrap();
+        // The page authorizes navigation with its heartbeat; the axes are the
+        // task's to write.
+        inner.tick(now, 0.7, 0.7, true).unwrap();
+        inner.tick_navigation(now, 0.2, -0.1).unwrap();
+        let (throttle, steer, arm, _) = inner.next_frame(now);
+        assert!(arm);
+        assert!((throttle - 0.2).abs() < 1e-6);
+        assert!((steer + 0.1).abs() < 1e-6);
+
+        let snapshot = inner.snapshot(now, "test");
+        assert!(snapshot.navigation.enabled);
+        assert!(snapshot.navigation.engaged);
+        assert_eq!(snapshot.navigation.goal_x_m, Some(1.0));
+        assert_eq!(snapshot.navigation.goal_y_m, Some(-0.5));
+
+        // A manual stick must not fight the task while it owns the wheels.
+        assert_eq!(
+            inner.tick(now, 0.5, 0.5, false),
+            Err(ControlError::NavigationActive)
+        );
+        inner.disengage_navigation(now);
+        assert!(!inner.snapshot(now, "test").navigation.engaged);
+        inner.tick(now, 0.5, 0.5, false).unwrap();
+        let (throttle, _, _, _) = inner.next_frame(now);
+        assert!((throttle - 0.45).abs() < 1e-6);
+    }
+
+    #[test]
+    fn a_stop_or_a_lost_arm_releases_navigation() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.engage_navigation(now, Point::new(1.0, 1.0)).unwrap();
+        inner.tick(now, 0.0, 0.0, true).unwrap();
+
+        inner.stop(now);
+        assert_eq!(inner.navigation_goal(), None);
+        // The goal went with the stop, so the task has nothing left to serve.
+        assert_eq!(
+            inner.tick_navigation(now, 0.2, 0.0),
+            Err(ControlError::NavigationIdle)
+        );
+
+        // A lease that runs out while the task is driving drops the goal too:
+        // the page keeps the arm alive, not the follower.
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.engage_navigation(now, Point::new(1.0, 1.0)).unwrap();
+        inner.tick(now, 0.0, 0.0, true).unwrap();
+        let late = now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64 + 1);
+        inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
+        let (throttle, steer, arm, _) = inner.next_frame(late);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(!arm);
+        assert_eq!(inner.navigation_goal(), None);
+    }
+
+    #[test]
+    fn navigation_is_refused_when_the_section_is_disabled() {
+        let now = Instant::now();
+        let lidar = LidarStatus::new("/dev/xbot-lidar".to_owned(), true);
+        let mut inner = Inner::new(
+            "/dev/null".to_owned(),
+            lidar,
+            &NavigationConfig::default(),
+            now,
+            Recorder::disabled(),
+            RunLog::disabled(),
+        );
+        inner.link.open = true;
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+
+        assert_eq!(
+            inner.engage_navigation(now, Point::new(0.5, 0.5)),
+            Err(ControlError::NavigationOff)
+        );
     }
 
     #[test]
@@ -1930,7 +2304,7 @@ mod tests {
         let now = Instant::now();
         let mut inner = inner_at(now);
         inner.arm(now).unwrap();
-        inner.tick(now, 0.1, 0.0).unwrap();
+        inner.tick(now, 0.1, 0.0, false).unwrap();
         let gap = MISSION_AUTHORITY_WINDOW_MS as u64 + 150;
         let late = now + Duration::from_millis(gap);
         // Keep telemetry fresh: once the window is wider than the telemetry
@@ -1954,12 +2328,12 @@ mod tests {
         let now = Instant::now();
         let mut inner = inner_at(now);
         inner.arm(now).unwrap();
-        inner.tick(now, 0.1, 0.0).unwrap();
+        inner.tick(now, 0.1, 0.0, false).unwrap();
         inner
-            .tick(now + Duration::from_millis(50), 0.1, 0.0)
+            .tick(now + Duration::from_millis(50), 0.1, 0.0, false)
             .unwrap();
         inner
-            .tick(now + Duration::from_millis(250), 0.1, 0.0)
+            .tick(now + Duration::from_millis(250), 0.1, 0.0, false)
             .unwrap();
         assert_eq!(inner.control.ticks, 3);
         assert_eq!(inner.control.tick_gap_max_ms, 200);

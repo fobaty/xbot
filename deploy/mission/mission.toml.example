@@ -40,6 +40,15 @@ speed_khz = 1000
 enabled = false
 directory = "/var/lib/xbot/runs"
 
+[navigation]
+# Waypoint navigation against a saved map. Off by default: mapping is a
+# separate pass, and the page refuses a goal until a map exists. Speeds and
+# clearance live in robot.toml [navigation]; this section owns only the
+# deployment facts. A missing or corrupt map leaves the manual path untouched
+# and shows the reason on the page.
+enabled = false
+map = "/var/lib/xbot/maps/room.map"
+
 [logging]
 # JSONL archive of telemetry and service events. The service always keeps an
 # in-memory tail for the page (400 events plus the newest 400 telemetry and

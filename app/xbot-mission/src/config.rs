@@ -28,6 +28,8 @@ pub struct Config {
     pub swd: SwdConfig,
     #[serde(default)]
     pub recording: RecordingConfig,
+    #[serde(default)]
+    pub navigation: NavigationConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -145,6 +147,31 @@ impl Default for RecordingConfig {
     }
 }
 
+/// Waypoint navigation against a saved map. Off by default: the operator arms
+/// it from the page, and without a map the service keeps the manual path only.
+/// The map path and the enable flag are deployment facts; the speeds live in
+/// `robot.toml`.
+#[derive(Clone, Debug, Deserialize)]
+pub struct NavigationConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_navigation_map")]
+    pub map: String,
+}
+
+fn default_navigation_map() -> String {
+    "/var/lib/xbot/maps/room.map".to_owned()
+}
+
+impl Default for NavigationConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            map: default_navigation_map(),
+        }
+    }
+}
+
 /// Read-only SWD diagnostics for the Pico link. The device is the same SPI0
 /// node the deployment scripts flash on; the service only ever attaches.
 #[derive(Clone, Debug, Deserialize)]
@@ -245,6 +272,9 @@ impl Config {
         if self.recording.enabled && self.recording.directory.trim().is_empty() {
             return Err("[recording] directory must not be empty while enabled".to_owned());
         }
+        if self.navigation.enabled && self.navigation.map.trim().is_empty() {
+            return Err("[navigation] map must not be empty while enabled".to_owned());
+        }
         Ok(())
     }
 
@@ -324,6 +354,17 @@ name = "XBOT bench"
         assert!(Config::parse(&many_files).is_err());
         let fast = format!("{}\n[logging]\ntelemetry_hz = 500\n", sample());
         assert!(Config::parse(&fast).is_err());
+    }
+
+    #[test]
+    fn navigation_is_off_until_a_map_asks_for_it() {
+        let config = Config::parse(sample()).unwrap();
+        assert!(!config.navigation.enabled);
+        assert_eq!(config.navigation.map, "/var/lib/xbot/maps/room.map");
+
+        let text = format!("{}\n[navigation]\nenabled = true\nmap = \"  \"\n", sample());
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[navigation] map"), "{error}");
     }
 
     #[test]

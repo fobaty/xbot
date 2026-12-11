@@ -271,7 +271,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{LoggingConfig, SwdConfig};
+    use crate::config::LoggingConfig;
     use crate::protocol::{
         HomeMode, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
         TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
@@ -314,19 +314,17 @@ mod tests {
     }
 
     fn state() -> Arc<MissionState> {
-        let logging = LoggingConfig {
-            enabled: false,
-            ..Default::default()
-        };
-        MissionState::new(
-            "test-password".to_owned(),
-            "test".to_owned(),
-            "/dev/null".to_owned(),
-            &crate::config::LidarConfig::default(),
-            &logging,
-            SwdConfig::default(),
-            &crate::config::RecordingConfig::default(),
-        )
+        MissionState::new(crate::state::ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..crate::state::ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        })
     }
 
     fn telemetry_payload(state_tag: u8, authority: u8) -> [u8; TELEMETRY_PAYLOAD_LEN] {

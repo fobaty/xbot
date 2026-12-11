@@ -374,6 +374,11 @@ input:focus, select:focus, button:focus-visible {
 .home-controls #home-status { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
 .hint { margin: 0; line-height: 1.5; }
 
+.nav-goal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.nav-goal-row input { flex: 1 1 88px; min-width: 0; }
+.nav-goal-row button { flex: 0 0 auto; }
+.nav-card .stat b { font-variant-numeric: tabular-nums; }
+
 .mb-rows { display: grid; gap: 5px; }
 .mb-row {
   display: flex;

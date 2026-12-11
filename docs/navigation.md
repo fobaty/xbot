@@ -234,6 +234,29 @@ the supervisor then holds with `NoPose` and the robot does not drive on a match
 the matcher rejected. The scan stamp is kept so the page can tell a weak match
 from a missing scan.
 
+### Mission wiring
+
+`xbot-mission` pumps the loop when `mission.toml [navigation] enabled = true`.
+It loads the `map` file once at startup, reads the newest revolution and the
+calibrated odometry pose at the 20 ms control period, and turns the follower's
+wheel speeds into the firmware's two axes. Speeds and clearance come from
+`robot.toml [navigation]`; the wheelbase comes from `[geometry]`. A build
+without a measured wheelbase logs why and leaves the manual path untouched.
+
+Navigation is possession, not a second authority. The page posts a goal in map
+metres with `POST /api/nav/goal` and keeps its ordinary tick alive with
+`nav: true`: that heartbeat refreshes the arm lease without writing axes, and
+the task writes the follower's wheels through the same gate as the manual
+stick. A manual tick is refused with `NavigationActive` while a goal is
+engaged, `POST /api/nav/stop` releases the wheels again, and ARM loss, DISARM or
+STOP clears the goal on the server. Every hold is written as zero, so a lost
+scan, match or path cannot leave the last command on the wheels. Posting a goal
+does not arm the robot; ARM remains a separate operator action.
+
+Mapping stays a separate pass. The service can record a run but cannot yet turn
+that recording into a map file, so producing the room map is still an offline
+N4 step.
+
 ## 9. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The
@@ -272,8 +295,15 @@ a deliberate later change, not a tuning knob.
 
 - `xbot-nav-core`: odometry, distance field, scan matching, keyframes, the
   occupancy map, map localisation, the planner, the pure-pursuit follower, the
-  supervisor and the navigation loop. The binary that wires them to the LiDAR
-  and the mission link remains in N4.
+  supervisor and the navigation loop. The mission service pumps the loop
+  in-process behind `[navigation]`; building the map from a recording is the
+  open N4 step.
+- The mission wiring is tested through the service state: a navigation setpoint
+  needs an engaged goal and a live arm lease, a manual tick is refused while
+  navigation owns the wheels, navigation stops cleanly, and a disabled section
+  refuses a goal. The wheel-speed conversion is tested on its own: equal wheels
+  give throttle without steer, an in-place turn keeps throttle at zero, both
+  axes clamp, and a non-finite or unusable scale yields zeros.
 - N4 evidence so far: a synthetic 6 m × 4 m room scan marks the walls occupied,
   the floor free and leaves the far side of a wall unknown; a map survives an
   encode/decode round trip byte for byte, and every damaged-file case is a

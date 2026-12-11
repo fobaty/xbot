@@ -145,6 +145,13 @@ touches the mission link.
   `NO DEVICE` means the adapter is absent and the service is retrying; `STALE`
   means no revolution arrived within `[lidar] scan_stale_ms`. Both are "no scan"
   for navigation and neither affects balancing or the mission lease.
+- The Navigation card posts a goal in map metres and shows the matched pose,
+  path length, wheel speeds, holds and the last plan refusal. Posting a goal is
+  not arming: the navigator only writes through the ordinary mission gate while
+  the page's `nav` heartbeat keeps the arm lease alive. A manual tick is
+  refused while navigation owns the wheels, and **NAV STOP**, DISARM, STOP or an
+  expired lease releases them. Every hold is zero, and a missing map or an
+  uncalibrated wheelbase leaves the manual path untouched.
 - Every accepted frame and every service event is appended to a rotating JSONL
   archive under `[logging] directory` and mirrored to the **Live log** panel;
   telemetry and detail rows can be hidden there. DETAIL is archived every tenth
@@ -228,8 +235,8 @@ The crate has no dependencies, opens nothing and reads no config; geometry is
 passed in from `robot.toml [geometry]`. Conventions, calibration steps and the
 recording format are in [`docs/navigation.md`](../docs/navigation.md). The
 synthetic room and the timing examples are test and bench material only. The
-navigation binary that wires these algorithms to the LiDAR and the mission link
-is the next N4 step.
+mission service is what pumps the loop in production; this crate stays free of
+I/O so the same code can later run on a command post.
 
 ## `xbot-record`
 

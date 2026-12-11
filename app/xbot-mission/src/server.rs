@@ -43,6 +43,8 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/home/restore", post(restore_home))
         .route("/api/stop", post(stop))
         .route("/api/tick", post(tick))
+        .route("/api/nav/goal", post(nav_goal))
+        .route("/api/nav/stop", post(nav_stop))
         .route("/api/network", get(network_snapshot))
         .route("/api/swd", get(swd_snapshot))
         .route("/api/client-link", get(client_link))
@@ -321,6 +323,10 @@ async fn stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Res
 struct TickRequest {
     throttle: f32,
     steer: f32,
+    /// The page authorizes navigation instead of driving manually. The axes
+    /// are carried for compatibility with the manual body and are ignored.
+    #[serde(default)]
+    nav: bool,
 }
 
 async fn tick(
@@ -331,13 +337,48 @@ async fn tick(
     if !authenticated(&state, &headers).await {
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
-    match state
-        .tick(Instant::now(), request.throttle, request.steer)
-        .await
-    {
+    let now = Instant::now();
+    let result = if request.nav {
+        state.tick_navigation_authority(now).await
+    } else {
+        state.tick(now, request.throttle, request.steer).await
+    };
+    match result {
         Ok(()) => StatusCode::NO_CONTENT.into_response(),
         Err(error) => api_error(status_for(error), error.message()),
     }
+}
+
+#[derive(Deserialize)]
+struct NavGoalRequest {
+    x: f64,
+    y: f64,
+}
+
+async fn nav_goal(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<NavGoalRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    let goal = xbot_nav_core::Point::new(request.x, request.y);
+    if !goal.is_finite() {
+        return api_error(StatusCode::BAD_REQUEST, "goal must be finite");
+    }
+    match state.engage_navigation(Instant::now(), goal).await {
+        Ok(()) => Json(state.snapshot(Instant::now()).await).into_response(),
+        Err(error) => api_error(status_for(error), error.message()),
+    }
+}
+
+async fn nav_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    state.disengage_navigation(Instant::now()).await;
+    Json(state.snapshot(Instant::now()).await).into_response()
 }
 
 async fn network_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
@@ -444,8 +485,11 @@ fn status_for(error: ControlError) -> StatusCode {
         | ControlError::TelemetryStale
         | ControlError::NotIdle
         | ControlError::Stopped
-        | ControlError::LeaseExpired => StatusCode::CONFLICT,
+        | ControlError::LeaseExpired
+        | ControlError::NavigationActive
+        | ControlError::NavigationIdle => StatusCode::CONFLICT,
         ControlError::OutOfRange => StatusCode::BAD_REQUEST,
+        ControlError::NavigationOff => StatusCode::NOT_IMPLEMENTED,
     }
 }
 
