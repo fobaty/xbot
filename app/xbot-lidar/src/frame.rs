@@ -230,7 +230,7 @@ impl FrameParser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testgen::encode;
+    use crate::synthetic::encode;
 
     /// Frame generated from the vendor table so the bytes are fixed evidence.
     const GOLDEN: [u8; FRAME_LEN] = [

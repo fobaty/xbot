@@ -102,6 +102,15 @@ them to the parser. That keeps the 50 ms control loop independent of a serial
 read and lets the same code replay a recording on a laptop. Sensor facts, the
 wire layout and the bench checks are in [`docs/lidar.md`](../docs/lidar.md).
 
+Two helpers keep that honest without hardware. `synthetic` is the frame encoder
+the tests share, so a test exercises the real parser against the vendor layout.
+`examples/soak.rs` folds a synthetic full-rate stream through the parser and
+builder and prints what one second of the wire costs in CPU:
+
+```text
+cargo run -p xbot-lidar --release --example soak -- 30
+```
+
 ## `xbot-mission`
 
 Raspberry Pi web service and mission-link transport. It serves an embedded

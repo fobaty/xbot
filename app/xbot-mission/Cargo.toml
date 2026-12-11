@@ -22,3 +22,7 @@ xbot-core = { path = "../../firmware/pico2w/core" }
 xbot-lidar = { path = "../xbot-lidar" }
 xbot-nav-core = { path = "../xbot-nav-core" }
 xbot-record = { path = "../xbot-record" }
+
+[dev-dependencies]
+# `start_paused` in the LiDAR retry test needs the controllable clock.
+tokio = { version = "1", features = ["test-util"] }

@@ -54,6 +54,25 @@ pub async fn run(
     scan_config: ScanConfig,
     shutdown: Arc<Notify>,
 ) {
+    drive(state, &device, scan_config, shutdown, || {
+        open(&device).map_err(|error| format!("cannot open {device}: {error}"))
+    })
+    .await;
+}
+
+/// The retry loop, with the port supplied by the caller so a test can replug a
+/// duplex pipe instead of a USB adapter. `open` is called once per attempt and
+/// returns a fresh, already-open port, or the reason the attempt failed.
+async fn drive<S, F>(
+    state: Arc<MissionState>,
+    device: &str,
+    scan_config: ScanConfig,
+    shutdown: Arc<Notify>,
+    mut open: F,
+) where
+    S: AsyncRead + AsyncWrite + Unpin,
+    F: FnMut() -> Result<S, String>,
+{
     // The parser and builder outlive one open port: their counters must keep
     // growing across reopens, and a partial revolution is dropped explicitly
     // when a session dies.
@@ -69,9 +88,9 @@ pub async fn run(
     };
     let mut delay = REOPEN_MIN;
     loop {
-        match open(&device) {
+        match open() {
             Ok(stream) => {
-                state.lidar_opened(Instant::now(), &device).await;
+                state.lidar_opened(Instant::now(), device).await;
                 match session(stream, state.clone(), &mut parser, &mut builder, &shutdown).await {
                     SessionEnd::Shutdown => return,
                     SessionEnd::Lost(reason) => {
@@ -85,9 +104,7 @@ pub async fn run(
             Err(error) => {
                 // The retry loop repeats this message; only the page and the
                 // last-error field need it, not one event per attempt.
-                state
-                    .lidar_error(format!("cannot open {device}: {error}"))
-                    .await;
+                state.lidar_error(error).await;
             }
         }
         tokio::select! {
@@ -256,6 +273,29 @@ mod tests {
         }
     }
 
+    /// One full revolution: 180 frames at 2 degrees plus the closing frame that
+    /// crosses zero and closes the turn.
+    fn revolution_bytes() -> Vec<u8> {
+        let mut stream = Vec::new();
+        for index in 0..180 {
+            stream.extend_from_slice(&encode(index as f32 * 2.0, 2.0, index as u16));
+        }
+        stream.extend_from_slice(&encode(0.0, 2.0, 0));
+        stream
+    }
+
+    /// The driver task is separate from the test, and a reopen costs the
+    /// backoff delay, so waiting is the only honest way to read its effect.
+    async fn wait_revolutions(state: &Arc<MissionState>, revolutions: u64) -> bool {
+        for _ in 0..300 {
+            if state.snapshot(Instant::now()).await.lidar.revolutions >= revolutions {
+                return true;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        false
+    }
+
     #[tokio::test]
     async fn a_rewritten_stream_yields_a_scan_and_keeps_the_motor_running() {
         let state = state();
@@ -271,13 +311,7 @@ mod tests {
         });
 
         let (mut commands, mut inbound) = tokio::io::split(feed);
-        let mut revolution = Vec::new();
-        for index in 0..180 {
-            revolution.extend_from_slice(&encode(index as f32 * 2.0, 2.0, index as u16));
-        }
-        // The closing frame crosses zero, which is what yields the revolution.
-        revolution.extend_from_slice(&encode(0.0, 2.0, 0));
-        inbound.write_all(&revolution).await.unwrap();
+        inbound.write_all(&revolution_bytes()).await.unwrap();
         inbound.flush().await.unwrap();
 
         // Give the reader a chance to fold the stream in.
@@ -358,6 +392,221 @@ mod tests {
         assert_eq!(snapshot.lidar.frames, 1);
         shutdown.notify_one();
         let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn a_lost_port_is_reopened_without_losing_the_counters() {
+        let state = state();
+        let shutdown = Arc::new(Notify::new());
+        let (first, first_feed) = tokio::io::duplex(64 * 1024);
+        let (second, mut second_feed) = tokio::io::duplex(64 * 1024);
+        let mut ports = vec![first, second].into_iter();
+        let task_state = state.clone();
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            drive(
+                task_state,
+                "/dev/test",
+                config(),
+                task_shutdown,
+                move || ports.next().ok_or_else(|| "no more ports".to_owned()),
+            )
+            .await
+        });
+
+        let mut first_feed = first_feed;
+        first_feed.write_all(&revolution_bytes()).await.unwrap();
+        first_feed.flush().await.unwrap();
+        assert!(
+            wait_revolutions(&state, 1).await,
+            "the first port produced no scan"
+        );
+
+        // Unplug: a reader that sees zero bytes is how a replugged adapter
+        // looks to the driver, and it must not be mistaken for a shutdown.
+        drop(first_feed);
+        second_feed.write_all(&revolution_bytes()).await.unwrap();
+        second_feed.flush().await.unwrap();
+        assert!(
+            wait_revolutions(&state, 2).await,
+            "the reopened port produced no scan"
+        );
+
+        // The motor command is re-sent on the new port, not only on the first.
+        let mut command = [0u8; 4];
+        let count = second_feed.read(&mut command).await.unwrap();
+        assert_eq!(&command[..count], b"1");
+
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.lidar.open);
+        assert_eq!(snapshot.lidar.reconnects, 2);
+        assert_eq!(snapshot.lidar.revolutions, 2);
+        assert_eq!(snapshot.lidar.crc_errors, 0);
+        assert!(snapshot.lidar.frames >= 362, "{:?}", snapshot.lidar.frames);
+        assert_eq!(snapshot.lidar.last_error, None);
+
+        shutdown.notify_one();
+        assert_eq!(task.await.unwrap(), ());
+    }
+
+    #[tokio::test]
+    async fn a_partial_revolution_before_the_unplug_is_dropped() {
+        let state = state();
+        let shutdown = Arc::new(Notify::new());
+        let (first, first_feed) = tokio::io::duplex(64 * 1024);
+        let (second, mut second_feed) = tokio::io::duplex(64 * 1024);
+        let mut ports = vec![first, second].into_iter();
+        let task_state = state.clone();
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            drive(
+                task_state,
+                "/dev/test",
+                config(),
+                task_shutdown,
+                move || ports.next().ok_or_else(|| "no more ports".to_owned()),
+            )
+            .await
+        });
+
+        // Half a turn, then the cable comes out.
+        let mut first_feed = first_feed;
+        for index in 0..90 {
+            first_feed
+                .write_all(&encode(index as f32 * 2.0, 2.0, index as u16))
+                .await
+                .unwrap();
+        }
+        first_feed.flush().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(first_feed);
+
+        second_feed.write_all(&revolution_bytes()).await.unwrap();
+        second_feed.flush().await.unwrap();
+        assert!(
+            wait_revolutions(&state, 1).await,
+            "the reopened port produced no scan"
+        );
+
+        // 180 frames of 12 points, the closing frame already belongs to the next
+        // revolution: the half turn from before the unplug is not in this scan.
+        // A merged revolution would carry 1080 + 2160 points.
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert_eq!(snapshot.lidar.revolutions, 1);
+        assert_eq!(snapshot.lidar.points, 180 * 12);
+
+        shutdown.notify_one();
+        assert_eq!(task.await.unwrap(), ());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_missing_device_is_retried_with_a_growing_backoff() {
+        let state = state();
+        let shutdown = Arc::new(Notify::new());
+        let attempts = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let task_state = state.clone();
+        let task_shutdown = shutdown.clone();
+        let task_attempts = attempts.clone();
+        let task = tokio::spawn(async move {
+            drive::<tokio::io::DuplexStream, _>(
+                task_state,
+                "/dev/test",
+                config(),
+                task_shutdown,
+                move || {
+                    task_attempts
+                        .lock()
+                        .expect("attempt log")
+                        .push(tokio::time::Instant::now());
+                    Err("cannot open /dev/test: no such file".to_owned())
+                },
+            )
+            .await
+        });
+
+        // The paused clock jumps to the next timer whenever every task sleeps,
+        // so five seconds of retries cost no wall time.
+        tokio::time::sleep(Duration::from_secs(5)).await;
+
+        let attempts = attempts.lock().expect("attempt log").clone();
+        assert!(attempts.len() >= 4, "{attempts:?}");
+        let gap = |index: usize| attempts[index + 1] - attempts[index];
+        assert_eq!(gap(0), REOPEN_MIN);
+        assert_eq!(gap(1), REOPEN_MIN * 2);
+        assert_eq!(gap(2), REOPEN_MIN * 4);
+
+        shutdown.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("the retry loop must answer the shutdown")
+            .expect("join");
+    }
+
+    #[tokio::test]
+    async fn shutdown_is_answered_while_the_device_cannot_be_opened() {
+        let state = state();
+        let shutdown = Arc::new(Notify::new());
+        let task_state = state.clone();
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            drive::<tokio::io::DuplexStream, _>(
+                task_state,
+                "/dev/test",
+                config(),
+                task_shutdown,
+                || Err("cannot open /dev/test: no such file".to_owned()),
+            )
+            .await
+        });
+
+        // The first attempt runs before the loop waits, so the reason is
+        // published before the shutdown arrives.
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        shutdown.notify_one();
+        tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("a missing device must not hold the shutdown")
+            .expect("join");
+
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(!snapshot.lidar.open);
+        assert_eq!(
+            snapshot.lidar.last_error.as_deref(),
+            Some("cannot open /dev/test: no such file")
+        );
+        assert_eq!(snapshot.lidar.reconnects, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_rotation_command_is_reasserted_while_the_motor_is_quiet() {
+        let state = state();
+        state.lidar_opened(Instant::now(), "/dev/test").await;
+        let (port, feed) = tokio::io::duplex(64 * 1024);
+        let shutdown = Arc::new(Notify::new());
+        let task_state = state.clone();
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            let mut parser = FrameParser::new();
+            let mut builder = ScanBuilder::new(config()).expect("test config");
+            session(port, task_state, &mut parser, &mut builder, &task_shutdown).await
+        });
+
+        let (mut commands, _inbound) = tokio::io::split(feed);
+        let mut command = [0u8; 4];
+        let count = commands.read(&mut command).await.unwrap();
+        assert_eq!(&command[..count], b"1");
+
+        // The adapter's ESP8266 can brown out and stop the motor without
+        // dropping the port; the command must come back on its own.
+        tokio::time::advance(ROTATION_REASSERT).await;
+        let count = tokio::time::timeout(Duration::from_secs(1), commands.read(&mut command))
+            .await
+            .expect("the rotation command was not re-sent")
+            .unwrap();
+        assert_eq!(&command[..count], b"1");
+
+        shutdown.notify_one();
+        assert_eq!(task.await.unwrap(), SessionEnd::Shutdown);
     }
 
     #[tokio::test]

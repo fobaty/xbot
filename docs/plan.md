@@ -224,13 +224,24 @@ calibration steps and the record schema are in [`navigation.md`](navigation.md).
 
 | ID | Task | Status | Done when |
 |---|---|---|---|
-| N1 | LiDAR driver: USB transport, frame parser, CRC, revolution builder, health counters | partial | Thirty-minute soak: zero CRC errors and missed revolutions, hot-plug recovers, the dashboard tile shows the counters; parser and scan tests green |
+| N1 | LiDAR driver: USB transport, frame parser, CRC, revolution builder, health counters | partial: recovery, backoff and a portable soak harness covered without the sensor; the 30-minute hardware soak, supply current and Pi figures pending | Thirty-minute soak: zero CRC errors and missed revolutions, hot-plug recovers, the dashboard tile shows the counters; parser and scan tests green |
 | N2 | Odometry from wheel ticks and gyro yaw, calibration values in `robot.toml`, one monotonic clock for scan, pose and recording | partial | Drift is measured on a known path; scan and odometry stamps agree within 20 ms; a recorded run replays through the same parser |
 | N3 | Scan matching on a distance field, keyframes and pose output | implemented, CPU measurement pending | Synthetic room: pose within ±2 cm and ±1°; CPU measured on the Zero 2 W |
 | N4 | Occupancy map, localization, path planning, pure-pursuit control and supervisor | partial: algorithms, service wiring and mapping tool complete; room run pending | A room map is saved/loaded and the robot reaches three waypoints; stick takeover and link loss produce zero |
 | N5 | Loop closure and pose-graph optimisation | planned | A 20 m loop closes within 0.2 m; one-room maps work without it |
 | N6 | Command post: the same navigation binary on a PC or second Pi, robot only executes | planned | Mapping and planning run over Wi-Fi; the robot still balances without the host |
 | N7 | Field runs, map reuse and the compute decision | planned | An apartment map is reused on a later run; G7 picks a larger Pi only if measured CPU or RAM demand it |
+
+N1's software side is now closed without the sensor. The retry loop takes the
+port from a closure, so the suite replugs a duplex pipe and checks what a pulled
+cable actually produces: a reopen with the motor command re-sent and the
+counters kept, a half revolution dropped across the gap, a shutdown while the
+device is missing, and a backoff that doubles from 0.5 s to 4 s. The parsing cost
+is measurable on any host with
+`cargo run -p xbot-lidar --release --example soak -- 30`, which folds thirty
+seconds of synthetic full-rate stream through the production parser and fails on
+a lost turn or a moved counter. What remains is the adapter, its supply current
+and the same numbers on the Zero 2 W.
 
 N2 is code-complete without hardware: the service integrates DETAIL into a pose
 (`xbot-nav-core`), the pose stays explicitly uncalibrated until the bench

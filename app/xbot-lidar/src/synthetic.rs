@@ -1,8 +1,9 @@
-//! Test-only helpers that build wire-format frames.
+//! Synthetic wire frames for tests and for the throughput example.
 //!
-//! Real captures are not committed, so the unit tests synthesise frames with the
-//! same encoder the vendor SDK expects. The CRC comes from the production
-//! implementation, which is itself checked against the vendor table.
+//! Real captures are not committed, so the tests and `examples/soak.rs`
+//! synthesise frames with the same encoder the vendor SDK expects. The CRC
+//! comes from the production implementation, which is itself checked against
+//! the vendor table.
 
 use crate::crc::crc8;
 use crate::{FRAME_LEN, HEADER, POINTS_PER_FRAME, VERSION_LEN};

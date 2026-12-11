@@ -165,6 +165,16 @@ treated as "no scan" by anything that consumes it. `robot.toml [lidar]` owns the
 bin count, the range limits, the mirror flag and that window; the device path is
 a deployment fact in `mission.toml`.
 
+Recovery is a test, not a claim. The retry loop takes the port from a closure,
+so a test replugs a duplex pipe where the robot replugs a USB adapter, and the
+suite covers the paths that only a pulled cable exercises: a lost port reopened
+with the motor command re-sent and every counter kept, a rotation command
+re-asserted after the adapter browns out with the port still open, a half
+revolution before the unplug that must not merge into the next scan, a shutdown
+while the device is missing, and the backoff that doubles from 0.5 s to 4 s read
+off a paused clock. A regression in the failure path is therefore caught on the
+host, with the sensor lying in a drawer.
+
 ## 7. Failure policy
 
 | Condition | Response |
@@ -201,6 +211,14 @@ line, written by `xbot-record`; shape, volume and replay rules are in
 inputs as well as the scans.
 
 ## 10. Bench acceptance (N1)
+
+The parsing cost is measurable before the sensor is plugged in:
+`cargo run -p xbot-lidar --release --example soak -- 30` folds thirty seconds of
+synthetic stream (300 revolutions, 2.5 MB) through the production parser and
+builder at the wire rate, exits non-zero if a turn is lost or a counter moves,
+and prints the CPU time one second of the stream costs. On a development host
+that is 0.4 ms, 0.04 % of one core; the Zero 2 W figure is the one that answers
+"under 5 % of one core" and belongs in the acceptance record.
 
 1. **Laptop, robot unpowered.** Raw capture shows 47-byte frames, 1800 frames/s,
    clean CRC, 2160 points per revolution at 10 Hz. Stop here if it does not.

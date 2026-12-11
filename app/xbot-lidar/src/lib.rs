@@ -15,9 +15,7 @@
 pub mod crc;
 pub mod frame;
 pub mod scan;
-
-#[cfg(test)]
-mod testgen;
+pub mod synthetic;
 
 pub use frame::{Frame, FrameError, FrameParser, ParserStats, Point};
 pub use scan::{Scan, ScanBuilder, ScanConfig, ScanConfigError, ScanStats};

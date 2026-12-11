@@ -270,7 +270,7 @@ fn raw_angle(degrees: f32) -> u16 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::testgen::{encode, revolution};
+    use crate::synthetic::{encode, revolution};
 
     fn builder() -> ScanBuilder {
         ScanBuilder::new(ScanConfig::default()).expect("default config")
