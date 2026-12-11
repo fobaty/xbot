@@ -285,6 +285,21 @@ counted: widen `--origin`/`--cells` and map again. `--start` places the first
 pose (metres and yaw in degrees). Point `mission.toml [navigation] map` at the
 saved file and restart the service.
 
+Check the goals before driving to them. `--goal X Y` plans from the pose the run
+ended at through the saved map with the robot's planner and prints the path
+length, or fails with the refusal; `--clearance` takes the same margin as
+`[navigation] clearance_m`, so a goal the check accepts is one the robot
+accepts:
+
+```sh
+sudo xbot-map /var/lib/xbot/runs/run-<created_ms>.jsonl \
+    /var/lib/xbot/maps/room.map --cells 140 100 --origin -3.5 -2.5 \
+    --goal 2.4 -1.0 --clearance 0.15
+```
+
+The map is written before the check, so a refusal is a diagnosis; fix the map or
+the goal and run the command again.
+
 ## Logs
 
 Every accepted telemetry frame, every DETAIL frame and every service event is

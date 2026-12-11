@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use xbot_map::{Replay, ReplayConfig};
-use xbot_nav_core::{GridSpec, MapConfig, OccupancyMap, Point, Pose};
+use xbot_nav_core::{plan_path, GridSpec, MapConfig, OccupancyMap, PlanConfig, Point, Pose};
 use xbot_record::{Reader, Record};
 
 const USAGE: &str = "\
@@ -21,9 +21,16 @@ usage: xbot-map <run.jsonl> <out.map> [options]
   --cells W H        grid size in cells (default 400 400)
   --resolution M     cell size in metres (default 0.05)
   --start X Y YAW    robot pose at the start of the run, yaw in degrees
+  --goal X Y         after mapping, plan from the end pose to this goal
+  --clearance M      distance the checked path must keep from a wall (default 0;
+                     pass robot.toml [navigation] clearance_m for a real check)
 
 The run must carry the wheel geometry in its meta line; a recording made before
 the bench calibration can be read but cannot be mapped.
+
+The goal check reports what the planner in the robot would do with this map: the
+same code, the same rules, the same pose the run ended at. A refused goal is an
+error, so a scripted check fails before the wheels move.
 ";
 
 fn main() -> ExitCode {
@@ -124,9 +131,43 @@ fn run() -> Result<(), String> {
             stats.outside
         );
     }
+    check_goal(&map, &options, stats.pose)?;
     std::io::stdout()
         .flush()
         .map_err(|error| format!("cannot flush stdout: {error}"))
+}
+
+/// Plans the requested goal on the finished map from the pose the run ended at.
+///
+/// The map is already on disk when this runs, so a refusal cannot destroy the
+/// mapping result; it fails the command instead, which is what a pre-run check
+/// is for.
+fn check_goal(map: &OccupancyMap, options: &Options, from: Pose) -> Result<(), String> {
+    let Some(goal) = options.goal else {
+        return Ok(());
+    };
+    let config = PlanConfig {
+        allow_unknown: false,
+        min_clearance_m: options.clearance_m,
+    };
+    match plan_path(map, from, goal, config) {
+        Ok(path) => {
+            println!(
+                "goal ({:.2}, {:.2}) m from the end pose: reachable, {:.2} m, {} waypoints",
+                goal.x_m,
+                goal.y_m,
+                path.length_m(),
+                path.points().len()
+            );
+            Ok(())
+        }
+        Err(error) => Err(format!(
+            "map written to {}, but the goal ({:.2}, {:.2}) m is refused: {error}",
+            options.out.display(),
+            goal.x_m,
+            goal.y_m
+        )),
+    }
 }
 
 /// Parsed command line. `None` means `--help` was requested.
@@ -136,6 +177,8 @@ struct Options {
     out: PathBuf,
     grid: GridSpec,
     start: Pose,
+    goal: Option<Point>,
+    clearance_m: f64,
 }
 
 impl Options {
@@ -145,6 +188,8 @@ impl Options {
         let mut cells = (400usize, 400usize);
         let mut resolution = 0.05;
         let mut start = (0.0, 0.0, 0.0);
+        let mut goal = None;
+        let mut clearance = 0.0;
 
         let mut index = 0;
         while index < arguments.len() {
@@ -177,6 +222,18 @@ impl Options {
                     start = (x, y, yaw);
                     index += 3;
                 }
+                "--goal" => {
+                    let (x, y) = pair(arguments, index, "--goal")?;
+                    goal = Some(Point::new(x, y));
+                    index += 2;
+                }
+                "--clearance" => {
+                    clearance = value(arguments, index, "--clearance")?;
+                    if clearance < 0.0 {
+                        return Err("--clearance must not be negative".to_owned());
+                    }
+                    index += 1;
+                }
                 other if other.starts_with('-') => {
                     return Err(format!("unknown option {other}"));
                 }
@@ -199,6 +256,8 @@ impl Options {
                 y_m: start.1,
                 yaw_rad: start.2.to_radians(),
             },
+            goal,
+            clearance_m: clearance,
         }))
     }
 }
@@ -281,6 +340,84 @@ mod tests {
         assert_eq!((options.grid.width(), options.grid.height()), (100, 80));
         assert_eq!(options.grid.resolution_m(), 0.1);
         assert!((options.start.yaw_rad - core::f64::consts::FRAC_PI_2).abs() < 1e-12);
+        assert_eq!(options.goal, None);
+        assert_eq!(options.clearance_m, 0.0);
+    }
+
+    #[test]
+    fn a_goal_and_a_clearance_are_parsed() {
+        let options = Options::parse(&args(&[
+            "run.jsonl",
+            "room.map",
+            "--goal",
+            "-1.2",
+            "2.5",
+            "--clearance",
+            "0.15",
+        ]))
+        .expect("parse")
+        .expect("not help");
+        assert_eq!(options.goal, Some(Point::new(-1.2, 2.5)));
+        assert_eq!(options.clearance_m, 0.15);
+    }
+
+    #[test]
+    fn a_bad_goal_or_clearance_is_refused() {
+        assert!(Options::parse(&args(&["a", "b", "--goal", "1"])).is_err());
+        assert!(Options::parse(&args(&["a", "b", "--goal", "NaN", "1"])).is_err());
+        assert!(Options::parse(&args(&["a", "b", "--clearance"])).is_err());
+        assert!(Options::parse(&args(&["a", "b", "--clearance", "-0.1"])).is_err());
+        assert!(Options::parse(&args(&["a", "b", "--clearance", "inf"])).is_err());
+    }
+
+    /// One room mapped the way the robot maps it, three revolutions from the
+    /// start pose, so the check runs against real evidence and not a stub map.
+    fn room_map() -> (OccupancyMap, Pose) {
+        use xbot_nav_core::synthetic::Room;
+
+        let from = Pose::ZERO;
+        let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
+        let spec = GridSpec::new(Point::new(-3.5, -2.5), 0.05, 140, 100).expect("grid");
+        let mut map = OccupancyMap::new(spec, MapConfig::default()).expect("map");
+        let points = room.scan(from, 720, 0.0, 7);
+        for _ in 0..3 {
+            map.integrate(from, &points).expect("integrate");
+        }
+        (map, from)
+    }
+
+    fn options_with_goal(spec: GridSpec, start: Pose, goal: Option<Point>) -> Options {
+        Options {
+            run: PathBuf::from("run.jsonl"),
+            out: PathBuf::from("room.map"),
+            grid: spec,
+            start,
+            goal,
+            clearance_m: 0.15,
+        }
+    }
+
+    #[test]
+    fn the_goal_check_reports_a_reachable_goal() {
+        let (map, from) = room_map();
+        let options = options_with_goal(map.spec(), from, Some(Point::new(2.0, 1.0)));
+        assert_eq!(check_goal(&map, &options, from), Ok(()));
+    }
+
+    #[test]
+    fn the_goal_check_fails_on_a_goal_inside_a_wall() {
+        let (map, from) = room_map();
+        let options = options_with_goal(map.spec(), from, Some(Point::new(3.0, 2.0)));
+        let error = check_goal(&map, &options, from).expect_err("a wall is not a goal");
+        assert!(error.contains("refused"), "{error}");
+        assert!(error.contains("room.map"), "{error}");
+    }
+
+    #[test]
+    fn without_a_goal_the_map_is_not_checked() {
+        let (map, from) = room_map();
+        let options = options_with_goal(map.spec(), from, None);
+        assert_eq!(check_goal(&map, &options, from), Ok(()));
     }
 
     #[test]

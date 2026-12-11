@@ -216,8 +216,9 @@ stops autonomous motion without any special code on the robot.
 
 Sensor facts, wire format, mounting and angle convention: [`lidar.md`](lidar.md).
 The I/O-free driver core is `app/xbot-lidar`; the live transport is a task inside
-`xbot-mission`; the navigation engine is split into an I/O-free `xbot-nav-core`
-and an `xbot-nav` binary that can run on the robot or on the command post.
+`xbot-mission`; the navigation engine is an I/O-free `xbot-nav-core`, and the
+mission service pumps it in-process. N6 decides how the same maths runs on a
+command post; there is no separate navigation binary today.
 Recordings are JSONL through `xbot-record`. Pose convention, odometry model,
 calibration steps and the record schema are in [`navigation.md`](navigation.md).
 
@@ -269,7 +270,9 @@ keeps the arm lease alive with a `nav` heartbeat, and every hold reaches the
 wheels as zero. `xbot-map` closes the other half: it replays a recording with
 the same odometry policy, integrates each revolution and writes the checksummed
 map file, refusing a run without the bench geometry and a scan whose bins
-disagree with its meta line. What remains is the room run on the robot.
+disagree with its meta line. A `--goal` on the same command replays the map the
+robot would load and asks the same planner about a waypoint, so a refused goal
+is visible before the wheels move. What remains is the room run on the robot.
 
 Order matters: N4 gives "drives around one room" without loop closure, N5 makes
 larger maps consistent, N6 moves the heavy part off the robot. The first three
@@ -349,7 +352,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D5 | Web auth model | Per-robot password plus session token over the local link; no cloud |
 | D6 | Mission sleep | Rail cut with cold boot; wake from console, radio or button; never sleep while armed |
 | D7 | Lost radio link while armed | Keep balancing with zero setpoints, or enter `DAMPING`/`FAULT` after a timeout |
-| D8 | Navigation stack | Own Rust stack (`xbot-lidar`, `xbot-nav-core`, `xbot-nav`). ROS 2 is not required; a larger Pi buys headroom, not a stack change, and the navigation host may be the command post |
+| D8 | Navigation stack | Own Rust stack (`xbot-lidar`, `xbot-nav-core`, pumped by `xbot-mission`). ROS 2 is not required; a larger Pi buys headroom, not a stack change, and the navigation host may be the command post |
 | D9 | Storage for tasks and runs | File-first TOML plus rotated JSONL; `redb` only if queries outgrow a bounded scan, never bundled C SQLite under the Zig/musl cross-build |
 | D10 | Automation scripting | Declarative `log`/`wait`/`emit` first; Rhai behind capabilities next; WASM only for third-party code |
 | D11 | Automation authority | No autonomous arming and no direct device access; a future motion step proposes only inside an operator-held lease |

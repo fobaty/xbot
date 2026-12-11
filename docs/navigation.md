@@ -286,6 +286,23 @@ cannot be read back never reaches the robot. `--origin`, `--cells` and
 a cut-off map is visible, not silent. `--start` places the recording's first
 pose, with yaw in degrees.
 
+The same command answers the question before the wheels move. `--goal X Y`
+plans from the pose the run ended at through the finished map, with the
+planner, the passability rules and the code the robot will use, and prints the
+path length and waypoint count:
+
+```
+cargo run -p xbot-map --release -- run.jsonl room.map \
+    --goal 2.4 -1.0 --clearance 0.15
+```
+
+A refused goal is a failure of the command, so a scripted check stops here
+instead of after the first wall. `--clearance M` is the distance the path must
+keep from an occupied cell; pass `robot.toml [navigation] clearance_m` to check
+what the robot would accept. The map is written before the check runs, so a
+refusal costs a diagnosis, not the mapping pass. The check starts where the
+recording stopped, which is where the robot will start.
+
 ## 9. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The

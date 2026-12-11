@@ -274,6 +274,12 @@ line is also refused, because the bin angle would be wrong. Beams that leave the
 grid are counted and reported so a cut-off map is visible. Point
 `mission.toml [navigation] map` at the saved file.
 
+`--goal X Y` checks a goal on the finished map before the robot moves: the tool
+plans from the pose the run ended at with the robot's own planner and rules and
+prints the path length, or fails with the refusal. `--clearance M` is the
+distance the path must keep from a wall; pass `robot.toml [navigation]
+clearance_m` for the same answer the robot would give.
+
 ## `xbot-node`
 
 Early Raspberry Pi mission-computer prototype. It maps received channel values
