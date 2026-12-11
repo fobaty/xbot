@@ -142,6 +142,26 @@
         </p>
       </section>
 
+      <section class="card lidar-card">
+        <div class="card-head">
+          <h2>360&deg; LiDAR</h2>
+          <span id="lidar-state" class="badge">--</span>
+        </div>
+        <div class="stats">
+          <div class="stat"><span>Scan age</span><b id="lidar-age">--</b></div>
+          <div class="stat"><span>Coverage</span><b id="lidar-coverage">--</b></div>
+          <div class="stat"><span>Frames/s</span><b id="lidar-fps">--</b></div>
+          <div class="stat"><span>Revolutions</span><b id="lidar-revolutions">--</b></div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span>CRC errors</span><b id="lidar-crc">--</b></div>
+          <div class="stat"><span>Skipped bytes</span><b id="lidar-skipped">--</b></div>
+          <div class="stat"><span>Implausible</span><b id="lidar-implausible">--</b></div>
+          <div class="stat"><span>Opens</span><b id="lidar-reconnects">--</b></div>
+        </div>
+        <p id="lidar-note" class="muted small">--</p>
+      </section>
+
       <section class="card trends-card">
         <div class="card-head"><h2>Trends</h2><span class="muted">60 s</span></div>
         <canvas id="trend" width="440" height="200" aria-label="Telemetry trends"></canvas>

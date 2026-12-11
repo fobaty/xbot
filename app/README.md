@@ -107,7 +107,9 @@ wire layout and the bench checks are in [`docs/lidar.md`](../docs/lidar.md).
 Raspberry Pi web service and mission-link transport. It serves an embedded
 single-page UI, opens `/dev/serial0` at `[links] mission_baud`, sends a SETPOINT
 frame every `[mission] control_period_ms` and decodes continuous TELEMETRY,
-DETAIL and TOF into one JSON snapshot.
+DETAIL and TOF into one JSON snapshot. A separate task owns the LiDAR USB port
+at `[links] lidar_baud`, publishes scan health into the same snapshot and never
+touches the mission link.
 
 - **ARM** asks for mission authority with flag bit 0. The Pico applies the same
   gains, home, fresh-sensor and tilt gate as the console, and refuses while the
@@ -130,6 +132,11 @@ DETAIL and TOF into one JSON snapshot.
   With no sensor it reads `NO SENSOR` and the gate is open; a stale frame reads
   `STALE` and is a warning, not a fault. The gate itself lives on the Pico, so a
   mission host that predates this frame only loses the tile, not the assist.
+- The LiDAR card shows health only: scan age and coverage, frames per second,
+  revolutions, CRC errors, skipped bytes, implausible frames and port opens.
+  `NO DEVICE` means the adapter is absent and the service is retrying; `STALE`
+  means no revolution arrived within `[lidar] scan_stale_ms`. Both are "no scan"
+  for navigation and neither affects balancing or the mission lease.
 - Every accepted frame and every service event is appended to a rotating JSONL
   archive under `[logging] directory` and mirrored to the **Live log** panel;
   telemetry and detail rows can be hidden there. DETAIL is archived every tenth

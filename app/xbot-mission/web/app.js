@@ -68,6 +68,16 @@ const ui = {
   tofNearest: el("tof-nearest"),
   tofAge: el("tof-age"),
   tofGate: el("tof-gate"),
+  lidarState: el("lidar-state"),
+  lidarAge: el("lidar-age"),
+  lidarCoverage: el("lidar-coverage"),
+  lidarFps: el("lidar-fps"),
+  lidarRevolutions: el("lidar-revolutions"),
+  lidarCrc: el("lidar-crc"),
+  lidarSkipped: el("lidar-skipped"),
+  lidarImplausible: el("lidar-implausible"),
+  lidarReconnects: el("lidar-reconnects"),
+  lidarNote: el("lidar-note"),
   authConsole: el("auth-console"),
   authRadio: el("auth-radio"),
   authMission: el("auth-mission"),
@@ -503,6 +513,7 @@ function render() {
   renderDetail(detail, stale);
   renderMainboard(detail, telemetry, limits, detailFresh);
   renderTof(snapshot.tof);
+  renderLidar(snapshot.lidar);
   renderAlert();
   renderHome(snapshot.home, limits);
 
@@ -546,6 +557,48 @@ function renderTof(tof) {
   ui.tofGate.textContent = tof.blocked ? "FORWARD BLOCKED" : "open";
   ui.tofGate.className = tof.blocked ? "bad-text" : "";
   drawTofGrid(tof, fresh);
+}
+
+function renderLidar(lidar) {
+  if (!lidar) return;
+  ui.lidarCrc.textContent = lidar.crcErrors;
+  ui.lidarSkipped.textContent = lidar.skipped;
+  ui.lidarImplausible.textContent = lidar.implausible;
+  ui.lidarReconnects.textContent = lidar.reconnects;
+  ui.lidarFps.textContent = lidar.framesPerSecond;
+  ui.lidarRevolutions.textContent = lidar.revolutions;
+
+  if (!lidar.enabled) {
+    ui.lidarState.textContent = "OFF";
+    ui.lidarState.className = "badge";
+    ui.lidarAge.textContent = "--";
+    ui.lidarCoverage.textContent = "--";
+    ui.lidarNote.textContent =
+      "Disabled in [lidar]; the robot runs without perception.";
+    return;
+  }
+  if (!lidar.open) {
+    // The failure policy calls this NO DEVICE: the service stays up and the
+    // port is retried, but nothing may use the last scan.
+    ui.lidarState.textContent = "NO DEVICE";
+    ui.lidarState.className = "badge bad-text";
+    ui.lidarAge.textContent = "--";
+    ui.lidarCoverage.textContent = "--";
+    ui.lidarNote.textContent =
+      lidar.lastError || `${lidar.device} is not open; retrying.`;
+    return;
+  }
+  const fresh = !lidar.stale;
+  ui.lidarState.textContent = fresh ? "SCANNING" : "STALE";
+  ui.lidarState.className = "badge" + (fresh ? " on" : " bad-text");
+  ui.lidarAge.textContent =
+    lidar.scanAgeMs == null ? "no scan" : `${lidar.scanAgeMs} ms`;
+  ui.lidarCoverage.textContent = lidar.bins
+    ? `${Math.round(lidar.coverage * 100)} %`
+    : "--";
+  ui.lidarNote.textContent =
+    lidar.lastError ||
+    `${lidar.bins} bins, ${lidar.points} points, stale after ${lidar.staleMs} ms.`;
 }
 
 function tofDistanceColor(distanceMm, maxMm) {

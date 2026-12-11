@@ -166,6 +166,15 @@ impl ScanBuilder {
         self.config
     }
 
+    /// Drops the revolution in progress and keeps the cumulative counters. A
+    /// reopened port leaves a gap in the arc; without this the first scan after
+    /// the gap would merge points from before and after the replug.
+    pub fn reset_revolution(&mut self) {
+        self.reset();
+        self.previous_start = None;
+        self.lidar_timestamp_ms = 0;
+    }
+
     /// Cumulative counters.
     pub fn stats(&self) -> ScanStats {
         self.stats
@@ -295,6 +304,32 @@ mod tests {
         assert_eq!(scan.stamp_ms, 1234);
         assert_eq!(scan.lidar_timestamp_ms, 179);
         assert!(builder.push(&wrap, 1235).is_none());
+        assert_eq!(builder.stats().revolutions, 1);
+    }
+
+    #[test]
+    fn resetting_the_revolution_keeps_the_counters_and_drops_the_arc() {
+        let mut builder = builder();
+        let frames = revolution(|_, _| 2000);
+        for (index, bytes) in frames.iter().take(90).enumerate() {
+            builder.push(&crate::frame::decode(bytes).unwrap(), index as u64);
+        }
+        assert_eq!(builder.stats().frames, 90);
+
+        builder.reset_revolution();
+        assert_eq!(builder.stats().frames, 90);
+
+        for (index, bytes) in frames.iter().enumerate() {
+            assert!(builder
+                .push(&crate::frame::decode(bytes).unwrap(), index as u64)
+                .is_none());
+        }
+        let scan = builder
+            .push(&crate::frame::decode(&frames[0]).unwrap(), 999)
+            .expect("scan after the reset");
+        assert_eq!(scan.frames, 180);
+        assert_eq!(scan.points, 180 * POINTS_PER_FRAME as u32);
+        assert_eq!(builder.stats().frames, 90 + 181);
         assert_eq!(builder.stats().revolutions, 1);
     }
 

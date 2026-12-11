@@ -322,6 +322,7 @@ mod tests {
             "test-password".to_owned(),
             "test".to_owned(),
             "/dev/null".to_owned(),
+            &crate::config::LidarConfig::default(),
             &logging,
             SwdConfig::default(),
         )

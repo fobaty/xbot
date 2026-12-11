@@ -167,6 +167,13 @@ impl FrameParser {
         self.length
     }
 
+    /// Drops a partially buffered frame and keeps the counters. A reopened
+    /// port restarts mid-stream, so bytes from after the gap must not complete
+    /// a frame from before it.
+    pub fn reset_stream(&mut self) {
+        self.length = 0;
+    }
+
     /// Feeds raw bytes and appends every accepted frame to `out`.
     ///
     /// Returns the number of frames appended in this call.
@@ -330,6 +337,22 @@ mod tests {
         assert_eq!(parser.stats().crc_errors, 1);
         assert_eq!(frames.len(), 1);
         assert_eq!(frames[0], decode(&GOLDEN).unwrap());
+    }
+
+    #[test]
+    fn resetting_the_stream_keeps_the_counters() {
+        let mut parser = FrameParser::new();
+        let mut frames = Vec::new();
+        parser.feed(&GOLDEN[..20], &mut frames);
+        assert_eq!(parser.pending(), 20);
+        assert_eq!(parser.stats().bytes, 20);
+        parser.reset_stream();
+        assert_eq!(parser.pending(), 0);
+        assert_eq!(parser.stats().bytes, 20);
+        parser.feed(&GOLDEN, &mut frames);
+        assert_eq!(parser.stats().frames, 1);
+        assert_eq!(parser.stats().bytes, 20 + FRAME_LEN as u64);
+        assert_eq!(parser.pending(), 0);
     }
 
     #[test]

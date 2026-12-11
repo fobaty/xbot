@@ -34,7 +34,7 @@ arm, raise a limit or disable balancing, and a missing or stale frame opens it.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested; owns the ToF gate |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
-| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive |
+| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive, LiDAR USB task |
 | `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
 | `xbot-lidar` | `app/xbot-lidar/` | I/O-free STL-27L frame parser and revolution builder; no dependencies, `forbid(unsafe_code)` |
 

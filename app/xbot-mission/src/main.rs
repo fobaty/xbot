@@ -6,6 +6,7 @@
 
 mod config;
 mod control;
+mod lidar;
 mod link;
 mod network;
 mod protocol;
@@ -16,9 +17,13 @@ mod swd;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
+use std::sync::Arc;
 
 use config::Config;
-use state::MissionState;
+use state::{
+    MissionState, LIDAR_BAUD, LIDAR_BINS, LIDAR_MAX_RANGE_MM, LIDAR_MIN_RANGE_MM, LIDAR_MIRROR,
+};
+use xbot_lidar::ScanConfig;
 
 const DEFAULT_CONFIG: &str = "/etc/xbot/mission.toml";
 
@@ -38,6 +43,16 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    let scan = ScanConfig {
+        bins: LIDAR_BINS,
+        min_range_mm: LIDAR_MIN_RANGE_MM,
+        max_range_mm: LIDAR_MAX_RANGE_MM,
+        mirror: LIDAR_MIRROR,
+    };
+    if let Err(error) = scan.validate() {
+        eprintln!("xbot-mission: invalid [lidar] geometry in robot.toml: {error:?}");
+        return ExitCode::FAILURE;
+    }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
 
@@ -57,6 +72,7 @@ fn main() -> ExitCode {
             config.server.password.clone(),
             config.ui.name.clone(),
             config.link.device.clone(),
+            &config.lidar,
             &config.logging,
             config.swd.clone(),
         );
@@ -64,9 +80,33 @@ fn main() -> ExitCode {
             log::info!("logging to {}", directory.display());
         }
         let link = tokio::spawn(link::run(state.clone(), config.link.device.clone()));
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let lidar = if config.lidar.enabled {
+            log::info!(
+                "LiDAR {} at {} baud, {} bins",
+                config.lidar.device,
+                LIDAR_BAUD,
+                LIDAR_BINS
+            );
+            Some(tokio::spawn(lidar::run(
+                state.clone(),
+                config.lidar.device.clone(),
+                scan,
+                shutdown.clone(),
+            )))
+        } else {
+            log::info!("LiDAR disabled in [lidar]");
+            None
+        };
         log::info!("mission service {} starting", env!("CARGO_PKG_VERSION"));
         let served = server::bind(state.clone(), address).await;
         link.abort();
+        // Park the motor and release the port before the process exits; a
+        // timeout keeps a wedged adapter from holding the shutdown.
+        if let Some(lidar) = lidar {
+            shutdown.notify_one();
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), lidar).await;
+        }
         match served {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

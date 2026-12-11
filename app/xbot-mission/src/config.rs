@@ -19,6 +19,8 @@ pub struct Config {
     pub server: ServerConfig,
     pub link: LinkConfig,
     #[serde(default)]
+    pub lidar: LidarConfig,
+    #[serde(default)]
     pub ui: UiConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
@@ -35,6 +37,33 @@ pub struct ServerConfig {
 #[derive(Clone, Debug, Deserialize)]
 pub struct LinkConfig {
     pub device: String,
+}
+
+/// LiDAR serial port. The enumerable name comes from the deployment udev rule;
+/// tuning numbers live in `robot.toml`, not here.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LidarConfig {
+    #[serde(default = "default_lidar_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_lidar_device")]
+    pub device: String,
+}
+
+fn default_lidar_enabled() -> bool {
+    true
+}
+
+fn default_lidar_device() -> String {
+    "/dev/xbot-lidar".to_owned()
+}
+
+impl Default for LidarConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_lidar_enabled(),
+            device: default_lidar_device(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -164,6 +193,9 @@ impl Config {
         if self.link.device.trim().is_empty() {
             return Err("[link] device must not be empty".to_owned());
         }
+        if self.lidar.enabled && self.lidar.device.trim().is_empty() {
+            return Err("[lidar] device must not be empty while enabled".to_owned());
+        }
         if self.ui.name.trim().is_empty() {
             return Err("[ui] name must not be empty".to_owned());
         }
@@ -264,6 +296,21 @@ name = "XBOT bench"
         assert!(Config::parse(&zero).is_err());
         let fast = format!("{}\n[swd]\nspeed_khz = 50000\n", sample());
         assert!(Config::parse(&fast).is_err());
+    }
+
+    #[test]
+    fn an_absent_lidar_section_defaults_to_the_udev_name() {
+        let config = Config::parse(sample()).unwrap();
+        assert!(config.lidar.enabled);
+        assert_eq!(config.lidar.device, "/dev/xbot-lidar");
+    }
+
+    #[test]
+    fn a_disabled_lidar_needs_no_device_but_an_enabled_one_does() {
+        let disabled = format!("{}\n[lidar]\nenabled = false\ndevice = \"\"\n", sample());
+        assert!(Config::parse(&disabled).is_ok());
+        let enabled = format!("{}\n[lidar]\ndevice = \" \"\n", sample());
+        assert!(Config::parse(&enabled).is_err());
     }
 
     #[test]

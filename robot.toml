@@ -62,6 +62,9 @@ wheel_radius_m = 0.0825
 [links]
 radio_baud = 420000
 mission_baud = 460800
+# LiDAR adapter (CP2102). The sensor's one-way stream fills about 92 % of this
+# line, so the rate is fixed by the vendor and is not a tuning knob.
+lidar_baud = 921600
 imu_i2c_hz = 400000
 # Dedicated bus for the forward ToF on I2C0. The BNO055 keeps I2C1 to itself,
 # so the 84 KB ToF microcode upload can never stall the 100 Hz IMU.
@@ -184,6 +187,23 @@ stale_ms = 200
 # Zone index = row * 4 + column, row 0 is the top of the frame. 0x0FFF covers
 # rows 0..2 and excludes the floor row (12..15), which sees the ground.
 zone_mask = 4095
+
+[lidar]
+# 360-degree STL-27L on the Pi USB OTG port. Perception only, never in the
+# balance path: docs/lidar.md owns the protocol, mounting and failure policy.
+# Angular bins per revolution. 720 is 0.5 degrees; the vendor's 0.167 degrees
+# is finer than a 5 cm map needs, and this cuts CPU and Wi-Fi traffic threefold.
+bins = 720
+# Returns closer than the minimum are self-occlusion (mast or sensor window);
+# beyond the maximum, windows, mirrors and a tilted scan plane become walls.
+min_range_mm = 30
+max_range_mm = 8000
+# The sensor reports clockwise angles. Mirroring gives counter-clockwise bins
+# in the right-handed robot frame; disabling it reverses every map left/right.
+mirror = true
+# Consumers must treat a scan older than this as no scan. Three revolutions at
+# the nominal 10 Hz.
+scan_stale_ms = 300
 
 [bench]
 # Open-loop motor test driven from the console. The demand is normalised

@@ -1,0 +1,411 @@
+//! Live STL-27L transport for the mission service.
+//!
+//! The LiDAR is perception only: this task owns the USB serial port, keeps the
+//! motor spinning and publishes the newest revolution into shared state. It
+//! never touches the mission link, so a missing or failing sensor cannot disarm
+//! the robot or stall the control loop.
+//!
+//! The sensor fills about 92 % of the 921 600 baud line, so the read loop must
+//! never wait for anything else. Parsing and revolution assembly run inline on
+//! each chunk; the shared state is written once per chunk, not per frame.
+//! Failure policy, angle convention and the wire format live in `docs/lidar.md`.
+
+use std::io;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::sync::Notify;
+use tokio::time::MissedTickBehavior;
+use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits};
+use xbot_lidar::{Frame, FrameParser, ScanBuilder, ScanConfig};
+
+use crate::state::{MissionState, LIDAR_BAUD};
+
+/// One read is about 87 frames; the port delivers data faster than a smaller
+/// buffer would justify waking the task.
+const READ_BUFFER: usize = 4096;
+/// Frames collected from one read, before they are folded into the builder.
+const FRAME_CAPACITY: usize = READ_BUFFER / xbot_lidar::FRAME_LEN + 1;
+/// Rotation on. The adapter's ESP8266 turns this byte into the motor PWM.
+const ROTATION_START: &[u8] = b"1";
+/// Rotation off, sent on shutdown so a parked service also parks the motor.
+const ROTATION_STOP: &[u8] = b"0";
+/// Re-assert the rotation command. The ESP8266 shares the adapter supply and
+/// can brown out on its own; without this the port stays open while the motor
+/// stays stopped and every counter looks healthy.
+const ROTATION_REASSERT: Duration = Duration::from_secs(5);
+const REOPEN_MIN: Duration = Duration::from_millis(500);
+const REOPEN_MAX: Duration = Duration::from_secs(4);
+const RATE_WINDOW: Duration = Duration::from_secs(1);
+
+/// Why a session ended. `Shutdown` is deliberate and must not be retried.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum SessionEnd {
+    Shutdown,
+    Lost(String),
+}
+
+/// Keeps the port open for the life of the service. Every failure is a retry
+/// with backoff; none of them stops the process or the mission link.
+pub async fn run(
+    state: Arc<MissionState>,
+    device: String,
+    scan_config: ScanConfig,
+    shutdown: Arc<Notify>,
+) {
+    // The parser and builder outlive one open port: their counters must keep
+    // growing across reopens, and a partial revolution is dropped explicitly
+    // when a session dies.
+    let mut parser = FrameParser::new();
+    let mut builder = match ScanBuilder::new(scan_config) {
+        Ok(builder) => builder,
+        Err(error) => {
+            state
+                .lidar_error(format!("scan config refused: {error:?}"))
+                .await;
+            return;
+        }
+    };
+    let mut delay = REOPEN_MIN;
+    loop {
+        match open(&device) {
+            Ok(stream) => {
+                state.lidar_opened(Instant::now(), &device).await;
+                match session(stream, state.clone(), &mut parser, &mut builder, &shutdown).await {
+                    SessionEnd::Shutdown => return,
+                    SessionEnd::Lost(reason) => {
+                        parser.reset_stream();
+                        builder.reset_revolution();
+                        state.lidar_lost(Instant::now(), &reason).await;
+                    }
+                }
+                delay = REOPEN_MIN;
+            }
+            Err(error) => {
+                // The retry loop repeats this message; only the page and the
+                // last-error field need it, not one event per attempt.
+                state
+                    .lidar_error(format!("cannot open {device}: {error}"))
+                    .await;
+            }
+        }
+        tokio::select! {
+            _ = shutdown.notified() => return,
+            _ = tokio::time::sleep(delay) => {}
+        }
+        delay = (delay * 2).min(REOPEN_MAX);
+    }
+}
+
+fn open(device: &str) -> tokio_serial::Result<tokio_serial::SerialStream> {
+    tokio_serial::new(device, LIDAR_BAUD)
+        .data_bits(DataBits::Eight)
+        .parity(Parity::None)
+        .stop_bits(StopBits::One)
+        .flow_control(FlowControl::None)
+        .open_native_async()
+}
+
+/// One open port: start the motor, drain the stream into scans, answer the
+/// shutdown signal.
+async fn session<S>(
+    stream: S,
+    state: Arc<MissionState>,
+    parser: &mut FrameParser,
+    builder: &mut ScanBuilder,
+    shutdown: &Notify,
+) -> SessionEnd
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (mut reader, mut writer) = tokio::io::split(stream);
+    if let Err(error) = write_command(&mut writer, ROTATION_START).await {
+        return SessionEnd::Lost(format!("rotation start: {error}"));
+    }
+
+    let mut buffer = [0u8; READ_BUFFER];
+    let mut frames: Vec<Frame> = Vec::with_capacity(FRAME_CAPACITY);
+    let mut ticker = tokio::time::interval_at(
+        tokio::time::Instant::now() + ROTATION_REASSERT,
+        ROTATION_REASSERT,
+    );
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut rate_at = Instant::now();
+    let mut rate_frames = 0u64;
+    let mut frames_per_second = 0u32;
+
+    loop {
+        tokio::select! {
+            _ = shutdown.notified() => {
+                let _ = write_command(&mut writer, ROTATION_STOP).await;
+                return SessionEnd::Shutdown;
+            }
+            _ = ticker.tick() => {
+                if let Err(error) = write_command(&mut writer, ROTATION_START).await {
+                    return SessionEnd::Lost(format!("rotation reassert: {error}"));
+                }
+            }
+            result = reader.read(&mut buffer) => {
+                let count = match result {
+                    Ok(0) => return SessionEnd::Lost("port closed".to_owned()),
+                    Ok(count) => count,
+                    Err(error) => return SessionEnd::Lost(format!("read: {error}")),
+                };
+                frames.clear();
+                parser.feed(&buffer[..count], &mut frames);
+                let now = Instant::now();
+                let now_ms = state.uptime_ms(now);
+                let mut scan = None;
+                for frame in &frames {
+                    if let Some(completed) = builder.push(frame, now_ms) {
+                        scan = Some(completed);
+                    }
+                }
+                let elapsed = now.saturating_duration_since(rate_at);
+                if elapsed >= RATE_WINDOW {
+                    let parser_stats = parser.stats();
+                    frames_per_second = ((parser_stats.frames - rate_frames) as f64
+                        / elapsed.as_secs_f64())
+                    .round() as u32;
+                    rate_at = now;
+                    rate_frames = parser_stats.frames;
+                }
+                state
+                    .lidar_update(
+                        now,
+                        parser.stats(),
+                        builder.stats(),
+                        frames_per_second,
+                        scan,
+                    )
+                    .await;
+            }
+        }
+    }
+}
+
+async fn write_command<W>(writer: &mut W, command: &[u8]) -> io::Result<()>
+where
+    W: AsyncWrite + Unpin,
+{
+    writer.write_all(command).await?;
+    writer.flush().await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::LidarConfig;
+    use crate::state::LIDAR_SCAN_STALE_MS;
+    use xbot_lidar::crc::crc8;
+    use xbot_lidar::{ParserStats, Scan, ScanStats};
+    use xbot_lidar::{FRAME_LEN, HEADER, POINTS_PER_FRAME, VERSION_LEN};
+
+    fn state() -> Arc<MissionState> {
+        let logging = crate::config::LoggingConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        MissionState::new(
+            "test-password".to_owned(),
+            "test".to_owned(),
+            "/dev/null".to_owned(),
+            &LidarConfig::default(),
+            &logging,
+            crate::config::SwdConfig::default(),
+        )
+    }
+
+    /// Encodes one frame exactly as the vendor layout defines it, so the test
+    /// exercises the real parser without a committed capture.
+    fn encode(start_deg: f32, span_deg: f32, timestamp_ms: u16) -> [u8; FRAME_LEN] {
+        let mut bytes = [0u8; FRAME_LEN];
+        bytes[0] = HEADER;
+        bytes[1] = VERSION_LEN;
+        bytes[2..4].copy_from_slice(&3600u16.to_le_bytes());
+        bytes[4..6].copy_from_slice(&((start_deg * 100.0).round() as u16).to_le_bytes());
+        for index in 0..POINTS_PER_FRAME {
+            let offset = 6 + index * 3;
+            bytes[offset..offset + 2].copy_from_slice(&2000u16.to_le_bytes());
+        }
+        bytes[42..44]
+            .copy_from_slice(&(((start_deg + span_deg) * 100.0).round() as u16).to_le_bytes());
+        bytes[44..46].copy_from_slice(&timestamp_ms.to_le_bytes());
+        bytes[46] = crc8(&bytes[..FRAME_LEN - 1]);
+        bytes
+    }
+
+    fn config() -> ScanConfig {
+        ScanConfig {
+            bins: 720,
+            min_range_mm: 30,
+            max_range_mm: 8000,
+            mirror: true,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_rewritten_stream_yields_a_scan_and_keeps_the_motor_running() {
+        let state = state();
+        state.lidar_opened(Instant::now(), "/dev/test").await;
+        let (port, feed) = tokio::io::duplex(256 * 1024);
+        let shutdown = Arc::new(Notify::new());
+        let task_state = state.clone();
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            let mut parser = FrameParser::new();
+            let mut builder = ScanBuilder::new(config()).expect("test config");
+            session(port, task_state, &mut parser, &mut builder, &task_shutdown).await
+        });
+
+        let (mut commands, mut inbound) = tokio::io::split(feed);
+        let mut revolution = Vec::new();
+        for index in 0..180 {
+            revolution.extend_from_slice(&encode(index as f32 * 2.0, 2.0, index as u16));
+        }
+        // The closing frame crosses zero, which is what yields the revolution.
+        revolution.extend_from_slice(&encode(0.0, 2.0, 0));
+        inbound.write_all(&revolution).await.unwrap();
+        inbound.flush().await.unwrap();
+
+        // Give the reader a chance to fold the stream in.
+        for _ in 0..100 {
+            if state.snapshot(Instant::now()).await.lidar.revolutions > 0 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.lidar.open);
+        assert!(snapshot.lidar.reconnects >= 1);
+        assert_eq!(snapshot.lidar.revolutions, 1);
+        assert_eq!(snapshot.lidar.bins, 720);
+        assert!((snapshot.lidar.coverage - 1.0).abs() < f32::EPSILON);
+        assert!(!snapshot.lidar.stale);
+        assert!(snapshot.lidar.frames >= 181);
+        assert_eq!(snapshot.lidar.crc_errors, 0);
+        assert!(snapshot.lidar.scan_age_ms.is_some());
+
+        let mut command = [0u8; 8];
+        let count = commands.read(&mut command).await.unwrap();
+        assert_eq!(&command[..count], b"1");
+
+        shutdown.notify_one();
+        assert_eq!(task.await.unwrap(), SessionEnd::Shutdown);
+        let count = commands.read(&mut command).await.unwrap();
+        assert_eq!(&command[..count], b"0");
+    }
+
+    #[tokio::test]
+    async fn a_closed_port_ends_the_session_with_a_reason() {
+        let state = state();
+        let (port, feed) = tokio::io::duplex(1024);
+        let shutdown = Arc::new(Notify::new());
+        let task = tokio::spawn(async move {
+            let mut parser = FrameParser::new();
+            let mut builder = ScanBuilder::new(config()).expect("test config");
+            session(port, state, &mut parser, &mut builder, &shutdown).await
+        });
+        drop(feed);
+        // Whichever direction notices first, the session must end as lost and
+        // never look like a deliberate shutdown.
+        let end = task.await.unwrap();
+        assert!(matches!(end, SessionEnd::Lost(_)), "{end:?}");
+    }
+
+    #[tokio::test]
+    async fn crc_errors_are_counted_without_losing_the_stream() {
+        let state = state();
+        let (port, feed) = tokio::io::duplex(4096);
+        let shutdown = Arc::new(Notify::new());
+        let task_state = state.clone();
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            let mut parser = FrameParser::new();
+            let mut builder = ScanBuilder::new(config()).expect("test config");
+            session(port, task_state, &mut parser, &mut builder, &task_shutdown).await
+        });
+
+        let (mut _commands, mut inbound) = tokio::io::split(feed);
+        let mut bad = encode(0.0, 2.0, 0);
+        bad[FRAME_LEN - 1] ^= 0xFF;
+        let mut stream = bad.to_vec();
+        stream.extend_from_slice(&encode(2.0, 2.0, 1));
+        inbound.write_all(&stream).await.unwrap();
+        inbound.flush().await.unwrap();
+
+        for _ in 0..100 {
+            if state.snapshot(Instant::now()).await.lidar.frames >= 1 {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert_eq!(snapshot.lidar.crc_errors, 1);
+        assert_eq!(snapshot.lidar.frames, 1);
+        shutdown.notify_one();
+        let _ = task.await;
+    }
+
+    #[tokio::test]
+    async fn an_old_revolution_is_reported_stale() {
+        let state = state();
+        let now = Instant::now();
+        let scan = Scan {
+            ranges_mm: vec![1000; 720],
+            intensities: vec![0; 720],
+            stamp_ms: 0,
+            lidar_timestamp_ms: 0,
+            frames: 180,
+            points: 2160,
+        };
+        state.lidar_opened(now, "/dev/test").await;
+        state
+            .lidar_update(
+                now,
+                ParserStats::default(),
+                ScanStats::default(),
+                1800,
+                Some(scan),
+            )
+            .await;
+
+        let fresh = state
+            .snapshot(now + Duration::from_millis(LIDAR_SCAN_STALE_MS / 2))
+            .await;
+        assert!(!fresh.lidar.stale);
+
+        let old = state
+            .snapshot(now + Duration::from_millis(LIDAR_SCAN_STALE_MS + 1))
+            .await;
+        assert!(old.lidar.stale);
+        assert_eq!(old.lidar.frames_per_second, 0);
+        assert_eq!(old.lidar.scan_age_ms, Some(LIDAR_SCAN_STALE_MS + 1));
+    }
+
+    #[tokio::test]
+    async fn a_disabled_driver_reports_no_scan() {
+        let logging = crate::config::LoggingConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let lidar = LidarConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let state = MissionState::new(
+            "test-password".to_owned(),
+            "test".to_owned(),
+            "/dev/null".to_owned(),
+            &lidar,
+            &logging,
+            crate::config::SwdConfig::default(),
+        );
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(!snapshot.lidar.enabled);
+        assert!(snapshot.lidar.stale);
+        assert_eq!(snapshot.lidar.scan_age_ms, None);
+    }
+}

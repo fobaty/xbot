@@ -115,7 +115,7 @@ Mounting rules:
   outside the plane or a static mask sector documented.
 - The 0° mark faces forward and is recorded in the mounting note. The
   LiDAR-to-`base_link` transform (x, y, z, yaw) is measured, not assumed zero: it
-  is the L4/N2 calibration value and lives with the scan configuration.
+  is the N2 calibration value and lives with the scan configuration.
 - 0.167° is finer than a 5 cm map needs. Decimating to 0.5° cuts CPU and Wi-Fi
   traffic by a factor of three with no visible map change.
 
@@ -141,21 +141,29 @@ Opening the port belongs to the mission service, which already owns the async
 runtime and the serial stack:
 
 ```text
-xbot-mission (tokio)
+xbot-mission (tokio, src/lidar.rs)
   open /dev/xbot-lidar at 921600 8N1, no flow control
-  write "1"                 # rotation; repeat after every reopen
+  write "1"                 # rotation; repeat every 5 s and after every reopen
   read 4 KiB chunks  ──────► FrameParser ──► ScanBuilder ──► latest Scan
   write "0" on shutdown
 ```
 
 A dedicated task, not the 50 ms control task: the mission loop must never wait
-for a serial read. The parser and builder are pure, so the same code replays a
-recorded byte stream on a laptop.
+for a serial read. The task reopens with backoff (0.5 s doubling to 4 s), keeps
+every counter across reopens and marks the driver closed until the port answers.
+The rotation command is re-sent every 5 s because the ESP8266 shares the adapter
+supply: a brownout can stop the motor while the CP2102 and the port stay alive.
+A decoded frame clears the last open error, so a stale message cannot outlive the
+condition it described. The parser and builder are pure, so the same code
+replays a recorded byte stream on a laptop.
 
 Health counters are mandatory in the dashboard: `crc_errors`, `skipped`,
-`implausible`, frames per second and revolution coverage. A scan older than
-`scan_stale_ms` or with poor coverage must be treated as "no scan" by anything
-that consumes it.
+`implausible`, frames per second and revolution coverage. The page reads them
+from `/api/state`; the scan itself stays in shared state for navigation and
+recording. A scan older than `scan_stale_ms` or with poor coverage must be
+treated as "no scan" by anything that consumes it. `robot.toml [lidar]` owns the
+bin count, the range limits, the mirror flag and that window; the device path is
+a deployment fact in `mission.toml`.
 
 ## 7. Failure policy
 
@@ -197,8 +205,10 @@ roughly 80 MB per hour before odometry and IMU.
 1. **Laptop, robot unpowered.** Raw capture shows 47-byte frames, 1800 frames/s,
    clean CRC, 2160 points per revolution at 10 Hz. Stop here if it does not.
 2. **Pi alone** (no Pico, no motors). Thirty-minute soak: zero CRC errors, zero
-   missed revolutions, hot-plug recovers, load under 5 % of one core.
-3. **Robot, motors off.** Same soak with the mission service running.
+   missed revolutions, hot-plug recovers, the LiDAR tile reads `SCANNING` with
+   full coverage, load under 5 % of one core.
+3. **Robot, motors off.** Same soak with the mission service running: the tile
+   stays `SCANNING` and no mission-link counter moves.
 4. **Motors spinning, wheels lifted.** CRC errors must not grow; check XR1 RSSI
    and link faults with the LiDAR spinning.
 5. Record the measured supply current and add it to the power budget.
@@ -212,8 +222,7 @@ Only after these steps does `/scan` feed a map. Every powered step follows
   fuse still covers Pi peak plus LiDAR.
 - The adapter's USB connector type must be matched with the correct OTG cable
   when the hardware arrives.
-- `[lidar]` values (bins, range limits, stale window) move into `robot.toml` when
-  the mission service wires the driver, so there is exactly one source of
-  numbers.
 - The 2.4 GHz ESP8266 beside the XR1 needs an EMC check before the layout is
   final.
+- The udev match is the generic CP2102 VID/PID pair (`10c4:ea60`); it becomes a
+  serial-number match if a second CP2102 ever shares the Pi.

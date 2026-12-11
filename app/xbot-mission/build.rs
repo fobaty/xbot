@@ -67,11 +67,61 @@ fn main() {
             panic!("robot.toml: [{group}] {key} is not u32: {value}");
         })
     };
+    let boolean = |group: &str, key: &str| -> bool {
+        let value = get(group, key);
+        match value.as_str() {
+            "true" => true,
+            "false" => false,
+            _ => panic!("robot.toml: [{group}] {key} is not true or false: {value}"),
+        }
+    };
 
     let mut output = String::from("// Generated from robot.toml by build.rs. Do not edit.\n");
     let mission_baud = integer("links", "mission_baud");
     output.push_str(&format!(
         "pub const MISSION_BAUD: u32 = {mission_baud}u32;\n"
+    ));
+
+    let lidar_baud = integer("links", "lidar_baud");
+    assert!(
+        (9_600..=4_000_000).contains(&lidar_baud),
+        "robot.toml: [links] lidar_baud is outside 9600..=4000000"
+    );
+    output.push_str(&format!("pub const LIDAR_BAUD: u32 = {lidar_baud}u32;\n"));
+
+    // Whole-degree bins keep the angle mapping exact and make a scan easy to
+    // compare against a manual protractor during calibration.
+    let lidar_bins = integer("lidar", "bins");
+    assert!(
+        (360..=3600).contains(&lidar_bins) && lidar_bins % 360 == 0,
+        "robot.toml: [lidar] bins must be a multiple of 360 in 360..=3600"
+    );
+    let lidar_min = integer("lidar", "min_range_mm");
+    let lidar_max = integer("lidar", "max_range_mm");
+    assert!(
+        (30..=25_000).contains(&lidar_min) && lidar_min < lidar_max && lidar_max <= 25_000,
+        "robot.toml: [lidar] ranges must satisfy 30 <= min < max <= 25000"
+    );
+    let lidar_stale = integer("lidar", "scan_stale_ms");
+    assert!(
+        lidar_stale > 0,
+        "robot.toml: [lidar] scan_stale_ms must be positive"
+    );
+    output.push_str(&format!(
+        "pub const LIDAR_BINS: usize = {lidar_bins}usize;\n"
+    ));
+    output.push_str(&format!(
+        "pub const LIDAR_MIN_RANGE_MM: u16 = {lidar_min}u16;\n"
+    ));
+    output.push_str(&format!(
+        "pub const LIDAR_MAX_RANGE_MM: u16 = {lidar_max}u16;\n"
+    ));
+    output.push_str(&format!(
+        "pub const LIDAR_MIRROR: bool = {};\n",
+        boolean("lidar", "mirror")
+    ));
+    output.push_str(&format!(
+        "pub const LIDAR_SCAN_STALE_MS: u64 = {lidar_stale}u64;\n"
     ));
 
     let authority_window = finite("time", "mission_authority_window_ms");

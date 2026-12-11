@@ -13,6 +13,13 @@ password = "replace-with-at-least-8-characters"
 # disabled so /dev/serial0 is the reliable PL011 UART.
 device = "/dev/serial0"
 
+[lidar]
+# 360-degree STL-27L on the Pi micro-USB OTG data port. install.sh installs the
+# udev rule that gives the CP2102 adapter this stable name. The sensor is
+# perception only: disable it and the robot still balances and drives.
+enabled = true
+device = "/dev/xbot-lidar"
+
 [ui]
 name = "XBOT"
 

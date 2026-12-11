@@ -14,7 +14,7 @@ moment the page or the link is lost.
 | `/etc/systemd/system/xbot-mission.service` | Web service unit |
 | `/etc/systemd/system/xbot-wifi.service` | Network manager unit |
 | `/etc/systemd/system/xbot-wifi-watchdog.service` | Samples the uplink every 10 s and starts the hotspot after 60 s without one |
-| `/etc/xbot/mission.toml` | Bind address, web password, serial device, logging (0600) |
+| `/etc/xbot/mission.toml` | Bind address, web password, serial devices, logging (0600) |
 | `/etc/xbot/network.conf` | AP SSID/password and gateway (0600) |
 | `/opt/xbot` | Installed `README.md` and the Wi-Fi manager's saved uplink |
 | `/var/lib/xbot/logs` | Rotating JSONL archive, created by `StateDirectory=xbot` |
@@ -379,5 +379,8 @@ Run with the wheels lifted and the kill switch reachable.
 - The page is served over plain HTTP on a local network. Anyone with the
   password can drive while the robot is mission-armed; keep the AP password and
   web password secret and use the kill switch for emergencies.
-- Camera, LiDAR, mission power switching and sleep/wake are not part of this
+- The LiDAR adapter gets `/dev/xbot-lidar` from a udev rule installed by
+  `install.sh`; the service opens it when `[lidar] enabled = true` and retries
+  with backoff. An absent sensor only affects the LiDAR tile.
+- Camera, mission power switching and sleep/wake are not part of this
   deployment.

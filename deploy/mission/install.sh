@@ -107,6 +107,24 @@ configure_uart() {
   fi
 }
 
+# The LiDAR adapter is a CP2102 and the only such device on the robot, so the
+# VID/PID pair is the whole match. A serial-number match replaces it if a second
+# adapter ever appears; docs/wiring.md owns the connection facts.
+configure_lidar() {
+  local rule=/etc/udev/rules.d/99-xbot-lidar.rules
+  local wanted='SUBSYSTEM=="tty", ATTRS{idVendor}=="10c4", ATTRS{idProduct}=="ea60", SYMLINK+="xbot-lidar", MODE="0660", GROUP="dialout"'
+  install -d -m 0755 /etc/udev/rules.d
+  if [[ ! -f ${rule} ]] || ! grep -qF "${wanted}" "${rule}"; then
+    printf '# XBOT 360-degree LiDAR adapter; docs/lidar.md\n%s\n' "${wanted}" >"${rule}"
+    chmod 0644 "${rule}"
+    if command -v udevadm >/dev/null 2>&1; then
+      udevadm control --reload-rules || true
+      udevadm trigger --subsystem-match=tty || true
+    fi
+    log "installed the /dev/xbot-lidar udev rule"
+  fi
+}
+
 install -d -m 0755 "${DATA_DIR}" "${CONFIG_DIR}" "${LIB_DIR}" "${SYSTEMD_DIR}"
 install -m 0755 "${BINARY}" /usr/local/bin/xbot-mission
 install -m 0755 "${SOURCE_DIR}/wifi_hotspot_manager.sh" "${LIB_DIR}/wifi_hotspot_manager.sh"
@@ -155,6 +173,9 @@ password = "${password}"
 [link]
 device = "/dev/serial0"
 
+[lidar]
+device = "/dev/xbot-lidar"
+
 [ui]
 name = "XBOT"
 EOF
@@ -163,6 +184,7 @@ EOF
 fi
 
 configure_uart
+configure_lidar
 prepare_network
 
 password=$(sed -n 's/^password = "\(.*\)"$/\1/p' "${CONFIG_DIR}/mission.toml" | head -n 1)
