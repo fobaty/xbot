@@ -1,0 +1,718 @@
+//! Log-odds occupancy grid built from scans and poses.
+//!
+//! One beam makes two statements: the endpoint means something occupies that
+//! cell, and the cells crossed on the way there returned nothing, so they are
+//! free. Both are evidence, not facts, so the map accumulates them in log odds
+//! and clamps the total: a transient hit cannot erase a wall, and a chair that
+//! moved decays back to unknown instead of sticking for the rest of the run.
+//!
+//! The grid is fixed size, like the distance field. The caller chooses the spec
+//! (the navigation binary grows it as the robot explores) and owns the file;
+//! [`OccupancyMap::encode`] and [`OccupancyMap::decode`] are the only format.
+//!
+//! Cells are stored as `i16` hundredths of a log-odds unit. That is half the
+//! memory of `f32` on the Zero 2 W, and one hundredth is far below the noise of
+//! a single update.
+
+use crate::geometry::{Point, Pose};
+use crate::grid::{GridError, GridSpec};
+
+const MAGIC: [u8; 8] = *b"XBOTMAP\0";
+const FORMAT_VERSION: u16 = 1;
+const CONFIG_FIELDS: usize = 6;
+const TRAILER_LEN: usize = 8;
+
+const CONFIG_AT: usize = 10;
+const RESOLUTION_AT: usize = CONFIG_AT + 4 * CONFIG_FIELDS;
+const ORIGIN_AT: usize = RESOLUTION_AT + 8;
+const SIZE_AT: usize = ORIGIN_AT + 16;
+const HEADER_LEN: usize = SIZE_AT + 8;
+
+/// Log-odds units per stored cell value.
+const LOG_ODDS_SCALE: f32 = 100.0;
+
+/// How much one update moves a cell, and where the evidence is clamped.
+///
+/// The defaults are algorithm defaults, not robot numbers: a hit is worth
+/// slightly more than a miss so a wall survives a grazing pass, and the clamp
+/// at ±4 (about 98%) keeps one bad scan from becoming irreversible.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapConfig {
+    /// Added to the endpoint cell of a beam.
+    pub occupied_log_odds: f32,
+    /// Added to each cell crossed by a beam before its endpoint.
+    pub free_log_odds: f32,
+    /// Lowest stored log-odds value.
+    pub min_log_odds: f32,
+    /// Highest stored log-odds value.
+    pub max_log_odds: f32,
+    /// A cell at or above this is reported occupied.
+    pub occupied_threshold: f32,
+    /// A cell at or below this is reported free.
+    pub free_threshold: f32,
+}
+
+impl Default for MapConfig {
+    fn default() -> Self {
+        Self {
+            occupied_log_odds: 0.4,
+            free_log_odds: -0.4,
+            min_log_odds: -4.0,
+            max_log_odds: 4.0,
+            occupied_threshold: 0.9,
+            free_threshold: -0.9,
+        }
+    }
+}
+
+impl MapConfig {
+    fn validate(&self) -> Result<(), MapError> {
+        let values = [
+            self.occupied_log_odds,
+            self.free_log_odds,
+            self.min_log_odds,
+            self.max_log_odds,
+            self.occupied_threshold,
+            self.free_threshold,
+        ];
+        let finite = values.iter().all(|value| value.is_finite());
+        let signed = self.occupied_log_odds > 0.0 && self.free_log_odds < 0.0;
+        let thresholds = self.min_log_odds < self.free_threshold
+            && self.free_threshold < self.occupied_threshold
+            && self.occupied_threshold < self.max_log_odds;
+        let representable = self.min_log_odds >= i16::MIN as f32 / LOG_ODDS_SCALE
+            && self.max_log_odds <= i16::MAX as f32 / LOG_ODDS_SCALE;
+        if !(finite && signed && thresholds && representable) {
+            return Err(MapError::Config);
+        }
+        Ok(())
+    }
+}
+
+/// A map operation that cannot be carried out.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MapError {
+    /// The grid geometry is unusable.
+    Grid(GridError),
+    /// The update or threshold configuration is inconsistent.
+    Config,
+    /// The pose is not finite.
+    Pose,
+    /// The pose is outside the grid, so its rays have no origin cell.
+    Outside,
+    /// The bytes are not an occupancy map.
+    Magic,
+    /// The bytes are a map format this build does not know.
+    Version(u16),
+    /// The byte length does not match the header.
+    Length,
+    /// The bytes were altered after they were written.
+    Checksum,
+}
+
+impl core::fmt::Display for MapError {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            MapError::Grid(error) => write!(formatter, "occupancy grid: {error}"),
+            MapError::Config => formatter.write_str("occupancy configuration is inconsistent"),
+            MapError::Pose => formatter.write_str("pose must be finite"),
+            MapError::Outside => formatter.write_str("pose is outside the occupancy grid"),
+            MapError::Magic => formatter.write_str("not an occupancy map"),
+            MapError::Version(version) => write!(formatter, "unsupported map version {version}"),
+            MapError::Length => formatter.write_str("map length does not match its header"),
+            MapError::Checksum => formatter.write_str("map checksum does not match"),
+        }
+    }
+}
+
+impl std::error::Error for MapError {}
+
+impl From<GridError> for MapError {
+    fn from(error: GridError) -> Self {
+        MapError::Grid(error)
+    }
+}
+
+/// What one scan contributed to the map.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct IntegrateReport {
+    /// Beams whose path was traced.
+    pub rays: usize,
+    /// Endpoint and free-space cell updates that landed inside the grid.
+    pub free_updates: usize,
+    /// Endpoint cells marked occupied.
+    pub occupied_updates: usize,
+    /// Beams whose endpoint fell outside the grid; the visible part of the
+    /// path was still marked free.
+    pub outside: usize,
+    /// Non-finite points, dropped without touching the map.
+    pub skipped: usize,
+}
+
+impl IntegrateReport {
+    fn merge(&mut self, other: Self) {
+        self.rays += other.rays;
+        self.free_updates += other.free_updates;
+        self.occupied_updates += other.occupied_updates;
+        self.outside += other.outside;
+        self.skipped += other.skipped;
+    }
+}
+
+/// What a cell currently says about the environment.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CellState {
+    /// No evidence, or evidence too weak to decide.
+    Unknown,
+    /// Crossed by beams often enough to trust.
+    Free,
+    /// Hit often enough to trust.
+    Occupied,
+}
+
+/// Cell counts at the configured thresholds.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MapCounts {
+    pub unknown: usize,
+    pub free: usize,
+    pub occupied: usize,
+}
+
+/// A fixed-size occupancy grid over the floor frame.
+#[derive(Clone, Debug, PartialEq)]
+pub struct OccupancyMap {
+    spec: GridSpec,
+    config: MapConfig,
+    /// Row-major log odds, in hundredths, clamped to the config.
+    cells: Vec<i16>,
+    min_scaled: i32,
+    max_scaled: i32,
+}
+
+impl OccupancyMap {
+    /// Allocates an unknown grid.
+    pub fn new(spec: GridSpec, config: MapConfig) -> Result<Self, MapError> {
+        config.validate()?;
+        Ok(Self {
+            spec,
+            config,
+            cells: vec![0; spec.width() * spec.height()],
+            min_scaled: (config.min_log_odds * LOG_ODDS_SCALE).round() as i32,
+            max_scaled: (config.max_log_odds * LOG_ODDS_SCALE).round() as i32,
+        })
+    }
+
+    pub fn spec(&self) -> GridSpec {
+        self.spec
+    }
+
+    pub fn config(&self) -> MapConfig {
+        self.config
+    }
+
+    /// Log odds of the cell that contains `point`, or `None` outside the grid.
+    pub fn log_odds(&self, point: Point) -> Option<f32> {
+        let index = self.spec.index(point)?;
+        Some(f32::from(self.cells[index]) / LOG_ODDS_SCALE)
+    }
+
+    /// Occupancy probability of the cell that contains `point`.
+    pub fn probability(&self, point: Point) -> Option<f32> {
+        self.log_odds(point).map(|odds| {
+            // The logistic of a clamped log-odds value cannot overflow.
+            1.0 / (1.0 + (-odds).exp())
+        })
+    }
+
+    /// Cell classification at the configured thresholds, or `None` outside the
+    /// grid.
+    pub fn state(&self, point: Point) -> Option<CellState> {
+        let odds = self.log_odds(point)?;
+        Some(self.classify(odds))
+    }
+    /// Counts at the configured thresholds.
+    pub fn counts(&self) -> MapCounts {
+        let mut counts = MapCounts::default();
+        for value in &self.cells {
+            let odds = f32::from(*value) / LOG_ODDS_SCALE;
+            match self.classify(odds) {
+                CellState::Unknown => counts.unknown += 1,
+                CellState::Free => counts.free += 1,
+                CellState::Occupied => counts.occupied += 1,
+            }
+        }
+        counts
+    }
+
+    /// Folds one robot-frame scan taken at `pose` into the map.
+    ///
+    /// A cell crossed by a beam is free evidence and the endpoint cell is
+    /// occupied evidence. The cell containing the sensor is left untouched: the
+    /// robot body sits there, and its own footprint is not sensor evidence.
+    /// A non-finite pose is an error; a non-finite point is counted and
+    /// dropped, because one broken beam must not lose a whole revolution.
+    pub fn integrate(&mut self, pose: Pose, points: &[Point]) -> Result<IntegrateReport, MapError> {
+        if !pose.is_finite() {
+            return Err(MapError::Pose);
+        }
+        let origin = Point::new(pose.x_m, pose.y_m);
+        if self.spec.index(origin).is_none() {
+            return Err(MapError::Outside);
+        }
+
+        let mut report = IntegrateReport::default();
+        for point in points {
+            if !point.is_finite() {
+                report.skipped += 1;
+                continue;
+            }
+            let endpoint = pose.transform(*point);
+            if !endpoint.is_finite() {
+                report.skipped += 1;
+                continue;
+            }
+            report.merge(self.integrate_ray(origin, endpoint));
+        }
+        Ok(report)
+    }
+
+    /// Marks the endpoint cell occupied and the cells strictly between the
+    /// sensor and the endpoint free, stopping when the ray leaves the grid.
+    fn integrate_ray(&mut self, origin: Point, endpoint: Point) -> IntegrateReport {
+        let spec = self.spec;
+        let resolution = spec.resolution_m();
+        let origin_cell = spec.origin();
+
+        // Work in fractional cell coordinates so a step to the next cell
+        // boundary is one unit in `t`.
+        let ox = (origin.x_m - origin_cell.x_m) / resolution;
+        let oy = (origin.y_m - origin_cell.y_m) / resolution;
+        let ex = (endpoint.x_m - origin_cell.x_m) / resolution;
+        let ey = (endpoint.y_m - origin_cell.y_m) / resolution;
+
+        let mut cell = (ox.floor() as isize, oy.floor() as isize);
+        let end = (ex.floor() as isize, ey.floor() as isize);
+        let step = (
+            isize::from(end.0 > cell.0) - isize::from(end.0 < cell.0),
+            isize::from(end.1 > cell.1) - isize::from(end.1 < cell.1),
+        );
+
+        let mut t_max = (f64::INFINITY, f64::INFINITY);
+        let mut t_delta = (f64::INFINITY, f64::INFINITY);
+        if step.0 != 0 {
+            let boundary = if step.0 > 0 {
+                (cell.0 + 1) as f64
+            } else {
+                cell.0 as f64
+            };
+            t_max.0 = (boundary - ox) / (ex - ox);
+            t_delta.0 = (1.0 / (ex - ox)).abs();
+        }
+        if step.1 != 0 {
+            let boundary = if step.1 > 0 {
+                (cell.1 + 1) as f64
+            } else {
+                cell.1 as f64
+            };
+            t_max.1 = (boundary - oy) / (ey - oy);
+            t_delta.1 = (1.0 / (ey - oy)).abs();
+        }
+
+        let mut report = IntegrateReport {
+            rays: 1,
+            ..IntegrateReport::default()
+        };
+        loop {
+            if cell == end {
+                self.bump(cell, self.config.occupied_log_odds);
+                report.occupied_updates = 1;
+                return report;
+            }
+            // Ties step in x; the skipped diagonal cell is not on the ray's
+            // interior, so its evidence belongs to its neighbours.
+            if t_max.0 <= t_max.1 {
+                cell.0 += step.0;
+                t_max.0 += t_delta.0;
+            } else {
+                cell.1 += step.1;
+                t_max.1 += t_delta.1;
+            }
+            if !inside(cell, &spec) {
+                report.outside = 1;
+                return report;
+            }
+            if cell == end {
+                self.bump(cell, self.config.occupied_log_odds);
+                report.occupied_updates = 1;
+                return report;
+            }
+            self.bump(cell, self.config.free_log_odds);
+            report.free_updates += 1;
+        }
+    }
+
+    fn bump(&mut self, cell: (isize, isize), delta: f32) {
+        let index = cell.1 as usize * self.spec.width() + cell.0 as usize;
+        let scaled = (delta * LOG_ODDS_SCALE).round() as i32;
+        let current = i32::from(self.cells[index]);
+        let next = (current + scaled).clamp(self.min_scaled, self.max_scaled);
+        self.cells[index] = next as i16;
+    }
+
+    fn classify(&self, odds: f32) -> CellState {
+        if odds >= self.config.occupied_threshold {
+            CellState::Occupied
+        } else if odds <= self.config.free_threshold {
+            CellState::Free
+        } else {
+            CellState::Unknown
+        }
+    }
+
+    /// Serialises the map, including its thresholds, to the on-disk format.
+    ///
+    /// Layout, little-endian: 8-byte magic, `u16` version, six `f32` config
+    /// values, `f64` resolution, two `f64` origin coordinates, `u32` width,
+    /// `u32` height, `width * height` `i16` cells, then an FNV-1a `u64`
+    /// checksum of everything before it.
+    pub fn encode(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(HEADER_LEN + self.cells.len() * 2 + TRAILER_LEN);
+        bytes.extend_from_slice(&MAGIC);
+        bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
+        for value in [
+            self.config.occupied_log_odds,
+            self.config.free_log_odds,
+            self.config.min_log_odds,
+            self.config.max_log_odds,
+            self.config.occupied_threshold,
+            self.config.free_threshold,
+        ] {
+            bytes.extend_from_slice(&value.to_le_bytes());
+        }
+        bytes.extend_from_slice(&self.spec.resolution_m().to_le_bytes());
+        bytes.extend_from_slice(&self.spec.origin().x_m.to_le_bytes());
+        bytes.extend_from_slice(&self.spec.origin().y_m.to_le_bytes());
+        bytes.extend_from_slice(&(self.spec.width() as u32).to_le_bytes());
+        bytes.extend_from_slice(&(self.spec.height() as u32).to_le_bytes());
+        for cell in &self.cells {
+            bytes.extend_from_slice(&cell.to_le_bytes());
+        }
+        let sum = checksum(&bytes);
+        bytes.extend_from_slice(&sum.to_le_bytes());
+        bytes
+    }
+
+    /// Parses bytes written by [`OccupancyMap::encode`].
+    ///
+    /// Truncation, a foreign file, an unknown version, a length that disagrees
+    /// with the header and a checksum mismatch are all errors: a damaged map
+    /// must not become a plausible-looking one.
+    pub fn decode(bytes: &[u8]) -> Result<Self, MapError> {
+        if bytes.len() < HEADER_LEN + TRAILER_LEN {
+            return Err(MapError::Length);
+        }
+        if bytes[..8] != MAGIC {
+            return Err(MapError::Magic);
+        }
+        let version = u16::from_le_bytes(bytes[8..10].try_into().expect("two bytes"));
+        if version != FORMAT_VERSION {
+            return Err(MapError::Version(version));
+        }
+
+        let mut config_values = [0.0_f32; CONFIG_FIELDS];
+        for (slot, value) in config_values.iter_mut().enumerate() {
+            let at = CONFIG_AT + 4 * slot;
+            *value = f32::from_le_bytes(bytes[at..at + 4].try_into().expect("four bytes"));
+        }
+        let config = MapConfig {
+            occupied_log_odds: config_values[0],
+            free_log_odds: config_values[1],
+            min_log_odds: config_values[2],
+            max_log_odds: config_values[3],
+            occupied_threshold: config_values[4],
+            free_threshold: config_values[5],
+        };
+        let resolution = f64::from_le_bytes(
+            bytes[RESOLUTION_AT..RESOLUTION_AT + 8]
+                .try_into()
+                .expect("eight bytes"),
+        );
+        let origin_x = f64::from_le_bytes(
+            bytes[ORIGIN_AT..ORIGIN_AT + 8]
+                .try_into()
+                .expect("eight bytes"),
+        );
+        let origin_y = f64::from_le_bytes(
+            bytes[ORIGIN_AT + 8..ORIGIN_AT + 16]
+                .try_into()
+                .expect("eight bytes"),
+        );
+        let width = u32::from_le_bytes(bytes[SIZE_AT..SIZE_AT + 4].try_into().expect("four bytes"))
+            as usize;
+        let height = u32::from_le_bytes(
+            bytes[SIZE_AT + 4..SIZE_AT + 8]
+                .try_into()
+                .expect("four bytes"),
+        ) as usize;
+
+        let spec = GridSpec::new(Point::new(origin_x, origin_y), resolution, width, height)?;
+        let cells = spec.width() * spec.height();
+        let expected = HEADER_LEN + cells * 2 + TRAILER_LEN;
+        if bytes.len() != expected {
+            return Err(MapError::Length);
+        }
+        let (body, trailer) = bytes.split_at(bytes.len() - TRAILER_LEN);
+        let sum = u64::from_le_bytes(trailer.try_into().expect("eight bytes"));
+        if checksum(body) != sum {
+            return Err(MapError::Checksum);
+        }
+
+        let stored: Vec<i16> = body[HEADER_LEN..]
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|chunk| i16::from_le_bytes(*chunk))
+            .collect();
+        let mut map = Self::new(spec, config)?;
+        map.cells = stored;
+        Ok(map)
+    }
+}
+
+fn inside(cell: (isize, isize), spec: &GridSpec) -> bool {
+    cell.0 >= 0
+        && cell.1 >= 0
+        && (cell.0 as usize) < spec.width()
+        && (cell.1 as usize) < spec.height()
+}
+
+/// FNV-1a over the body, so a truncated or corrupted file is detected rather
+/// than decoded into a wrong map.
+fn checksum(bytes: &[u8]) -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::synthetic::Room;
+
+    fn spec() -> GridSpec {
+        // Covers the 6 m x 4 m room plus half a metre of margin.
+        GridSpec::new(Point::new(-3.5, -2.5), 0.05, 140, 100).expect("test grid")
+    }
+
+    fn test_config() -> MapConfig {
+        // One update is enough to decide, so a single ray can be reasoned about.
+        MapConfig {
+            occupied_threshold: 0.2,
+            free_threshold: -0.2,
+            ..MapConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_scan_marks_the_walls_and_clears_the_room() {
+        let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
+        let points = room.scan(Pose::ZERO, 720, 0.0, 1);
+        let mut map = OccupancyMap::new(spec(), MapConfig::default()).expect("map");
+
+        map.integrate(Pose::ZERO, &points).expect("integrate");
+        // Range quantisation splits a wall between the two cells that straddle
+        // it, so one revolution leaves about one hit per cell; the default 0.9
+        // threshold needs three before a cell commits.
+        map.integrate(Pose::ZERO, &points).expect("integrate");
+        map.integrate(Pose::ZERO, &points).expect("integrate");
+        let counts = map.counts();
+        assert!(counts.occupied > 0, "{counts:?}");
+        assert!(counts.free > 0, "{counts:?}");
+        assert!(counts.unknown > 0, "{counts:?}");
+
+        // East wall at x = 3.0; the endpoint lands in the cell just past it.
+        assert_eq!(map.state(Point::new(3.02, 0.02)), Some(CellState::Occupied));
+        // Open floor is crossed by many beams.
+        assert_eq!(map.state(Point::new(1.0, 0.5)), Some(CellState::Free));
+        // Behind the wall, inside the grid: never observed.
+        assert_eq!(map.state(Point::new(3.3, 0.0)), Some(CellState::Unknown));
+    }
+
+    #[test]
+    fn a_beam_does_not_clear_the_cells_behind_its_endpoint() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        let report = map
+            .integrate(Pose::ZERO, &[Point::new(1.0, 0.0)])
+            .expect("integrate");
+
+        assert_eq!(report.rays, 1);
+        assert_eq!(report.occupied_updates, 1);
+        assert!(report.free_updates > 0);
+        assert_eq!(map.state(Point::new(0.5, 0.02)), Some(CellState::Free));
+        assert_eq!(map.state(Point::new(1.02, 0.02)), Some(CellState::Occupied));
+        // Three metres out is behind the return and stays unobserved.
+        assert_eq!(map.state(Point::new(3.0, 0.02)), Some(CellState::Unknown));
+    }
+
+    #[test]
+    fn the_sensor_cell_is_left_untouched() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        map.integrate(Pose::ZERO, &[Point::new(1.0, 0.0)])
+            .expect("integrate");
+
+        assert_eq!(map.state(Point::ORIGIN), Some(CellState::Unknown));
+        assert_eq!(map.log_odds(Point::ORIGIN), Some(0.0));
+    }
+
+    #[test]
+    fn an_endpoint_outside_the_grid_still_clears_the_visible_path() {
+        let spec = GridSpec::new(Point::ORIGIN, 0.1, 20, 20).expect("grid");
+        let mut map = OccupancyMap::new(spec, test_config()).expect("map");
+        let report = map
+            .integrate(Pose::ZERO, &[Point::new(10.0, 0.0)])
+            .expect("integrate");
+
+        assert_eq!(report.outside, 1);
+        assert_eq!(report.occupied_updates, 0);
+        assert_eq!(map.state(Point::new(1.95, 0.05)), Some(CellState::Free));
+        assert_eq!(map.state(Point::new(0.0, 0.0)), Some(CellState::Unknown));
+    }
+
+    #[test]
+    fn non_finite_points_are_counted_and_dropped() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        let report = map
+            .integrate(
+                Pose::ZERO,
+                &[Point::new(1.0, 0.0), Point::new(f64::NAN, 0.0)],
+            )
+            .expect("integrate");
+
+        assert_eq!(report.rays, 1);
+        assert_eq!(report.skipped, 1);
+        assert_eq!(map.state(Point::new(1.02, 0.02)), Some(CellState::Occupied));
+    }
+
+    #[test]
+    fn a_pose_outside_the_grid_or_not_finite_is_refused() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        let far = Pose {
+            x_m: 50.0,
+            y_m: 0.0,
+            yaw_rad: 0.0,
+        };
+        assert_eq!(
+            map.integrate(far, &[Point::new(1.0, 0.0)]),
+            Err(MapError::Outside)
+        );
+
+        let broken = Pose {
+            x_m: 0.0,
+            y_m: f64::INFINITY,
+            yaw_rad: 0.0,
+        };
+        assert_eq!(
+            map.integrate(broken, &[Point::new(1.0, 0.0)]),
+            Err(MapError::Pose)
+        );
+    }
+
+    #[test]
+    fn evidence_is_clamped_at_the_config_limits() {
+        let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
+        let points = room.scan(Pose::ZERO, 720, 0.0, 1);
+        let config = MapConfig {
+            max_log_odds: 1.0,
+            occupied_threshold: 0.9,
+            ..MapConfig::default()
+        };
+        let mut map = OccupancyMap::new(spec(), config).expect("map");
+        for _ in 0..20 {
+            map.integrate(Pose::ZERO, &points).expect("integrate");
+        }
+
+        let wall = Point::new(3.02, 0.02);
+        assert_eq!(map.log_odds(wall), Some(1.0));
+        assert!(map
+            .cells
+            .iter()
+            .all(|cell| f32::from(*cell) <= 1.0 * LOG_ODDS_SCALE + 1e-6));
+    }
+
+    #[test]
+    fn inconsistent_configs_are_refused() {
+        assert_eq!(
+            OccupancyMap::new(
+                spec(),
+                MapConfig {
+                    occupied_log_odds: -0.4,
+                    ..MapConfig::default()
+                }
+            ),
+            Err(MapError::Config)
+        );
+        assert_eq!(
+            OccupancyMap::new(
+                spec(),
+                MapConfig {
+                    free_threshold: 5.0,
+                    ..MapConfig::default()
+                }
+            ),
+            Err(MapError::Config)
+        );
+        assert_eq!(
+            OccupancyMap::new(
+                spec(),
+                MapConfig {
+                    min_log_odds: -1000.0,
+                    ..MapConfig::default()
+                }
+            ),
+            Err(MapError::Config)
+        );
+    }
+
+    #[test]
+    fn an_encoded_map_round_trips() {
+        let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
+        let points = room.scan(Pose::ZERO, 720, 0.01, 3);
+        let mut map = OccupancyMap::new(spec(), MapConfig::default()).expect("map");
+        map.integrate(Pose::ZERO, &points).expect("integrate");
+
+        let bytes = map.encode();
+        assert_eq!(&bytes[..8], &MAGIC);
+        let decoded = OccupancyMap::decode(&bytes).expect("decode");
+        assert_eq!(decoded, map);
+        assert_eq!(decoded.encode(), bytes);
+    }
+
+    #[test]
+    fn damaged_maps_are_refused() {
+        let map = OccupancyMap::new(spec(), MapConfig::default()).expect("map");
+        let bytes = map.encode();
+
+        assert_eq!(OccupancyMap::decode(&[]), Err(MapError::Length));
+        assert_eq!(
+            OccupancyMap::decode(&bytes[..bytes.len() - 1]),
+            Err(MapError::Length)
+        );
+
+        let mut foreign = bytes.clone();
+        foreign[0] = b'X';
+        foreign[1] = b'X';
+        assert_eq!(OccupancyMap::decode(&foreign), Err(MapError::Magic));
+
+        let mut future = bytes.clone();
+        future[8] = 2;
+        assert_eq!(OccupancyMap::decode(&future), Err(MapError::Version(2)));
+
+        let mut flipped = bytes.clone();
+        let last = flipped.len() - TRAILER_LEN - 1;
+        flipped[last] ^= 0xFF;
+        assert_eq!(OccupancyMap::decode(&flipped), Err(MapError::Checksum));
+    }
+}

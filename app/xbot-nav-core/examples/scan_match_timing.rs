@@ -14,7 +14,7 @@
 use std::time::Instant;
 
 use xbot_nav_core::synthetic::Room;
-use xbot_nav_core::{match_scan, DistanceField, FieldSpec, MatchConfig, Point, Pose};
+use xbot_nav_core::{match_scan, DistanceField, GridSpec, MatchConfig, Point, Pose};
 
 const BEAMS: usize = 720;
 const RESOLUTION_M: f64 = 0.05;
@@ -43,7 +43,7 @@ fn main() {
         .iter()
         .map(|point| reference.transform(*point))
         .collect();
-    let spec = FieldSpec::around_points(&world, RESOLUTION_M, 0.3).expect("spec");
+    let spec = GridSpec::around_points(&world, RESOLUTION_M, 0.3).expect("spec");
     let field = DistanceField::from_points(&world, spec);
     let observation = room.scan(truth, BEAMS, 0.01, 8);
     let config = MatchConfig::default();

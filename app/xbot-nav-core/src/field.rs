@@ -16,150 +16,29 @@
 //! would be indistinguishable from the error under measurement.
 
 use crate::geometry::Point;
-
-/// Largest grid this type will allocate, in cells. At 4 M cells a 5 cm field
-/// covers about 100 m x 100 m, far beyond one room; the grid stores one index
-/// and one point per cell.
-pub const MAX_FIELD_CELLS: usize = 4_000_000;
+use crate::grid::{GridError, GridSpec};
 
 /// A distance field that cannot be built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldError {
-    /// Resolution is not a positive, finite number.
-    Resolution,
-    /// Margin is not a non-negative, finite number.
-    Margin,
-    /// No finite point was supplied.
-    Empty,
-    /// Origin is not a finite point.
-    Origin,
-    /// The requested grid exceeds [`MAX_FIELD_CELLS`] or has a zero dimension.
-    TooLarge,
+    /// The grid geometry is unusable.
+    Grid(GridError),
 }
 
 impl core::fmt::Display for FieldError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        let text = match self {
-            FieldError::Resolution => "resolution must be a positive, finite number",
-            FieldError::Margin => "margin must be a non-negative, finite number",
-            FieldError::Empty => "no finite points to cover",
-            FieldError::Origin => "field origin must be finite",
-            FieldError::TooLarge => "distance field grid is empty or too large",
-        };
-        formatter.write_str(text)
+        match self {
+            FieldError::Grid(error) => write!(formatter, "distance field grid: {error}"),
+        }
     }
 }
 
 impl std::error::Error for FieldError {}
 
-/// Grid geometry: cell size, dimensions and the floor-frame position of the
-/// grid's lower-left corner.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct FieldSpec {
-    resolution_m: f64,
-    width: usize,
-    height: usize,
-    origin: Point,
-}
-
-impl FieldSpec {
-    /// Builds a grid whose lower-left corner sits at `origin`.
-    pub fn new(
-        origin: Point,
-        resolution_m: f64,
-        width: usize,
-        height: usize,
-    ) -> Result<Self, FieldError> {
-        if !(resolution_m.is_finite() && resolution_m > 0.0) {
-            return Err(FieldError::Resolution);
-        }
-        if !origin.is_finite() {
-            return Err(FieldError::Origin);
-        }
-        let cells = width
-            .checked_mul(height)
-            .filter(|cells| *cells > 0 && *cells <= MAX_FIELD_CELLS);
-        if cells.is_none() {
-            return Err(FieldError::TooLarge);
-        }
-        Ok(Self {
-            resolution_m,
-            width,
-            height,
-            origin,
-        })
+impl From<GridError> for FieldError {
+    fn from(error: GridError) -> Self {
+        FieldError::Grid(error)
     }
-
-    /// Smallest grid at `resolution_m` that covers every finite point plus
-    /// `margin_m` around the bounding box.
-    pub fn around_points(
-        points: &[Point],
-        resolution_m: f64,
-        margin_m: f64,
-    ) -> Result<Self, FieldError> {
-        if !(resolution_m.is_finite() && resolution_m > 0.0) {
-            return Err(FieldError::Resolution);
-        }
-        if !(margin_m.is_finite() && margin_m >= 0.0) {
-            return Err(FieldError::Margin);
-        }
-
-        let mut min = Point {
-            x_m: f64::INFINITY,
-            y_m: f64::INFINITY,
-        };
-        let mut max = Point {
-            x_m: f64::NEG_INFINITY,
-            y_m: f64::NEG_INFINITY,
-        };
-        let mut found = false;
-        for point in points.iter().filter(|point| point.is_finite()) {
-            found = true;
-            min.x_m = min.x_m.min(point.x_m);
-            min.y_m = min.y_m.min(point.y_m);
-            max.x_m = max.x_m.max(point.x_m);
-            max.y_m = max.y_m.max(point.y_m);
-        }
-        if !found {
-            return Err(FieldError::Empty);
-        }
-
-        let width = cell_count(max.x_m - min.x_m + 2.0 * margin_m, resolution_m)?;
-        let height = cell_count(max.y_m - min.y_m + 2.0 * margin_m, resolution_m)?;
-        Self::new(
-            Point {
-                x_m: min.x_m - margin_m,
-                y_m: min.y_m - margin_m,
-            },
-            resolution_m,
-            width,
-            height,
-        )
-    }
-
-    pub fn resolution_m(&self) -> f64 {
-        self.resolution_m
-    }
-
-    pub fn width(&self) -> usize {
-        self.width
-    }
-
-    pub fn height(&self) -> usize {
-        self.height
-    }
-
-    pub fn origin(&self) -> Point {
-        self.origin
-    }
-}
-
-fn cell_count(span_m: f64, resolution_m: f64) -> Result<usize, FieldError> {
-    let cells = (span_m / resolution_m).ceil() + 1.0;
-    if !cells.is_finite() || cells < 1.0 || cells > MAX_FIELD_CELLS as f64 {
-        return Err(FieldError::TooLarge);
-    }
-    Ok(cells as usize)
 }
 
 /// A distance sample at a floor-frame point.
@@ -174,7 +53,7 @@ pub struct FieldSample {
 /// Grid that answers "which reference point is nearest, and how far".
 #[derive(Clone, Debug, PartialEq)]
 pub struct DistanceField {
-    spec: FieldSpec,
+    spec: GridSpec,
     /// Nearest reference point index for each cell, row-major.
     nearest: Vec<u32>,
     /// Reference points: the centroid of the reference endpoints in each
@@ -187,11 +66,11 @@ pub struct DistanceField {
 impl DistanceField {
     /// Rasterises the points into cells, replaces each cell with the centroid
     /// of its points and computes the nearest site for every cell.
-    pub fn from_points(points: &[Point], spec: FieldSpec) -> Self {
-        let cells = spec.width * spec.height;
+    pub fn from_points(points: &[Point], spec: GridSpec) -> Self {
+        let cells = spec.width() * spec.height();
         let mut sums = vec![(0.0_f64, 0.0_f64, 0_u32); cells];
         for point in points.iter().filter(|point| point.is_finite()) {
-            if let Some(index) = spec.index(point) {
+            if let Some(index) = spec.index(*point) {
                 let entry = &mut sums[index];
                 entry.0 += point.x_m;
                 entry.1 += point.y_m;
@@ -213,11 +92,11 @@ impl DistanceField {
         let site_cells: Vec<(usize, usize)> = sites
             .iter()
             .map(|point| {
-                let index = spec.index(point).expect("site lies inside the grid");
-                (index % spec.width, index / spec.width)
+                let index = spec.index(*point).expect("site lies inside the grid");
+                (index % spec.width(), index / spec.width())
             })
             .collect();
-        exact_nearest_sites(spec.width, spec.height, &site_cells, &mut nearest);
+        exact_nearest_sites(spec.width(), spec.height(), &site_cells, &mut nearest);
 
         Self {
             spec,
@@ -227,7 +106,7 @@ impl DistanceField {
         }
     }
 
-    pub fn spec(&self) -> FieldSpec {
+    pub fn spec(&self) -> GridSpec {
         self.spec
     }
 
@@ -244,17 +123,7 @@ impl DistanceField {
         if !point.is_finite() {
             return None;
         }
-        let resolution = self.spec.resolution_m;
-        let fx = (point.x_m - self.spec.origin.x_m) / resolution;
-        let fy = (point.y_m - self.spec.origin.y_m) / resolution;
-        if !(fx >= 0.0 && fy >= 0.0) {
-            return None;
-        }
-        let x = fx.floor() as usize;
-        let y = fy.floor() as usize;
-        if x >= self.spec.width || y >= self.spec.height {
-            return None;
-        }
+        let (x, y) = self.spec.cell_of(point)?;
 
         // The probe is in cell `(x, y)`; a site two cells away can only be
         // closer when the nearest site of the containing cell is far, and the
@@ -268,10 +137,10 @@ impl DistanceField {
                     continue;
                 }
                 let (sx, sy) = (sx as usize, sy as usize);
-                if sx >= self.spec.width || sy >= self.spec.height {
+                if sx >= self.spec.width() || sy >= self.spec.height() {
                     continue;
                 }
-                let id = self.nearest[sy * self.spec.width + sx];
+                let id = self.nearest[sy * self.spec.width() + sx];
                 if id == u32::MAX {
                     continue;
                 }
@@ -296,22 +165,6 @@ impl DistanceField {
             distance_m: distance,
             gradient,
         })
-    }
-}
-
-impl FieldSpec {
-    fn index(&self, point: &Point) -> Option<usize> {
-        let fx = (point.x_m - self.origin.x_m) / self.resolution_m;
-        let fy = (point.y_m - self.origin.y_m) / self.resolution_m;
-        if !(fx >= 0.0 && fy >= 0.0) {
-            return None;
-        }
-        let x = fx.floor() as usize;
-        let y = fy.floor() as usize;
-        if x >= self.width || y >= self.height {
-            return None;
-        }
-        Some(y * self.width + x)
     }
 }
 
@@ -464,8 +317,8 @@ fn boundary(f: &[f64], a: usize, b: usize) -> f64 {
 mod tests {
     use super::*;
 
-    fn spec() -> FieldSpec {
-        FieldSpec::new(Point::ORIGIN, 0.1, 10, 10).expect("test spec")
+    fn spec() -> GridSpec {
+        GridSpec::new(Point::ORIGIN, 0.1, 10, 10).expect("test spec")
     }
 
     #[test]
@@ -517,46 +370,10 @@ mod tests {
     }
 
     #[test]
-    fn the_grid_covers_the_bounding_box_with_the_margin() {
-        let spec =
-            FieldSpec::around_points(&[Point::new(-1.0, 2.0), Point::new(1.0, 3.0)], 0.1, 0.2)
-                .expect("spec");
-
-        assert!((spec.origin().x_m + 1.2).abs() < 1e-12);
-        assert!((spec.origin().y_m - 1.8).abs() < 1e-12);
-        assert_eq!(spec.width(), 25);
-        assert_eq!(spec.height(), 15);
-    }
-
-    #[test]
-    fn unusable_specs_are_refused() {
+    fn a_grid_error_reports_the_geometry_that_failed() {
         assert_eq!(
-            FieldSpec::around_points(&[], 0.1, 0.2),
-            Err(FieldError::Empty)
-        );
-        assert_eq!(
-            FieldSpec::around_points(&[Point::new(f64::INFINITY, 0.0)], 0.1, 0.2),
-            Err(FieldError::Empty)
-        );
-        assert_eq!(
-            FieldSpec::around_points(&[Point::ORIGIN], 0.0, 0.2),
-            Err(FieldError::Resolution)
-        );
-        assert_eq!(
-            FieldSpec::around_points(&[Point::ORIGIN], 0.1, -0.2),
-            Err(FieldError::Margin)
-        );
-        assert_eq!(
-            FieldSpec::around_points(&[Point::ORIGIN], 0.05, 1.0e9),
-            Err(FieldError::TooLarge)
-        );
-        assert_eq!(
-            FieldSpec::new(Point::ORIGIN, 0.1, 0, 10),
-            Err(FieldError::TooLarge)
-        );
-        assert_eq!(
-            FieldSpec::new(Point::new(f64::NAN, 0.0), 0.1, 4, 4),
-            Err(FieldError::Origin)
+            FieldError::from(GridError::TooLarge),
+            FieldError::Grid(GridError::TooLarge)
         );
     }
 

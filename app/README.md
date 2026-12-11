@@ -208,11 +208,17 @@ odometry prior. `KeyframePolicy` advances the reference after 0.4 m or 10° by
 default. The matcher returns the pose together with its RMS residual, inlier
 count and convergence flag, so the caller decides whether to trust it.
 
+`OccupancyMap` accumulates hits and passes in log odds on a fixed grid: the
+endpoint cell is occupied evidence, the cells crossed before it are free
+evidence, and the clamp keeps a stray return or a moved chair from becoming
+permanent. The map encodes to a versioned, checksummed byte format that the
+caller writes; a damaged map decodes to an error, never to a map.
+
 The crate has no dependencies, opens nothing and reads no config; geometry is
 passed in from `robot.toml [geometry]`. Conventions, calibration steps and the
 recording format are in [`docs/navigation.md`](../docs/navigation.md). The
-synthetic room and the timing example are test and bench material only. Mapping
-and planning join this crate in N4.
+synthetic room and the timing example are test and bench material only.
+Localization, planning and the supervisor join this crate in N4.
 
 ## `xbot-record`
 

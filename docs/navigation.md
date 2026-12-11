@@ -81,7 +81,7 @@ point-to-nearest-reference residual:
 
 Defaults in `MatchConfig::default()` are 5 cm cells, a 0.05 m Huber boundary,
 a 0.3 m cut-off and at most 30 iterations. They are algorithm defaults, not
-robot numbers; the timing and accuracy evidence is in §5.
+robot numbers; the timing and accuracy evidence is in §6.
 
 A keyframe covers the endpoints of one scan plus a margin, so a new scan is
 matched against the most recent reference. `KeyframePolicy` starts a new
@@ -99,7 +99,35 @@ The matcher returns a pose and its evidence (RMS residual, inlier count,
 iterations, convergence flag). It does not publish the pose or decide whether
 to trust it; that policy and the occupancy map belong to N4.
 
-## 4. Recording format
+## 4. Occupancy map
+
+`OccupancyMap` folds scan endpoints and poses into a fixed grid. A beam adds
+occupied evidence to its endpoint cell and free evidence to every cell it
+crosses first; the cell that contains the sensor is left alone, because the
+robot body sits in it. Evidence accumulates in log odds and is clamped to ±4, so
+one stray return cannot become a permanent wall, and a moved chair fades back to
+unknown instead of sticking for the rest of the run.
+
+Cells are `i16` hundredths of a log-odds unit: half the memory of `f32` on the
+Zero 2 W, and one hundredth is far below the noise of a single update. Defaults
+add +0.4 per hit and −0.4 per pass, and classify a cell as occupied at +0.9 or
+free at −0.9. That is about three consistent observations, roughly 0.3 s at
+10 Hz; range quantisation splits a distant wall between the two cells that
+straddle it, so each of them needs its own three hits.
+
+A ray is traced cell by cell from the sensor to the endpoint and stops at the
+grid edge. A return outside the grid still clears the visible part of its path
+and is counted, so the caller can grow the spec instead of losing the evidence
+silently. The grid is fixed size, like the field: the navigation binary chooses
+it and decides when the map must move.
+
+The map file is versioned and checksummed: magic, format version, the six
+configuration values, resolution, origin, width, height, the cells and an
+FNV-1a trailer. `encode` and `decode` are the only file I/O in the crate and the
+caller owns the file. A truncated, foreign, unknown-version, wrong-length or
+corrupted map is an error, never a plausible-looking map.
+
+## 5. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The
 codec is `xbot-record`; the mission service is its only writer.
@@ -133,10 +161,14 @@ binary layout, and it buys grep-able files, a crash-safe tail and no dependency
 on a container library. Packing the arrays into base64 halves the volume; it is
 a deliberate later change, not a tuning knob.
 
-## 5. Status
+## 6. Status
 
-- `xbot-nav-core`: odometry, distance field, scan matching and keyframes.
-  Occupancy grid, planning and the supervisor follow in N4.
+- `xbot-nav-core`: odometry, distance field, scan matching, keyframes and the
+  occupancy map. Planning and the supervisor follow in N4.
+- N4 evidence so far: a synthetic 6 m × 4 m room scan marks the walls occupied,
+  the floor free and leaves the far side of a wall unknown; a map survives an
+  encode/decode round trip byte for byte, and every damaged-file case is a
+  named error in the tests.
 - N3 evidence: a synthetic 6 m × 4 m room, 720 beams, 1 cm range noise. From a
   15 cm / 3.4° prior the tests require and get the pose within 2 cm and 1°; the
   result is typically sub-millimetre. The release example

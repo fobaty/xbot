@@ -328,7 +328,7 @@ fn validate_config(config: &MatchConfig) -> Result<(), MatchError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::field::FieldSpec;
+    use crate::grid::GridSpec;
     use crate::synthetic::Room;
 
     const RESOLUTION_M: f64 = 0.05;
@@ -347,7 +347,7 @@ mod tests {
             .iter()
             .map(|point| pose.transform(*point))
             .collect();
-        let spec = FieldSpec::around_points(&world, RESOLUTION_M, 0.3).expect("spec");
+        let spec = GridSpec::around_points(&world, RESOLUTION_M, 0.3).expect("spec");
         DistanceField::from_points(&world, spec)
     }
 

@@ -5,8 +5,9 @@
 //! cannot drift apart, and the selection rule
 //! ([`KeyframePolicy`]) is a plain comparison the caller can test.
 
-use crate::field::{DistanceField, FieldError, FieldSpec};
+use crate::field::{DistanceField, FieldError};
 use crate::geometry::{Point, Pose};
+use crate::grid::GridSpec;
 use crate::scan_match::{match_scan, MatchConfig, MatchError, MatchResult};
 
 /// When a pose is far enough from the last keyframe to start a new one.
@@ -73,7 +74,7 @@ impl Keyframe {
     /// Transforms a scan into the floor frame and builds the field around it.
     ///
     /// Non-finite points are dropped; an empty cloud, a bad resolution or a
-    /// grid over [`MAX_FIELD_CELLS`](crate::MAX_FIELD_CELLS) is refused.
+    /// grid over [`MAX_GRID_CELLS`](crate::MAX_GRID_CELLS) is refused.
     pub fn new(
         pose: Pose,
         points: &[Point],
@@ -88,8 +89,8 @@ impl Keyframe {
             .filter(|point| point.is_finite())
             .map(|point| pose.transform(*point))
             .collect();
-        let spec = FieldSpec::around_points(&world, resolution_m, margin_m)
-            .map_err(KeyframeError::Field)?;
+        let spec = GridSpec::around_points(&world, resolution_m, margin_m)
+            .map_err(|error| KeyframeError::Field(error.into()))?;
         let field = DistanceField::from_points(&world, spec);
         Ok(Self {
             pose,
@@ -125,6 +126,8 @@ impl Keyframe {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::field::FieldError;
+    use crate::grid::GridError;
     use crate::synthetic::Room;
 
     fn room() -> Room {
@@ -193,7 +196,7 @@ mod tests {
     fn an_empty_keyframe_is_refused() {
         assert_eq!(
             Keyframe::new(pose(), &[], 0.05, 0.2),
-            Err(KeyframeError::Field(FieldError::Empty))
+            Err(KeyframeError::Field(FieldError::Grid(GridError::Empty)))
         );
     }
 
