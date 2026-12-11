@@ -4,7 +4,9 @@ members = [
     "app/xbot-console",
     "app/xbot-lidar",
     "app/xbot-mission",
+    "app/xbot-nav-core",
     "app/xbot-node",
+    "app/xbot-record",
     "app/xbot-sim",
     "firmware/pico2w/core",
 ]

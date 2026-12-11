@@ -167,8 +167,11 @@ xbot/
 │       └── README.md       # firmware split and build-order policy
 ├── app/
 │   ├── xbot-console/       # Desktop bench console: telemetry, logs, setpoints
-│   ├── xbot-mission/       # RPi web UI, UART transport and deadman
+│   ├── xbot-lidar/         # STL-27L frame parser and revolution builder
+│   ├── xbot-mission/       # RPi web UI, UART transport, deadman, LiDAR task
+│   ├── xbot-nav-core/      # Pose and odometry math, no I/O
 │   ├── xbot-node/          # First RPi setpoint-mapping prototype
+│   ├── xbot-record/        # Versioned JSONL scans, odometry and health
 │   ├── xbot-sim/           # Balance-gain design from a measured plant
 │   └── README.md
 ├── deploy/
@@ -178,6 +181,8 @@ xbot/
     ├── wiring.md           # THE single pin/cable table
     ├── hardware.md
     ├── bom.md
+    ├── lidar.md            # sensor facts, wire format, driver and bench plan
+    ├── navigation.md       # pose, odometry, calibration and recording
     ├── protocol.md
     ├── safety.md
     ├── architecture.md
@@ -221,6 +226,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/bom.md`](docs/bom.md) | Part counts; everything listed is physically owned |
 | [`docs/protocol.md`](docs/protocol.md) | Every byte on every link |
 | [`docs/lidar.md`](docs/lidar.md) | Spinning LiDAR: sensor facts, wire format, mounting, driver |
+| [`docs/navigation.md`](docs/navigation.md) | Pose and odometry conventions, calibration, recording format |
 | [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |
 | [`docs/architecture.md`](docs/architecture.md) | Components, crate split, build order |
 | [`docs/apps.md`](docs/apps.md) | Mission tasks, triggers, runs, app catalog and automation API |

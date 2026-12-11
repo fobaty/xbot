@@ -185,6 +185,32 @@ rebuilds the bundle, verifies the sha256 on the Pi and restarts the unit.
 `--no-build` reuses the last bundle and is only safe when nothing has changed
 since that build; a stale bundle silently keeps an old protocol and an old page.
 
+## `xbot-nav-core`
+
+I/O-free navigation math. It owns the pose convention (`x` forward, `y` left,
+`yaw` counter-clockwise) and the odometry model: hall ticks and a gyro delta in,
+a planar pose out. `drive` integrates the exact differential arc from the wheel
+difference; `drive_with_yaw` takes distance from the wheels and heading from the
+gyro, so slip cannot rotate the pose and bias cannot stretch it.
+
+The crate has no dependencies, opens nothing and reads no config; geometry is
+passed in from `robot.toml [geometry]`. Conventions, calibration steps and the
+recording format are in [`docs/navigation.md`](../docs/navigation.md). Scan
+matching, mapping and planning join this crate in N3 and N4.
+
+## `xbot-record`
+
+Versioned JSONL recording for offline SLAM: `meta`, `scan`, `odom`, `health` and
+`event` lines on one monotonic clock. Every line states its format version and a
+reader refuses a version it does not know. The writer appends, so a crash costs
+at most the line being written; the reader treats that torn tail as end of file
+but reports a malformed complete line as an error.
+
+Odometry is stored as raw tick positions and gyro rate, not as a pose: replay
+recomputes the pose with the same model and the calibration in the header, which
+is how a recording validates both. Volume is about 57 kB/s at 10 Hz for 720
+bins. The format is documented in [`docs/navigation.md`](../docs/navigation.md).
+
 ## `xbot-node`
 
 Early Raspberry Pi mission-computer prototype. It maps received channel values

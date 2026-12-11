@@ -218,11 +218,13 @@ Sensor facts, wire format, mounting and angle convention: [`lidar.md`](lidar.md)
 The I/O-free driver core is `app/xbot-lidar`; the live transport is a task inside
 `xbot-mission`; the navigation engine is split into an I/O-free `xbot-nav-core`
 and an `xbot-nav` binary that can run on the robot or on the command post.
+Recordings are JSONL through `xbot-record`. Pose convention, odometry model,
+calibration steps and the record schema are in [`navigation.md`](navigation.md).
 
 | ID | Task | Status | Done when |
 |---|---|---|---|
 | N1 | LiDAR driver: USB transport, frame parser, CRC, revolution builder, health counters | partial | Thirty-minute soak: zero CRC errors and missed revolutions, hot-plug recovers, the dashboard tile shows the counters; parser and scan tests green |
-| N2 | Odometry from wheel ticks and gyro yaw, calibration values in `robot.toml`, one monotonic clock for scan, pose and recording | planned | Drift is measured on a known path; scan and odometry stamps agree within 20 ms; a recorded run replays through the same parser |
+| N2 | Odometry from wheel ticks and gyro yaw, calibration values in `robot.toml`, one monotonic clock for scan, pose and recording | partial | Drift is measured on a known path; scan and odometry stamps agree within 20 ms; a recorded run replays through the same parser |
 | N3 | Scan matching on a distance field, keyframes and pose output | planned | Synthetic room: pose within ±2 cm and ±1°; CPU measured on the Zero 2 W |
 | N4 | Occupancy map, localization, path planning, pure-pursuit control and supervisor | planned | A room map is saved/loaded and the robot reaches three waypoints; stick takeover and link loss produce zero |
 | N5 | Loop closure and pose-graph optimisation | planned | A 20 m loop closes within 0.2 m; one-room maps work without it |

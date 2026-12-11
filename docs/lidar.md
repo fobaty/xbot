@@ -193,12 +193,11 @@ looks like a SLAM bug.
 
 ## 9. Recording for offline SLAM
 
-Offline work needs one file that carries scans, odometry, IMU roll/pitch, the
-calibration block and the health counters on a single monotonic clock. The format
-decision (MCAP with a `meta.json` attachment, or JSONL plus a converter) is made
-in N2 together with odometry, because a recording without pose is not enough to
-build a map. Volume at 10 Hz, 720 bins and 3 bytes per bin is about 22 kB/s,
-roughly 80 MB per hour before odometry and IMU.
+A recording carries scans, odometry, the calibration block and the health
+counters on one monotonic clock. The format is decided: JSONL, one record per
+line, written by `xbot-record`; shape, volume and replay rules are in
+[`navigation.md`](navigation.md). The service starts writing runs when odometry
+reaches the snapshot, so a file is never scans without pose.
 
 ## 10. Bench acceptance (N1)
 
