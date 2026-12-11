@@ -15,7 +15,7 @@
 //! a single update.
 
 use crate::geometry::{Point, Pose};
-use crate::grid::{GridError, GridSpec};
+use crate::grid::{GridError, GridSpec, SegmentWalk};
 
 const MAGIC: [u8; 8] = *b"XBOTMAP\0";
 const FORMAT_VERSION: u16 = 1;
@@ -299,63 +299,25 @@ impl OccupancyMap {
     /// sensor and the endpoint free, stopping when the ray leaves the grid.
     fn integrate_ray(&mut self, origin: Point, endpoint: Point) -> IntegrateReport {
         let spec = self.spec;
-        let resolution = spec.resolution_m();
-        let origin_cell = spec.origin();
-
-        // Work in fractional cell coordinates so a step to the next cell
-        // boundary is one unit in `t`.
-        let ox = (origin.x_m - origin_cell.x_m) / resolution;
-        let oy = (origin.y_m - origin_cell.y_m) / resolution;
-        let ex = (endpoint.x_m - origin_cell.x_m) / resolution;
-        let ey = (endpoint.y_m - origin_cell.y_m) / resolution;
-
-        let mut cell = (ox.floor() as isize, oy.floor() as isize);
-        let end = (ex.floor() as isize, ey.floor() as isize);
-        let step = (
-            isize::from(end.0 > cell.0) - isize::from(end.0 < cell.0),
-            isize::from(end.1 > cell.1) - isize::from(end.1 < cell.1),
-        );
-
-        let mut t_max = (f64::INFINITY, f64::INFINITY);
-        let mut t_delta = (f64::INFINITY, f64::INFINITY);
-        if step.0 != 0 {
-            let boundary = if step.0 > 0 {
-                (cell.0 + 1) as f64
-            } else {
-                cell.0 as f64
-            };
-            t_max.0 = (boundary - ox) / (ex - ox);
-            t_delta.0 = (1.0 / (ex - ox)).abs();
-        }
-        if step.1 != 0 {
-            let boundary = if step.1 > 0 {
-                (cell.1 + 1) as f64
-            } else {
-                cell.1 as f64
-            };
-            t_max.1 = (boundary - oy) / (ey - oy);
-            t_delta.1 = (1.0 / (ey - oy)).abs();
-        }
-
         let mut report = IntegrateReport {
             rays: 1,
             ..IntegrateReport::default()
         };
-        loop {
-            if cell == end {
-                self.bump(cell, self.config.occupied_log_odds);
-                report.occupied_updates = 1;
-                return report;
-            }
-            // Ties step in x; the skipped diagonal cell is not on the ray's
-            // interior, so its evidence belongs to its neighbours.
-            if t_max.0 <= t_max.1 {
-                cell.0 += step.0;
-                t_max.0 += t_delta.0;
-            } else {
-                cell.1 += step.1;
-                t_max.1 += t_delta.1;
-            }
+
+        let mut walk =
+            SegmentWalk::new(spec, origin, endpoint).expect("integrate checked both points");
+        let end = walk.end();
+        // The start cell is the sensor cell and carries no evidence, so the
+        // first cell is taken without being written. A ray that never leaves
+        // its start cell is still a return at the sensor and marks it.
+        let start_cell = walk.next().expect("the walk yields its start cell");
+        if start_cell == end {
+            self.bump(end, self.config.occupied_log_odds);
+            report.occupied_updates = 1;
+            return report;
+        }
+
+        for cell in walk {
             if !inside(cell, &spec) {
                 report.outside = 1;
                 return report;
@@ -368,6 +330,11 @@ impl OccupancyMap {
             self.bump(cell, self.config.free_log_odds);
             report.free_updates += 1;
         }
+
+        // The walk stops only at the end cell, so this arm is a safety net,
+        // not a case the geometry produces.
+        report.outside = 1;
+        report
     }
 
     fn bump(&mut self, cell: (isize, isize), delta: f32) {
@@ -514,6 +481,21 @@ fn checksum(bytes: &[u8]) -> u64 {
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
     hash
+}
+
+#[cfg(test)]
+impl OccupancyMap {
+    /// Writes one cell directly, so a test can lay out a floor plan without
+    /// tracing beams through it.
+    pub(crate) fn set_cell_state(&mut self, x: usize, y: usize, state: CellState) {
+        let odds = match state {
+            CellState::Occupied => self.config.occupied_threshold,
+            CellState::Free => self.config.free_threshold,
+            CellState::Unknown => 0.0,
+        };
+        let index = y * self.spec.width() + x;
+        self.cells[index] = (odds * LOG_ODDS_SCALE).round() as i16;
+    }
 }
 
 #[cfg(test)]

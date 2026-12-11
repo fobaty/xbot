@@ -185,6 +185,112 @@ impl GridSpec {
     }
 }
 
+/// Walks the cells a straight segment passes through, from the cell containing
+/// `from` to the cell containing `to`, both included.
+///
+/// The occupancy map traces its rays with this walk and the planner checks its
+/// path segments with it, so "the cells a beam crossed" and "the cells a path
+/// crosses" are the same set by construction. Coordinates are signed: a segment
+/// that leaves the grid keeps stepping, and the caller decides what an outside
+/// cell means.
+#[derive(Clone, Debug)]
+pub(crate) struct SegmentWalk {
+    current: (isize, isize),
+    end: (isize, isize),
+    step: (isize, isize),
+    /// Distance along the segment, in cells, at which the next x or y boundary
+    /// is crossed.
+    t_max: (f64, f64),
+    /// Distance between two x or y boundaries.
+    t_delta: (f64, f64),
+    done: bool,
+}
+
+impl SegmentWalk {
+    /// `None` when either endpoint is not finite.
+    pub(crate) fn new(spec: GridSpec, from: Point, to: Point) -> Option<Self> {
+        if !from.is_finite() || !to.is_finite() {
+            return None;
+        }
+
+        // Work in fractional cell coordinates so a step to the next cell
+        // boundary is one unit in `t`.
+        let resolution = spec.resolution_m();
+        let origin = spec.origin();
+        let ox = (from.x_m - origin.x_m) / resolution;
+        let oy = (from.y_m - origin.y_m) / resolution;
+        let ex = (to.x_m - origin.x_m) / resolution;
+        let ey = (to.y_m - origin.y_m) / resolution;
+
+        let current = (ox.floor() as isize, oy.floor() as isize);
+        let end = (ex.floor() as isize, ey.floor() as isize);
+        let step = (
+            isize::from(end.0 > current.0) - isize::from(end.0 < current.0),
+            isize::from(end.1 > current.1) - isize::from(end.1 < current.1),
+        );
+
+        let mut t_max = (f64::INFINITY, f64::INFINITY);
+        let mut t_delta = (f64::INFINITY, f64::INFINITY);
+        if step.0 != 0 {
+            let boundary = if step.0 > 0 {
+                (current.0 + 1) as f64
+            } else {
+                current.0 as f64
+            };
+            t_max.0 = (boundary - ox) / (ex - ox);
+            t_delta.0 = (1.0 / (ex - ox)).abs();
+        }
+        if step.1 != 0 {
+            let boundary = if step.1 > 0 {
+                (current.1 + 1) as f64
+            } else {
+                current.1 as f64
+            };
+            t_max.1 = (boundary - oy) / (ey - oy);
+            t_delta.1 = (1.0 / (ey - oy)).abs();
+        }
+
+        Some(Self {
+            current,
+            end,
+            step,
+            t_max,
+            t_delta,
+            done: false,
+        })
+    }
+
+    /// The cell containing the far endpoint.
+    pub(crate) fn end(&self) -> (isize, isize) {
+        self.end
+    }
+}
+
+impl Iterator for SegmentWalk {
+    type Item = (isize, isize);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.done {
+            return None;
+        }
+        let cell = self.current;
+        if cell == self.end {
+            self.done = true;
+            return Some(cell);
+        }
+        // Ties step in x; the skipped diagonal cell is not on the ray's
+        // interior, so its evidence belongs to its neighbours.
+        if self.t_max.0 <= self.t_max.1 {
+            self.current.0 += self.step.0;
+            self.t_max.0 += self.t_delta.0;
+        } else {
+            self.current.1 += self.step.1;
+            self.t_max.1 += self.t_delta.1;
+        }
+        Some(cell)
+    }
+}
+
 fn cell_count(span_m: f64, resolution_m: f64) -> Result<usize, GridError> {
     let cells = (span_m / resolution_m).ceil() + 1.0;
     if !cells.is_finite() || cells < 1.0 || cells > MAX_GRID_CELLS as f64 {

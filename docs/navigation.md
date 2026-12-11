@@ -81,7 +81,7 @@ point-to-nearest-reference residual:
 
 Defaults in `MatchConfig::default()` are 5 cm cells, a 0.05 m Huber boundary,
 a 0.3 m cut-off and at most 30 iterations. They are algorithm defaults, not
-robot numbers; the timing and accuracy evidence is in §6.
+robot numbers; the timing and accuracy evidence is in §7.
 
 A keyframe covers the endpoints of one scan plus a margin, so a new scan is
 matched against the most recent reference. `KeyframePolicy` starts a new
@@ -139,7 +139,36 @@ synthetic room at 5 cm the test holds a scan taken 0.8 m and 0.2 rad away from
 the mapping pose within 1 cm and 0.5°. A finer map buys accuracy with memory,
 not with CPU: the field is built once and each match costs the same as §3.
 
-## 5. Recording format
+## 5. Path planning
+
+`plan_path` answers two questions at once: which cells connect the robot to the
+goal, and where the robot can drive in a straight line between them. A* runs on
+the map grid with an octile heuristic and eight-connected moves; the resulting
+cell chain is then shortened by line of sight, so the follower gets corners
+rather than one waypoint per cell.
+
+A cell is passable when the map calls it free. Unknown cells are not passable
+unless `PlanConfig::allow_unknown` is set, because driving into unobserved space
+is what the map exists to prevent. `min_clearance_m` keeps the path that far
+from an occupied cell; the planner subtracts the half-diagonal of a cell,
+because the map knows which cell was hit and not where inside it the surface
+was. A diagonal step that would squeeze between two blocked cells is refused:
+the robot body is wider than a cell even when its centre would fit.
+
+The start cell is the one exception to those rules. The robot is in it, so an
+unknown start is accepted and the clearance margin is not applied there; a start
+cell that the map calls occupied is refused as a localisation or map
+disagreement. The goal must be passable: occupied is `GoalBlocked`, unknown is
+`GoalUnknown` unless unknown cells are allowed, and inside the clearance margin
+is `GoalBlocked`. A goal in the start cell is accepted as a direct step.
+
+Every returned segment is checked cell by cell with the same traversal the map
+uses for its rays, so a shortcut cannot cross a cell a beam could not. The path
+starts at the pose the planner was given, ends at the requested goal exactly,
+and its intermediate points are cell centres. `NoPath` and every other error
+mean the follower gets no path; the supervisor turns that into zero motion.
+
+## 6. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The
 codec is `xbot-record`; the mission service is its only writer.
@@ -173,15 +202,24 @@ binary layout, and it buys grep-able files, a crash-safe tail and no dependency
 on a container library. Packing the arrays into base64 halves the volume; it is
 a deliberate later change, not a tuning knob.
 
-## 6. Status
+## 7. Status
 
 - `xbot-nav-core`: odometry, distance field, scan matching, keyframes, the
-  occupancy map and map localisation. Planning and the supervisor follow in N4.
+  occupancy map, map localisation and the planner. Pure-pursuit execution and
+  the supervisor follow in N4.
 - N4 evidence so far: a synthetic 6 m × 4 m room scan marks the walls occupied,
   the floor free and leaves the far side of a wall unknown; a map survives an
   encode/decode round trip byte for byte, and every damaged-file case is a
   named error in the tests. A scan from a neighbouring pose localises on a map
-  built from three revolutions within 1 cm and 0.5°.
+  built from three revolutions within 1 cm and 0.5°. The planner finds a
+  straight path in an open room, bends around a wall through the only gap,
+  refuses an unknown band unless the caller allows unknown cells, refuses a
+  diagonal squeeze, refuses a corridor narrower than the clearance margin and
+  reports every bad input as its own error. The release example
+  `cargo run -p xbot-nav-core --release --example plan_timing` reports 0.06 ms
+  per plain plan and 0.59 ms with a 0.2 m clearance on a 140 × 100 cell map on
+  the development host; the clearance run includes building the map distance
+  field. The Zero 2 W figure is still pending: run the same example there.
 - N3 evidence: a synthetic 6 m × 4 m room, 720 beams, 1 cm range noise. From a
   15 cm / 3.4° prior the tests require and get the pose within 2 cm and 1°; the
   result is typically sub-millimetre. The release example

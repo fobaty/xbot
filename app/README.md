@@ -214,13 +214,16 @@ evidence, and the clamp keeps a stray return or a moved chair from becoming
 permanent. The map encodes to a versioned, checksummed byte format that the
 caller writes; a damaged map decodes to an error, never to a map.
 `MapLocalizer` rasterises a saved map once and aligns each live scan to it from
-the odometry prior.
+the odometry prior. `plan_path` runs A* over the map's free cells, refuses
+unknown cells unless the caller allows them, and shortens the cell chain by line
+of sight; every segment is checked with the same cell traversal the map uses for
+its rays.
 
 The crate has no dependencies, opens nothing and reads no config; geometry is
 passed in from `robot.toml [geometry]`. Conventions, calibration steps and the
 recording format are in [`docs/navigation.md`](../docs/navigation.md). The
-synthetic room and the timing example are test and bench material only.
-Planning and the supervisor join this crate in N4.
+The synthetic room and the timing examples are test and bench material only. The
+supervisor joins this crate in N4.
 
 ## `xbot-record`
 
