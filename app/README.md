@@ -219,13 +219,15 @@ unknown cells unless the caller allows them, and shortens the cell chain by line
 of sight; every segment is checked with the same cell traversal the map uses for
 its rays. `Follower` projects the pose onto the path, steers at a point one
 lookahead ahead and returns wheel speeds, turning in place when the target is
-behind the robot.
+behind the robot. `Supervisor` gates the result: it drives only from a fresh
+scan, a trusted match and a path, and every refusal is zero wheel speeds.
 
 The crate has no dependencies, opens nothing and reads no config; geometry is
 passed in from `robot.toml [geometry]`. Conventions, calibration steps and the
 recording format are in [`docs/navigation.md`](../docs/navigation.md). The
 synthetic room and the timing examples are test and bench material only. The
-supervisor joins this crate in N4.
+navigation binary that wires these algorithms to the LiDAR and the mission link
+is the next N4 step.
 
 ## `xbot-record`
 

@@ -9,8 +9,7 @@
 //! Wheel speeds are metres per second at the wheel, positive forward, and yaw
 //! is counter-clockwise, matching the odometry model and `docs/navigation.md`.
 //! The follower never arms, never raises a limit and owns no clock: the
-//! supervisor runs it at the control rate, clamps the result to the robot's
-//! limits and turns any error into zero motion.
+//! supervisor runs it at the control rate and turns any error into zero motion.
 
 use core::f64::consts::FRAC_PI_2;
 

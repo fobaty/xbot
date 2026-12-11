@@ -81,7 +81,7 @@ point-to-nearest-reference residual:
 
 Defaults in `MatchConfig::default()` are 5 cm cells, a 0.05 m Huber boundary,
 a 0.3 m cut-off and at most 30 iterations. They are algorithm defaults, not
-robot numbers; the timing and accuracy evidence is in §8.
+robot numbers; the timing and accuracy evidence is in §9.
 
 A keyframe covers the endpoints of one scan plus a margin, so a new scan is
 matched against the most recent reference. `KeyframePolicy` starts a new
@@ -183,10 +183,30 @@ positive forward, and yaw is counter-clockwise, the same signs as the odometry
 model. A negative inner wheel is allowed and is how a tight turn is made.
 
 The follower owns no clock and no limits. The supervisor runs it at the control
-rate, clamps the result to the robot's limits, checks the scan and the mission
-lease, and turns every error into zero motion.
+rate from a fresh scan, a trusted match and a path, and turns every refusal into
+zero motion; the navigation binary maps the result to the mission setpoint and
+clamps it to the chassis limits.
 
-## 7. Recording format
+## 7. Supervisor
+
+`Supervisor` is the one gate between the navigation pipeline and the chassis. It
+is called at the control rate with the mission uptime, the scan stamp, the match
+result and the path, and it returns wheel speeds that are already safe: a hold
+always carries zero, so there is no way to read a refused tick as motion.
+
+It drives only when the scan is inside the staleness window, the match converged
+with an RMS and an inlier count inside the configured limits, and a path exists.
+A missing scan stamp, a stamp from the future, a stale stamp, a missing or weak
+match and a missing path are each a named hold; a follower error lands in the
+same gate. A missing match is not re-localised here: the supervisor only
+consumes what the pipeline produced.
+
+The staleness default is the same 300 ms as `[lidar] scan_stale_ms`, and the
+supervisor does not replace the Pico's arbitration. The Pico still ignores
+mission setpoints while the RC stick moves and still expires the mission lease,
+so a link loss stops the robot even if this gate keeps proposing.
+
+## 8. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The
 codec is `xbot-record`; the mission service is its only writer.
@@ -220,11 +240,12 @@ binary layout, and it buys grep-able files, a crash-safe tail and no dependency
 on a container library. Packing the arrays into base64 halves the volume; it is
 a deliberate later change, not a tuning knob.
 
-## 8. Status
+## 9. Status
 
 - `xbot-nav-core`: odometry, distance field, scan matching, keyframes, the
-  occupancy map, map localisation, the planner and the pure-pursuit follower.
-  The supervisor follows in N4.
+  occupancy map, map localisation, the planner, the pure-pursuit follower and
+  the supervisor. The navigation binary that wires them to the LiDAR and the
+  mission link remains in N4.
 - N4 evidence so far: a synthetic 6 m × 4 m room scan marks the walls occupied,
   the floor free and leaves the far side of a wall unknown; a map survives an
   encode/decode round trip byte for byte, and every damaged-file case is a
@@ -244,6 +265,10 @@ a deliberate later change, not a tuning knob.
   the robot produces an in-place turn with opposite wheel signs. The wheel sign
   convention is checked against `Odometry`: positive wheel speeds and positive
   `x` agree.
+- The supervisor is tested one refusal at a time: no scan, a stale stamp, a
+  stamp from the future, no match, a weak match (RMS, inliers or convergence),
+  no path and arrival each return zero wheel speeds with their own state, and a
+  fresh scan, a good match and a path pass the follower's speeds through.
 - N3 evidence: a synthetic 6 m × 4 m room, 720 beams, 1 cm range noise. From a
   15 cm / 3.4° prior the tests require and get the pose within 2 cm and 1°; the
   result is typically sub-millimetre. The release example
