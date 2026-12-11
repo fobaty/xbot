@@ -1,8 +1,9 @@
 # Navigation: pose, odometry and recordings
 
-This document owns the pose convention, the odometry model and the on-disk
-recording format. Sensor facts are in [`lidar.md`](lidar.md); authority and the
-supervisor are in [`safety.md`](safety.md).
+This document owns the pose convention, the odometry model, the scan-matching
+model and the on-disk recording format. Sensor facts are in
+[`lidar.md`](lidar.md); authority and the supervisor are in
+[`safety.md`](safety.md).
 
 The navigation engine never sees a serial port. It consumes a pose, a scan and a
 goal and proposes a velocity; the mission service holds the operator lease and
@@ -55,7 +56,50 @@ A straight 3 m run must then report `path_m ≈ 3.00 ± 0.03`; a full turn must 
 within 2° of the start heading. Record both numbers in `robot.toml` before a run
 is used to build a map.
 
-## 3. Recording format
+## 3. Scan matching
+
+`xbot-nav-core::match_scan` aligns a new revolution against a keyframe built
+from an earlier scan. The keyframe transforms its endpoints into the floor
+frame, rasterises them at `resolution_m`, keeps the centroid of the endpoints
+in each occupied cell and precomputes the nearest reference point for every
+cell with an exact squared-distance transform (Felzenszwalb & Huttenlocher).
+
+The matcher starts from the odometry prior and runs Gauss-Newton on the
+point-to-nearest-reference residual:
+
+- A probe is the scan point transformed by the current pose. The residual is
+  its distance to the nearest reference point; the gradient is the unit vector
+  from that point to the probe.
+- Points farther than `max_residual_m` are ignored as clutter. Points between
+  `huber_m` and the cut-off are down-weighted linearly, so a moved chair or a
+  person crossing the beam cannot drag the pose.
+- One 3×3 damped normal-equation solve per iteration, each step clamped to
+  `max_step_m` and `max_turn_rad`. Convergence is a step below
+  `translation_tolerance_m` and `rotation_tolerance_rad`.
+- Fewer than `min_inliers` points inside the field, a non-finite prior or a
+  singular system is an error, never a silent identity match.
+
+Defaults in `MatchConfig::default()` are 5 cm cells, a 0.05 m Huber boundary,
+a 0.3 m cut-off and at most 30 iterations. They are algorithm defaults, not
+robot numbers; the timing and accuracy evidence is in §5.
+
+A keyframe covers the endpoints of one scan plus a margin, so a new scan is
+matched against the most recent reference. `KeyframePolicy` starts a new
+keyframe after 0.4 m of translation or 10° of turn by default: closer than
+that, the previous field still constrains the pose, and further apart, the
+overlap between the two scans shrinks.
+
+The field is a nearest-point lookup, not an interpolated scalar. Bilinear
+interpolation of a distance cone overestimates distance on diagonals and biases
+the matched pose by a fraction of a cell; the nearest-site grid is exact for
+the reference cloud and leaves only its own quantisation, one representative
+point per cell.
+
+The matcher returns a pose and its evidence (RMS residual, inlier count,
+iterations, convergence flag). It does not publish the pose or decide whether
+to trust it; that policy and the occupancy map belong to N4.
+
+## 4. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The
 codec is `xbot-record`; the mission service is its only writer.
@@ -89,14 +133,21 @@ binary layout, and it buys grep-able files, a crash-safe tail and no dependency
 on a container library. Packing the arrays into base64 halves the volume; it is
 a deliberate later change, not a tuning knob.
 
-## 4. Status
+## 5. Status
 
-- `xbot-nav-core`: odometry only. Scan matching, occupancy grid, planning and
-  the supervisor follow in N3 and N4.
+- `xbot-nav-core`: odometry, distance field, scan matching and keyframes.
+  Occupancy grid, planning and the supervisor follow in N4.
+- N3 evidence: a synthetic 6 m × 4 m room, 720 beams, 1 cm range noise. From a
+  15 cm / 3.4° prior the tests require and get the pose within 2 cm and 1°; the
+  result is typically sub-millimetre. The release example
+  `cargo run -p xbot-nav-core --release --example scan_match_timing` reports
+  0.42 ms per match (10 iterations) on the development host. The Zero 2 W
+  figure is still pending: run the same example there.
 - The mission service integrates DETAIL into a pose with the same model. Until
   `[geometry] ticks_per_rev` and `wheelbase_m` are measured the pose reports
   `calibrated: false` and stays at the origin; the raw wheel positions are still
-  recorded.
+  recorded. The matcher is not wired into the service yet, because an
+  uncalibrated odometry prior cannot place a keyframe.
 - `[recording] enabled = true` writes one file per service start: `meta` first,
   then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
   once per second and `event` on every operator-visible transition. A full queue

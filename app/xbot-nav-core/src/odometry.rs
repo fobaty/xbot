@@ -8,29 +8,12 @@
 
 use core::f64::consts::PI;
 
+use crate::geometry::{wrap, Pose};
+
 /// Curvature below this is treated as a straight line. The arc formula loses
 /// precision through cancellation once the radius is kilometres long, and a
 /// near-zero turn with a real distance is an ordinary wheel-jitter case.
 const STRAIGHT_EPSILON: f64 = 1e-6;
-
-/// Planar pose on the floor. Yaw is counter-clockwise from +x when the robot
-/// starts facing +x, matching the mirroring convention of [`xbot_lidar::Scan`].
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-pub struct Pose {
-    pub x_m: f64,
-    pub y_m: f64,
-    /// Radians, wrapped to `(-pi, pi]`.
-    pub yaw_rad: f64,
-}
-
-impl Pose {
-    /// Pose at the origin, facing +x.
-    pub const ZERO: Pose = Pose {
-        x_m: 0.0,
-        y_m: 0.0,
-        yaw_rad: 0.0,
-    };
-}
 
 /// Wheel measurements needed to turn ticks into metres.
 ///
@@ -194,21 +177,10 @@ impl Odometry {
     }
 }
 
-/// Keeps yaw small enough that long runs do not lose precision to large
-/// angles; the wrapped value is the same heading.
-fn wrap(yaw: f64) -> f64 {
-    let mut wrapped = yaw % (2.0 * PI);
-    if wrapped > PI {
-        wrapped -= 2.0 * PI;
-    } else if wrapped <= -PI {
-        wrapped += 2.0 * PI;
-    }
-    wrapped
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use core::f64::consts::PI;
 
     fn geometry() -> WheelGeometry {
         WheelGeometry::new(0.0825, 0.4, 1024).expect("test geometry")

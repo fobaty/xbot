@@ -201,10 +201,18 @@ a planar pose out. `drive` integrates the exact differential arc from the wheel
 difference; `drive_with_yaw` takes distance from the wheels and heading from the
 gyro, so slip cannot rotate the pose and bias cannot stretch it.
 
+Scan matching aligns a new revolution against a keyframe: the reference endpoints
+become a nearest-point distance field (exact squared-distance transform), and a
+damped Gauss-Newton step on the point-to-reference residual corrects the
+odometry prior. `KeyframePolicy` advances the reference after 0.4 m or 10° by
+default. The matcher returns the pose together with its RMS residual, inlier
+count and convergence flag, so the caller decides whether to trust it.
+
 The crate has no dependencies, opens nothing and reads no config; geometry is
 passed in from `robot.toml [geometry]`. Conventions, calibration steps and the
-recording format are in [`docs/navigation.md`](../docs/navigation.md). Scan
-matching, mapping and planning join this crate in N3 and N4.
+recording format are in [`docs/navigation.md`](../docs/navigation.md). The
+synthetic room and the timing example are test and bench material only. Mapping
+and planning join this crate in N4.
 
 ## `xbot-record`
 

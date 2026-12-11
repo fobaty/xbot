@@ -182,7 +182,7 @@ xbot/
     ├── hardware.md
     ├── bom.md
     ├── lidar.md            # sensor facts, wire format, driver and bench plan
-    ├── navigation.md       # pose, odometry, calibration and recording
+    ├── navigation.md       # pose, odometry, scan matching, records
     ├── protocol.md
     ├── safety.md
     ├── architecture.md
@@ -226,7 +226,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/bom.md`](docs/bom.md) | Part counts; everything listed is physically owned |
 | [`docs/protocol.md`](docs/protocol.md) | Every byte on every link |
 | [`docs/lidar.md`](docs/lidar.md) | Spinning LiDAR: sensor facts, wire format, mounting, driver |
-| [`docs/navigation.md`](docs/navigation.md) | Pose and odometry conventions, calibration, recording format |
+| [`docs/navigation.md`](docs/navigation.md) | Pose, odometry and scan-matching conventions, calibration, recording format |
 | [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |
 | [`docs/architecture.md`](docs/architecture.md) | Components, crate split, build order |
 | [`docs/apps.md`](docs/apps.md) | Mission tasks, triggers, runs, app catalog and automation API |
