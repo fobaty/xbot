@@ -230,6 +230,25 @@ impl OccupancyMap {
         let odds = self.log_odds(point)?;
         Some(self.classify(odds))
     }
+
+    /// Centres of the cells classified occupied, for building a map distance
+    /// field. A map knows the cell, not where inside it the wall was, so the
+    /// point is up to half a cell from the surface that produced it.
+    pub fn occupied_points(&self) -> Vec<Point> {
+        let width = self.spec.width();
+        let mut points = Vec::new();
+        for (index, value) in self.cells.iter().enumerate() {
+            let odds = f32::from(*value) / LOG_ODDS_SCALE;
+            if odds < self.config.occupied_threshold {
+                continue;
+            }
+            if let Some(centre) = self.spec.cell_centre(index % width, index / width) {
+                points.push(centre);
+            }
+        }
+        points
+    }
+
     /// Counts at the configured thresholds.
     pub fn counts(&self) -> MapCounts {
         let mut counts = MapCounts::default();
@@ -688,6 +707,22 @@ mod tests {
         let decoded = OccupancyMap::decode(&bytes).expect("decode");
         assert_eq!(decoded, map);
         assert_eq!(decoded.encode(), bytes);
+    }
+
+    #[test]
+    fn occupied_points_are_the_cells_above_the_threshold() {
+        let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
+        let points = room.scan(Pose::ZERO, 720, 0.0, 1);
+        let mut map = OccupancyMap::new(spec(), MapConfig::default()).expect("map");
+        for _ in 0..3 {
+            map.integrate(Pose::ZERO, &points).expect("integrate");
+        }
+
+        let occupied = map.occupied_points();
+        assert_eq!(occupied.len(), map.counts().occupied);
+        assert!(occupied
+            .iter()
+            .all(|point| map.state(*point) == Some(CellState::Occupied)));
     }
 
     #[test]

@@ -127,6 +127,18 @@ FNV-1a trailer. `encode` and `decode` are the only file I/O in the crate and the
 caller owns the file. A truncated, foreign, unknown-version, wrong-length or
 corrupted map is an error, never a plausible-looking map.
 
+Localisation uses the saved map as the reference. `MapLocalizer::new` rasterises
+the occupied cells on the map's own grid once, at startup, and `localize` aligns
+each live revolution to that field from the odometry prior with the same matcher
+as §3. A map with no occupied cells is refused instead of being matched against
+an empty field.
+
+A map cell stands for its centre, so the reference cloud is quantised to half a
+cell and the localisation accuracy is bounded by the map resolution. On the
+synthetic room at 5 cm the test holds a scan taken 0.8 m and 0.2 rad away from
+the mapping pose within 1 cm and 0.5°. A finer map buys accuracy with memory,
+not with CPU: the field is built once and each match costs the same as §3.
+
 ## 5. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The
@@ -163,12 +175,13 @@ a deliberate later change, not a tuning knob.
 
 ## 6. Status
 
-- `xbot-nav-core`: odometry, distance field, scan matching, keyframes and the
-  occupancy map. Planning and the supervisor follow in N4.
+- `xbot-nav-core`: odometry, distance field, scan matching, keyframes, the
+  occupancy map and map localisation. Planning and the supervisor follow in N4.
 - N4 evidence so far: a synthetic 6 m × 4 m room scan marks the walls occupied,
   the floor free and leaves the far side of a wall unknown; a map survives an
   encode/decode round trip byte for byte, and every damaged-file case is a
-  named error in the tests.
+  named error in the tests. A scan from a neighbouring pose localises on a map
+  built from three revolutions within 1 cm and 0.5°.
 - N3 evidence: a synthetic 6 m × 4 m room, 720 beams, 1 cm range noise. From a
   15 cm / 3.4° prior the tests require and get the pose within 2 cm and 1°; the
   result is typically sub-millimetre. The release example

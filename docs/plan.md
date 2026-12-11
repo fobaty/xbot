@@ -246,13 +246,15 @@ figure is not a substitute. Wiring the matched pose into the mission service
 waits for N2's calibration, because an uncalibrated prior cannot place a
 keyframe.
 
-N4 is in progress. The occupancy map is code-complete without hardware:
-`OccupancyMap` accumulates per-cell log odds from ray-traced beams, classifies
-cells at configured thresholds and encodes to a versioned, checksummed file
-format. The tests cover a synthetic room, occlusion, out-of-grid returns, the
-evidence clamp and every damaged-file case. What remains is localization
-(matching a live scan against the stored map), the planner, pure-pursuit
-execution and the supervisor that turns every refusal into zero motion.
+N4 is in progress. The occupancy map and map localisation are code-complete
+without hardware: `OccupancyMap` accumulates per-cell log odds from ray-traced
+beams, classifies cells at configured thresholds and encodes to a versioned,
+checksummed file format; `MapLocalizer` rasterises the occupied cells once and
+aligns each live scan to the saved map from the odometry prior. The tests cover
+a synthetic room, occlusion, out-of-grid returns, the evidence clamp, every
+damaged-file case and a scan localised on a map built from three revolutions.
+What remains is the planner, pure-pursuit execution and the supervisor that
+turns every refusal into zero motion.
 
 Order matters: N4 gives "drives around one room" without loop closure, N5 makes
 larger maps consistent, N6 moves the heavy part off the robot. The first three
