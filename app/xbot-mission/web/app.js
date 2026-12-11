@@ -36,6 +36,7 @@ const ui = {
   webChip: el("web-chip"),
   telemetryChip: el("telemetry-chip"),
   armChip: el("arm-chip"),
+  recChip: el("rec-chip"),
   stop: el("stop"),
   logout: el("logout"),
   arm: el("arm"),
@@ -121,6 +122,7 @@ const ui = {
   mbBoard: el("mb-board"),
   mbBattery: el("mb-battery"),
   mbPosition: el("mb-position"),
+  mbPose: el("mb-pose"),
   swdStatus: el("swd-status"),
   swdRefresh: el("swd-refresh"),
   settings: el("settings"),
@@ -511,9 +513,10 @@ function render() {
   renderControlLink(control, telemetry, stale);
 
   renderDetail(detail, stale);
-  renderMainboard(detail, telemetry, limits, detailFresh);
+  renderMainboard(detail, telemetry, limits, detailFresh, snapshot.odometry);
   renderTof(snapshot.tof);
   renderLidar(snapshot.lidar);
+  renderRecording(snapshot.recording);
   renderAlert();
   renderHome(snapshot.home, limits);
 
@@ -914,13 +917,13 @@ const MAINBOARD_HINTS = {
   inactivity: "mainboard stopped receiving commands",
 };
 
-function renderMainboard(detail, telemetry, limits, fresh) {
+function renderMainboard(detail, telemetry, limits, fresh, odometry) {
   if (!detail) {
     ui.mbState.textContent = "--";
     ui.mbState.className = "badge";
     ui.mbStatus.textContent = "Waiting for a Pico detail frame.";
     ui.mbStatus.className = "muted small";
-    for (const element of [ui.mbFeedback, ui.mbBoard, ui.mbBattery, ui.mbPosition]) {
+    for (const element of [ui.mbFeedback, ui.mbBoard, ui.mbBattery, ui.mbPosition, ui.mbPose]) {
       element.textContent = "--";
       element.className = "";
       element.title = "";
@@ -980,6 +983,40 @@ function renderMainboard(detail, telemetry, limits, fresh) {
   ui.mbPosition.textContent = `R ${detail.posR} · L ${detail.posL}`;
   ui.mbPosition.className = "";
   ui.mbPosition.title = "Accumulated hall count per wheel, as the mainboard integrates it";
+
+  if (odometry && odometry.calibrated) {
+    ui.mbPose.textContent =
+      `x ${odometry.xM.toFixed(2)} · y ${odometry.yM.toFixed(2)} · ` +
+      `yaw ${odometry.yawDeg.toFixed(0)}° · ${odometry.pathM.toFixed(1)} m`;
+    ui.mbPose.className = "";
+    ui.mbPose.title =
+      `Wheel odometry from DETAIL: ${odometry.steps} steps integrated, ` +
+      `${odometry.rejected} samples rejected`;
+  } else {
+    ui.mbPose.textContent = "uncalibrated";
+    ui.mbPose.className = "warn-text";
+    ui.mbPose.title =
+      "Measure [geometry] ticks_per_rev and wheelbase_m and rebuild; " +
+      "the procedure is in docs/navigation.md";
+  }
+}
+
+// The run file is written on the robot; the page only shows that it grows and
+// whether the writer had to drop records.
+function renderRecording(recording) {
+  if (!recording || !recording.enabled) {
+    ui.recChip.hidden = true;
+    return;
+  }
+  ui.recChip.hidden = false;
+  const megabytes = recording.bytes / (1024 * 1024);
+  ui.recChip.textContent =
+    recording.dropped > 0 ? `REC ${recording.dropped} DROP` : `REC ${megabytes.toFixed(1)} MB`;
+  ui.recChip.className =
+    "chip" + (recording.lastError ? " bad" : recording.dropped > 0 ? " warn" : "");
+  ui.recChip.title =
+    `${recording.path || "no file"} · ${recording.written} records` +
+    (recording.lastError ? ` · ${recording.lastError}` : "");
 }
 
 function counterSummary(detail) {

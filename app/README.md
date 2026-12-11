@@ -132,6 +132,14 @@ touches the mission link.
   With no sensor it reads `NO SENSOR` and the gate is open; a stale frame reads
   `STALE` and is a warning, not a fault. The gate itself lives on the Pico, so a
   mission host that predates this frame only loses the tile, not the assist.
+- Odometry integrates the STM32 hall positions and gyro Z from DETAIL into a
+  pose with the `xbot-nav-core` model. It reports `uncalibrated` until
+  `[geometry]` carries the measured `ticks_per_rev` and `wheelbase_m`; a bench
+  build never invents a scale.
+- `mission.toml [recording]` writes one JSONL run per service start: the scan,
+  raw odometry and health records described in
+  [`docs/navigation.md`](../docs/navigation.md). Recording is off by default and
+  a full queue drops records with a counter rather than slowing the LiDAR task.
 - The LiDAR card shows health only: scan age and coverage, frames per second,
   revolutions, CRC errors, skipped bytes, implausible frames and port opens.
   `NO DEVICE` means the adapter is absent and the service is retrying; `STALE`

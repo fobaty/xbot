@@ -134,6 +134,7 @@ where
     let mut rate_at = Instant::now();
     let mut rate_frames = 0u64;
     let mut frames_per_second = 0u32;
+    let mut coverage = 0.0f32;
 
     loop {
         tokio::select! {
@@ -159,6 +160,10 @@ where
                 let mut scan = None;
                 for frame in &frames {
                     if let Some(completed) = builder.push(frame, now_ms) {
+                        // Every revolution reaches the file, not just the last
+                        // one in this chunk: a read spans more than one turn.
+                        state.record_scan(&completed);
+                        coverage = completed.coverage();
                         scan = Some(completed);
                     }
                 }
@@ -170,6 +175,13 @@ where
                     .round() as u32;
                     rate_at = now;
                     rate_frames = parser_stats.frames;
+                    state.record_health(
+                        now,
+                        parser_stats,
+                        builder.stats(),
+                        frames_per_second,
+                        coverage,
+                    );
                 }
                 state
                     .lidar_update(
@@ -214,6 +226,7 @@ mod tests {
             &LidarConfig::default(),
             &logging,
             crate::config::SwdConfig::default(),
+            &crate::config::RecordingConfig::default(),
         )
     }
 
@@ -402,6 +415,7 @@ mod tests {
             &lidar,
             &logging,
             crate::config::SwdConfig::default(),
+            &crate::config::RecordingConfig::default(),
         );
         let snapshot = state.snapshot(Instant::now()).await;
         assert!(!snapshot.lidar.enabled);

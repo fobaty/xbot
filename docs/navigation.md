@@ -64,7 +64,7 @@ codec is `xbot-record`; the mission service is its only writer.
 |---|---|---|
 | `meta` | once, first line | format version, creation time, scan config, odometry calibration (may be incomplete), source version |
 | `scan` | 10 Hz | `stamp_ms`, lidar timestamp, frames, points, ranges and intensities |
-| `odom` | 20 Hz | `stamp_ms`, accumulated `pos_l`/`pos_r`, `gyro_z_dps` |
+| `odom` | 10 Hz (per DETAIL frame) | `stamp_ms`, accumulated `pos_l`/`pos_r`, `gyro_z_dps` |
 | `health` | ~1 Hz | CRC, skipped, implausible, frames per second, revolutions, coverage |
 | `event` | on change | arming, fault, replug |
 
@@ -93,6 +93,13 @@ a deliberate later change, not a tuning knob.
 
 - `xbot-nav-core`: odometry only. Scan matching, occupancy grid, planning and
   the supervisor follow in N3 and N4.
-- `xbot-record`: codec and file reader/writer complete and tested; the mission
-  service does not write recordings yet. That wiring lands with odometry in the
-  snapshot, so a recording always contains both halves.
+- The mission service integrates DETAIL into a pose with the same model. Until
+  `[geometry] ticks_per_rev` and `wheelbase_m` are measured the pose reports
+  `calibrated: false` and stays at the origin; the raw wheel positions are still
+  recorded.
+- `[recording] enabled = true` writes one file per service start: `meta` first,
+  then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
+  once per second and `event` on every operator-visible transition. A full queue
+  drops records and counts them instead of stalling the LiDAR read loop.
+- Still open for N2: the two bench measurements, the drift run on a known path
+  and a replay tool that recomputes the pose from a file.

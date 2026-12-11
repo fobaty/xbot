@@ -231,6 +231,12 @@ calibration steps and the record schema are in [`navigation.md`](navigation.md).
 | N6 | Command post: the same navigation binary on a PC or second Pi, robot only executes | planned | Mapping and planning run over Wi-Fi; the robot still balances without the host |
 | N7 | Field runs, map reuse and the compute decision | planned | An apartment map is reused on a later run; G7 picks a larger Pi only if measured CPU or RAM demand it |
 
+N2 is code-complete without hardware: the service integrates DETAIL into a pose
+(`xbot-nav-core`), the pose stays explicitly uncalibrated until the bench
+geometry exists, and `[recording]` writes scans, raw odometry and health into one
+JSONL file per start. What remains is the two measurements, the drift run and the
+replay tool.
+
 Order matters: N4 gives "drives around one room" without loop closure, N5 makes
 larger maps consistent, N6 moves the heavy part off the robot. The first three
 steps are identical whether SLAM later runs on the robot or on the command post,

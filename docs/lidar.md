@@ -196,8 +196,9 @@ looks like a SLAM bug.
 A recording carries scans, odometry, the calibration block and the health
 counters on one monotonic clock. The format is decided: JSONL, one record per
 line, written by `xbot-record`; shape, volume and replay rules are in
-[`navigation.md`](navigation.md). The service starts writing runs when odometry
-reaches the snapshot, so a file is never scans without pose.
+[`navigation.md`](navigation.md). The service writes a run when
+`mission.toml [recording] enabled = true`, and every file carries the odometry
+inputs as well as the scans.
 
 ## 10. Bench acceptance (N1)
 

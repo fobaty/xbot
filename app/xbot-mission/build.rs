@@ -67,6 +67,12 @@ fn main() {
             panic!("robot.toml: [{group}] {key} is not u32: {value}");
         })
     };
+    let maybe = |group: &str, key: &str| -> Option<String> {
+        sections
+            .get(group)
+            .and_then(|values| values.get(key))
+            .cloned()
+    };
     let boolean = |group: &str, key: &str| -> bool {
         let value = get(group, key);
         match value.as_str() {
@@ -162,6 +168,41 @@ fn main() {
         "pub const WHEEL_RADIUS_M: f32 = {}f32;\n",
         finite("geometry", "wheel_radius_m")
     ));
+
+    // Odometry needs two bench measurements. They are optional so the service
+    // builds and records before the bench exists; both or neither must be
+    // present, because half a geometry cannot produce a pose.
+    let ticks_per_rev = maybe("geometry", "ticks_per_rev");
+    let wheelbase_m = maybe("geometry", "wheelbase_m");
+    match (&ticks_per_rev, &wheelbase_m) {
+        (Some(ticks), Some(base)) => {
+            let ticks: u32 = ticks.parse().unwrap_or_else(|_| {
+                panic!("robot.toml: [geometry] ticks_per_rev is not u32: {ticks}")
+            });
+            assert!(
+                (1..=1_000_000).contains(&ticks),
+                "robot.toml: [geometry] ticks_per_rev is outside 1..=1000000"
+            );
+            let base: f64 = base.parse().unwrap_or_else(|_| {
+                panic!("robot.toml: [geometry] wheelbase_m is not a number: {base}")
+            });
+            assert!(
+                (0.05..=2.0).contains(&base),
+                "robot.toml: [geometry] wheelbase_m is outside 0.05..=2.0"
+            );
+            output.push_str(&format!(
+                "pub const WHEEL_TICKS_PER_REV: Option<u32> = Some({ticks}u32);\n"
+            ));
+            output.push_str(&format!(
+                "pub const WHEELBASE_M: Option<f64> = Some({base}f64);\n"
+            ));
+        }
+        (None, None) => {
+            output.push_str("pub const WHEEL_TICKS_PER_REV: Option<u32> = None;\n");
+            output.push_str("pub const WHEELBASE_M: Option<f64> = None;\n");
+        }
+        _ => panic!("robot.toml: [geometry] needs both ticks_per_rev and wheelbase_m, or neither"),
+    }
     output.push_str(&format!(
         "pub const DRIVE_SPEED_LIMIT_RPM: f32 = {}f32;\n",
         finite("control", "drive_speed_limit_rpm")

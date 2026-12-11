@@ -58,6 +58,11 @@ regen_soc_limit_percent = 90.0
 
 [geometry]
 wheel_radius_m = 0.0825
+# Odometry needs both keys below or neither; build.rs refuses half a geometry.
+# Measure them on the bench first (docs/navigation.md §2), never guess:
+# ticks_per_rev from ten hand turns, wheelbase_m from one full spin.
+# ticks_per_rev =
+# wheelbase_m =
 
 [links]
 radio_baud = 420000

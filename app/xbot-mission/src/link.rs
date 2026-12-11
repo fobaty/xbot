@@ -325,6 +325,7 @@ mod tests {
             &crate::config::LidarConfig::default(),
             &logging,
             SwdConfig::default(),
+            &crate::config::RecordingConfig::default(),
         )
     }
 

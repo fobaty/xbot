@@ -26,6 +26,8 @@ pub struct Config {
     pub logging: LoggingConfig,
     #[serde(default)]
     pub swd: SwdConfig,
+    #[serde(default)]
+    pub recording: RecordingConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -116,6 +118,29 @@ impl Default for LoggingConfig {
             max_file_mb: default_max_file_mb(),
             max_files: default_max_files(),
             telemetry_hz: default_telemetry_hz(),
+        }
+    }
+}
+
+/// Offline run recording. Off by default: a mapping run turns it on in
+/// `mission.toml`, and every start opens a new file.
+#[derive(Clone, Debug, Deserialize)]
+pub struct RecordingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_recording_directory")]
+    pub directory: String,
+}
+
+fn default_recording_directory() -> String {
+    "/var/lib/xbot/runs".to_owned()
+}
+
+impl Default for RecordingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            directory: default_recording_directory(),
         }
     }
 }
@@ -217,6 +242,9 @@ impl Config {
         if !(1..=50).contains(&self.logging.telemetry_hz) {
             return Err("[logging] telemetry_hz must be in 1..=50".to_owned());
         }
+        if self.recording.enabled && self.recording.directory.trim().is_empty() {
+            return Err("[recording] directory must not be empty while enabled".to_owned());
+        }
         Ok(())
     }
 
@@ -258,6 +286,23 @@ name = "XBOT bench"
         let text = sample().replace("[ui]\nname = \"XBOT bench\"\n", "");
         let config = Config::parse(&text).unwrap();
         assert_eq!(config.ui.name, "XBOT");
+    }
+
+    #[test]
+    fn recording_is_off_until_a_run_asks_for_it() {
+        let config = Config::parse(sample()).unwrap();
+        assert!(!config.recording.enabled);
+        assert_eq!(config.recording.directory, "/var/lib/xbot/runs");
+    }
+
+    #[test]
+    fn an_enabled_recording_needs_a_directory() {
+        let text = format!(
+            "{}\n[recording]\nenabled = true\ndirectory = \"  \"\n",
+            sample()
+        );
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[recording] directory"), "{error}");
     }
 
     #[test]

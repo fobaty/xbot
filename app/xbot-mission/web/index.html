@@ -34,6 +34,7 @@
         <span id="web-chip" class="chip" title="Raspberry Pi ↔ this browser">WEB</span>
         <span id="telemetry-chip" class="chip">TELEM</span>
         <span id="arm-chip" class="chip">DISARMED</span>
+        <span id="rec-chip" class="chip" hidden>REC</span>
       </div>
       <div class="top-actions">
         <button id="settings" class="ghost" type="button">Settings</button>
@@ -224,12 +225,15 @@
           <div class="mb-row"><span>board</span><b id="mb-board">--</b></div>
           <div class="mb-row"><span>battery</span><b id="mb-battery">--</b></div>
           <div class="mb-row"><span>position</span><b id="mb-position">--</b></div>
+          <div class="mb-row"><span>pose</span><b id="mb-pose">--</b></div>
         </div>
         <p class="muted small hint">
           Every value here comes from the STM32's 30-byte feedback frame, forwarded
           by the Pico in DETAIL. Status names follow the pinned mainboard enum
           (`status_code_mcb_t`); the battery thresholds are the robot.toml limits.
-          Position is the STM32's accumulated hall count per wheel.
+          Position is the STM32's accumulated hall count per wheel; pose is
+          that count integrated by the service, and stays uncalibrated until the
+          two bench geometry values exist in `robot.toml`.
         </p>
       </section>
 

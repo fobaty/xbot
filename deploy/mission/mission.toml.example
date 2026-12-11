@@ -31,6 +31,15 @@ name = "XBOT"
 device = "/dev/spidev0.0"
 speed_khz = 1000
 
+[recording]
+# Offline SLAM recording: scans, odometry and health into one JSONL file per
+# service start. Off by default; a mapping run turns it on. The file is written
+# locally and the page only shows its size, so plan the free space: a 720-bin
+# scan is about 5.7 kB at 10 Hz, roughly 200 MB per hour. An absent or read-only
+# directory disables recording and the robot keeps running.
+enabled = false
+directory = "/var/lib/xbot/runs"
+
 [logging]
 # JSONL archive of telemetry and service events. The service always keeps an
 # in-memory tail for the page (400 events plus the newest 400 telemetry and

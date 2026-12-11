@@ -382,5 +382,9 @@ Run with the wheels lifted and the kill switch reachable.
 - The LiDAR adapter gets `/dev/xbot-lidar` from a udev rule installed by
   `install.sh`; the service opens it when `[lidar] enabled = true` and retries
   with backoff. An absent sensor only affects the LiDAR tile.
+- `[recording] enabled = true` writes one JSONL run per service start under
+  `/var/lib/xbot/runs` (about 200 MB per hour with the LiDAR spinning). It is off
+  by default: enable it for a mapping run and copy the file off the Pi with
+  `scp` before it is deleted. The page shows a `REC` chip while it writes.
 - Camera, mission power switching and sleep/wake are not part of this
   deployment.

@@ -1,6 +1,6 @@
 [package]
 name = "xbot-mission"
-version = "0.1.13"
+version = "0.1.14"
 edition = "2021"
 license = "MIT"
 description = "Raspberry Pi mission-computer web service for XBOT"
@@ -20,3 +20,5 @@ tokio-serial = "5.5"
 toml = "0.8"
 xbot-core = { path = "../../firmware/pico2w/core" }
 xbot-lidar = { path = "../xbot-lidar" }
+xbot-nav-core = { path = "../xbot-nav-core" }
+xbot-record = { path = "../xbot-record" }

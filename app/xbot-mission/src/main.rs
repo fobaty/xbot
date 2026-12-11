@@ -9,8 +9,10 @@ mod control;
 mod lidar;
 mod link;
 mod network;
+mod odometry;
 mod protocol;
 mod record;
+mod runlog;
 mod server;
 mod state;
 mod swd;
@@ -75,6 +77,7 @@ fn main() -> ExitCode {
             &config.lidar,
             &config.logging,
             config.swd.clone(),
+            &config.recording,
         );
         if let Some(directory) = state.logs.directory() {
             log::info!("logging to {}", directory.display());
@@ -107,6 +110,7 @@ fn main() -> ExitCode {
             shutdown.notify_one();
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), lidar).await;
         }
+        state.runs.close().await;
         match served {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {

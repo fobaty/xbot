@@ -15,14 +15,17 @@ use serde::Serialize;
 use tokio::sync::{Mutex, RwLock};
 use xbot_core::state::State;
 use xbot_lidar::{ParserStats, Scan, ScanStats};
+use xbot_record::Record;
 
-use crate::config::{LidarConfig, LoggingConfig, SwdConfig};
+use crate::config::{LidarConfig, LoggingConfig, RecordingConfig, SwdConfig};
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
+use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
     Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioLink, Telemetry, TofFrame, TofZone,
     AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
 };
 use crate::record::{telemetry_decimation, Recorder};
+use crate::runlog::{RunInfo, RunLog};
 
 include!(concat!(env!("OUT_DIR"), "/mission_config.rs"));
 
@@ -291,6 +294,7 @@ struct Inner {
     home_base: Option<HomeBaseStatus>,
     home_base_at: Option<Instant>,
     lidar: LidarStatus,
+    odometry: OdomStatus,
     detail_frames: u64,
     last_detail_fault: Option<&'static str>,
     link: LinkStatus,
@@ -299,6 +303,7 @@ struct Inner {
     mission_was_armed: bool,
     events: VecDeque<EventEntry>,
     logger: Recorder,
+    runs: RunLog,
     telemetry_every: u32,
     telemetry_frames: u64,
     /// Start of the current one-minute fault window. `None` until the first
@@ -313,7 +318,13 @@ struct Inner {
 }
 
 impl Inner {
-    fn new(device: String, lidar: LidarStatus, now: Instant, logger: Recorder) -> Self {
+    fn new(
+        device: String,
+        lidar: LidarStatus,
+        now: Instant,
+        logger: Recorder,
+        runs: RunLog,
+    ) -> Self {
         let mut inner = Self {
             started: now,
             telemetry: None,
@@ -329,6 +340,7 @@ impl Inner {
             home_base: None,
             home_base_at: None,
             lidar,
+            odometry: OdomStatus::from_robot(),
             detail_frames: 0,
             last_detail_fault: None,
             link: LinkStatus {
@@ -346,6 +358,7 @@ impl Inner {
             events: VecDeque::new(),
             telemetry_every: logger.telemetry_every().max(1),
             logger,
+            runs,
             telemetry_frames: 0,
             fault_window_started: None,
             window_start_counters: None,
@@ -362,6 +375,10 @@ impl Inner {
     fn record_event(&mut self, now: Instant, level: &'static str, text: impl Into<String>) {
         let text = text.into();
         self.logger.record_event(self.uptime_ms(now), level, &text);
+        self.runs.send(Record::event(
+            self.uptime_ms(now),
+            format!("{level}: {text}"),
+        ));
         if self.events.len() == EVENT_CAPACITY {
             let _ = self.events.pop_front();
         }
@@ -761,6 +778,11 @@ impl Inner {
     }
 
     fn update_detail(&mut self, now: Instant, detail: Detail) {
+        self.odometry.observe(
+            now,
+            &detail,
+            now.saturating_duration_since(self.started).as_millis() as u64,
+        );
         let counters = detail.fault_counters().map(|(_, total)| total);
         if detail.last_fault != self.last_detail_fault {
             // The fault counter only grows; the label says which fault the Pico
@@ -994,6 +1016,8 @@ impl Inner {
             radio,
             tof,
             lidar: self.lidar.snapshot(now),
+            odometry: self.odometry.info(),
+            recording: self.runs.info(),
             home,
             detail_age_ms: self
                 .detail_at
@@ -1060,6 +1084,8 @@ pub struct MissionState {
     started: Instant,
     pub sessions: Mutex<HashMap<String, Instant>>,
     pub logs: Recorder,
+    /// Offline run recording; `send` is a no-op unless `[recording] enabled`.
+    pub runs: RunLog,
     /// Read-only diagnostics for the Pico link on SPI0.
     pub swd: SwdConfig,
     password: String,
@@ -1074,6 +1100,7 @@ impl MissionState {
         lidar: &LidarConfig,
         logging: &LoggingConfig,
         swd: SwdConfig,
+        recording: &RecordingConfig,
     ) -> Arc<Self> {
         // Logging is diagnostic, never a reason to keep the robot offline. A
         // read-only or missing directory downgrades to the in-memory tail only.
@@ -1082,12 +1109,20 @@ impl MissionState {
             telemetry_decimation(logging.telemetry_hz, ROBOT_TELEMETRY_PERIOD_MS),
         );
         let lidar = LidarStatus::new(lidar.device.clone(), lidar.enabled);
+        let runs = RunLog::start(recording);
         let started = Instant::now();
         Arc::new(Self {
-            inner: RwLock::new(Inner::new(device, lidar, started, logger.clone())),
+            inner: RwLock::new(Inner::new(
+                device,
+                lidar,
+                started,
+                logger.clone(),
+                runs.clone(),
+            )),
             started,
             sessions: Mutex::new(HashMap::new()),
             logs: logger,
+            runs,
             swd,
             password,
             name,
@@ -1183,6 +1218,45 @@ impl MissionState {
     /// and any later recording.
     pub fn uptime_ms(&self, now: Instant) -> u64 {
         now.saturating_duration_since(self.started).as_millis() as u64
+    }
+
+    /// Copies the finished revolution into the run file. Called once per scan,
+    /// so a recording always holds the same ranges the dashboard shows.
+    pub fn record_scan(&self, scan: &Scan) {
+        if !self.runs.enabled() {
+            return;
+        }
+        self.runs.send(Record::scan(
+            scan.stamp_ms,
+            scan.lidar_timestamp_ms,
+            scan.frames,
+            scan.points,
+            scan.ranges_mm.clone(),
+            scan.intensities.clone(),
+        ));
+    }
+
+    /// Samples the driver counters about once per second.
+    pub fn record_health(
+        &self,
+        now: Instant,
+        parser: ParserStats,
+        scan_stats: ScanStats,
+        frames_per_second: u32,
+        coverage: f32,
+    ) {
+        if !self.runs.enabled() {
+            return;
+        }
+        self.runs.send(Record::health(
+            self.uptime_ms(now),
+            parser.crc_errors,
+            parser.skipped,
+            parser.implausible,
+            frames_per_second,
+            scan_stats.revolutions,
+            coverage,
+        ));
     }
 
     pub async fn lidar_opened(&self, now: Instant, device: &str) {
@@ -1295,6 +1369,8 @@ pub struct Snapshot {
     pub radio: Option<RadioInfo>,
     pub tof: Option<TofInfo>,
     pub lidar: LidarInfo,
+    pub odometry: OdometryInfo,
+    pub recording: RunInfo,
     pub home: Option<HomeInfo>,
     pub detail_age_ms: u64,
     pub control: ControlInfo,
@@ -1481,7 +1557,13 @@ mod tests {
 
     fn inner_at(now: Instant) -> Inner {
         let lidar = LidarStatus::new("/dev/xbot-lidar".to_owned(), true);
-        let mut inner = Inner::new("/dev/null".to_owned(), lidar, now, Recorder::disabled());
+        let mut inner = Inner::new(
+            "/dev/null".to_owned(),
+            lidar,
+            now,
+            Recorder::disabled(),
+            RunLog::disabled(),
+        );
         inner.link.open = true;
         inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
         inner
@@ -1514,10 +1596,39 @@ mod tests {
     }
 
     #[test]
+    fn the_snapshot_publishes_odometry_even_before_it_is_calibrated() {
+        let now = Instant::now();
+        let lidar = LidarStatus::new("/dev/xbot-lidar".to_owned(), true);
+        let mut inner = Inner::new(
+            "/dev/null".to_owned(),
+            lidar,
+            now,
+            Recorder::disabled(),
+            RunLog::disabled(),
+        );
+
+        inner.update_detail(now, detail(None, 0));
+        let snapshot = inner.snapshot(now, "test");
+
+        // robot.toml ships no bench geometry, so the pose must say so rather
+        // than publish a number derived from guessed ticks.
+        assert!(!snapshot.odometry.calibrated);
+        assert_eq!(snapshot.odometry.steps, 0);
+        assert_eq!(snapshot.odometry.x_m, 0.0);
+        assert_eq!(snapshot.odometry.stamp_ms, None);
+    }
+
+    #[test]
     fn arm_is_refused_unless_telemetry_is_fresh() {
         let now = Instant::now();
         let lidar = LidarStatus::new("/dev/xbot-lidar".to_owned(), true);
-        let mut inner = Inner::new("/dev/null".to_owned(), lidar, now, Recorder::disabled());
+        let mut inner = Inner::new(
+            "/dev/null".to_owned(),
+            lidar,
+            now,
+            Recorder::disabled(),
+            RunLog::disabled(),
+        );
         inner.link.open = true;
         assert_eq!(inner.arm(now), Err(ControlError::TelemetryStale));
     }
