@@ -22,8 +22,9 @@ host_os=$(uname -s)
 host_arch=$(uname -m)
 if [[ ${host_os} == Linux && ${host_arch} == aarch64* ]]; then
   echo "native aarch64 build"
-  cargo build -p xbot-mission --release
+  cargo build -p xbot-mission -p xbot-map --release
   built="${ROOT}/target/release/xbot-mission"
+  map="${ROOT}/target/release/xbot-map"
 else
   if ! rustup target list --installed 2>/dev/null | grep -qx "${TARGET}"; then
     echo "missing Rust target ${TARGET}; run: rustup target add ${TARGET}" >&2
@@ -50,18 +51,24 @@ else
   fi
   echo "cross build for ${TARGET} with ${linker}"
   export "${linker_var}=${linker}"
-  cargo build -p xbot-mission --release --target "${TARGET}"
+  cargo build -p xbot-mission -p xbot-map --release --target "${TARGET}"
   built="${ROOT}/target/${TARGET}/release/xbot-mission"
+  map="${ROOT}/target/${TARGET}/release/xbot-map"
 fi
 
 if [[ ! -x ${built} ]]; then
   echo "build did not produce ${built}" >&2
   exit 1
 fi
+if [[ ! -x ${map} ]]; then
+  echo "build did not produce ${map}" >&2
+  exit 1
+fi
 
 rm -rf "${BUNDLE}"
 mkdir -p "${BUNDLE}"
 install -m 0755 "${built}" "${BUNDLE}/xbot-mission"
+install -m 0755 "${map}" "${BUNDLE}/xbot-map"
 for file in install.sh firstrun.sh wifi_hotspot_manager.sh xbot-mission.service xbot-wifi.service xbot-wifi-watchdog.service; do
   install -m "$([[ ${file} == *.sh ]] && echo 0755 || echo 0644)" \
     "${SOURCE_DIR}/${file}" "${BUNDLE}/${file}"

@@ -253,9 +253,31 @@ STOP clears the goal on the server. Every hold is written as zero, so a lost
 scan, match or path cannot leave the last command on the wheels. Posting a goal
 does not arm the robot; ARM remains a separate operator action.
 
-Mapping stays a separate pass. The service can record a run but cannot yet turn
-that recording into a map file, so producing the room map is still an offline
-N4 step.
+Mapping stays a separate pass: the service records the run, `xbot-map` turns
+that file into a map, and the robot only ever loads the result. There is no
+live mapping mode, so the reference cannot move under a plan.
+
+### Mapping pass
+
+`xbot-map` is the other half of the file contract. It reads a recording,
+recomputes the pose from the raw wheel positions and gyro rate with the same
+odometry policy the service uses, integrates every revolution at that pose and
+writes the checksummed map. Translation comes from the wheels and heading from
+the gyro; a lost-link gap or an impossible step is rejected and re-baselined,
+never spread over one interval.
+
+```
+cargo run -p xbot-map --release -- run.jsonl room.map \
+    --origin -10 -10 --cells 400 400 --resolution 0.05 --start 0 0 0
+```
+
+The tool refuses a run whose meta line has no complete wheel geometry, a scan
+whose bin count disagrees with the meta line, and a file without complete
+scans. The encoded map is decoded before it replaces the output, so a map that
+cannot be read back never reaches the robot. `--origin`, `--cells` and
+`--resolution` bound the grid; beams that leave it are counted and reported so
+a cut-off map is visible, not silent. `--start` places the recording's first
+pose, with yaw in degrees.
 
 ## 9. Recording format
 
@@ -296,8 +318,15 @@ a deliberate later change, not a tuning knob.
 - `xbot-nav-core`: odometry, distance field, scan matching, keyframes, the
   occupancy map, map localisation, the planner, the pure-pursuit follower, the
   supervisor and the navigation loop. The mission service pumps the loop
-  in-process behind `[navigation]`; building the map from a recording is the
-  open N4 step.
+  in-process behind `[navigation]`; `xbot-map` builds the saved map from a
+  recording.
+- `xbot-map` replays a recording into a map with the service's odometry policy.
+  The tests cover a straight step, a gyro turn, a rejected long gap, a scan
+  integrated at the replayed pose rather than the origin, a wrong bin count, an
+  uncalibrated or unusable meta line, ignored health/event lines and a full
+  revolution that marks a ring of walls occupied while the centre stays free.
+  A synthetic run through the binary wrote and re-read an 80 × 80 map with the
+  expected counts.
 - The mission wiring is tested through the service state: a navigation setpoint
   needs an engaged goal and a live arm lease, a manual tick is refused while
   navigation owns the wheels, navigation stops cleanly, and a disabled section
@@ -349,5 +378,6 @@ a deliberate later change, not a tuning knob.
   then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
   once per second and `event` on every operator-visible transition. A full queue
   drops records and counts them instead of stalling the LiDAR read loop.
-- Still open for N2: the two bench measurements, the drift run on a known path
-  and a replay tool that recomputes the pose from a file.
+- Still open for N2: the two bench measurements and the drift run on a known
+  path. `xbot-map` already replays a file through the same odometry model and
+  reports the pose it reaches.

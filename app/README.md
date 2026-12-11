@@ -251,6 +251,26 @@ recomputes the pose with the same model and the calibration in the header, which
 is how a recording validates both. Volume is about 57 kB/s at 10 Hz for 720
 bins. The format is documented in [`docs/navigation.md`](../docs/navigation.md).
 
+## `xbot-map`
+
+The offline mapping pass. It reads a run, replays the wheel positions and gyro
+rate through `xbot-nav-core`'s odometry with the same policy the mission service
+uses, and integrates every revolution at that pose into an `OccupancyMap`. The
+result is written through the versioned, checksummed map format and decoded
+again before it replaces the output file, so a broken map never reaches the
+robot.
+
+```
+cargo run -p xbot-map --release -- run.jsonl room.map \
+    --origin -10 -10 --cells 400 400 --resolution 0.05 --start 0 0 0
+```
+
+A run recorded before the bench geometry cannot be mapped: the tool refuses it
+instead of inventing a scale. A scan whose bin count disagrees with the meta
+line is also refused, because the bin angle would be wrong. Beams that leave the
+grid are counted and reported so a cut-off map is visible. Point
+`mission.toml [navigation] map` at the saved file.
+
 ## `xbot-node`
 
 Early Raspberry Pi mission-computer prototype. It maps received channel values

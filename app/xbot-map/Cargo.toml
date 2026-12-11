@@ -1,0 +1,10 @@
+[package]
+name = "xbot-map"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Offline occupancy mapping from a recorded XBOT run"
+
+[dependencies]
+xbot-nav-core = { path = "../xbot-nav-core" }
+xbot-record = { path = "../xbot-record" }

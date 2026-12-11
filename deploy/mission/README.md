@@ -10,6 +10,7 @@ moment the page or the link is lost.
 | Path | Purpose |
 |---|---|
 | `/usr/local/bin/xbot-mission` | Rust web service and mission-link transport |
+| `/usr/local/bin/xbot-map` | Offline mapping pass: one recorded run in, one map file out |
 | `/usr/local/lib/xbot/wifi_hotspot_manager.sh` | Wi-Fi manager: joins a saved uplink and serves the concurrent access point |
 | `/etc/systemd/system/xbot-mission.service` | Web service unit |
 | `/etc/systemd/system/xbot-wifi.service` | Network manager unit |
@@ -18,6 +19,7 @@ moment the page or the link is lost.
 | `/etc/xbot/network.conf` | AP SSID/password and gateway (0600) |
 | `/opt/xbot` | Installed `README.md` and the Wi-Fi manager's saved uplink |
 | `/var/lib/xbot/logs` | Rotating JSONL archive, created by `StateDirectory=xbot` |
+| `/var/lib/xbot/maps` | Saved occupancy maps for `[navigation]` |
 
 The service binds `0.0.0.0:8080` by default. It has no TLS because it runs on a
 local AP or a trusted bench LAN; do not expose the port to the internet.
@@ -262,6 +264,26 @@ The unit restarts on crash. Uptime, link counters, CRC errors, reconnects and
 the last error are visible in the web UI. `/healthz` is a small probe: it
 returns 200 with `ok`, `linkOpen` and `telemetryAgeMs`, where `ok` requires both
 an open mission link and fresh telemetry.
+
+## Mapping
+
+Mapping is a separate pass; the page never starts it. Record a slow drive with
+`[recording] enabled = true`, then turn the file into the map the navigator
+loads:
+
+```sh
+sudo xbot-map /var/lib/xbot/runs/run-<created_ms>.jsonl \
+    /var/lib/xbot/maps/room.map \
+    --origin -10 -10 --cells 400 400 --resolution 0.05 --start 0 0 0
+```
+
+The tool replays the recorded wheel positions and gyro rate, integrates each
+revolution and prints the grid, the cell counts and the end pose. It refuses a
+run recorded before `[geometry]` carried the bench measurements, because a map
+drawn at an invented scale is worse than no map. Beams that leave the grid are
+counted: widen `--origin`/`--cells` and map again. `--start` places the first
+pose (metres and yaw in degrees). Point `mission.toml [navigation] map` at the
+saved file and restart the service.
 
 ## Logs
 

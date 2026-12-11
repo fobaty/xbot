@@ -11,13 +11,19 @@ fi
 
 SOURCE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 BINARY="${SOURCE_DIR}/xbot-mission"
+MAP_BINARY="${SOURCE_DIR}/xbot-map"
 CONFIG_DIR=/etc/xbot
 DATA_DIR=/opt/xbot
 LIB_DIR=/usr/local/lib/xbot
+MAPS_DIR=/var/lib/xbot/maps
 SYSTEMD_DIR=/etc/systemd/system
 
 if [[ ! -x ${BINARY} ]]; then
   echo "missing ${BINARY}; run build.sh and copy the bundle" >&2
+  exit 1
+fi
+if [[ ! -x ${MAP_BINARY} ]]; then
+  echo "missing ${MAP_BINARY}; run build.sh and copy the bundle" >&2
   exit 1
 fi
 
@@ -126,7 +132,9 @@ configure_lidar() {
 }
 
 install -d -m 0755 "${DATA_DIR}" "${CONFIG_DIR}" "${LIB_DIR}" "${SYSTEMD_DIR}"
+install -d -m 0755 "${MAPS_DIR}"
 install -m 0755 "${BINARY}" /usr/local/bin/xbot-mission
+install -m 0755 "${MAP_BINARY}" /usr/local/bin/xbot-map
 install -m 0755 "${SOURCE_DIR}/wifi_hotspot_manager.sh" "${LIB_DIR}/wifi_hotspot_manager.sh"
 if [[ -f ${SOURCE_DIR}/README.md ]]; then
   install -m 0644 "${SOURCE_DIR}/README.md" "${DATA_DIR}/README.md"
