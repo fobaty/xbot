@@ -1,11 +1,11 @@
 //! I/O-free navigation math.
 //!
 //! The crate holds the algorithms the navigation binary runs: odometry, scan
-//! matching, mapping, localisation and planning today. It opens no device,
-//! reads no file and owns no clock, so every rule is host-tested with synthetic
-//! inputs and the same code runs on the robot or on a command post. The
-//! occupancy map follows the same rule: it encodes to bytes and the caller owns
-//! the file.
+//! matching, mapping, localisation, planning and path following. It opens no
+//! device, reads no file and owns no clock, so every rule is host-tested with
+//! synthetic inputs and the same code runs on the robot or on a command post.
+//! The occupancy map follows the same rule: it encodes to bytes and the caller
+//! owns the file.
 //!
 //! Geometry comes from the caller (the `[geometry]` block in `robot.toml`);
 //! nothing here parses a config file. The pose convention, the odometry model
@@ -14,6 +14,7 @@
 #![forbid(unsafe_code)]
 
 mod field;
+mod follow;
 mod geometry;
 mod grid;
 mod keyframe;
@@ -26,6 +27,7 @@ mod scan_match;
 pub mod synthetic;
 
 pub use field::{DistanceField, FieldError, FieldSample};
+pub use follow::{FollowConfig, FollowError, FollowMode, FollowOutput, Follower};
 pub use geometry::{Point, Pose};
 pub use grid::{GridError, GridSpec, MAX_GRID_CELLS};
 pub use keyframe::{Keyframe, KeyframeError, KeyframePolicy};

@@ -226,7 +226,7 @@ calibration steps and the record schema are in [`navigation.md`](navigation.md).
 | N1 | LiDAR driver: USB transport, frame parser, CRC, revolution builder, health counters | partial | Thirty-minute soak: zero CRC errors and missed revolutions, hot-plug recovers, the dashboard tile shows the counters; parser and scan tests green |
 | N2 | Odometry from wheel ticks and gyro yaw, calibration values in `robot.toml`, one monotonic clock for scan, pose and recording | partial | Drift is measured on a known path; scan and odometry stamps agree within 20 ms; a recorded run replays through the same parser |
 | N3 | Scan matching on a distance field, keyframes and pose output | implemented, CPU measurement pending | Synthetic room: pose within ±2 cm and ±1°; CPU measured on the Zero 2 W |
-| N4 | Occupancy map, localization, path planning, pure-pursuit control and supervisor | partial: map, localization and planner | A room map is saved/loaded and the robot reaches three waypoints; stick takeover and link loss produce zero |
+| N4 | Occupancy map, localization, path planning, pure-pursuit control and supervisor | partial: map, localization, planner and follower | A room map is saved/loaded and the robot reaches three waypoints; stick takeover and link loss produce zero |
 | N5 | Loop closure and pose-graph optimisation | planned | A 20 m loop closes within 0.2 m; one-room maps work without it |
 | N6 | Command post: the same navigation binary on a PC or second Pi, robot only executes | planned | Mapping and planning run over Wi-Fi; the robot still balances without the host |
 | N7 | Field runs, map reuse and the compute decision | planned | An apartment map is reused on a later run; G7 picks a larger Pi only if measured CPU or RAM demand it |
@@ -246,18 +246,21 @@ figure is not a substitute. Wiring the matched pose into the mission service
 waits for N2's calibration, because an uncalibrated prior cannot place a
 keyframe.
 
-N4 is in progress. The occupancy map, map localisation and the planner are
-code-complete without hardware: `OccupancyMap` accumulates per-cell log odds from
-ray-traced beams, classifies cells at configured thresholds and encodes to a
-versioned, checksummed file format; `MapLocalizer` rasterises the occupied cells
-once and aligns each live scan to the saved map from the odometry prior;
-`plan_path` runs A* over the passable cells and shortens the result by line of
-sight, with unknown cells blocked by default and an optional clearance margin.
-The tests cover a synthetic room, occlusion, out-of-grid returns, the evidence
-clamp, every damaged-file case, a scan localised on a map built from three
-revolutions, a path around the only gap, a refused diagonal squeeze and a
-corridor narrower than the clearance. What remains is pure-pursuit execution and
-the supervisor that turns every refusal into zero motion.
+N4 is in progress. The occupancy map, map localisation, the planner and the
+pure-pursuit follower are code-complete without hardware: `OccupancyMap`
+accumulates per-cell log odds from ray-traced beams, classifies cells at
+configured thresholds and encodes to a versioned, checksummed file format;
+`MapLocalizer` rasterises the occupied cells once and aligns each live scan to
+the saved map from the odometry prior; `plan_path` runs A* over the passable
+cells and shortens the result by line of sight, with unknown cells blocked by
+default and an optional clearance margin; `Follower` turns a path and pose into
+wheel speeds and rotates in place when the target is behind. The tests cover a
+synthetic room, occlusion, out-of-grid returns, the evidence clamp, every
+damaged-file case, a scan localised on a map built from three revolutions, a
+path around the only gap, a refused diagonal squeeze, a corridor narrower than
+the clearance, and a closed-loop drive along a straight path and around a wall
+with the odometry model, never entering an occupied cell. What remains is the
+supervisor that turns every refusal into zero motion.
 
 Order matters: N4 gives "drives around one room" without loop closure, N5 makes
 larger maps consistent, N6 moves the heavy part off the robot. The first three

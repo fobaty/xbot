@@ -217,12 +217,14 @@ caller writes; a damaged map decodes to an error, never to a map.
 the odometry prior. `plan_path` runs A* over the map's free cells, refuses
 unknown cells unless the caller allows them, and shortens the cell chain by line
 of sight; every segment is checked with the same cell traversal the map uses for
-its rays.
+its rays. `Follower` projects the pose onto the path, steers at a point one
+lookahead ahead and returns wheel speeds, turning in place when the target is
+behind the robot.
 
 The crate has no dependencies, opens nothing and reads no config; geometry is
 passed in from `robot.toml [geometry]`. Conventions, calibration steps and the
 recording format are in [`docs/navigation.md`](../docs/navigation.md). The
-The synthetic room and the timing examples are test and bench material only. The
+synthetic room and the timing examples are test and bench material only. The
 supervisor joins this crate in N4.
 
 ## `xbot-record`

@@ -81,7 +81,7 @@ point-to-nearest-reference residual:
 
 Defaults in `MatchConfig::default()` are 5 cm cells, a 0.05 m Huber boundary,
 a 0.3 m cut-off and at most 30 iterations. They are algorithm defaults, not
-robot numbers; the timing and accuracy evidence is in §7.
+robot numbers; the timing and accuracy evidence is in §8.
 
 A keyframe covers the endpoints of one scan plus a margin, so a new scan is
 matched against the most recent reference. `KeyframePolicy` starts a new
@@ -168,7 +168,25 @@ starts at the pose the planner was given, ends at the requested goal exactly,
 and its intermediate points are cell centres. `NoPath` and every other error
 mean the follower gets no path; the supervisor turns that into zero motion.
 
-## 6. Recording format
+## 6. Path following
+
+`Follower` turns a path and the current pose into wheel speeds. It projects the
+pose onto the path, steers at a point one lookahead ahead and uses the pure
+pursuit curvature `2 sin a / L`. It slows for a heading error and over the last
+lookahead to the goal, and reports `Arrived` inside the arrival radius with both
+wheel speeds at zero.
+
+When the lookahead target is behind the robot, the follower rotates in place
+instead of driving a wide arc: a differential chassis can, and there is no
+reason to swing out first. Wheel speeds are metres per second at the wheel,
+positive forward, and yaw is counter-clockwise, the same signs as the odometry
+model. A negative inner wheel is allowed and is how a tight turn is made.
+
+The follower owns no clock and no limits. The supervisor runs it at the control
+rate, clamps the result to the robot's limits, checks the scan and the mission
+lease, and turns every error into zero motion.
+
+## 7. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The
 codec is `xbot-record`; the mission service is its only writer.
@@ -202,11 +220,11 @@ binary layout, and it buys grep-able files, a crash-safe tail and no dependency
 on a container library. Packing the arrays into base64 halves the volume; it is
 a deliberate later change, not a tuning knob.
 
-## 7. Status
+## 8. Status
 
 - `xbot-nav-core`: odometry, distance field, scan matching, keyframes, the
-  occupancy map, map localisation and the planner. Pure-pursuit execution and
-  the supervisor follow in N4.
+  occupancy map, map localisation, the planner and the pure-pursuit follower.
+  The supervisor follows in N4.
 - N4 evidence so far: a synthetic 6 m × 4 m room scan marks the walls occupied,
   the floor free and leaves the far side of a wall unknown; a map survives an
   encode/decode round trip byte for byte, and every damaged-file case is a
@@ -220,6 +238,12 @@ a deliberate later change, not a tuning knob.
   per plain plan and 0.59 ms with a 0.2 m clearance on a 140 × 100 cell map on
   the development host; the clearance run includes building the map distance
   field. The Zero 2 W figure is still pending: run the same example there.
+- The follower is tested in closed loop with the odometry model at the 20 Hz
+  control period: a straight path and a path around a wall are both driven to
+  the goal within 8 cm without entering an occupied cell, and a target behind
+  the robot produces an in-place turn with opposite wheel signs. The wheel sign
+  convention is checked against `Odometry`: positive wheel speeds and positive
+  `x` agree.
 - N3 evidence: a synthetic 6 m × 4 m room, 720 beams, 1 cm range noise. From a
   15 cm / 3.4° prior the tests require and get the pose within 2 cm and 1°; the
   result is typically sub-millimetre. The release example
