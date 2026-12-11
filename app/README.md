@@ -221,6 +221,8 @@ its rays. `Follower` projects the pose onto the path, steers at a point one
 lookahead ahead and returns wheel speeds, turning in place when the target is
 behind the robot. `Supervisor` gates the result: it drives only from a fresh
 scan, a trusted match and a path, and every refusal is zero wheel speeds.
+`Navigator` runs the whole loop: scan and prior in, gated wheel speeds out, with
+distance-based replanning and a rate-limited retry for a refused goal.
 
 The crate has no dependencies, opens nothing and reads no config; geometry is
 passed in from `robot.toml [geometry]`. Conventions, calibration steps and the

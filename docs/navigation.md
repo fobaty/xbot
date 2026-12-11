@@ -81,7 +81,7 @@ point-to-nearest-reference residual:
 
 Defaults in `MatchConfig::default()` are 5 cm cells, a 0.05 m Huber boundary,
 a 0.3 m cut-off and at most 30 iterations. They are algorithm defaults, not
-robot numbers; the timing and accuracy evidence is in §9.
+robot numbers; the timing and accuracy evidence is in §10.
 
 A keyframe covers the endpoints of one scan plus a margin, so a new scan is
 matched against the most recent reference. `KeyframePolicy` starts a new
@@ -206,7 +206,35 @@ supervisor does not replace the Pico's arbitration. The Pico still ignores
 mission setpoints while the RC stick moves and still expires the mission lease,
 so a link loss stops the robot even if this gate keeps proposing.
 
-## 8. Recording format
+## 8. Navigation loop
+
+`Navigator` is the type the navigation binary pumps. It owns the saved map, the
+localiser, the follower and the supervisor, and it is fed, never reading: one
+call takes a revolution and an odometry prior, the next returns gated wheel
+speeds. Converting the 720 bins into robot-frame points and integrating the tick
+counters stay with the caller, so the same loop runs on the robot and on a
+command post without knowing a serial port.
+
+The map is the saved reference, not a live one. Mapping and navigation are
+separate passes: integrate revolutions while driving slowly, save the map, and
+navigate against that file. A live map drifts without loop closure, and a
+navigator planning on it would have two moving references and no way to say
+which is wrong.
+
+A tick replans only when the current path is missing, belongs to a different
+goal, or was planned from a pose the robot has left by more than
+`replan_distance_m` (0.5 m by default). A goal the planner refuses is retried no
+more often than `replan_period_ms` (500 ms), because the map does not change
+under a navigation run. The refusal is kept in `plan_error` for the page and the
+supervisor holds with `NoPath`. With no goal at all the navigator hands the
+supervisor no path, so the same hold applies.
+
+A refused localisation clears the stored pose instead of keeping the last one:
+the supervisor then holds with `NoPose` and the robot does not drive on a match
+the matcher rejected. The scan stamp is kept so the page can tell a weak match
+from a missing scan.
+
+## 9. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The
 codec is `xbot-record`; the mission service is its only writer.
@@ -240,12 +268,12 @@ binary layout, and it buys grep-able files, a crash-safe tail and no dependency
 on a container library. Packing the arrays into base64 halves the volume; it is
 a deliberate later change, not a tuning knob.
 
-## 9. Status
+## 10. Status
 
 - `xbot-nav-core`: odometry, distance field, scan matching, keyframes, the
-  occupancy map, map localisation, the planner, the pure-pursuit follower and
-  the supervisor. The navigation binary that wires them to the LiDAR and the
-  mission link remains in N4.
+  occupancy map, map localisation, the planner, the pure-pursuit follower, the
+  supervisor and the navigation loop. The binary that wires them to the LiDAR
+  and the mission link remains in N4.
 - N4 evidence so far: a synthetic 6 m × 4 m room scan marks the walls occupied,
   the floor free and leaves the far side of a wall unknown; a map survives an
   encode/decode round trip byte for byte, and every damaged-file case is a
@@ -269,6 +297,13 @@ a deliberate later change, not a tuning knob.
   stamp from the future, no match, a weak match (RMS, inliers or convergence),
   no path and arrival each return zero wheel speeds with their own state, and a
   fresh scan, a good match and a path pass the follower's speeds through.
+- The navigation loop is tested end to end on the synthetic room: a map built
+  from three revolutions, a goal across the room, and a pose prior that is
+  deliberately wrong by 4 cm / 3 cm / 3° on every tick. The matcher corrects the
+  prior, the planner runs once, and the robot reaches the goal within 8 cm
+  without entering an occupied cell. No scan, a stale scan, a refused match, a
+  goal outside the map and a cleared goal each hold with zero wheel speeds, and
+  a refused goal is retried once per `replan_period_ms`, not once per tick.
 - N3 evidence: a synthetic 6 m × 4 m room, 720 beams, 1 cm range noise. From a
   15 cm / 3.4° prior the tests require and get the pose within 2 cm and 1°; the
   result is typically sub-millimetre. The release example

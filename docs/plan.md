@@ -254,14 +254,16 @@ from the odometry prior; `plan_path` runs A* over the passable cells and
 shortens the result by line of sight, with unknown cells blocked by default and
 an optional clearance margin; `Follower` turns a path and pose into wheel speeds
 and rotates in place when the target is behind; `Supervisor` drives only from a
-fresh scan, a trusted match and a path, and every refusal is zero wheel speeds.
-The tests cover a synthetic room, occlusion, out-of-grid returns, the evidence
-clamp, every damaged-file case, a scan localised on a map built from three
-revolutions, a path around the only gap, a refused diagonal squeeze, a corridor
-narrower than the clearance, a closed-loop drive along a straight path and
-around a wall with the odometry model, and each supervisor hold. What remains is
-the navigation binary that wires these to the LiDAR and the mission link, then
-the room map and waypoint run on the robot.
+fresh scan, a trusted match and a path, and every refusal is zero wheel speeds;
+`Navigator` runs the loop over a saved map with distance-based replanning and a
+rate-limited retry for a refused goal. The tests cover a synthetic room,
+occlusion, out-of-grid returns, the evidence clamp, every damaged-file case, a
+scan localised on a map built from three revolutions, a path around the only
+gap, a refused diagonal squeeze, a corridor narrower than the clearance, a
+closed-loop drive along a straight path and around a wall with the odometry
+model, each supervisor hold, and a full loop from a deliberately wrong prior to
+arrival at the goal. What remains is the navigation binary that wires these to
+the LiDAR and the mission link, then the room map and waypoint run on the robot.
 
 Order matters: N4 gives "drives around one room" without loop closure, N5 makes
 larger maps consistent, N6 moves the heavy part off the robot. The first three
