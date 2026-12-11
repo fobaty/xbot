@@ -58,7 +58,10 @@ into positive feedback. Do those checks before the first armed run.
   `console_arm_timeout_ms` without one. `DISARM`, `OPERATOR OFF`, a USB
   disconnect, a critical fault or `E_STOP` stop it immediately.
 - **Radio (optional, later)** — the transmitter arms with its own switch edge;
-  an idle transmitter does not cancel a console session.
+  an idle transmitter does not cancel a console session. A link loss drops radio
+  authority, zeroes its setpoints and keeps the robot balancing; when frames
+  return, the switch must be released and raised again before radio input can
+  command. A switch held high through the gap cannot re-arm the robot.
 - **Mission computer (web)** — the Raspberry Pi service asks for mission
   authority with flag bit 0 on each SETPOINT frame. The Pico applies exactly the
   same gains, home, fresh-sensor and tilt gate as the console, and additionally

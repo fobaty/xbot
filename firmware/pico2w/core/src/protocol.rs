@@ -285,23 +285,27 @@ pub fn frame_is_fresh(timestamp_us: u32, now_us: u32, window_us: u32) -> bool {
 }
 
 /// Validates CRSF framing and CRC, returning the payload length.
+///
+/// The CRSF length byte counts the type, payload and CRC bytes, so the full
+/// frame is `sync + length + declared` and the CRC covers everything between
+/// the length byte and the trailing CRC.
 pub fn crsf_frame_valid(frame: &[u8]) -> Result<usize, CoreError> {
-    if frame.len() < 5 || frame[0] != CRSF_SYNC {
+    if frame.len() < 4 || frame[0] != CRSF_SYNC {
         return Err(CoreError::InvalidLength);
     }
     let declared = usize::from(frame[1]);
     if declared < 2 {
         return Err(CoreError::InvalidLength);
     }
-    let total = declared + 3;
+    let total = declared + 2;
     if frame.len() < total {
         return Err(CoreError::TruncatedFrame);
     }
-    let crc = crc8_dvb_s2(&frame[2..2 + declared]);
-    if crc != frame[2 + declared] {
+    let crc = crc8_dvb_s2(&frame[2..total - 1]);
+    if crc != frame[total - 1] {
         return Err(CoreError::ChecksumMismatch);
     }
-    Ok(declared - 1)
+    Ok(declared - 2)
 }
 
 /// Unpacks 16 eleven-bit channels from a CRSF RC channels payload.
@@ -485,7 +489,9 @@ mod tests {
     fn build_crsf_frame(channels: &[u16; CRSF_CHANNEL_COUNT]) -> [u8; 26] {
         let mut frame = [0u8; 26];
         frame[0] = CRSF_SYNC;
-        frame[1] = 1 + CRSF_RC_PAYLOAD_LEN as u8;
+        // CRSF length counts type, payload and CRC; the sync and length bytes
+        // are excluded. The RC frame is therefore 0x18 bytes of length.
+        frame[1] = 2 + CRSF_RC_PAYLOAD_LEN as u8;
         frame[2] = CRSF_RC_TYPE;
         for (channel, &value) in channels.iter().enumerate() {
             for bit in 0..11 {
@@ -506,6 +512,7 @@ mod tests {
         expected[1] = 992;
         expected[2] = 1811;
         let frame = build_crsf_frame(&expected);
+        assert_eq!(frame[1], 0x18);
         assert_eq!(crsf_frame_valid(&frame), Ok(CRSF_RC_PAYLOAD_LEN));
         let mut decoded = [0u16; CRSF_CHANNEL_COUNT];
         unpack_crsf_channels(&frame[3..25], &mut decoded).unwrap();

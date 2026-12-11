@@ -858,6 +858,14 @@ impl RuntimeState {
         }
     }
 
+    /// Drops radio authority and its setpoint after a link gap. The state is
+    /// untouched, so the robot keeps balancing on zero; returning radio input
+    /// must pass the arm latch's release window before it can command again.
+    pub fn note_radio_loss(&mut self) {
+        self.radio_armed = false;
+        self.radio_setpoint = None;
+    }
+
     /// Accepts a mission setpoint and arm heartbeat only when the sequence
     /// number is newer. `MissionArm::Release` drops authority but keeps the
     /// robot balancing; only `MissionArm::Stop` may leave BALANCE for IDLE.

@@ -236,7 +236,9 @@ in §9 rather than editing firmware.
    threshold in `robot.toml` from the observed values.
 3. Confirm the channel map (`docs/protocol.md`) and configure the transmitter
    failsafe; verify CH3 arm/disarm and that a CRC or link gap zeroes setpoints
-   while balancing continues (`docs/safety.md`).
+   while balancing continues (`docs/safety.md`). At boot the firmware assumes
+   CH3 is high, so lower and raise it for the first arm. After a gap, release
+   and raise CH3 again; a switch held high must not re-arm the robot.
 4. The radio stays out of the arm chain until this step is complete; console
    arming is the bench path meanwhile.
 

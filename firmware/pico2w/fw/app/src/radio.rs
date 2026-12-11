@@ -9,7 +9,7 @@ use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{CRSF_LINK_STAT_TYPE, CRSF_RC_TYPE};
 use xbot_core::state::{Event, FaultCode, State};
 use xbot_fw_codec::crsf::CrsfDecoder;
-use xbot_fw_codec::radio::{decode_link_statistics, decode_radio, ChannelMap};
+use xbot_fw_codec::radio::{decode_link_statistics, decode_radio, ArmLatch, ChannelMap};
 
 use crate::config::{gains_present, RADIO_BAUD};
 use crate::shared::{RuntimeState, RUNTIME};
@@ -24,6 +24,8 @@ pub fn uart_config() -> uart::Config {
 pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config: RobotConfig) -> ! {
     let timeout = Duration::from_millis(u64::from(config.timing.command_timeout_ms as u32));
     let mut decoder = CrsfDecoder::new();
+    let mut arm = ArmLatch::new();
+    let mut last_state = RUNTIME.lock().await.state;
     let mut block = [0u8; 32];
     let mut failsafe = false;
     let mut crc_failing = false;
@@ -41,8 +43,20 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
                         CRSF_RC_TYPE => match decode_radio(&frame[..length], &map) {
                             Ok(input) => {
                                 let mut runtime = RUNTIME.lock().await;
-                                runtime.note_radio(input.throttle, input.steer, input.arm_request);
-                                update_arming(&mut runtime, input.arm_request);
+                                if runtime.state != last_state {
+                                    // A fault, a console disarm or any other
+                                    // drop to IDLE releases the switch latch, so
+                                    // a held arm switch cannot re-arm the robot.
+                                    if matches!(runtime.state, State::Idle | State::Fault) {
+                                        arm.require_release();
+                                    }
+                                    last_state = runtime.state;
+                                }
+                                let arm_request = arm.update(input.arm_request);
+                                runtime.note_radio(input.throttle, input.steer, arm_request);
+                                if !arm.awaiting_release() {
+                                    update_arming(&mut runtime, arm_request);
+                                }
                                 failsafe = false;
                                 crc_failing = false;
                             }
@@ -81,24 +95,29 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
             Ok(Err(_)) => {
                 // A floating or absent receiver makes the UART error on every
                 // read. Count the loss of link once, not once per read, so the
-                // fault total stays a signal instead of a rate counter.
-                if !failsafe {
-                    failsafe = true;
-                    RUNTIME
-                        .lock()
-                        .await
-                        .record_counter(FaultCode::RadioFailsafe);
-                }
-            }
-            Err(_) => {
-                // A frame gap also drops the last command; balancing keeps
-                // running with zero setpoints until a valid frame returns.
+                // fault total stays a signal instead of a rate counter. The
+                // last setpoint ages out through `command_timeout_ms`.
                 if !failsafe {
                     failsafe = true;
                     let mut runtime = RUNTIME.lock().await;
+                    if runtime.radio_armed {
+                        arm.require_release();
+                    }
                     runtime.record_counter(FaultCode::RadioFailsafe);
-                    let armed = runtime.radio_armed;
-                    runtime.note_radio(0.0, 0.0, armed);
+                }
+            }
+            Err(_) => {
+                // A frame gap drops radio authority and the last command;
+                // balancing keeps running on zero until a valid frame and a
+                // fresh arm-switch edge return.
+                if !failsafe {
+                    failsafe = true;
+                    let mut runtime = RUNTIME.lock().await;
+                    if runtime.radio_armed {
+                        arm.require_release();
+                    }
+                    runtime.note_radio_loss();
+                    runtime.record_counter(FaultCode::RadioFailsafe);
                 }
             }
         }
@@ -113,9 +132,12 @@ fn update_arming(runtime: &mut RuntimeState, arm_request: bool) {
         State::Idle if arm_request => {
             runtime.apply(Event::ArmRequest);
         }
-        // A disarmed stick only disarms a radio session; a console session has
-        // its own heartbeat and must not be cancelled by an idle transmitter.
-        State::Balance | State::Damping if !arm_request && !runtime.console_armed => {
+        // A disarmed stick only disarms a radio session; console and mission
+        // sessions have their own authority and must not be cancelled by an
+        // idle transmitter.
+        State::Balance | State::Damping
+            if !arm_request && !runtime.console_armed && !runtime.mission_armed =>
+        {
             runtime.apply(Event::Disarm);
         }
         _ => {}

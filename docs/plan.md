@@ -89,17 +89,19 @@ hardware verification, configuration and safety proof.
 | R1 | Bind the LiteRadio 3 Pro and XR1 on the same ELRS major version; record firmware versions and binding method | planned | Link is bound, `FAULTS RADIO` does not grow with the TX on, and CRSF frames decode |
 | R2 | Move channel indices out of the codec constants or explicitly justify a compile-time map; validate unique, in-range channels | planned | Channel assignment is owned by `protocol.md` and editable without a source edit, or the exception is recorded |
 | R3 | Calibrate `[radio]` endpoints and arm threshold from the TX channel monitor | planned | Centre, half-span and arm threshold are measured; a missing/wrong map is rejected at boot |
-| R4 | Add arm-switch edge semantics and a rearm inhibit | planned | A held arm switch cannot rearm after a fault; low→high is required; tests cover it |
+| R4 | Add arm-switch edge semantics and a rearm inhibit | implemented, bench pending | A held arm switch cannot rearm after a fault; low→high is required; tests cover it (`ArmLatch` in `fw/codec/src/radio.rs`) |
 | R5 | Configure and test the transmitter failsafe | planned | TX power-off zeroes setpoints, balancing continues, and the fault counter records the loss once |
-| R6 | Decide radio-vs-mission precedence and update arbitration | decision | Radio stick deflection can interrupt an autonomous setpoint within `radio_reassert_ms`, or the opposite choice is documented and tested |
+| R6 | Decide radio-vs-mission precedence and update arbitration | decided: radio reasserts for `radio_reassert_ms` | Radio stick deflection can interrupt an autonomous setpoint within `radio_reassert_ms`; the arbitration tests cover it |
 | R7 | Verify drive directions, deadband, neutral and arm/disarm on wheels-lifted, tether and open runs | planned | Both axes, both directions, neutral braking and disarm are recorded in `getting-started.md` |
 | R8 | Range, antenna placement and EMC check | planned | Usable range is recorded; CRC/link faults do not rise at the expected distance |
 | R9 | CRSF telemetry back to the transmitter (battery, state, link quality) | backlog | Optional; must not delay R1–R8 |
 
-Open radio question: a lost transmitter while radio-armed currently leaves the
-robot balancing with zero setpoints. Decide whether that remains the intended
-behaviour or a link-loss timer should enter `DAMPING`/`FAULT`; the answer belongs
-in `safety.md` before R5 is signed off.
+Radio link-loss policy (D7): a lost transmitter while radio-armed leaves the
+robot balancing with zero setpoints. Returning frames require a fresh arm-switch
+edge before radio authority resumes; a switch held high through the gap cannot
+re-arm the robot. No link-loss timer enters `DAMPING`/`FAULT`; cutting the bridges
+mid-balance would make the robot fall. This is recorded in `safety.md` and
+`protocol.md`; R5 must verify it on hardware.
 
 ## M — Mission computer
 
@@ -362,7 +364,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D4 | AP+STA support on the built-in radio | Not usable on the Zero 2 W: a client beside the station link drops within seconds; the manager runs station or AP, never both |
 | D5 | Web auth model | Per-robot password plus session token over the local link; no cloud |
 | D6 | Mission sleep | Rail cut with cold boot; wake from console, radio or button; never sleep while armed |
-| D7 | Lost radio link while armed | Keep balancing with zero setpoints, or enter `DAMPING`/`FAULT` after a timeout |
+| D7 | Lost radio link while armed | Keep balancing with zero setpoints; returning radio input needs a fresh arm-switch edge. No automatic `DAMPING`/`FAULT` timer |
 | D8 | Navigation stack | Own Rust stack (`xbot-lidar`, `xbot-nav-core`, pumped by `xbot-mission`). ROS 2 is not required; a larger Pi buys headroom, not a stack change, and the navigation host may be the command post |
 | D9 | Storage for tasks and runs | File-first TOML plus rotated JSONL; `redb` only if queries outgrow a bounded scan, never bundled C SQLite under the Zig/musl cross-build |
 | D10 | Automation scripting | Declarative `log`/`wait`/`emit` first; Rhai behind capabilities next; WASM only for third-party code |

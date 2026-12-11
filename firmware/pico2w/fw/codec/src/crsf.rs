@@ -56,7 +56,9 @@ impl CrsfDecoder {
             return None;
         }
 
-        let total = usize::from(self.buffer[1]) + 3;
+        // CRSF length counts type, payload and CRC; the sync and length bytes
+        // are not part of it.
+        let total = usize::from(self.buffer[1]) + 2;
         if total > CRSF_MAX_FRAME {
             self.filled = 0;
             return None;
@@ -92,7 +94,7 @@ mod tests {
     fn golden_frame() -> [u8; 26] {
         let mut frame = [0u8; 26];
         frame[0] = CRSF_SYNC;
-        frame[1] = 1 + CRSF_RC_PAYLOAD_LEN as u8;
+        frame[1] = 2 + CRSF_RC_PAYLOAD_LEN as u8;
         frame[2] = CRSF_RC_TYPE;
         frame[3] = 0x80;
         frame[25] = crc8_dvb_s2(&frame[2..25]);
@@ -118,6 +120,22 @@ mod tests {
         let (bytes, len) = emitted.expect("frame");
         assert_eq!(len, frame.len());
         assert_eq!(&bytes[..len], &frame);
+    }
+
+    #[test]
+    fn back_to_back_frames_do_not_steal_each_others_sync() {
+        let mut decoder = CrsfDecoder::new();
+        let frame = golden_frame();
+        let mut emitted = 0;
+        for _ in 0..2 {
+            for &byte in &frame {
+                if decoder.feed(byte).is_some() {
+                    emitted += 1;
+                }
+            }
+        }
+        assert_eq!(emitted, 2);
+        assert_eq!(decoder.crc_errors(), 0);
     }
 
     #[test]

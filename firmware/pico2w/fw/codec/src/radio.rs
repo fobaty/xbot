@@ -45,6 +45,69 @@ pub struct RadioInput {
     pub arm_request: bool,
 }
 
+/// Edge-gated arm switch.
+///
+/// A held switch must not re-arm after a fault, a console disarm or a link
+/// loss. The latch starts with the switch assumed high, so the first arm needs
+/// an observed low sample; `require_release` forces the same release window
+/// after an event that dropped radio authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ArmLatch {
+    switch_high: bool,
+    armed: bool,
+    awaiting_release: bool,
+}
+
+impl ArmLatch {
+    pub const fn new() -> Self {
+        Self {
+            switch_high: true,
+            armed: false,
+            awaiting_release: false,
+        }
+    }
+
+    pub const fn armed(&self) -> bool {
+        self.armed
+    }
+
+    /// True while a release is required; the caller must not interpret the
+    /// suppressed arm bit as an intentional disarm.
+    pub const fn awaiting_release(&self) -> bool {
+        self.awaiting_release
+    }
+
+    /// Feeds one valid frame's raw switch level and returns the arm request.
+    /// Only an observed low-to-high edge arms.
+    pub fn update(&mut self, switch_high: bool) -> bool {
+        let rising = switch_high && !self.switch_high;
+        self.switch_high = switch_high;
+        if !switch_high {
+            self.armed = false;
+        }
+        if rising {
+            self.armed = true;
+            self.awaiting_release = false;
+        }
+        self.armed
+    }
+
+    /// Drops authority and requires an observed low sample before the next
+    /// arm. The switch level is forced high, so a high sample on return is not
+    /// a fresh rising edge; the operator must release and raise the switch.
+    pub fn require_release(&mut self) {
+        self.switch_high = true;
+        self.armed = false;
+        self.awaiting_release = true;
+    }
+}
+
+impl Default for ArmLatch {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 /// Continuous deadband with no jump at the threshold edge.
 pub fn apply_deadband(value: f32, deadband: f32) -> Result<f32, CoreError> {
     let value = checked(value)?;
@@ -127,7 +190,7 @@ mod tests {
     fn frame(steer: u16, throttle: u16, arm: u16) -> [u8; 26] {
         let mut frame = [0u8; 26];
         frame[0] = CRSF_SYNC;
-        frame[1] = 1 + CRSF_RC_PAYLOAD_LEN as u8;
+        frame[1] = 2 + CRSF_RC_PAYLOAD_LEN as u8;
         frame[2] = CRSF_RC_TYPE;
         for (channel, value) in [steer, throttle, arm].into_iter().enumerate() {
             for bit in 0..11 {
@@ -172,7 +235,7 @@ mod tests {
     fn link_statistics(rssi: u8, lq: u8, snr: i8, antenna: u8) -> [u8; 14] {
         let mut frame = [0u8; 14];
         frame[0] = CRSF_SYNC;
-        frame[1] = 1 + CRSF_LINK_STAT_PAYLOAD_LEN as u8;
+        frame[1] = 2 + CRSF_LINK_STAT_PAYLOAD_LEN as u8;
         frame[2] = CRSF_LINK_STAT_TYPE;
         frame[3] = rssi;
         frame[4] = rssi.saturating_sub(3);
@@ -199,6 +262,55 @@ mod tests {
                 tx_power: 3,
             }
         );
+    }
+
+    #[test]
+    fn arm_latch_requires_a_low_to_high_edge() {
+        let mut latch = ArmLatch::new();
+        assert!(!latch.update(true), "high at boot is not an edge");
+        assert!(!latch.update(true));
+        assert!(!latch.update(false));
+        assert!(latch.update(true));
+        assert!(latch.update(true));
+        assert!(!latch.update(false));
+        assert!(!latch.armed());
+    }
+
+    #[test]
+    fn link_loss_requires_a_release_before_rearm() {
+        let mut latch = ArmLatch::new();
+        assert!(!latch.update(false));
+        assert!(latch.update(true));
+        latch.require_release();
+        assert!(!latch.update(true), "held high must not re-arm");
+        assert!(latch.awaiting_release());
+        assert!(!latch.update(false));
+        assert!(latch.awaiting_release());
+        assert!(latch.update(true));
+        assert!(!latch.awaiting_release());
+    }
+
+    #[test]
+    fn returning_high_after_loss_is_not_an_edge_even_from_low() {
+        let mut latch = ArmLatch::new();
+        assert!(!latch.update(false));
+        latch.require_release();
+        assert!(!latch.update(true), "raise during the gap does not count");
+        assert!(!latch.update(false));
+        assert!(latch.update(true));
+    }
+
+    #[test]
+    fn fault_release_does_not_arm_on_a_held_switch() {
+        let mut latch = ArmLatch::new();
+        assert!(!latch.update(false));
+        assert!(latch.update(true));
+        latch.require_release();
+        assert!(!latch.update(true));
+        latch.require_release();
+        assert!(!latch.update(true));
+        assert!(!latch.update(false));
+        assert!(latch.update(true));
     }
 
     #[test]

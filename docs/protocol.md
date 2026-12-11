@@ -97,10 +97,16 @@ Frame layout:
 | Offset | Field | Value |
 |---|---|---|
 | 0 | Sync | `0xC8` |
-| 1 | Length | `1 + payload_len` |
+| 1 | Length | `2 + payload_len` (type, payload and CRC) |
 | 2 | Type | `0x16` for RC channels |
 | 3.. | Payload | `payload_len` bytes |
 | last | CRC-8 | Over type and payload bytes |
+
+The full frame is `Length + 2` bytes. An RC frame is therefore
+`C8 18 16 <22 bytes> <CRC>` (26 bytes), and a link-statistics frame is
+`C8 0C 14 <10 bytes> <CRC>` (14 bytes). The length field and CRC coverage
+follow the CRSF wire format used by the XR1; a receiver frame with `0x17`
+or `0x0B` in the length byte is malformed.
 
 CRC-8 uses polynomial `0xD5`, initial value `0x00`, no final xor. Golden vector:
 CRC-8 of ASCII `123456789` is `0xBC`.
@@ -141,7 +147,10 @@ receiver that sends telemetry beside the RC channels is not counted as CRC
 corruption.
 
 A CRC failure or a `command_timeout_ms` (`robot.toml`) gap zeroes setpoints and
-keeps balancing. Failsafe is configured on the transmitter.
+keeps balancing. A link loss drops radio authority; when frames return, the
+transmitter arm switch must be released and raised again before it can command,
+so a switch left high through the gap cannot re-arm the robot. Failsafe is
+configured on the transmitter.
 
 ## Mission computer: COBS frame
 

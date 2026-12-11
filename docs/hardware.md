@@ -228,7 +228,7 @@ holds the latch on PA5, while the hardware kill switch is the real safety path.
 | Receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output |
 | Link | CRSF on Pico UART1, rate in `robot.toml`, 3.3 V logic |
 | Arming | USB console heartbeat (`OPERATOR ON` + `ARM`), radio arm switch, or the web mission heartbeat with its explicit ARM click |
-| Failsafe | Set on the transmitter; loss of frames zeroes radio setpoints. Whether an armed robot holds or enters `DAMPING`/`FAULT` on link loss is open in [`plan.md`](plan.md) D7 |
+| Failsafe | Set on the transmitter; loss of frames zeroes radio setpoints and keeps the robot balancing. Returning radio input needs a fresh arm-switch edge ([`plan.md`](plan.md) D7) |
 
 Both ends are bound on the same ExpressLRS major version; the channel map and
 failsafe are in [`protocol.md`](protocol.md). The TX/RX pad assignment of the
