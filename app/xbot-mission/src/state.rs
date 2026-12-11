@@ -18,6 +18,8 @@ use xbot_lidar::{ParserStats, Scan, ScanStats};
 use xbot_nav_core::{Point, Pose};
 use xbot_record::Record;
 
+use crate::mapview::MapView;
+
 use crate::config::{LidarConfig, LoggingConfig, NavigationConfig, RecordingConfig, SwdConfig};
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::odometry::{OdomStatus, OdometryInfo};
@@ -1245,6 +1247,10 @@ pub struct MissionState {
     pub logs: Recorder,
     /// Offline run recording; `send` is a no-op unless `[recording] enabled`.
     pub runs: RunLog,
+    /// Rasterised map published once by the navigation task. Kept outside the
+    /// state lock because the snapshot is polled and the bitmap is fetched on
+    /// demand.
+    nav_view: RwLock<Option<MapView>>,
     /// Read-only diagnostics for the Pico link on SPI0.
     pub swd: SwdConfig,
     password: String,
@@ -1316,6 +1322,7 @@ impl MissionState {
             )),
             started,
             sessions: Mutex::new(HashMap::new()),
+            nav_view: RwLock::new(None),
             logs: logger,
             runs,
             swd,
@@ -1415,6 +1422,16 @@ impl MissionState {
 
     pub async fn update_navigation(&self, report: NavigationReport) {
         self.inner.write().await.navigation = report;
+    }
+
+    /// Publishes the map the navigation task loaded, for the dashboard canvas.
+    pub async fn set_navigation_view(&self, view: MapView) {
+        *self.nav_view.write().await = Some(view);
+    }
+
+    /// The rasterised map, or `None` while navigation has no map.
+    pub async fn navigation_view(&self) -> Option<MapView> {
+        self.nav_view.read().await.clone()
     }
 
     /// Newest complete revolution, whatever its age. The navigation task

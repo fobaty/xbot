@@ -374,6 +374,33 @@ input:focus, select:focus, button:focus-visible {
 .home-controls #home-status { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
 .hint { margin: 0; line-height: 1.5; }
 
+.nav-map-box { display: grid; gap: 6px; }
+.nav-map-frame {
+  position: relative;
+  width: 100%;
+  max-width: 320px;
+  margin: 0 auto;
+  aspect-ratio: 1 / 1;
+}
+.nav-map-frame canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  image-rendering: pixelated;
+  cursor: crosshair;
+}
+.nav-map-box p { margin: 0; }
+.nav-card .card-head .badge {
+  max-width: 62%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .nav-goal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .nav-goal-row input { flex: 1 1 88px; min-width: 0; }
 .nav-goal-row button { flex: 0 0 auto; }

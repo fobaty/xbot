@@ -146,7 +146,10 @@ touches the mission link.
   means no revolution arrived within `[lidar] scan_stale_ms`. Both are "no scan"
   for navigation and neither affects balancing or the mission lease.
 - The Navigation card posts a goal in map metres and shows the matched pose,
-  path length, wheel speeds, holds and the last plan refusal. Posting a goal is
+  path length, wheel speeds, holds and the last plan refusal. The card also
+  draws the loaded map; a click fills the goal fields with the cell centre under
+  the cursor and posts it, so a waypoint can be placed against the walls the
+  planner sees. Posting a goal is
   not arming: the navigator only writes through the ordinary mission gate while
   the page's `nav` heartbeat keeps the arm lease alive. A manual tick is
   refused while navigation owns the wheels, and **NAV STOP**, DISARM, STOP or an

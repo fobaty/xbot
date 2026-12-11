@@ -8,6 +8,7 @@ mod config;
 mod control;
 mod lidar;
 mod link;
+mod mapview;
 mod nav;
 mod network;
 mod odometry;

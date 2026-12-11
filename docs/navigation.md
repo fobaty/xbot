@@ -253,6 +253,13 @@ STOP clears the goal on the server. Every hold is written as zero, so a lost
 scan, match or path cannot leave the last command on the wheels. Posting a goal
 does not arm the robot; ARM remains a separate operator action.
 
+The Navigation card draws the map the navigator loaded: `GET /api/nav/map`
+returns a downsampled bitmap (at most 300 pixels on the long side, one
+character per pixel) fetched once per map, and the pose and goal markers come
+from the ordinary snapshot, so a click is placed in the same frame the planner
+checks. Clicking the canvas fills the goal fields and posts the cell centre
+under the cursor; the text fields remain for an exact value.
+
 Mapping stays a separate pass: the service records the run, `xbot-map` turns
 that file into a map, and the robot only ever loads the result. There is no
 live mapping mode, so the reference cannot move under a plan.

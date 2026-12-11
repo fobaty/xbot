@@ -45,6 +45,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/tick", post(tick))
         .route("/api/nav/goal", post(nav_goal))
         .route("/api/nav/stop", post(nav_stop))
+        .route("/api/nav/map", get(nav_map))
         .route("/api/network", get(network_snapshot))
         .route("/api/swd", get(swd_snapshot))
         .route("/api/client-link", get(client_link))
@@ -114,6 +115,32 @@ async fn style_css() -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::LoggingConfig;
+    use crate::mapview::MapView;
+    use crate::state::ServiceOptions;
+
+    fn state() -> Arc<MissionState> {
+        MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        })
+    }
+
+    fn session() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("xbot_session=test-token"),
+        );
+        headers
+    }
 
     #[tokio::test]
     async fn embedded_assets_disable_caching() {
@@ -127,6 +154,39 @@ mod tests {
                 "no-store"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn the_map_preview_needs_a_session_and_a_loaded_map() {
+        let state = state();
+        let response = nav_map(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = nav_map(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+
+        state
+            .set_navigation_view(MapView {
+                resolution_m: 0.05,
+                origin_x_m: -1.0,
+                origin_y_m: -1.0,
+                width: 2,
+                height: 1,
+                scale: 1,
+                pixels: "12".to_owned(),
+            })
+            .await;
+        let response = nav_map(State(state), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get(header::CONTENT_TYPE).unwrap(),
+            "application/json"
+        );
     }
 }
 
@@ -379,6 +439,19 @@ async fn nav_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) ->
     }
     state.disengage_navigation(Instant::now()).await;
     Json(state.snapshot(Instant::now()).await).into_response()
+}
+
+/// The saved map as a downsampled bitmap, fetched once by the Navigation card.
+/// A service that never loaded a map answers 404 instead of an empty grid, so
+/// the page can say why instead of drawing nothing.
+async fn nav_map(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.navigation_view().await {
+        Some(view) => Json(view).into_response(),
+        None => api_error(StatusCode::NOT_FOUND, "no map loaded"),
+    }
 }
 
 async fn network_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {

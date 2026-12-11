@@ -93,6 +93,9 @@ const ui = {
   navGo: el("nav-go"),
   navStop: el("nav-stop"),
   navNote: el("nav-note"),
+  navCanvas: el("nav-canvas"),
+  navMapFrame: el("nav-map-frame"),
+  navMapNote: el("nav-map-note"),
   authConsole: el("auth-console"),
   authRadio: el("auth-radio"),
   authMission: el("auth-mission"),
@@ -147,6 +150,11 @@ let snapshot = null;
 let loggedIn = false;
 let controlActive = false;
 let navEngaged = false;
+let navMap = null;
+let navBitmap = null;
+let navMapKey = "";
+let navMapLoading = false;
+let navMapRetryAt = 0;
 let tickInFlight = false;
 let pollTimer = null;
 let tickTimer = null;
@@ -690,6 +698,7 @@ function renderNavigation(nav) {
     ui.navState.className = "badge";
     ui.navNote.textContent =
       "Disabled in [navigation]; the manual path is unaffected.";
+    ui.navMapNote.textContent = "Enable [navigation] in mission.toml to see the map.";
     return;
   }
 
@@ -702,6 +711,8 @@ function renderNavigation(nav) {
       : arrived
         ? "ARRIVED"
         : (nav.state || "WAITING").toUpperCase();
+  // The badge is one line; the full reason stays in the tooltip and the note.
+  ui.navState.title = nav.state || "";
   ui.navState.className =
     "badge" + (driving ? " on" : nav.engaged ? " warn-text" : "");
 
@@ -720,6 +731,134 @@ function renderNavigation(nav) {
     );
   }
   ui.navNote.textContent = notes.join(" · ");
+  ensureNavMap(nav);
+  drawNavMap(nav);
+}
+
+// ------------------------------------------------------------- map preview
+
+// The bitmap is fetched once per loaded map, not per poll: the snapshot is
+// already 10 Hz and a room map is tens of kilobytes. The pose and the goal are
+// read from that same snapshot, so the canvas and the numbers cannot disagree.
+async function ensureNavMap(nav) {
+  if (!nav || !nav.enabled || !nav.map) return;
+  if (navMapKey === nav.map) return;
+  if (navMapLoading || Date.now() < navMapRetryAt) return;
+  navMapLoading = true;
+  try {
+    const view = await api("/api/nav/map");
+    navMap = view;
+    navBitmap = drawMapBitmap(view);
+    navMapKey = nav.map;
+    ui.navMapFrame.style.aspectRatio = `${view.width} / ${view.height}`;
+    ui.navMapNote.textContent =
+      "Click the map to post a goal in the same frame the planner uses.";
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    navMap = null;
+    navBitmap = null;
+    navMapKey = "";
+    // A map that is missing or still being written is worth retrying, but not
+    // ten times a second.
+    navMapRetryAt = Date.now() + 5000;
+    ui.navMapNote.textContent = `map view: ${error.message}`;
+  } finally {
+    navMapLoading = false;
+  }
+}
+
+function drawMapBitmap(view) {
+  const canvas = document.createElement("canvas");
+  canvas.width = view.width;
+  canvas.height = view.height;
+  const ctx = canvas.getContext("2d");
+  const image = ctx.createImageData(view.width, view.height);
+  // Unknown stays dark, free is a dim floor, occupied is bright enough to read
+  // at a glance. Rows are flipped here so the first map row (lowest y) is drawn
+  // at the bottom of the canvas.
+  const colors = [
+    [18, 26, 34, 255],
+    [38, 62, 82, 255],
+    [232, 240, 248, 255],
+  ];
+  for (let row = 0; row < view.height; row += 1) {
+    for (let column = 0; column < view.width; column += 1) {
+      const code = view.pixels.charCodeAt(row * view.width + column) - 48;
+      const color = colors[code] || colors[0];
+      const offset = ((view.height - 1 - row) * view.width + column) * 4;
+      image.data[offset] = color[0];
+      image.data[offset + 1] = color[1];
+      image.data[offset + 2] = color[2];
+      image.data[offset + 3] = color[3];
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
+function navPixel(metres) {
+  return navMap.resolutionM * navMap.scale * metres;
+}
+
+function drawNavMap(nav) {
+  const frame = canvasFrame(ui.navCanvas);
+  if (!frame) return;
+  const { ctx, width, height } = frame;
+  ctx.clearRect(0, 0, width, height);
+  if (!navMap || !navBitmap) return;
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(navBitmap, 0, 0, width, height);
+  const pixelX = width / navMap.width;
+  const pixelY = height / navMap.height;
+  const toX = (x) => ((x - navMap.originXM) / navPixel(1)) * pixelX;
+  const toY = (y) => height - ((y - navMap.originYM) / navPixel(1)) * pixelY;
+
+  if (nav && nav.goalXM != null) {
+    const gx = toX(nav.goalXM);
+    const gy = toY(nav.goalYM);
+    ctx.strokeStyle = "#ffb020";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(gx - 6, gy);
+    ctx.lineTo(gx + 6, gy);
+    ctx.moveTo(gx, gy - 6);
+    ctx.lineTo(gx, gy + 6);
+    ctx.stroke();
+  }
+
+  if (nav && nav.xM != null) {
+    const px = toX(nav.xM);
+    const py = toY(nav.yM);
+    // Map yaw is counter-clockwise from +x; canvas y grows downward.
+    const heading = -((nav.yawDeg || 0) * Math.PI) / 180;
+    ctx.fillStyle = "#3fb6ff";
+    ctx.beginPath();
+    ctx.arc(px, py, 4, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = "#3fb6ff";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(px, py);
+    ctx.lineTo(px + Math.cos(heading) * 12, py + Math.sin(heading) * 12);
+    ctx.stroke();
+  }
+}
+
+function navCanvasGoal(event) {
+  if (!navMap) return;
+  const rect = ui.navCanvas.getBoundingClientRect();
+  if (!(rect.width > 0) || !(rect.height > 0)) return;
+  const fx = (event.clientX - rect.left) / rect.width;
+  const fy = (event.clientY - rect.top) / rect.height;
+  if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+  // The click lands on the nearest cell centre, so the posted goal is inside
+  // the cell the operator pointed at rather than on a pixel boundary.
+  const x = navMap.originXM + (fx * navMap.width + 0.5) * navPixel(1);
+  const y = navMap.originYM + ((1 - fy) * navMap.height + 0.5) * navPixel(1);
+  ui.navX.value = x.toFixed(2);
+  ui.navY.value = y.toFixed(2);
+  sendGoal();
 }
 
 function tofDistanceColor(distanceMm, maxMm) {
@@ -1882,6 +2021,7 @@ function bindEvents() {
   ui.stop.addEventListener("click", stop);
   ui.navGo.addEventListener("click", sendGoal);
   ui.navStop.addEventListener("click", stopNavigation);
+  ui.navCanvas.addEventListener("click", navCanvasGoal);
   ui.homeCalibrate.addEventListener("click", calibrateHome);
   ui.homeRestore.addEventListener("click", restoreHome);
   ui.alertDismiss.addEventListener("click", () => {

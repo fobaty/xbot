@@ -22,18 +22,27 @@ use xbot_nav_core::{
 };
 
 use crate::control::{setpoint_from_wheels, WheelScale};
+use crate::mapview::MapView;
 use crate::state::{
     MissionState, NavigationReport, LIDAR_SCAN_STALE_MS, MISSION_CONTROL_PERIOD_MS, NAV_ARRIVAL_M,
     NAV_CLEARANCE_M, NAV_DRIVE_MPS, NAV_LOOKAHEAD_M, NAV_TURN_MPS, WHEELBASE_M,
 };
 
-/// Loads the saved map and builds the navigator from `robot.toml`.
+/// Reads and decodes the saved map.
+///
+/// The map is published for the page even when the rest of the setup fails: a
+/// preview costs no authority, and seeing the reference is how the operator
+/// decides whether the recording is worth calibrating against.
+fn load(map_path: &str) -> Result<OccupancyMap, String> {
+    let bytes = fs::read(map_path).map_err(|error| format!("{map_path}: {error}"))?;
+    OccupancyMap::decode(&bytes).map_err(|error| format!("{map_path}: {error}"))
+}
+
+/// Builds the navigator from `robot.toml`.
 ///
 /// Every failure here is fatal for the task and harmless for the robot: the
 /// service keeps serving, the page shows why, and the manual path is untouched.
-fn build(map_path: &str) -> Result<Navigator, String> {
-    let bytes = fs::read(map_path).map_err(|error| format!("{map_path}: {error}"))?;
-    let map = OccupancyMap::decode(&bytes).map_err(|error| format!("{map_path}: {error}"))?;
+fn build(map: OccupancyMap) -> Result<Navigator, String> {
     let wheelbase_m = WHEELBASE_M
         .ok_or_else(|| "robot.toml [geometry] wheelbase_m is not measured yet".to_owned())?;
     let config = NavConfig {
@@ -60,7 +69,26 @@ fn build(map_path: &str) -> Result<Navigator, String> {
 
 /// Runs at the mission control period until shutdown.
 pub async fn run(state: Arc<MissionState>, map_path: String, shutdown: Arc<Notify>) {
-    let mut navigator = match build(&map_path) {
+    let map = match load(&map_path) {
+        Ok(map) => map,
+        Err(message) => {
+            log::error!("navigation unavailable: {message}");
+            state
+                .update_navigation(NavigationReport {
+                    state: format!("map error: {message}"),
+                    ..NavigationReport::default()
+                })
+                .await;
+            return;
+        }
+    };
+    // The page draws the same saved map the navigator drives on, so a goal is
+    // clicked against the reference the plan is checked against. This happens
+    // before the wheelbase check: the map is worth seeing while the bench
+    // calibration is still pending.
+    state.set_navigation_view(MapView::build(&map)).await;
+
+    let mut navigator = match build(map) {
         Ok(navigator) => navigator,
         Err(message) => {
             log::error!("navigation unavailable: {message}");
