@@ -119,6 +119,12 @@ or lost link yields zero setpoints, and neither the sensor nor the navigator can
 arm the robot or enter the balance loop. Recordings become maps offline with
 `xbot-map`; there is no live mapping mode.
 
+![XBOT mission console in a browser](docs/images/xbot-mission.png)
+
+*The mission console served by the Raspberry Pi Zero 2 W: link and safety
+chips, ARM/DISARM with the lease countdown, attitude and heading gauges, the
+virtual stick, chassis telemetry, trends and the live log.*
+
 The balance loop depends on neither external link: losing the radio or the
 mission computer zeroes setpoints, it does not cut the motor command. An
 explicit `DISARM`/STOP is different: it asks the Pico to leave `BALANCE` for
@@ -204,7 +210,7 @@ xbot/
     ├── safety.md
     ├── architecture.md
     ├── apps.md             # task schema, app catalog, automation API
-    └── images/             # annotated mainboard and Pico pinout diagrams
+    └── images/             # pinout diagrams and the mission console screenshot
 ```
 
 `firmware/stm32f103/eferu-foc/` and `firmware/stm32f103/xbot-fork/` hold the
