@@ -82,7 +82,7 @@ pub struct Status {
     pub imu_age_ms: Option<u32>,
     /// Age of the last mainboard feedback frame, milliseconds.
     pub link_age_ms: Option<u32>,
-    /// Raw bytes received on the right-cable debug bridge.
+    /// Reserved bridge-byte counter; the firmware always reports zero.
     pub bridge_bytes: Option<u32>,
 }
 

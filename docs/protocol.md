@@ -419,6 +419,9 @@ line at 128 characters. Replies are one line each.
 | `CLEAR` | Clear a `FAULT` latch and return to `IDLE`; reply `OK` or `REJECTED: no fault latched` |
 | `FAULTS` | Reply `FAULTS IMU <n> LINK <n> TILT <n> WDOG <n> BATT <n> RADIO <n> CHG <n> CRC <n>` |
 
+`BRIDGE_BYTES` is reserved: the right-cable debug bridge is not wired, so the
+firmware always reports zero and no byte contract is defined for it.
+
 Operator consent is session state on the Pico. `OPERATOR OFF` clears any stored
 setpoint, stops the bench motor test and drops console authority. Consent never
 bypasses the safety evidence or the kill switch. Every setpoint axis is
@@ -501,7 +504,8 @@ TELEM MB <cmd1> <cmd2> <speed_r_rpm> <speed_l_rpm> <pos_r> <pos_l> <current_r_ce
 ```
 
 `state_tag` is the mapping listed above. `operator`, `has_setpoint` and
-`charging` are `0` or `1`. Setpoint values are `0.0` when no setpoint is stored.
+`charging` are `0` or `1`. `bridge_bytes` is reserved and always zero because
+the debug bridge is not wired. Setpoint values are `0.0` when no setpoint is stored.
 `pitch_rad` is home-relative: the firmware subtracts the recorded
 `[control] pitch_trim_deg`, so a chassis standing at its equilibrium reads
 zero, and with the key absent the raw sensor angle is reported.

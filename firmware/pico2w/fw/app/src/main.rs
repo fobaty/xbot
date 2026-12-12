@@ -112,8 +112,8 @@ async fn main(spawner: Spawner) {
     // runs; feedback is decoded from the first byte after boot.
     let uart = uart::Uart::new(
         p.UART0,
-        p.PIN_16,
-        p.PIN_17,
+        p.PIN_12,
+        p.PIN_13,
         Irqs,
         p.DMA_CH0,
         p.DMA_CH1,
@@ -153,14 +153,14 @@ async fn main(spawner: Spawner) {
         config.links.mission_baud,
         &mut common,
         sm1,
-        p.PIN_6,
+        p.PIN_16,
         &mission_tx_program,
     );
     let mission_rx = PioUartRx::new(
         config.links.mission_baud,
         &mut common,
         sm0,
-        p.PIN_7,
+        p.PIN_17,
         &mission_rx_program,
     );
     spawn_task!(spawner, mission::telemetry_task(config));

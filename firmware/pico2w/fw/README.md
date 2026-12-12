@@ -35,13 +35,9 @@ mainboard link or the balance loop.
 
 Only these connections are populated on the bench so far:
 
-- GP16 UART0 TX → STM32 PA3, command frames on the left cable.
-- GP17 UART0 RX ← STM32 PA2, feedback frames on the left cable.
+- GP12 UART0 TX → STM32 PA3, command frames on the left cable.
+- GP13 UART0 RX ← STM32 PA2, feedback frames on the left cable.
 - GP2 I2C1 SDA / GP3 I2C1 SCL → BNO055.
-- GP12 PIO UART RX ← STM32 PB10 / GP13 PIO UART TX → STM32 PB11, wired for the
-  optional debug bridge. The active pinned mainboard variant has USART3
-  disabled, and `docs/protocol.md` defines no byte contract for this link, so
-  step 4 does not drive it: no baud or frame format is invented.
 - USB CDC-ACM → host PC, `xbot-console` only. Flashing uses SWD from the
   Raspberry Pi (primary) or the USB BOOTSEL mass-storage interface (fallback),
   not CDC-ACM. The console accepts
@@ -51,10 +47,13 @@ Only these connections are populated on the bench so far:
 
 - GP4 UART1 TX / GP5 UART1 RX ← XR1 CRSF at `radio_baud`: radio task with
   channel map, arming gate and failsafe. Endpoints come from `robot.toml`.
-- GP6 PIO UART TX / GP7 PIO UART RX ← RPi at `mission_baud`: COBS + CRC-16
+- GP16 PIO UART TX / GP17 PIO UART RX ← RPi at `mission_baud`: COBS + CRC-16
   SETPOINT ingest with the arm-flag heartbeat, sequence/age/range validation and
   deferred TELEMETRY output carrying state, authority bits and the last arm
   rejection. Telemetry does not require a fresh setpoint.
+
+The STM32 right-cable pair PB10/PB11 stays unused: the pinned `VARIANT_USART`
+build disables USART3 and `docs/protocol.md` defines no debug-bridge contract.
 
 GP10 timing marker and GP11 charge detect remain reserved, as recorded in
 `docs/wiring.md`. The RPi-side access point, web API and deployment scripts live

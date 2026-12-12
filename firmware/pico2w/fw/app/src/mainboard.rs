@@ -1,4 +1,4 @@
-//! UART0 link to the STM32F103 on GP16 TX / GP17 RX.
+//! UART0 link to the STM32F103 on GP12 TX / GP13 RX.
 //!
 //! TX and RX are independent tasks so command writes never wait on feedback
 //! reads. Both use the latest-value command queue; feedback frames may drop.

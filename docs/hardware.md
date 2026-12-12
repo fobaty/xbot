@@ -87,7 +87,7 @@ two signal wires.
 | Cable | Signal pins | MCU function | Logic | Notes |
 |---|---|---|---|---|
 | Left | PA2, PA3 | USART2 (PA2 TX, PA3 RX) | 3.3 V only, not 5 V tolerant | Pico command/feedback link |
-| Right | PB10, PB11 | USART3 TX/RX or I2C2 SCL/SDA | 5 V tolerant, wired at 3.3 V | Debug bridge / future hip link |
+| Right | PB10, PB11 | USART3 TX/RX or I2C2 SCL/SDA | 5 V tolerant, wired at 3.3 V | Reserved; future hip link |
 
 The 12/15 V conductor stays live while the board is on. Identify it by
 multimeter, insulate it and never let it touch logic. Pin-by-pin assignment is
@@ -130,14 +130,13 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 
 | Link | Pico side | Peer | contract |
 |---|---|---|---|
-| Mainboard command/feedback | UART0 on GP16 TX / GP17 RX | STM32 PA3 / PA2 | [`protocol.md`](protocol.md) |
+| Mainboard command/feedback | UART0 on GP12 TX / GP13 RX | STM32 PA3 / PA2 | [`protocol.md`](protocol.md) |
 | Radio | UART1 on GP4 TX / GP5 RX | XR1 RX / TX | CRSF in [`protocol.md`](protocol.md) |
 | IMU | I2C1 on GP2 SDA / GP3 SCL | BNO055 | `robot.toml` for rate |
 | Forward ToF | I2C0 on GP0 SDA / GP1 SCL, `LPn` on GP8 | VL53L5CX-class module | `robot.toml` for rate and gate |
-| Mission computer | PIO UART on GP6 TX / GP7 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
+| Mission computer | PIO UART on GP16 TX / GP17 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
 | Timing marker | GP10 out | Logic analyser | One toggle per balance step |
 | Charge detect | GP11 in | STM32 PA12 candidate | Reserved, unimplemented in step 4 |
-| Debug bridge | PIO UART on GP12 RX / GP13 TX | STM32 PB10 / PB11 | Optional |
 | Console | USB CDC-ACM | Host PC | `xbot-console`, debug only |
 | Programming | SWD from the Raspberry Pi (primary); USB mass storage (BOOTSEL) fallback | Pi / host PC | OpenOCD writes and verifies the ELF; `picotool` converts and verifies the UF2 fallback |
 
@@ -298,7 +297,7 @@ reachable. The full command sequence is in [`getting-started.md`](getting-starte
 
 - [ ] Both donor sideboards are disconnected; the 12/15 V conductor in each cable is identified and insulated.
 - [ ] Pico, mainboard and mission computer share exactly one star-point ground; no second return path through USB.
-- [ ] Left-cable signals between `PA2`/`PA3` and `GP17`/`GP16` match `wiring.md` at 3.3 V.
+- [ ] Left-cable signals between `PA2`/`PA3` and `GP13`/`GP12` match `wiring.md` at 3.3 V.
 - [ ] XR1 TX/RX pads, BNO055 address and charge-detect routing match `wiring.md`.
 - [ ] Mainboard UART rate matches the pinned firmware source and `robot.toml` `[links]`.
 - [ ] Kill switch is in the battery line and reachable.

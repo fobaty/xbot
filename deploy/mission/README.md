@@ -32,7 +32,7 @@ local AP or a trusted bench LAN; do not expose the port to the internet.
   part of the base image.
 - A user created by Raspberry Pi Imager (the scripts run as root and do not
   create a login account).
-- Wired mission link: Pico GP6 TX → Pi GPIO15 RX, Pico GP7 RX → Pi GPIO14 TX,
+- Wired mission link: Pico GP16 TX → Pi GPIO15 RX, Pico GP17 RX → Pi GPIO14 TX,
   common ground. See [`docs/wiring.md`](../../docs/wiring.md).
 - Wi-Fi country code if required by local regulation.
 

@@ -1,4 +1,4 @@
-//! Mission link to the Raspberry Pi on PIO0: GP7 RX / GP6 TX.
+//! Mission link to the Raspberry Pi on PIO0: GP17 RX / GP16 TX.
 //!
 //! Frames are COBS + CRC-16 from `docs/protocol.md`. Only SETPOINT frames may
 //! change the setpoint; TELEMETRY is produced on a deferred timer.

@@ -195,8 +195,8 @@ pub struct TofSample {
     pub at_ms: u32,
 }
 
-/// Raw byte count from the right-cable debug bridge. The wire semantics are
-/// not defined in `docs/protocol.md`, so no frame is inferred here.
+/// Reserved byte count for the unused right-cable debug bridge. Nothing
+/// increments it, so it stays zero; the field is kept for wire compatibility.
 pub static BRIDGE_BYTES: AtomicU32 = AtomicU32::new(0);
 
 pub struct RuntimeState {

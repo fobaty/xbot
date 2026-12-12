@@ -2,7 +2,7 @@
 //!
 //! Layouts are frozen in `docs/protocol.md`; the XOR primitive comes from
 //! `xbot-core`. The 9-byte command is sent to PA3, the 30-byte feedback arrives
-//! from PA2 on GP16/GP17 respectively.
+//! from PA2 on GP12/GP13 respectively.
 
 use xbot_core::error::CoreError;
 use xbot_core::protocol::xor_checksum16;

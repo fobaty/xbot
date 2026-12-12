@@ -19,8 +19,8 @@ Two original 4-pin hoverboard cables are reused.
 |---|---|---|
 | GND | Shared star point | Shared star point |
 | 12/15 V | Stays live; insulate and identify by multimeter | Stays live; insulate and identify by multimeter |
-| Signal A | STM32 PA2 TX → Pico GP17 RX | STM32 PB10 / PB11 (I2C2 or USART3) |
-| Signal B | STM32 PA3 RX ← Pico GP16 TX | STM32 PB10 / PB11 (I2C2 or USART3) |
+| Signal A | STM32 PA2 TX → Pico GP13 RX | STM32 PB10 / PB11 (I2C2 or USART3) |
+| Signal B | STM32 PA3 RX ← Pico GP12 TX | STM32 PB10 / PB11 (I2C2 or USART3) |
 
 The 12/15 V conductor is never connected to the Pico or the mission computer.
 All signal wiring is 3.3 V except the right cable's PB10/PB11 pair, which is
@@ -57,10 +57,10 @@ Package: STM32F103RCT6.
 
 | Pin | Function | Use |
 |---|---|---|
-| PA2 | USART2 TX | Left cable: feedback out to Pico GP17 |
-| PA3 | USART2 RX | Left cable: command in from Pico GP16; 3.3 V only, not 5 V tolerant |
-| PB10 | USART3 TX / I2C2 SCL | Right cable: debug bridge / future hip link; 5 V tolerant |
-| PB11 | USART3 RX / I2C2 SDA | Right cable: debug bridge / future hip link; 5 V tolerant |
+| PA2 | USART2 TX | Left cable: feedback out to Pico GP13 |
+| PA3 | USART2 RX | Left cable: command in from Pico GP12; 3.3 V only, not 5 V tolerant |
+| PB10 | USART3 TX / I2C2 SCL | Right cable: reserved for a future hip link; 5 V tolerant |
+| PB11 | USART3 RX / I2C2 SDA | Right cable: reserved for a future hip link; 5 V tolerant |
 | PA13 | SWDIO | ST-Link, or the Pi SWD fallback |
 | PA14 | SWCLK | ST-Link, or the Pi SWD fallback |
 | PA1 | GPIO input | Power button, active high |
@@ -107,8 +107,8 @@ harness are recorded as reserved below and carry no active signal.
 
 | GPIO | Function | Peer | Notes |
 |---|---|---|---|
-| GP16 | UART0 TX | STM32 PA3 (USART2 RX) | Command frames, left cable |
-| GP17 | UART0 RX | STM32 PA2 (USART2 TX) | Feedback frames, left cable |
+| GP12 | UART0 TX | STM32 PA3 (USART2 RX) | Command frames, left cable |
+| GP13 | UART0 RX | STM32 PA2 (USART2 TX) | Feedback frames, left cable |
 | GP0 | I2C0 SDA | VL53L5CX SDA | Dedicated ToF bus; 3.3 V only |
 | GP1 | I2C0 SCL | VL53L5CX SCL | Dedicated ToF bus; rate in `robot.toml` |
 | GP8 | GPIO output | VL53L5CX `LPn` | High enables the sensor's I2C interface |
@@ -117,17 +117,15 @@ harness are recorded as reserved below and carry no active signal.
 | GP3 | I2C1 SCL | BNO055 SCL | Rate in `robot.toml` |
 | GP4 | UART1 TX | XR1 RX | CRSF rate in `robot.toml`; XR1 pads as documented |
 | GP5 | UART1 RX | XR1 TX | CRSF rate in `robot.toml`; XR1 pads as documented |
-| GP6 | PIO UART TX | RPi GPIO15 RX | Mission link; rate in `robot.toml` |
-| GP7 | PIO UART RX | RPi GPIO14 TX | Mission link; rate in `robot.toml` |
+| GP16 | PIO UART TX | RPi GPIO15 RX | Mission link; rate in `robot.toml` |
+| GP17 | PIO UART RX | RPi GPIO14 TX | Mission link; rate in `robot.toml` |
 | GP10 | GPIO output | Logic analyser | Toggle at each balance step (period in `robot.toml`) |
 | GP11 | GPIO input | STM32 PA12 | Charge detect; reserved, unimplemented in step 4 |
-| GP12 | PIO UART RX | STM32 PB10 | Optional debug bridge, right cable |
-| GP13 | PIO UART TX | STM32 PB11 | Optional debug bridge, right cable |
 | USB | CDC-ACM | Host PC | `xbot-console`, debug only |
 | USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; fallback method |
 | DEBUG SWDIO / SWCLK | SWD | Mission Raspberry Pi | Primary flashing path and debug |
 
-Spare GPIOs: GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
+Spare GPIOs: GP6, GP7, GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
 The old jbot torque-link mapping must not reuse GP0/GP1: they are the dedicated
 ToF bus now.
 
@@ -140,8 +138,8 @@ stays free. Header numbering and GPIO names follow the reference diagram in
 
 | Header pin | GPIO | Function | Peer | Notes |
 |---|---|---|---|---|
-| 8 | GPIO14 | UART0 TX | Pico GP7 RX | Mission link, RPi transmit direction |
-| 10 | GPIO15 | UART0 RX | Pico GP6 TX | Mission link, RPi receive direction |
+| 8 | GPIO14 | UART0 TX | Pico GP17 RX | Mission link, RPi transmit direction |
+| 10 | GPIO15 | UART0 RX | Pico GP16 TX | Mission link, RPi receive direction |
 | 6 | GND | Ground | Battery star point | Shared return; no second path through USB |
 
 Signal conductors are 3.3 V logic. The Pi UART is enabled with the serial
@@ -192,8 +190,9 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
 ## Connection facts
 
 - The 12/15 V conductor in each 4-pin cable is identified and insulated.
-- PA2/PA3 ↔ GP17/GP16 carry the left cable signals at 3.3 V.
-- PB10/PB11 are 5 V tolerant and used for the right cable debug bridge.
+- PA2/PA3 ↔ GP13/GP12 carry the left cable signals at 3.3 V.
+- PB10/PB11 are 5 V tolerant on the STM32 side and reserved for a future hip
+  link; the optional debug bridge is not used.
 - The mainboard UART rate is 230400, from the pinned firmware source.
 - XR1 TX/RX pads are assigned as documented; receiver label order is not used
   as evidence.
