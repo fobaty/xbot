@@ -14,6 +14,12 @@ interlock.
 **New here?** Start with [`docs/getting-started.md`](docs/getting-started.md):
 tools, current status and the full bring-up sequence.
 
+## Demo
+
+[![XBOT balancing demo](https://img.youtube.com/vi/sQ77PeifLxo/maxresdefault.jpg)](https://youtu.be/sQ77PeifLxo)
+
+Click the thumbnail to watch the robot in action on YouTube.
+
 ## Hardware used from the hoverboard
 
 The robot is a stock hoverboard plus one added controller board. The mainboard
