@@ -1,0 +1,10 @@
+[workspace]
+resolver = "2"
+members = ["core"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+description = "MIT-licensed, spec-derived rewrite of the xbot STM32F103 FOC firmware"

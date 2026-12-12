@@ -1,0 +1,8 @@
+[package]
+name = "xbot-foc-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Hardware-free, host-tested core of the MIT xbot STM32F103 FOC firmware"
+publish = false

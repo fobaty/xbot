@@ -12,7 +12,9 @@ is being brought up beside it.
   recorded patches in `patches/`.
 - `r-foc/`: Rust port of the active `VARIANT_USART` build. Host-tested and
   cross-built, not yet validated on the mainboard; see
-  [`r-foc/README.md`](r-foc/README.md).
+  [`r-foc/README.md`](r-foc/README.md). It is a translation of the GPLv3 tree
+  and stays GPL-3.0-only; the MIT successor is specified in
+  [`docs/specs/foc/`](../../docs/specs/foc/README.md).
 - `patches/`: applied on top of a pristine copy to regenerate `xbot-fork/`.
   Provenance and regeneration steps are in [`SOURCES.md`](SOURCES.md).
 
