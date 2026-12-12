@@ -5,8 +5,8 @@ written from the behavioural specification in this directory, without copying
 the GPLv3 expression in `eferu-foc/`, `xbot-fork/` or the existing `r-foc/`
 translation.
 
-Status: modules 1–2 (command link, feedback frame) are implemented in
-`firmware/stm32f103/foc/core/` and host-tested. The input stage is next.
+Status: modules 1–3 (command link, feedback frame, input stage) are implemented
+in `firmware/stm32f103/foc/core/` and host-tested. Persistence is next.
 `r-foc` remains GPL-3.0-only until the swap.
 
 ## Why a rewrite is required

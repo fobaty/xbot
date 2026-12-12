@@ -7,9 +7,9 @@ written from the behavioural specifications in
 documents, so it is MIT from the first commit. It must never be edited by
 copying from the GPL trees.
 
-Status: modules 1 and 2, the USART2 command-link receiver and the feedback frame
-builder. The binary and the HAL glue land with the later modules; the tree has
-no flashable image yet.
+Status: modules 1–3, the USART2 command-link receiver, the feedback frame builder
+and the input stage. The binary and the HAL glue land with the later modules;
+the tree has no flashable image yet.
 
 ## Layout
 
@@ -18,8 +18,9 @@ no flashable image yet.
 | `core/` | `xbot-foc-core` | `no_std`, `forbid(unsafe_code)`, host-tested logic |
 
 Implemented: `link` (9-byte command frame, DMA window, timeout, restart
-baseline) and `feedback` (30-byte frame, checksum, shipped position and current
-quirks).
+baseline), `feedback` (30-byte frame, checksum, shipped position and current
+quirks) and `input`/`fixmath`/`config` (type detection, deadband map, rate
+limiter, low-pass filter, average speed).
 
 ## Build and test
 
