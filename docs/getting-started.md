@@ -35,8 +35,8 @@ and offline mapping tool are code-complete and host-tested without the sensor;
 the 30-minute LiDAR soak, the `[geometry]` bench measurements and a room run are
 still pending, and nothing in that path can arm the robot or enter the balance
 loop. The radio is bound, its `[radio]` map and arm interlock are calibrated,
-its handset telemetry (`RxBt`, `FM`) is verified, and reverse from the
-transmitter is still backlog. The STM32 Rust port in
+its handset telemetry (`RxBt`, `FM`) is verified, reverse is available on the
+same stick, and the remaining radio work is range and fault clearing. The STM32 Rust port in
 `firmware/stm32f103/r-foc/` builds and is host-tested, but it is not validated
 on the mainboard.
 
@@ -262,12 +262,13 @@ in §9 rather than editing firmware.
    from the console, the radio and the web alike; clear it with `CLEAR` on the
    USB console or a power cycle, which is the only path today.
 2. Send `RADIO` on the USB console and watch the raw channels while moving each
-   stick and switch; `STEER`/`THROTTLE` show the normalised result. The left
-   stick is a speed axis: fully down is zero and fully up is full forward. Set
-   `[radio] center` and `half_span` from the measured stick endpoints,
-   `arm_throttle_window` from the slop at the bottom, and `arm_threshold`
-   between the switch's low and high values. The transmitter is forward-only;
-   use the console or the web joystick when a reverse setpoint is needed.
+   stick and switch; `STEER`/`THROTTLE` show the normalised result. Both driving
+   axes are on the sprung right stick: vertical is speed (centre zero, up
+   forward, down reverse) and horizontal steers, so a released stick reads
+   `THROTTLE 0.00`. Set `[radio] center` and `half_span` from the measured stick
+   endpoints, `arm_stick_window` from the slop around centre, and
+   `arm_threshold` between the switch's low and high values. The left stick is
+   unused.
    `RADIO LINK` shows the receiver's
    RSSI, link quality and SNR. The web Settings → Radio card mirrors the same
    monitor over the mission link: raw channels, axes, the arm gate and launch
@@ -275,10 +276,10 @@ in §9 rather than editing firmware.
    `NO UART` means no bytes reached the Pico; `UART, NO FRAME` means bytes
    arrive but none decode. An invalid or duplicate channel map refuses to boot.
 3. Confirm the channel map (`docs/protocol.md`) and configure the transmitter
-   failsafe. To arm: left stick fully down, right stick centred, then a fresh
+   failsafe. To arm: right stick centred, then a fresh
    CH5 low→high edge (press the switch). If the switch is raised with the
-   throttle up or the steer off-centre the arm is refused and stays refused
-   after the sticks are corrected; release CH5, correct the sticks and raise it
+   throttle or the steer off-centre the arm is refused and stays refused
+   after the stick is corrected; release CH5, centre the stick and raise it
    again. At boot the firmware assumes the switch is high, so the first arm
    always needs that cycle.
    Verify a CRC or link gap zeroes setpoints while balancing continues
@@ -301,9 +302,19 @@ in §9 rather than editing firmware.
    while radio-armed left the state in `BALANCE`, dropped radio authority, held
    both setpoints at zero and counted exactly one `radio_failsafe`; the counter
    then stopped, and the link resumes only after CH5 is released and raised
-   again. Reverse remains console and web only. The image with CRSF telemetry
-   was flashed later the same day over SWD; the handset discovered `RxBt` and
-   `FM` and both updated live, while the transmitter stays forward-only.
+   again. At that time reverse was console and web only. The image with CRSF
+   telemetry was flashed later the same day over SWD; the handset discovered
+   `RxBt` and `FM` and both updated live.
+7. Bench record (2026-12-13), wheels lifted. Both driving axes moved to the
+   sprung right stick: CH2 is the signed speed axis, CH1 steers, and the left
+   CH3 is unused. A 60 s capture of the live monitor while moving the stick to
+   its stops gave `throttle -0.91..+0.96` and `steer -1.00..+0.99` around a zero
+   centre, so up is forward and down is reverse; CH2 runs raw 255..1758 against
+   `center ± half_span`, which is why full vertical travel reads slightly under
+   1. Arming with the stick centred and a fresh CH5 edge entered `BALANCE`
+   (`FM` changed `IDLE`→`BAL`), a down deflection commanded reverse and the
+   wheel pair turned backwards, and releasing the stick returned the command to
+   zero.
 
 ## 9. Record home, check the mapping, then enable arming
 

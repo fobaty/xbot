@@ -227,7 +227,7 @@ remove power.
 | Transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels |
 | Receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output |
 | Link | CRSF on Pico UART1, rate in `robot.toml`, 3.3 V logic |
-| Arming | USB console heartbeat (`OPERATOR ON` + `ARM`), radio arm switch with the throttle down and the steer centred, or the web mission heartbeat with its explicit ARM click |
+| Arming | USB console heartbeat (`OPERATOR ON` + `ARM`), radio arm switch with the right stick centred, or the web mission heartbeat with its explicit ARM click |
 | Failsafe | Verified on the assembled link (`getting-started.md` §8 step 6): loss of frames zeroes radio setpoints and keeps the robot balancing, with one `radio_failsafe` counted. Returning radio input needs a fresh arm-switch edge ([`plan.md`](plan.md) D7) |
 | Downlink | Verified on the assembled link (`getting-started.md` §8 step 6): the handset discovers `RxBt` and `FM` from the battery frame `0x08` and state text `0x21` every `[radio] telemetry_period_ms` ([`protocol.md`](protocol.md)) |
 
@@ -241,8 +241,8 @@ a follow-up, not a blocker. The channel map and failsafe are in
 | Control | Channel | Raw range |
 |---|---|---|
 | Steering (right stick, horizontal) | CH1 | 186–1811 |
-| Steering (right stick, vertical) | CH2 | unused |
-| Throttle (left stick, ratcheted) | CH3 | 196–1784 |
+| Throttle (right stick, vertical, centre = stop, down = reverse) | CH2 | 255–1758 |
+| Left stick (ratcheted) | CH3 | unused |
 | Arm switch (pressed) | CH5 | 191 / 1792 |
 
 The TX/RX pad assignment of the XR1 is recorded in [`wiring.md`](wiring.md);

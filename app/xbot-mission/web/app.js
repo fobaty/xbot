@@ -687,11 +687,11 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
   const fresh = !telemetryStale && channels.ageMs <= RADIO_STALE_MS;
   ui.radioState.textContent = fresh ? "LIVE" : "STALE";
   ui.radioState.className = "badge" + (fresh ? " on" : " bad");
-  // The arm gate is the switch plus the launch interlock: the left stick must
-  // be at the bottom and the right stick centred, or a raised switch is refused
-  // until it is lowered and raised again.
+  // The arm gate is the switch plus the launch interlock: the right stick must
+  // be centred on both axes, or a raised switch is refused until it is lowered
+  // and raised again.
   const stickIssues = [];
-  if (!channels.throttleLow) stickIssues.push("throttle not down");
+  if (!channels.throttleNeutral) stickIssues.push("throttle off-centre");
   if (!channels.steerCentered) stickIssues.push("steer off-centre");
   ui.radioSummary.textContent =
     `RC frame ${channels.ageMs} ms old · ` +

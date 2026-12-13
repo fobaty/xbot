@@ -61,8 +61,8 @@ into positive feedback. Do those checks before the first armed run.
   disconnect, a critical fault or `E_STOP` stop it immediately.
 - **Radio (optional)** — the transmitter arms with its own switch edge;
   an idle transmitter does not cancel a console session. An arm edge is accepted
-  only with the left stick at the bottom of its travel and the right stick
-  centred, so arming never adds a speed or turn step; a refused edge needs the
+  only with the right stick centred on both axes, so arming never adds a speed
+  or turn step; a refused edge needs the
   switch lowered and raised again. A link loss drops radio authority, zeroes its
   setpoints and keeps the robot balancing; when frames return, the switch must be
   released and raised again before radio input can command. A switch held high

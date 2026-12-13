@@ -521,7 +521,7 @@ mod tests {
         let snapshot = state.snapshot(Instant::now()).await;
         let channels = snapshot.radio_channels.expect("channel monitor");
         assert!(channels.present && channels.arm_high);
-        assert!(channels.throttle_low && channels.steer_centered);
+        assert!(channels.throttle_neutral && channels.steer_centered);
         assert_eq!(channels.steer, 0.25);
         assert_eq!(channels.throttle, 0.5);
         assert_eq!((channels.steer_channel, channels.throttle_channel), (0, 1));

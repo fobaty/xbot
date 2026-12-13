@@ -295,7 +295,7 @@ fn main() {
         ("RADIO_CENTER", "center"),
         ("RADIO_HALF_SPAN", "half_span"),
         ("RADIO_ARM_THRESHOLD", "arm_threshold"),
-        ("RADIO_ARM_THROTTLE_WINDOW", "arm_throttle_window"),
+        ("RADIO_ARM_STICK_WINDOW", "arm_stick_window"),
     ] {
         let value: u32 = get("radio", group)
             .parse()

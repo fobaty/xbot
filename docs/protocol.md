@@ -120,9 +120,9 @@ out-of-range assignment.
 
 | Channel | Index | Function | `[radio]` key |
 |---|---|---|---|
-| CH1 | 0 | Steering | `steer_channel` |
-| CH2 | 1 | Steering stick, unused vertical axis | — |
-| CH3 | 2 | Throttle (left stick, ratcheted) | `throttle_channel` |
+| CH1 | 0 | Steering (right stick, horizontal) | `steer_channel` |
+| CH2 | 1 | Throttle (right stick, vertical, centre = stop, down = reverse) | `throttle_channel` |
+| CH3 | 2 | Spare (left stick, ratcheted) | — |
 | CH4 | 3 | Spare | — |
 | CH5 | 4 | Arm (pressed = armed) | `arm_channel` |
 | CH6–CH16 | 5–15 | Spare / telemetry | — |
@@ -172,10 +172,10 @@ link-statistics or telemetry frames that keep the UART busy do not hold radio
 authority alive. A link loss drops radio authority; when frames return, the
 transmitter arm switch must be released and raised again before it can command,
 so a switch left high through the gap cannot re-arm the robot. An arm edge is
-also refused unless the left stick is at the bottom of its travel and the right
-stick is centred (see the `RADIO_CHANNELS` flags); a refused edge consumes the
-edge, so arming needs a fresh switch cycle. Failsafe is configured on the
-transmitter.
+also refused unless the right stick is centred on both axes (throttle inside
+`arm_stick_window`, steering inside the deadband; see the `RADIO_CHANNELS`
+flags); a refused edge consumes the edge, so arming needs a fresh switch cycle.
+Failsafe is configured on the transmitter.
 
 ## Mission computer: COBS frame
 
@@ -291,10 +291,10 @@ raw block is zero and the axes are zero until the receiver yields an RC frame:
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 1 | flags: bit 0 means an RC frame sample is present, bit 1 means the decoded arm switch is high, bit 2 means the throttle stick is inside the bottom window, bit 3 means the steering stick is inside the deadband; other bits are reserved and must be zero. Bits 1–3 without bit 0 are invalid |
+| 0 | 1 | flags: bit 0 means an RC frame sample is present, bit 1 means the decoded arm switch is high, bit 2 means the throttle stick is inside the neutral window, bit 3 means the steering stick is inside the deadband; other bits are reserved and must be zero. Bits 1–3 without bit 0 are invalid |
 | 1 | 2 | sample age, `u16`, ms, `0xFFFF` when no sample; a present flag with `0xFFFF` is invalid |
 | 3 | 2 | steer axis, `i16`, -1000..1000 |
-| 5 | 2 | throttle axis, `i16`, 0..1000 (bottom is zero, top is full forward) |
+| 5 | 2 | throttle axis, `i16`, -1000..1000 (centre is zero, up is forward, down is reverse) |
 | 7 | 1 | steer channel index, `0..15` |
 | 8 | 1 | throttle channel index, `0..15`, distinct from steer |
 | 9 | 1 | arm channel index, `0..15`, distinct from both |
@@ -309,12 +309,12 @@ raw block is zero and the axes are zero until the receiver yields an RC frame:
 An invalid map (duplicate or out-of-range index, zero span, unreachable arm
 threshold) is rejected by the firmware at boot and by the host on the wire. A
 frame whose raw block or axes are non-zero without the present flag is invalid,
-so a zero channel cannot be mistaken for a stick held at the bottom. The
-throttle axis is forward-only: the bottom endpoint is zero and the top is full
-forward, so a stick resting at the bottom never commands motion. Bits 2 and 3
-report the launch interlock compiled from `[radio] arm_throttle_window`: an arm
-edge is accepted only with the throttle inside that window above the bottom
-endpoint and the steering stick inside the deadband. The three diagnostic fields
+so a zero channel cannot be mistaken for a centred stick. Both axes are signed:
+the throttle centre is zero, up is forward and down is reverse, so a released
+sprung stick never commands motion. Bits 2 and 3 report the launch interlock
+compiled from `[radio] arm_stick_window`: an arm edge is accepted only with the
+throttle inside that window around centre and the steering stick inside the
+deadband. The three diagnostic fields
 describe the receiver UART, not the RC sample: they stay meaningful while
 `present` is clear, so the host can show "bytes arrived but no frame decoded"
 instead of a bare "no radio" for a mis-bauded or unbound receiver.
@@ -478,7 +478,7 @@ line at 128 characters. Replies are one line each.
 | `DISARM` | Drop console authority immediately; reply `OK` |
 | `CLEAR` | Clear a `FAULT` latch and return to `IDLE`; reply `OK` or `REJECTED: no fault latched` |
 | `FAULTS` | Reply `FAULTS IMU <n> LINK <n> TILT <n> WDOG <n> BATT <n> RADIO <n> CHG <n> CRC <n>` |
-| `RADIO` | Reply `RADIO CH <ch1> ... <ch8> ARM <0\|1> THR_LOW <0\|1> STEER_C <0\|1> STEER <f> THROTTLE <f> AGE <ms>` with the latest raw 11-bit channels, the raw arm switch, the two launch-interlock conditions, the normalised axes and sample age; reply `RADIO NONE` before the first RC frame |
+| `RADIO` | Reply `RADIO CH <ch1> ... <ch8> ARM <0\|1> THR_C <0\|1> STEER_C <0\|1> STEER <f> THROTTLE <f> AGE <ms>` with the latest raw 11-bit channels, the raw arm switch, the two launch-interlock conditions, the normalised axes and sample age; reply `RADIO NONE` before the first RC frame |
 | `RADIO LINK` | Reply `RADIO_LINK RSSI <dbm> LQ <pct> SNR <db> ANT <n> MODE <n> PWR <n> AGE <ms>` from the latest `0x14` frame; reply `RADIO_LINK NONE` before the first sample |
 | `LED BLUE` / `LED RED` / `LED OFF` | Bench override of the indicator pixel: a steady blue, red or dark pixel regardless of measured motion; reply `OK <mode>` |
 | `LED AUTO` | Drop the override and return the pixel to the measured-motion and status policy; reply `OK AUTO` |
@@ -494,10 +494,11 @@ wiring check does not have to catch the off phase.
 
 `RADIO` is the channel monitor used to calibrate `[radio]` in `robot.toml`: the
 eight raw channels cover the transmitter's full assignment, `ARM` is the decoded
-threshold result, `THR_LOW`/`STEER_C` are the launch-interlock conditions, and
-`STEER`/`THROTTLE` show the values after the endpoint mapping and deadband. The
-throttle is forward-only: `STEER 0.00 THROTTLE 0.00` is a centred steering stick
-and a throttle at the bottom. `RADIO LINK` shows the receiver's own link
+threshold result, `THR_C`/`STEER_C` are the launch-interlock conditions, and
+`STEER`/`THROTTLE` show the values after the endpoint mapping and deadband. Both
+axes are signed: `STEER 0.00 THROTTLE 0.00` is a released stick, up on the
+vertical axis is positive forward and down is negative reverse. `RADIO LINK`
+shows the receiver's own link
 statistics. Both are display-only: they never arm, disarm or change a setpoint,
 and an absent receiver simply answers `RADIO NONE`.
 

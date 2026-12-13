@@ -23,9 +23,9 @@ pub struct ChannelMap {
     pub center: u16,
     pub half_span: u16,
     pub arm_threshold: u16,
-    /// Raw units above the throttle stick's bottom endpoint that still count as
-    /// fully down for the arm interlock.
-    pub arm_throttle_window: u16,
+    /// Raw units either side of centre that still count as neutral for the arm
+    /// interlock.
+    pub arm_stick_window: u16,
     pub deadband: f32,
 }
 
@@ -38,8 +38,8 @@ impl ChannelMap {
         {
             return Err(CoreError::InvalidConfiguration);
         }
-        if self.arm_throttle_window == 0
-            || u32::from(self.arm_throttle_window) >= 2 * u32::from(self.half_span)
+        if self.arm_stick_window == 0
+            || u32::from(self.arm_stick_window) >= 2 * u32::from(self.half_span)
         {
             return Err(CoreError::InvalidConfiguration);
         }
@@ -64,13 +64,13 @@ impl ChannelMap {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadioInput {
     pub steer: f32,
-    /// Forward-only speed axis: the bottom endpoint is zero and the top is full
-    /// forward, so a stick resting at the bottom never commands motion.
+    /// Signed speed axis on the same stick: the centre is zero, up is forward
+    /// and down is reverse, so releasing the sprung stick always stops.
     pub throttle: f32,
     /// Raw arm switch level, not the gated request.
     pub arm_request: bool,
-    /// Throttle raw value inside the bottom window from `arm_throttle_window`.
-    pub throttle_low: bool,
+    /// Throttle raw value inside the neutral window from `arm_stick_window`.
+    pub throttle_neutral: bool,
     /// Steering stick inside the deadband, so arming does not add a turn.
     pub steer_centered: bool,
     /// Raw 11-bit channel values. Retained so the console monitor can show the
@@ -85,10 +85,10 @@ pub struct RadioInput {
 /// an observed low sample; `require_release` forces the same release window
 /// after an event that dropped radio authority.
 ///
-/// Arming also needs the sticks in the launch position: throttle fully down and
-/// steering centred. A refused edge consumes the edge, so the operator must
-/// release and raise the switch again instead of arming as soon as the sticks
-/// come back.
+/// Arming also needs the sticks in the launch position: throttle neutral and
+/// steering centred, i.e. the right stick released. A refused edge consumes the
+/// edge, so the operator must release and raise the switch again instead of
+/// arming as soon as the sticks come back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArmLatch {
     switch_high: bool,
@@ -147,19 +147,18 @@ impl Default for ArmLatch {
     }
 }
 
-/// Continuous deadband with no jump at the threshold edge.
+/// Continuous deadband that removes the inner fraction and rescales the rest,
+/// so a stick at full deflection still commands ±1 with no jump at the edge.
 pub fn apply_deadband(value: f32, deadband: f32) -> Result<f32, CoreError> {
     let value = checked(value)?;
     if !deadband.is_finite() || !(0.0..=1.0).contains(&deadband) {
         return Err(CoreError::InvalidConfiguration);
     }
-    if value.abs() <= deadband {
-        Ok(0.0)
-    } else if value > 0.0 {
-        Ok(value - deadband)
-    } else {
-        Ok(value + deadband)
+    if deadband >= 1.0 || value.abs() <= deadband {
+        return Ok(0.0);
     }
+    let magnitude = (value.abs() - deadband) / (1.0 - deadband);
+    Ok(magnitude.copysign(value))
 }
 
 /// Link quality reported in a CRSF `0x14` frame. RSSI values arrive on the wire
@@ -192,20 +191,11 @@ pub fn decode_link_statistics(frame: &[u8]) -> Result<LinkStatistics, CoreError>
     })
 }
 
-/// Maps the left stick as a speed axis: `center - half_span` is zero and
-/// `center + half_span` is full forward. Values outside the endpoints clamp, so
-/// a stick resting below its calibrated bottom never reads as reverse.
-fn normalise_throttle(raw: u16, center: u16, half_span: u16) -> Result<f32, CoreError> {
-    if half_span == 0 || center < half_span {
-        return Err(CoreError::InvalidConfiguration);
-    }
-    let low = i32::from(center) - i32::from(half_span);
-    let span = 2.0 * f32::from(half_span);
-    let value = (i32::from(raw) - low) as f32 / span;
-    Ok(value.clamp(0.0, 1.0))
-}
-
 /// Validates a CRSF frame and maps the five active channels.
+///
+/// Both driving axes live on the right stick: the vertical axis is a signed
+/// speed command with the centre at zero, the horizontal axis steers. The
+/// deadband keeps a released stick at exactly zero on both axes.
 pub fn decode_radio(frame: &[u8], map: &ChannelMap) -> Result<RadioInput, CoreError> {
     map.validate()?;
     let payload_len = crsf_frame_valid(frame)?;
@@ -214,14 +204,15 @@ pub fn decode_radio(frame: &[u8], map: &ChannelMap) -> Result<RadioInput, CoreEr
     unpack_crsf_channels(payload, &mut channels)?;
 
     let steer = normalise_channel(channels[map.steer_channel], map.center, map.half_span)?;
-    let throttle = normalise_throttle(channels[map.throttle_channel], map.center, map.half_span)?;
-    let throttle_low = i32::from(channels[map.throttle_channel])
-        <= i32::from(map.center) - i32::from(map.half_span) + i32::from(map.arm_throttle_window);
+    let throttle = normalise_channel(channels[map.throttle_channel], map.center, map.half_span)?;
+    let throttle_neutral = (i32::from(channels[map.throttle_channel]) - i32::from(map.center))
+        .abs()
+        <= i32::from(map.arm_stick_window);
     Ok(RadioInput {
         steer: apply_deadband(steer, map.deadband)?,
-        throttle,
+        throttle: apply_deadband(throttle, map.deadband)?,
         arm_request: channels[map.arm_channel] >= map.arm_threshold,
-        throttle_low,
+        throttle_neutral,
         steer_centered: steer.abs() <= map.deadband,
         channels,
     })
@@ -253,7 +244,7 @@ mod tests {
             center: 992,
             half_span: 819,
             arm_threshold: 1500,
-            arm_throttle_window: 120,
+            arm_stick_window: 120,
             deadband: 0.15,
         }
     }
@@ -280,20 +271,39 @@ mod tests {
     }
 
     #[test]
-    fn throttle_bottom_is_zero_and_the_top_is_full_forward() {
-        let bottom = decode_radio(&frame(992, 173, 992), &map()).unwrap();
-        assert_eq!(bottom.throttle, 0.0);
-        assert!(bottom.throttle_low);
+    fn deadband_rescales_the_remaining_travel() {
+        assert_eq!(apply_deadband(0.1, 0.15).unwrap(), 0.0);
+        assert_eq!(apply_deadband(-0.1, 0.15).unwrap(), 0.0);
+        assert_eq!(apply_deadband(1.0, 0.15).unwrap(), 1.0);
+        assert_eq!(apply_deadband(-1.0, 0.15).unwrap(), -1.0);
+        let half = apply_deadband(0.575, 0.15).unwrap();
+        assert!((half - 0.5).abs() < 1e-6);
+    }
+
+    #[test]
+    fn throttle_is_centred_zero_with_forward_and_reverse() {
         let centre = decode_radio(&frame(992, 992, 992), &map()).unwrap();
-        assert_eq!(centre.throttle, 0.5);
-        assert!(!centre.throttle_low);
+        assert_eq!(centre.throttle, 0.0);
+        assert!(centre.throttle_neutral);
         let top = decode_radio(&frame(992, 1811, 992), &map()).unwrap();
         assert_eq!(top.throttle, 1.0);
-        assert!(!top.throttle_low);
-        // A stick resting below its calibrated bottom is still zero, never reverse.
-        let below = decode_radio(&frame(992, 100, 992), &map()).unwrap();
-        assert_eq!(below.throttle, 0.0);
-        assert!(below.throttle_low);
+        assert!(!top.throttle_neutral);
+        let bottom = decode_radio(&frame(992, 173, 992), &map()).unwrap();
+        assert_eq!(bottom.throttle, -1.0);
+        assert!(!bottom.throttle_neutral);
+        // A few raw units off centre are slop, not a command.
+        let slop = decode_radio(&frame(992, 1050, 992), &map()).unwrap();
+        assert_eq!(slop.throttle, 0.0);
+        assert!(slop.throttle_neutral);
+    }
+
+    #[test]
+    fn both_axes_come_from_the_same_stick() {
+        let diagonal = decode_radio(&frame(1400, 1400, 992), &map()).unwrap();
+        assert!(diagonal.steer > 0.0);
+        assert!(diagonal.throttle > 0.0);
+        assert!(!diagonal.throttle_neutral);
+        assert!(!diagonal.steer_centered);
     }
 
     #[test]
@@ -302,8 +312,8 @@ mod tests {
         assert!(decoded.arm_request);
         assert!(decoded.steer > 0.0);
         assert!(!decoded.steer_centered);
-        assert_eq!(decoded.throttle, 0.0);
-        assert!(decoded.throttle_low);
+        assert_eq!(decoded.throttle, -1.0);
+        assert!(!decoded.throttle_neutral);
         let inside = decode_radio(&frame(1000, 173, 1811), &map()).unwrap();
         assert!(inside.steer_centered);
     }
@@ -378,12 +388,12 @@ mod tests {
             Err(CoreError::InvalidConfiguration)
         );
         let no_window = ChannelMap {
-            arm_throttle_window: 0,
+            arm_stick_window: 0,
             ..map()
         };
         assert_eq!(no_window.validate(), Err(CoreError::InvalidConfiguration));
         let window_too_wide = ChannelMap {
-            arm_throttle_window: 1638,
+            arm_stick_window: 1638,
             ..map()
         };
         assert_eq!(

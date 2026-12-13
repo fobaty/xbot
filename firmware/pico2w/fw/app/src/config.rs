@@ -111,7 +111,7 @@ pub fn channel_map() -> ChannelMap {
         center: RADIO_CENTER,
         half_span: RADIO_HALF_SPAN,
         arm_threshold: RADIO_ARM_THRESHOLD,
-        arm_throttle_window: RADIO_ARM_THROTTLE_WINDOW,
+        arm_stick_window: RADIO_ARM_STICK_WINDOW,
         deadband: RADIO_DEADBAND_FRACTION,
     }
 }

@@ -95,12 +95,12 @@ hardware verification, configuration and safety proof.
 | R6 | Decide radio-vs-mission precedence and update arbitration | decided: radio reasserts for `radio_reassert_ms` | Radio stick deflection can interrupt an autonomous setpoint within `radio_reassert_ms`; the arbitration tests cover it |
 | R8 | Range, antenna placement and EMC check | planned | Usable range is recorded; CRC/link faults do not rise at the expected distance |
 | R9 | CRSF telemetry back to the transmitter (battery, state, link quality) | done | Battery `0x08` (voltage, current, consumed mAh, voltage-estimate percent) and state text `0x21` are sent on UART1 TX every `[radio] telemetry_period_ms`, documented in `protocol.md` and covered by host tests; the handset discovers and displays `RxBt` and `FM` on the assembled link (`getting-started.md` §8 step 6). Link quality stays the receiver's own `0x14` |
-| R10 | Reverse from the transmitter | backlog, blocked on the safety sensors | The ratcheted throttle is forward-only, so reverse exists only in the console and web setpoints. Revisit once rear obstacle sensing is fitted: a reverse range needs a direction the stick cannot express without losing the bottom-stop arm interlock |
+| R10 | Reverse from the transmitter | done | The two driving axes share the sprung right stick: vertical is a signed speed command (centre zero, up forward, down reverse) and horizontal steers. The arm interlock moved from the old bottom stop to "right stick centred", so reverse no longer costs the launch check, and a released stick always commands zero. Bench-verified 2026-12-13 with arm and a reverse deflection on the lifted wheels (`getting-started.md` §8 step 7); the web and console setpoints keep their own reverse range |
 | R11 | Clear a latched fault without the USB console | planned | A latched `FAULT` blocks arming from every authority, but only the console `CLEAR` or a power cycle returns it to `IDLE`; an observed hot-plug latched `mainboard_link_lost` while the radio was the only input, and the web could not recover it. Decide between a radio/web clear gated on the fault source being healthy again and keeping the reboot rule, then record it in `safety.md` |
 
 Radio link-loss policy (D7): a lost transmitter while radio-armed leaves the
 robot balancing with zero setpoints. Returning frames require a fresh arm-switch
-edge with the throttle down and the steer centred before radio authority
+edge with the right stick centred before radio authority
 resumes; a switch held high through the gap cannot re-arm the robot. No link-loss
 timer enters `DAMPING`/`FAULT`; cutting the bridges mid-balance would make the
 robot fall. This is recorded in `safety.md` and `protocol.md`, and R5 verified it
@@ -123,7 +123,7 @@ the only arming and motor authority.
 | M6 | Web server in Rust with embedded assets, cookie authentication, polling telemetry and a deadman setpoint API | implemented, bench check pending | Loss of the page or service zeroes mission setpoints; endpoints are documented |
 | M7 | Responsive dashboard and control UI | implemented, device check pending | Works at phone and desktop widths; the horizon and compass share one row above the stick; touch targets, reconnect and release-on-blur are tested |
 | M8 | Service operations: logs, health, restart policy, bounded storage, firewall review | implemented, firewall review pending | Service survives reboot and crash; open ports and credentials are documented |
-| M9 | Radio setup in the app: channel roles and stick/switch calibration | planned | The Settings → Radio card gains a guided pass that walks each control, captures raw extremes, and proposes the `[radio]` block (`steer_channel`, `throttle_channel`, `arm_channel`, `center`, `half_span`, `arm_threshold`, `arm_throttle_window`) with the same validation the codec applies; the operator copies it into `robot.toml` and rebuilds, because the map stays compile-time and is never rewritten at runtime. The page stays display-only: it never arms, disarms or commands a setpoint, and proposed values are shown, not applied |
+| M9 | Radio setup in the app: channel roles and stick/switch calibration | planned | The Settings → Radio card gains a guided pass that walks each control, captures raw extremes, and proposes the `[radio]` block (`steer_channel`, `throttle_channel`, `arm_channel`, `center`, `half_span`, `arm_threshold`, `arm_stick_window`) with the same validation the codec applies; the operator copies it into `robot.toml` and rebuilds, because the map stays compile-time and is never rewritten at runtime. The page stays display-only: it never arms, disarms or commands a setpoint, and proposed values are shown, not applied |
 
 Authority rule for M6/M7: the web UI may request mission authority with an
 explicit ARM click, but the Pico applies the same gains, home, fresh-sensor and
@@ -137,10 +137,10 @@ new arming path.
 Radio setup note for M9: the `0x0A` frame already carries all 16 raw channels,
 so calibration needs no protocol change. The guided pass takes `center` and
 `half_span` from the throttle's measured stops, `arm_threshold` from the midpoint
-of the switch's two levels, and `arm_throttle_window` from the bottom slop, then
+of the switch's two levels, and `arm_stick_window` from the slop around centre, then
 checks the result against the codec rules (distinct in-range channels,
 `center >= half_span`, `center + half_span <= 2047`, `arm_threshold > center`,
-`0 < arm_throttle_window < 2 * half_span`). The proposed block is text for
+`0 < arm_stick_window < 2 * half_span`). The proposed block is text for
 `robot.toml`; applying it means a rebuild and a flash, so a page mistake cannot
 desynchronise the running firmware.
 
@@ -406,7 +406,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D4 | AP+STA support on the built-in radio | Not usable on the Zero 2 W: a client beside the station link drops within seconds; the manager runs station or AP, never both |
 | D5 | Web auth model | Per-robot password plus session token over the local link; no cloud |
 | D6 | Mission sleep | Rail cut with cold boot; wake from console, radio or button; never sleep while armed |
-| D7 | Lost radio link while armed | Keep balancing with zero setpoints; returning radio input needs a fresh arm-switch edge with the throttle down. No automatic `DAMPING`/`FAULT` timer |
+| D7 | Lost radio link while armed | Keep balancing with zero setpoints; returning radio input needs a fresh arm-switch edge with the right stick centred. No automatic `DAMPING`/`FAULT` timer |
 | D8 | Navigation stack | Own Rust stack (`xbot-lidar`, `xbot-nav-core`, pumped by `xbot-mission`). ROS 2 is not required; a larger Pi buys headroom, not a stack change, and the navigation host may be the command post |
 | D9 | Storage for tasks and runs | File-first TOML plus rotated JSONL; `redb` only if queries outgrow a bounded scan, never bundled C SQLite under the Zig/musl cross-build |
 | D10 | Automation scripting | Declarative `log`/`wait`/`emit` first; Rhai behind capabilities next; WASM only for third-party code |

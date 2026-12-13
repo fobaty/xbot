@@ -84,25 +84,27 @@ mainboard_uart_baud = 230400
 
 [radio]
 # Endpoints measured on the assembled LiteRadio 3 Pro; these are the only
-# source of radio endpoints. center and half_span put the throttle's bottom stop
-# at raw 196 and its top stop at 1784, while the steering stick runs 186..1811.
+# source of radio endpoints. center and half_span put the right stick's stops
+# at raw 186..1811 on the horizontal axis and 255..1758 on its vertical axis.
 center = 990
 half_span = 794
 arm_threshold = 1500
-# The left stick is a speed axis: fully down is zero and fully up is full
-# forward, so a stick resting at the bottom never commands motion. Arming is
-# refused unless the throttle is within this many raw units of the bottom
-# endpoint and the right stick is centred; a refused edge needs the switch
-# lowered and raised again. Raw 11-bit units, less than 2 * half_span. The
-# ratcheted throttle rests within a few units of the bottom stop, so the window
-# only has to absorb that slop and an unhurried pull to the stop.
-arm_throttle_window = 120
+# Both driving axes share the sprung right stick: the vertical axis is speed
+# (centre zero, up forward, down reverse) and the horizontal axis steers, so a
+# released stick commands stop. Arming is refused unless the throttle is within
+# this many raw units of centre and the right stick is inside the deadband; a
+# refused edge needs the switch lowered and raised again. Raw 11-bit units, less
+# than 2 * half_span. The sprung axis settles within a few units of centre, so
+# the window only has to absorb that slop and an unhurried release.
+arm_stick_window = 120
 # Zero-based CRSF slots for the three decoded functions (0 = CH1), measured by
 # moving one control at a time. They must be distinct and inside 0..=15; the
-# build and the codec reject a duplicate or out-of-range assignment. CH2 is the
-# steering stick's unused vertical axis; CH4 and CH6..CH16 are spare.
+# build and the codec reject a duplicate or out-of-range assignment. CH1 is the
+# right stick's horizontal axis and CH2 its vertical axis, so both driving axes
+# are on one stick; CH3 is the now-unused left vertical axis, and CH4 and
+# CH6..CH16 are spare.
 steer_channel = 0
-throttle_channel = 2
+throttle_channel = 1
 arm_channel = 4
 # CRSF telemetry sent back through the receiver to the transmitter: a battery
 # frame and the current state as a flight-mode label. One period is also the

@@ -40,8 +40,8 @@ pub const RADIO_LINK_PRESENT: u8 = 0x01;
 pub const RADIO_CHANNELS_PRESENT: u8 = 0x01;
 /// RADIO_CHANNELS flag bit 1: the decoded arm switch is high.
 pub const RADIO_CHANNELS_ARM_HIGH: u8 = 0x02;
-/// RADIO_CHANNELS flag bit 2: the throttle stick is inside the bottom window.
-pub const RADIO_CHANNELS_THROTTLE_LOW: u8 = 0x04;
+/// RADIO_CHANNELS flag bit 2: the throttle stick is inside the neutral window.
+pub const RADIO_CHANNELS_THROTTLE_NEUTRAL: u8 = 0x04;
 /// RADIO_CHANNELS flag bit 3: the steering stick is inside the deadband.
 pub const RADIO_CHANNELS_STEER_CENTERED: u8 = 0x08;
 /// HOME flag bit 0: a trim is recorded, so the value is meaningful.
@@ -262,8 +262,8 @@ pub fn encode_radio_payload(
 pub struct RadioChannelsSnapshot {
     pub present: bool,
     pub arm_high: bool,
-    /// Throttle stick at the bottom of its travel: the arm interlock half.
-    pub throttle_low: bool,
+    /// Throttle stick inside the neutral window: the arm interlock half.
+    pub throttle_neutral: bool,
     /// Steering stick centred: the other half of the arm interlock.
     pub steer_centered: bool,
     pub age_ms: u32,
@@ -311,15 +311,15 @@ pub fn encode_radio_channels_payload(
     if snapshot.present && snapshot.arm_high {
         flags |= RADIO_CHANNELS_ARM_HIGH;
     }
-    if snapshot.present && snapshot.throttle_low {
-        flags |= RADIO_CHANNELS_THROTTLE_LOW;
+    if snapshot.present && snapshot.throttle_neutral {
+        flags |= RADIO_CHANNELS_THROTTLE_NEUTRAL;
     }
     if snapshot.present && snapshot.steer_centered {
         flags |= RADIO_CHANNELS_STEER_CENTERED;
     }
     output[0] = flags;
     if snapshot.present {
-        if !(-1.0..=1.0).contains(&snapshot.steer) || !(0.0..=1.0).contains(&snapshot.throttle) {
+        if !(-1.0..=1.0).contains(&snapshot.steer) || !(-1.0..=1.0).contains(&snapshot.throttle) {
             return Err(CoreError::OutOfRange);
         }
         // Age shares its `u16` field with the "no sample" sentinel, so a very
@@ -678,7 +678,7 @@ mod tests {
         RadioChannelsSnapshot {
             present: true,
             arm_high: true,
-            throttle_low: true,
+            throttle_neutral: true,
             steer_centered: false,
             age_ms: 42,
             steer: 0.25,
@@ -702,7 +702,7 @@ mod tests {
         encode_radio_channels_payload(&radio_channels(), &mut output).unwrap();
         assert_eq!(
             output[0],
-            RADIO_CHANNELS_PRESENT | RADIO_CHANNELS_ARM_HIGH | RADIO_CHANNELS_THROTTLE_LOW
+            RADIO_CHANNELS_PRESENT | RADIO_CHANNELS_ARM_HIGH | RADIO_CHANNELS_THROTTLE_NEUTRAL
         );
         assert_eq!(u16::from_le_bytes([output[1], output[2]]), 42);
         assert_eq!(i16::from_le_bytes([output[3], output[4]]), 250);
@@ -735,7 +735,7 @@ mod tests {
             output[0],
             RADIO_CHANNELS_PRESENT
                 | RADIO_CHANNELS_ARM_HIGH
-                | RADIO_CHANNELS_THROTTLE_LOW
+                | RADIO_CHANNELS_THROTTLE_NEUTRAL
                 | RADIO_CHANNELS_STEER_CENTERED
         );
     }
@@ -791,10 +791,8 @@ mod tests {
             throttle: -0.1,
             ..radio_channels()
         };
-        assert_eq!(
-            encode_radio_channels_payload(&reverse, &mut output),
-            Err(CoreError::OutOfRange)
-        );
+        encode_radio_channels_payload(&reverse, &mut output).unwrap();
+        assert_eq!(i16::from_le_bytes([output[5], output[6]]), -100);
     }
 
     #[test]
