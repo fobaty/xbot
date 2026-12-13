@@ -317,7 +317,7 @@ unless the safety review decides otherwise.
 | ID | Task | Status | Done when |
 |---|---|---|---|
 | T1 | Identify the received module: supply and I/O voltage, `LPn`/`PWR_EN`/`INT`, factory address `0x29`; record it in `hardware.md` and `bom.md` | partial | Photos show `VIN GND SCL SDA INT LPn` and a 5-pin LDO; measure the LDO output and idle SDA/SCL before the first 5 V feed |
-| T2 | Assign a dedicated Pico I2C bus and the exposed `LPn`; record in `wiring.md` before wiring | done | I2C0 on GP1 SCL / GP0 SDA, `LPn` on GP8, `INT` optional on GP9; BNO055 stays alone on I2C1 |
+| T2 | Assign a dedicated Pico I2C bus and the exposed `LPn`; record in `wiring.md` before wiring | done | I2C0 on GP21 SCL / GP20 SDA, `LPn` on GP18, `INT` optional on GP19, all in one contiguous header block; BNO055 stays alone on I2C1 |
 | T3 | Bring the module up on the Pi with ST ULD: 4×4 and 8×8, real range, FoV, current, floor false positives | planned | Range, current, FoV and a floor-zone mask recommendation are recorded; module firmware version is logged |
 | T4 | Pico task: pinned pure-Rust `vl53-8x8` driver on I2C0, boot-time upload off the balance path, latest-value snapshot and retry logging | code complete, hardware unverified | Boot never waits for the sensor; 4×4 at the configured rate; I2C errors retry without touching the control loop; GP10 jitter is unchanged |
 | T5 | Host-tested obstacle gate in `xbot-core`: masked zones, enter/clear hysteresis, staleness; applied after arbitration and before the controller | done | Tests cover trigger, hysteresis, floor mask, invalid target status and a stale sensor; the gate zeroes the setpoint, never the bridges |

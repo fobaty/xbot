@@ -135,7 +135,7 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | Mainboard command/feedback | UART0 on GP12 TX / GP13 RX | STM32 PA3 / PA2 | [`protocol.md`](protocol.md) |
 | Radio | UART1 on GP4 TX / GP5 RX | XR1 RX / TX | CRSF in [`protocol.md`](protocol.md) |
 | IMU | I2C1 on GP2 SDA / GP3 SCL | BNO055 | `robot.toml` for rate |
-| Forward ToF | I2C0 on GP0 SDA / GP1 SCL, `LPn` on GP8 | VL53L5CX-class module | `robot.toml` for rate and gate |
+| Forward ToF | I2C0 on GP20 SDA / GP21 SCL, `LPn` on GP18, `INT` optional on GP19 | VL53L5CX-class module | `robot.toml` for rate and gate |
 | Mission computer | PIO UART on GP16 TX / GP17 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
 | Motion indicator | PIO0 SM2 on GP6 | WS2812B `DIN` through 74AHCT125 | `robot.toml` for threshold and blink |
 | Timing marker | GP10 out | Logic analyser | One toggle per balance step |
@@ -143,8 +143,9 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | Console | USB CDC-ACM | Host PC | `xbot-console`, debug only |
 | Programming | SWD from the Raspberry Pi (primary); USB mass storage (BOOTSEL) fallback | Pi / host PC | OpenOCD writes and verifies the ELF; `picotool` converts and verifies the UF2 fallback |
 
-GP0/GP1 carry the dedicated ToF bus; the former torque-link mapping must not be
-reused. The sensor keeps its own bus so the 84 KB microcode upload can never
+GP20/GP21 carry the dedicated ToF bus in the header block GP18–GP21, together
+with `LPn` and the optional `INT`; the former torque-link mapping on GP0/GP1 is
+retired. The sensor keeps its own bus so the 84 KB microcode upload can never
 stall the 100 Hz BNO055. Full pin table and spare GPIO list are in
 [`wiring.md`](wiring.md).
 
@@ -330,7 +331,7 @@ without a fall. The measured distances and the cable caveat are in
 
 - [ ] Power the Pico with the module unplugged: boot reaches `IDLE` and the dashboard shows `NO SENSOR`; there is no fault and no balance change.
 - [ ] Measure module `VIN` at 5.0 V and its LDO output and idle `SDA`/`SCL` at 3.3 V. Pico GPIO are not 5 V tolerant.
-- [ ] Wire `SDA` GP0, `SCL` GP1, `LPn` GP8 and a common ground; the boot log reports the detected variant and frames appear at the configured rate.
+- [ ] Wire `SDA` GP20, `SCL` GP21, `LPn` GP18 and a common ground; the boot log reports the detected variant and frames appear at the configured rate.
 - [ ] Confirm the 4×4 rows map top-of-frame to row 0 and that `zone_mask` excludes the floor row; adjust the mask if the mounting angle differs.
 - [ ] With wheels lifted, approach from the front: forward is removed at `stop_mm`, steering and reverse still respond, and forward returns after `clear_mm` holds for `release_hold_ms`.
 - [ ] Unplug the sensor while armed: the gate opens, the robot keeps balancing and reports a stale frame rather than a fault.

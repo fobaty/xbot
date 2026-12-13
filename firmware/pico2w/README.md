@@ -28,7 +28,7 @@ hardware. The release manifest is
 [`releases/pico2w/v0.03/MANIFEST.md`](../../releases/pico2w/v0.03/MANIFEST.md).
 
 On top of that pair, `main` adds the forward ToF assist: a pinned pure-Rust
-`vl53-8x8` driver on I2C0 (GP0/GP1, `LPn` on GP8), a host-tested gate in `core/`
+`vl53-8x8` driver on I2C0 (GP20/GP21, `LPn` on GP18), a host-tested gate in `core/`
 and the `TOF 0x09` mission frame that mission 0.1.12 shows on the dashboard. The
 sensor is optional and its hardware bring-up is not done: with nothing attached
 the image boots, balances and drives as `v0.03`, and the gate stays open. This

@@ -76,8 +76,8 @@ GP10 timing marker and GP11 charge detect remain reserved, as recorded in
 `docs/wiring.md`. The RPi-side access point, web API and deployment scripts live
 in `app/xbot-mission/` and `deploy/mission/` and are not part of this firmware.
 
-The forward ToF is wired by `docs/wiring.md` (GP0 I2C0 SDA / GP1 SCL, `LPn` on
-GP8, optional `INT` on GP9) but is not populated on the bench yet. It is
+The forward ToF is wired by `docs/wiring.md` (GP20 I2C0 SDA / GP21 SCL, `LPn` on
+GP18, optional `INT` on GP19) but is not populated on the bench yet. It is
 optional: the task retries independently and the gate stays open without it.
 Physical bring-up steps are in `docs/hardware.md` §10.3.
 

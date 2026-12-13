@@ -183,16 +183,18 @@ async fn main(spawner: Spawner) {
     let i2c = i2c::I2c::new_async(p.I2C1, p.PIN_3, p.PIN_2, Irqs, i2c_config);
     spawn_task!(spawner, imu::imu_task(i2c, config));
 
-    // The ToF owns I2C0 (GP1 SCL / GP0 SDA) so its microcode upload can never
-    // stall the IMU. LPn is driven high explicitly: the module's I2C interface
-    // is only enabled while that line is high. Boot never waits for the sensor;
-    // the task retries and the gate stays open meanwhile.
+    // The ToF owns I2C0 (GP21 SCL / GP20 SDA) so its microcode upload can never
+    // stall the IMU. The pair sits next to LPn on GP18 and the optional INT on
+    // GP19, so the module needs one four-way pigtail. LPn is driven high
+    // explicitly: the module's I2C interface is only enabled while that line is
+    // high. Boot never waits for the sensor; the task retries and the gate
+    // stays open meanwhile.
     let mut tof_i2c_config = i2c::Config::default();
     tof_i2c_config.frequency = config.links.tof_i2c_hz;
-    let tof_i2c = i2c::I2c::new_async(p.I2C0, p.PIN_1, p.PIN_0, Irqs, tof_i2c_config);
+    let tof_i2c = i2c::I2c::new_async(p.I2C0, p.PIN_21, p.PIN_20, Irqs, tof_i2c_config);
     spawn_task!(
         spawner,
-        tof::tof_task(tof_i2c, Output::new(p.PIN_8, Level::High), config)
+        tof::tof_task(tof_i2c, Output::new(p.PIN_18, Level::High), config)
     );
 
     spawn_task!(spawner, balance::balance_task(config));
