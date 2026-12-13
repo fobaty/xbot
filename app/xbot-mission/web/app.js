@@ -34,7 +34,6 @@ const ui = {
   mbChip: el("mb-chip"),
   radioChip: el("radio-chip"),
   webChip: el("web-chip"),
-  telemetryChip: el("telemetry-chip"),
   armChip: el("arm-chip"),
   recChip: el("rec-chip"),
   stop: el("stop"),
@@ -491,14 +490,28 @@ function render() {
   ui.stateChip.textContent = telemetry ? telemetry.stateName : "NO TELEM";
   ui.stateChip.className = "chip " + stateClass(telemetry, stale);
 
-  ui.linkChip.textContent = serverLost
-    ? "SERVER LOST"
-    : link.open
-      ? "LINK OK"
-      : "LINK DOWN";
-  ui.linkChip.className = "chip " + (serverLost || !link.open ? "bad" : "ok");
-  ui.telemetryChip.textContent = telemetry ? `${ageMs} ms` : "NO TELEM";
-  ui.telemetryChip.className = "chip " + (telemetry && !stale ? "ok" : "warn");
+  // HUB carries both the Pico mission link and the TELEMETRY age: the age only
+  // exists when a frame arrived, so one chip avoids a second green light for
+  // the same UART.
+  if (serverLost) {
+    ui.linkChip.textContent = "SERVER LOST";
+    ui.linkChip.className = "chip bad";
+    ui.linkChip.title = "The Raspberry Pi no longer answers this browser";
+  } else if (!link.open) {
+    ui.linkChip.textContent = "HUB DOWN";
+    ui.linkChip.className = "chip bad";
+    ui.linkChip.title = "Raspberry Pi ↔ Pico mission UART is closed";
+  } else if (!telemetry) {
+    ui.linkChip.textContent = "HUB NO TELEM";
+    ui.linkChip.className = "chip warn";
+    ui.linkChip.title = "The UART is open but no TELEMETRY frame has arrived yet";
+  } else {
+    ui.linkChip.textContent = `HUB ${ageMs} ms`;
+    ui.linkChip.className = "chip " + (stale ? "warn" : "ok");
+    ui.linkChip.title =
+      `Last TELEMETRY frame from the Pico ${ageMs} ms ago; ` +
+      `stale after ${limits.telemetryTimeoutMs} ms`;
+  }
 
   const detailAge = detail ? snapshot.detailAgeMs + snapshotDrift() : 0;
   // DETAIL is produced at 10 Hz; two telemetry windows without one means the
@@ -1043,30 +1056,30 @@ function renderLinkChips(detail, detailFresh, limits) {
   // Pico ↔ mainboard. The Pico refuses an arm when feedback is older than the
   // command timeout, so the chip uses the same threshold instead of guessing.
   if (!detail) {
-    ui.mbChip.textContent = "MB --";
+    ui.mbChip.textContent = "MOTOR --";
     ui.mbChip.className = "chip";
-    ui.mbChip.title = "Pico ↔ mainboard: no detail frame yet";
+    ui.mbChip.title = "Pico ↔ motor mainboard: no detail frame yet";
   } else if (!detailFresh) {
-    ui.mbChip.textContent = "MB ?";
+    ui.mbChip.textContent = "MOTOR ?";
     ui.mbChip.className = "chip warn";
-    ui.mbChip.title = "Pico ↔ mainboard: detail frame is stale";
+    ui.mbChip.title = "Pico ↔ motor mainboard: detail frame is stale";
   } else if (detail.mainboardAgeMs == null) {
-    ui.mbChip.textContent = "MB --";
+    ui.mbChip.textContent = "MOTOR --";
     ui.mbChip.className = "chip bad";
-    ui.mbChip.title = "Pico ↔ mainboard: no feedback frame";
+    ui.mbChip.title = "Pico ↔ motor mainboard: no feedback frame";
   } else if (detail.statusCode !== 0) {
-    ui.mbChip.textContent = "MB FAULT";
+    ui.mbChip.textContent = "MOTOR FAULT";
     ui.mbChip.className = "chip bad";
     ui.mbChip.title =
-      `mainboard reports ${detail.mainboardStatus || `code ${detail.statusCode}`}`;
+      `motor board reports ${detail.mainboardStatus || `code ${detail.statusCode}`}`;
   } else if (detail.mainboardAgeMs <= limits.commandTimeoutMs) {
-    ui.mbChip.textContent = "MB OK";
+    ui.mbChip.textContent = "MOTOR OK";
     ui.mbChip.className = "chip ok";
-    ui.mbChip.title = `mainboard feedback ${detail.mainboardAgeMs} ms old`;
+    ui.mbChip.title = `motor feedback ${detail.mainboardAgeMs} ms old`;
   } else {
-    ui.mbChip.textContent = "MB LATE";
+    ui.mbChip.textContent = "MOTOR LATE";
     ui.mbChip.className = "chip warn";
-    ui.mbChip.title = `mainboard feedback ${detail.mainboardAgeMs} ms old; limit ${limits.commandTimeoutMs} ms`;
+    ui.mbChip.title = `motor feedback ${detail.mainboardAgeMs} ms old; limit ${limits.commandTimeoutMs} ms`;
   }
 
   const radio = snapshot.radio;
