@@ -41,10 +41,8 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
 | ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O, I²C `0x29`, `VIN` from the fused LM2596HVS 5.0 V branch | Forward obstacle assist |
-| Indicator (**added**) | 1 | WS2812B-compatible smart LED, currently a single pixel, 5.0 V `VDD`, GP6 data through a 74AHCT125 level shifter | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, orange fault pulse, amber low-pack tick, violet link-loss pulse; display-only |
-| Level shifter (**needed**) | 1 | 74AHCT125 or 74AHCT1G125, TTL input thresholds, 5.0 V supply, 3.3 V input to 5.0 V output | WS2812B data line; listed under **Not yet owned** in [`bom.md`](bom.md) |
+| Indicator (**added**) | 1 | WS2812B-compatible smart LED, currently a single pixel, `VDD` from the fused 5.0 V branch through a silicon diode, GP6 data direct | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, orange fault pulse, amber low-pack tick, violet link-loss pulse; display-only |
 | DC-DC (**added**) | 1 | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module |
-| Protection (**added**) | 1 | Main fuse about 30–40 A, latching kill switch in the battery line | Hardware emergency stop |
 
 **Discarded:** both sideboards, the deck and the plastic covers. The sideboards
 contain their own MCU, an MPU6050-class IMU, the battery LEDs and optical
@@ -137,7 +135,7 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | IMU | I2C1 on GP2 SDA / GP3 SCL | BNO055 | `robot.toml` for rate |
 | Forward ToF | I2C0 on GP20 SDA / GP21 SCL, `LPn` on GP18, `INT` optional on GP19 | VL53L5CX-class module | `robot.toml` for rate and gate |
 | Mission computer | PIO UART on GP16 TX / GP17 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
-| Motion indicator | PIO0 SM2 on GP6 | WS2812B `DIN` through 74AHCT125 | `robot.toml` for threshold and blink |
+| Motion indicator | PIO0 SM2 on GP6 | WS2812B `DIN` direct; strip `VDD` through a silicon diode | `robot.toml` for threshold and blink |
 | Charge detect | GP11 in | STM32 PA12 candidate | Reserved, unimplemented in step 4 |
 | Console | USB CDC-ACM | Host PC | `xbot-console`, debug only |
 | Programming | SWD from the Raspberry Pi (primary); USB mass storage (BOOTSEL) fallback | Pi / host PC | OpenOCD writes and verifies the ELF; `picotool` converts and verifies the UF2 fallback |
@@ -209,8 +207,6 @@ chosen path must prevent driving away with the cable attached.
 
 | Item | Requirement | Reason |
 |---|---|---|
-| Main fuse | about 30–40 A | Protect pack and harness |
-| Kill switch | Latching, in the battery line, reachable in a fall | The only stop that works when firmware hangs |
 | DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF, WS2812B strip and the LiDAR adapter; everything except the mainboard |
 
 The buck is the only supply for added electronics. The STM32F103 mainboard stays
@@ -220,7 +216,9 @@ disturbance; hardening and splitting that rail is W2 in [`plan.md`](plan.md).
 
 Do not power the Pico from the mainboard's internal 5 V rail without measuring
 headroom and inrush. The power button is not an emergency stop: the firmware
-holds the latch on PA5, while the hardware kill switch is the real safety path.
+holds the latch on PA5. No main fuse and no kill switch are fitted on the
+current build, so a firmware hang has no hardware cutoff; disconnect the pack to
+remove power.
 
 ## 6. Radio link
 
@@ -229,8 +227,8 @@ holds the latch on PA5, while the hardware kill switch is the real safety path.
 | Transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels |
 | Receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output |
 | Link | CRSF on Pico UART1, rate in `robot.toml`, 3.3 V logic |
-| Arming | USB console heartbeat (`OPERATOR ON` + `ARM`), radio arm switch, or the web mission heartbeat with its explicit ARM click |
-| Failsafe | Set on the transmitter; loss of frames zeroes radio setpoints and keeps the robot balancing. Returning radio input needs a fresh arm-switch edge ([`plan.md`](plan.md) D7) |
+| Arming | USB console heartbeat (`OPERATOR ON` + `ARM`), radio arm switch with the throttle down and the steer centred, or the web mission heartbeat with its explicit ARM click |
+| Failsafe | Not bench-tested yet ([`plan.md`](plan.md) R5); loss of frames zeroes radio setpoints and keeps the robot balancing. Returning radio input needs a fresh arm-switch edge ([`plan.md`](plan.md) D7) |
 
 Both ends are bound on the same ExpressLRS major version; the channel map and
 failsafe are in [`protocol.md`](protocol.md). Measured on the assembled set:
@@ -306,8 +304,9 @@ a stopped heartbeat disarms. Its text line protocol is in [`protocol.md`](protoc
 Complete these in order. This is a procedure, not a fact owner: pin and cable
 facts are in [`wiring.md`](wiring.md), numbers in `robot.toml`, wire bytes in
 [`protocol.md`](protocol.md) and safety rules in [`safety.md`](safety.md). Every
-powered step requires explicit approval, wheels lifted and the kill switch
-reachable. The full command sequence is in [`getting-started.md`](getting-started.md).
+powered step requires explicit approval, wheels lifted and the pack disconnect
+within reach. The full command sequence is in
+[`getting-started.md`](getting-started.md).
 
 ### 10.1 Power-off inspection
 
@@ -315,9 +314,8 @@ reachable. The full command sequence is in [`getting-started.md`](getting-starte
 - [ ] Pico, mainboard and mission computer share exactly one star-point ground; no second return path through USB.
 - [ ] Left-cable signals between `PA2`/`PA3` and `GP13`/`GP12` match `wiring.md` at 3.3 V.
 - [ ] XR1 TX/RX pads, BNO055 address and charge-detect routing match `wiring.md`.
-- [ ] GP6 reaches the pixel `DIN` only through the 74AHCT125; the strip `VDD` sits on the fused 5.0 V branch and its return is the star point.
+- [ ] GP6 drives the pixel `DIN` directly; the strip `VDD` comes from the fused 5.0 V branch through a silicon diode and its return is the star point.
 - [ ] Mainboard UART rate matches the pinned firmware source and `robot.toml` `[links]`.
-- [ ] Kill switch is in the battery line and reachable.
 
 ### 10.2 Bring-up, wheels lifted
 
@@ -326,7 +324,8 @@ reachable. The full command sequence is in [`getting-started.md`](getting-starte
 - [x] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
 - [x] Pico is flashed over SWD from the Raspberry Pi and verified against flash (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
 - [x] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.
-- [ ] Radio is bound on the same ELRS major version; channel map, arm gate and failsafe verified; `[radio]` in `robot.toml` updated from the channel monitor. Optional for bench work: the console is the arming authority until this is done.
+- [x] Radio is bound on the same ELRS major version; channel map and arm gate calibrated from the channel monitor, and `[radio]` in `robot.toml` updated.
+- [ ] Transmitter failsafe, drive directions, neutral and range verified (`plan.md` R5, R7, R8).
 - [x] Equilibrium pitch recorded as `[control] pitch_trim_deg` and `[control]` gains present, before arming is enabled.
 
 On the rope, with the wheels loaded: a settled hold stays inside 1.3° rms, and
@@ -346,13 +345,15 @@ without a fall. The measured distances and the cable caveat are in
 
 ### 10.4 Motion indicator bring-up
 
-Do not connect `DIN` until the shifter is in place: GP6 must never drive a
-5.0 V-powered WS2812B directly.
+GP6 drives `DIN` directly. The strip `VDD` is fed from the 5.0 V branch through
+a silicon diode, which drops the rail to about 4.3 V and lowers the pixel's
+input high threshold to about 3.0 V, so the 3.3 V GPIO is enough. Never power
+the strip at a full 5.0 V with GP6 data direct.
 
-- [ ] 74AHCT125 (or 74AHCT1G125) is fitted: `VCC` on the 5.0 V branch, used `OE` low, unused gates disabled with `nOE` high and inputs at ground, 100 nF at the package.
-- [ ] With the pixel disconnected, GP6 toggles between 0 and 3.3 V and `1Y` between 0 and 5.0 V.
-- [ ] The strip `VDD` comes from the fused 5.0 V branch and its ground returns to the star point, not through the Pico.
-- [x] With no mainboard connected, `LED BLUE`, `LED RED` and `LED OFF` light and clear the pixel from the USB console, and `LED AUTO` returns it to the status policy. Bench run on VBUS through the 1N4007 only, so this confirms the firmware path and the pixel, not the shifter.
+- [ ] The diode (1N4007 or equivalent) sits in the `VDD` line, and the strip `VDD` measures about 4.3 V.
+- [ ] With the pixel disconnected, GP6 toggles between 0 and 3.3 V.
+- [ ] The strip `VDD` comes from the fused 5.0 V branch through the diode and its ground returns to the star point, not through the Pico.
+- [x] With no mainboard connected, `LED BLUE`, `LED RED` and `LED OFF` light and clear the pixel from the USB console, and `LED AUTO` returns it to the status policy. Bench run on VBUS through the 1N4007 only, so this confirms the firmware path and the pixel, not the data-level margin.
 - [ ] Armed with a live mainboard, the pixel blinks yellow at standstill and blue/red when the wheels turn; `DISARM` returns it to steady dim green; a latched fault replaces any of them with the orange double pulse.
 - [x] Boot sweeps red, green and blue at full brightness, 120 ms each, then follows the status policy; disarmed afterwards is steady dim green, armed is the yellow blink. Sweep and disarmed colour confirmed on the diode bench setup; the blink codes still need a live mainboard.
 - [ ] Unplug the mainboard link while armed: the pixel turns violet instead of showing stale motion.

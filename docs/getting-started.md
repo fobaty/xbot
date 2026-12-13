@@ -32,9 +32,10 @@ navigation loop in-process. The LiDAR driver, navigation core, JSONL recorder
 and offline mapping tool are code-complete and host-tested without the sensor;
 the 30-minute LiDAR soak, the `[geometry]` bench measurements and a room run are
 still pending, and nothing in that path can arm the robot or enter the balance
-loop. The radio has not been bound or verified on hardware. The
-STM32 Rust port in `firmware/stm32f103/r-foc/` builds and is host-tested, but it
-is not validated on the mainboard.
+loop. The radio is bound, its `[radio]` map and arm interlock are calibrated,
+and reverse from the transmitter is still backlog. The STM32 Rust port in
+`firmware/stm32f103/r-foc/` builds and is host-tested, but it is not validated
+on the mainboard.
 
 ## 1. Install the tools
 
@@ -57,10 +58,11 @@ in [`firmware/stm32f103/SOURCES.md`](../firmware/stm32f103/SOURCES.md).
 - [`docs/wiring.md`](wiring.md) — every pin, cable, pad and voltage; both donor sideboards stay disconnected.
 - [`docs/hardware.md` §10](hardware.md#10-bench-checklist) — the bench checklist, in the order it must be done.
 
-Non-negotiables: wheels lifted, kill switch reachable, no second ground path
-through USB, no powered run without explicit approval. Arming needs the
-`[control]` gains and home; the console arms on a heartbeat, the RC transmitter
-is an optional second authority, and the web mission service requests arming
+Non-negotiables: wheels lifted, the pack disconnect within reach, no second
+ground path through USB, no powered run without explicit approval. Arming needs
+the `[control]` gains and home; the console arms on a heartbeat, the RC
+transmitter is an optional second authority, and the web mission service
+requests arming
 with its own heartbeat and the same Pico safety gate; its DISARM/STOP asks for
 an explicit IDLE instead of only dropping thrust.
 
@@ -94,11 +96,12 @@ disconnected, confirm the single star-point ground, confirm the left-cable
 signals against `docs/wiring.md`, and check XR1 pads, BNO055 address and
 charge-detect routing. Confirm the LM2596HVS output is 5.0 V before it reaches
 the Pico, the Raspberry Pi, the XR1, the BNO055, the ToF or the indicator pixel;
-it feeds every added board except the mainboard. Fit the 74AHCT125 between GP6
-and the pixel `DIN`: the pixel is a 5 V part and taking its `DIN` straight from
-a 3.3 V GPIO is out of specification. That shifter is the one part still listed
-under **Not yet owned** in [`bom.md`](bom.md). Keep the kill switch in the
-battery line and reachable. Nothing in this step is powered.
+it feeds every added board except the mainboard. Feed the pixel `VDD` from that
+branch through a silicon diode and drive `DIN` from GP6 directly: the diode drop
+brings `VDD` to about 4.3 V, which puts the input high threshold near 3.0 V and
+keeps the 3.3 V data level valid. [`wiring.md`](wiring.md) owns the diode and
+threshold details. No hardware kill switch is fitted, so keep the pack
+disconnect within reach. Nothing in this step is powered.
 
 ## 5. Flash the STM32F103 mainboard
 
@@ -225,8 +228,9 @@ Once `[control]` carries gains and a home pitch is recorded — compiled in
 `robot.toml` or captured in RAM from the web page — the console can arm without
 the radio:
 
-1. Wheels on the ground, held by hand or on a stand, kill switch reachable, and
-   a single ground path through USB (isolator or battery-powered host).
+1. Wheels on the ground, held by hand or on a stand, pack disconnect within
+   reach, and a single ground path through USB (isolator or battery-powered
+   host).
 2. Tick **Operator consent**, then press **ARM**. The firmware accepts only in
    `IDLE` with fresh IMU/mainboard data and a tilt inside `tilt_limit_deg`.
    Both wheels are held at zero for `[control] arm_settle_ms` while the
@@ -396,9 +400,10 @@ The reference `MAX_ANGLE_CONTROL` was 10°; this robot uses
 
 ## 10. First powered run
 
-Only after steps 1–9, and only with explicit approval: wheels lifted, kill
-switch reachable, no USB ground loop, and a clear record of what changed. Close
-the remaining items in [`docs/hardware.md` §10.5](hardware.md#105-open-powered-run-tests).
+Only after steps 1–9, and only with explicit approval: wheels lifted, pack
+disconnect within reach, no USB ground loop, and a clear record of what
+changed. Close the remaining items in
+[`docs/hardware.md` §10.5](hardware.md#105-open-powered-run-tests).
 The optional forward ToF has its own bring-up in
 [§10.3](hardware.md#103-forward-tof-bring-up); finish the throttle-sign check in
 §9 before trusting its gate in a powered run.

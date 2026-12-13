@@ -112,7 +112,7 @@ chain, the inactivity counter and the end-of-iteration state update.
   `SIDEBOARD_SERIAL_USART2/3` or a USART3 variant, none of which this build
   defines.
 - Hardware validation on the mainboard (step 9 in `PORT_PLAN.md`): wheels
-  lifted, kill switch reachable, explicit approval required.
+  lifted, pack disconnect within reach, explicit approval required.
 
 ## Build and verify
 
@@ -146,4 +146,4 @@ deploy/swd/flash-stm32.sh firmware/stm32f103/r-foc/target/thumbv7m-none-eabi/rel
 ```
 
 Flashing the robot needs explicit approval, and bench work starts with the
-wheels lifted and the kill switch reachable.
+wheels lifted and the pack disconnect within reach.

@@ -37,7 +37,7 @@ The indicator proves the same rule from the other side: the pixel task sweeps
 red, green and blue at full brightness at boot, then polls every 20 ms and logs
 one `indicator RRGGBB` line for each policy or override colour change. A dark
 pixel with no such line means the firmware never asked for light; a line with a
-dark pixel means the wiring, the supply or the level shifter. The sweep and the
+dark pixel means the wiring or the supply. The sweep and the
 forced colours work without a mainboard, so the indicator can be checked before
 the robot is assembled.
 
@@ -62,7 +62,7 @@ Only these connections are populated on the bench so far:
   SETPOINT ingest with the arm-flag heartbeat, sequence/age/range validation and
   deferred TELEMETRY output carrying state, authority bits and the last arm
   rejection. Telemetry does not require a fresh setpoint.
-- GP6 → WS2812B motion and status indicator through a 74AHCT125 level shifter:
+- GP6 → WS2812B motion and status indicator, `VDD` through a silicon diode:
   PIO0 SM2, DMA_CH4. Blue blinking while the measured forward speed is positive,
   red while it is negative, yellow blink in `BALANCE`/`DAMPING` with no motion,
   dim green when disarmed, violet for a lost mainboard link, amber for a pack at
@@ -141,4 +141,4 @@ replies are owned by `docs/protocol.md`; the full bring-up order is in
 `docs/getting-started.md`.
 
 No flashing, powered run, or arming without explicit approval. Bench runs start
-with wheels lifted and the kill switch reachable.
+with wheels lifted and the pack disconnect within reach.

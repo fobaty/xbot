@@ -232,7 +232,8 @@ that is 0.4 ms, 0.04 % of one core; the Zero 2 W figure is the one that answers
 5. Record the measured supply current and add it to the power budget.
 
 Only after these steps does `/scan` feed a map. Every powered step follows
-[`safety.md`](safety.md): wheels lifted, kill switch reachable, explicit approval.
+[`safety.md`](safety.md): wheels lifted, the pack disconnect within reach,
+explicit approval.
 
 ## 11. Open items
 

@@ -113,8 +113,9 @@ cargo clippy --all-targets -- -D warnings
 ```
 
 Whole-tree gates from the repository root stay as in `AGENTS.md`. On-hardware
-validation needs explicit approval, wheels lifted and the kill switch reachable.
-A parity run compares the two builds on the bench before the C tree is retired.
+validation needs explicit approval, wheels lifted and the pack disconnect within
+reach. A parity run compares the two builds on the bench before the C tree is
+retired.
 
 ## Limits of this process
 

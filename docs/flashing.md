@@ -36,12 +36,12 @@ stays the rollback baseline.
 
 ## 2. Safety and power state
 
-Every powered step needs explicit approval. Wheels lifted, kill switch reachable,
-and no second ground path through USB.
+Every powered step needs explicit approval. Wheels lifted, pack disconnect
+within reach, and no second ground path through USB.
 
 | Target | Robot power while flashing | Host connection |
 |---|---|---|
-| STM32F103 | Battery connected through the kill switch; board powered by the power button | ST-Link on SWDIO, SWCLK and GND, or the Pi SWD link (§4.5); no Pico USB |
+| STM32F103 | Battery connected; board powered by the power button | ST-Link on SWDIO, SWCLK and GND, or the Pi SWD link (§4.5); no Pico USB |
 | Pico 2 W (SWD, primary) | Pico on its own supply, Pi on its own supply | GND, SWDIO and SWCLK only; no USB data cable |
 | Pico 2 W (USB, fallback) | Robot power off; USB is the only source, or use a USB isolator | USB data cable to the host; no battery ground loop |
 
@@ -131,7 +131,8 @@ recorded patches. Build output is ignored by git.
 
 ### 4.3 Write the image
 
-With the wheels lifted, the kill switch reachable, and the battery connected:
+With the wheels lifted, the pack disconnect within reach, and the battery
+connected:
 
 1. Press and hold the mainboard power button.
 2. Run the write, using either the frozen BIN or the local build:
@@ -179,8 +180,8 @@ writes the mainboard. The wiring, host setup and resistor are the Pico SWD link 
 the battery and the Pi from its own supply; do not add a USB data cable or a 3.3 V
 wire.
 
-With the wheels lifted, the kill switch reachable, and the battery connected, hold
-the power button and run:
+With the wheels lifted, the pack disconnect within reach, and the battery
+connected, hold the power button and run:
 
 ```sh
 # Frozen release
@@ -205,7 +206,7 @@ frozen release the file must match
 
 | Symptom | Check |
 |---|---|
-| `st-info --probe` finds nothing | Board power button held, battery and kill switch, SWDIO/SWCLK not swapped, common GND, ST-Link driver |
+| `st-info --probe` finds nothing | Battery connected, power button held, SWDIO/SWCLK not swapped, common GND, ST-Link driver |
 | Probe works but write fails | Disconnect Pico USB and other USB devices; retry with the button held; check the BIN path and address `0x8000000` |
 | Write completes but no feedback | Power-cycle, confirm `VARIANT_USART` build, check the left-cable UART pins against `wiring.md` |
 | Board resets during write | The power button was released too early; repeat with it held through the whole write |
@@ -302,7 +303,7 @@ Commands and replies are owned by [`protocol.md`](protocol.md#usb-console-text-p
 ### 5.5 SWD troubleshooting
 
 On the robot the same check costs one click: the **Settings** page of
-`xbot-mission` carries a read-only **Debug link (SWD)** card. It attaches
+`xbot-mission` carries a read-only **Hub SWD (Pico2w)** card. It attaches
 OpenOCD on the Pi's SPI0 link, reports the DPIDR, both targets, the `DHCSR`
 core state, the uptime and the last reset cause, and never halts or writes the
 Pico. A red `cannot read IDR` there means the same wiring fault as a failed

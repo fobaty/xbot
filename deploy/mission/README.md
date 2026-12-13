@@ -376,14 +376,14 @@ service only loses the tile.
   `MISSION_FLAG_DISARM` bit, so the Pico leaves `BALANCE` for `IDLE`. The bit is
   a burst of five frames repeated once per second until telemetry reports
   `IDLE`, so it stops a balancing robot without cancelling a console or radio
-  session on every later frame. It is not the emergency stop; the hardware kill
-  switch remains the emergency path.
+  session on every later frame. It is not the emergency stop; the pack
+  disconnect remains the only emergency path.
 - A lost UART, stale telemetry or a Pico disarm clears the web request. The
   service never retries an arm automatically.
 
 ## Bench test matrix
 
-Run with the wheels lifted and the kill switch reachable.
+Run with the wheels lifted and the pack disconnect within reach.
 
 | Case | Expected |
 |---|---|
@@ -415,7 +415,7 @@ Run with the wheels lifted and the kill switch reachable.
   network.
 - The page is served over plain HTTP on a local network. Anyone with the
   password can drive while the robot is mission-armed; keep the AP password and
-  web password secret and use the kill switch for emergencies.
+  web password secret and disconnect the pack for emergencies.
 - The LiDAR adapter gets `/dev/xbot-lidar` from a udev rule installed by
   `install.sh`; the service opens it when `[lidar] enabled = true` and retries
   with backoff. An absent sensor only affects the LiDAR tile.

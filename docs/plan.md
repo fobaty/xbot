@@ -21,7 +21,7 @@ frozen images in [`releases/`](../releases/README.md).
   disabled until the safety review in [`apps.md`](apps.md) §11. The contract is
   owned by [`apps.md`](apps.md), not by this list.
 - No powered run, flash, push, publish or deploy without explicit approval. Bench
-  work starts with wheels lifted and the kill switch reachable.
+  work starts with wheels lifted and the pack disconnect within reach.
 - A task is done only when its code, tests and source-of-truth documents are
   updated together. No stubs presented as implemented.
 - Every task that changes bytes, pins or numbers updates the owning document in
@@ -129,7 +129,7 @@ explicit ARM click, but the Pico applies the same gains, home, fresh-sensor and
 tilt gate as the console and refuses while another authority is armed. The web
 lease and the Pico authority window are independent deadmen. The web UI must
 release its own setpoints on tab hide, blur, network loss or service loss, and
-must not present STOP as an emergency stop; the kill switch remains the
+must not present STOP as an emergency stop; the pack disconnect remains the
 emergency path. The automation layer in § A inherits the same rule and adds no
 new arming path.
 
@@ -324,7 +324,7 @@ gate already accepts 64-zone slices, so only the wire format would change.
 
 The sensor is an assist, not a safety-rated interlock. It may only remove
 forward motion; it never arms, never raises a speed limit and never replaces the
-kill switch. Sensor loss is a warning, not a fault that disables the robot,
+pack disconnect. Sensor loss is a warning, not a fault that disables the robot,
 unless the safety review decides otherwise.
 
 | ID | Task | Status | Done when |
@@ -335,7 +335,7 @@ unless the safety review decides otherwise.
 | T4 | Pico task: pinned pure-Rust `vl53-8x8` driver on I2C0, boot-time upload off the balance path, latest-value snapshot and retry logging | code complete, hardware unverified | Boot never waits for the sensor; 4×4 at the configured rate; I2C errors retry without touching the control loop; the balance-step timing is unchanged |
 | T5 | Host-tested obstacle gate in `xbot-core`: masked zones, enter/clear hysteresis, staleness; applied after arbitration and before the controller | done | Tests cover trigger, hysteresis, floor mask, invalid target status and a stale sensor; the gate zeroes the setpoint, never the bridges |
 | T6 | `TOF` mission frame `0x09` (4×4 distance and status) plus a dashboard tile; no `DETAIL` change | done | Golden tests on both sides; unknown-type hosts ignore it; the tile shows frame age and the blocked flag |
-| T7 | Safety review: trigger semantics, reverse escape, sensor-loss policy and radio interaction | in review | `safety.md` defines the gate; operator takeover and kill switch are unchanged; `[tof] enabled` stays one flip away |
+| T7 | Safety review: trigger semantics, reverse escape, sensor-loss policy and radio interaction | in review | `safety.md` defines the gate; operator takeover and the pack-disconnect rule are unchanged; `[tof] enabled` stays one flip away |
 
 T3 is a temporary bench step. It de-risks the module and the microcode upload but
 does not create a second control path.
@@ -356,10 +356,10 @@ priority order.
 
 | ID | Task | Status | Done when |
 |---|---|---|---|
-| L1 | Wire GP6 through a 74AHCT125 to the pixel `DIN`, power the strip from the fused 5.0 V branch, record it in `wiring.md` and `hardware.md` | done | Pin, shifter, conductor and power rows are recorded; `bom.md` lists the shifter under **Not yet owned** |
+| L1 | Wire GP6 directly to the pixel `DIN` and feed the strip from the fused 5.0 V branch through a silicon diode, record it in `wiring.md` and `hardware.md` | done | Pin, diode, conductor and power rows are recorded; `bom.md` lists the diode as owned |
 | L2 | Host-tested indication policy in `xbot-core`: measured direction, strict priority ladder, fixed status codes and `[indicator]` tunables | done | Tests cover the threshold, the deadband, brightness scaling, blink phase and every code's priority |
 | L3 | Pico task: PIO0 SM2 with one DMA channel, 20 ms poll, console override, boot sweep and one log line per colour change | code complete, hardware partly verified | Boot sweeps red/green/blue without a console; `LED BLUE`, `LED RED` and `LED OFF` light the pixel; `LOG ON` shows `indicator RRGGBB` for each policy or override change |
-| L4 | Fit the 74AHCT125/1G125 and move the strip to the fused branch ground and supply | planned | GP6 toggles 0–3.3 V and `1Y` 0–5.0 V; the pixel runs from the buck branch with the star-point return |
+| L4 | Measure the diode-reduced `VDD` and the `DIN` high level on the powered build | planned | `VDD` sits near 4.3 V, the `DIN` high level reaches about 3.0 V, and the pixel runs from the fused branch with the star-point return |
 | L5 | Verify motion and status codes on a powered run with a live mainboard | planned | Forward blinks blue, reverse red, armed standstill blinks yellow, disarmed glows dim green; unplugging the link turns the pixel violet and a latched fault shows the double pulse |
 
 ## V — Firmware versions and rollback
@@ -414,8 +414,8 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 ## Out of scope for now
 
 - Arming or direct motor control from the mission computer or web UI.
-- Full autonomous operation without a human arm authority and a hardware kill
-  switch.
+- Full autonomous operation without a human arm authority and a physical pack
+  disconnect.
 - Remote internet control, OTA updates and any cloud dependency in the control
   path. A future cloud LLM may propose validated intents, but it never gains
   control authority.

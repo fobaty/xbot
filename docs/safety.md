@@ -15,15 +15,17 @@ BOOT → SELF_TEST → IDLE → BALANCE → DAMPING → FAULT → SHUTDOWN
 |---|---|---|
 | `BOOT` | Power applied | Clock, ADC and links initialised |
 | `SELF_TEST` | `BOOT` complete | All self-tests pass → `IDLE`; failure → `FAULT` |
-| `IDLE` | `SELF_TEST` passed, disarmed | Console arm heartbeat or radio arm, gains present, healthy links → `BALANCE` |
+| `IDLE` | `SELF_TEST` passed, disarmed | Console, radio or mission arm request, gains present, healthy links → `BALANCE` |
 | `BALANCE` | Arm request accepted | Disarm → `IDLE`; tilt cutoff → `DAMPING`; fault → `FAULT` |
 | `DAMPING` | Tilt cutoff | Tilt back in range → `BALANCE`; timeout → `FAULT` |
 | `FAULT` | Any latched fault or E-stop | Fault cleared and explicit recovery → `IDLE` |
 | `SHUTDOWN` | Charger detected or commanded shutdown | Power removed |
-| `E_STOP` | Kill switch asserted | Latched; cleared only by explicit reset with kill switch released |
+| `E_STOP` | Latched E-stop event | Latched; cleared only by explicit reset |
 
-The kill switch is hardware-independent of firmware. The charger interlock and
-tilt cutoff override every setpoint source.
+The state machine reserves a latched `E_STOP` state, but no kill switch is
+fitted or wired on the current build, so the event has no hardware source.
+Removing power means disconnecting the pack. The charger interlock and tilt
+cutoff override every setpoint source.
 
 ## Arming authorities
 
@@ -44,7 +46,7 @@ Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
 full scale and the pitch rate below 8 °/s, so it records the stance the
 controller already balances with almost no correction; fewer than 10 such
 samples is a rejection. Neither mode overrides the tilt limit, and an arm,
-disarm, tilt cutoff, kill switch or watchdog event cancels a capture in
+disarm, tilt cutoff, E-stop or watchdog event cancels a capture in
 progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
@@ -57,7 +59,7 @@ into positive feedback. Do those checks before the first armed run.
   deadman: the console repeats `ARM` at 10 Hz and the firmware disarms after
   `console_arm_timeout_ms` without one. `DISARM`, `OPERATOR OFF`, a USB
   disconnect, a critical fault or `E_STOP` stop it immediately.
-- **Radio (optional, later)** — the transmitter arms with its own switch edge;
+- **Radio (optional)** — the transmitter arms with its own switch edge;
   an idle transmitter does not cancel a console session. An arm edge is accepted
   only with the left stick at the bottom of its travel and the right stick
   centred, so arming never adds a speed or turn step; a refused edge needs the
@@ -85,9 +87,9 @@ Automation and the application catalog are not an arming authority. A version 1
 task may only log, wait and publish mission events; a definition that names a
 motion, LED, audio or camera step is rejected. Any future motion capability is
 allowed only inside an operator-held mission lease, with the same Pico gate,
-operator takeover, STOP and kill-switch rules. The design and its review gate
-are in [`apps.md`](apps.md) §11. A task fault releases its lease and never leaves
-a stale setpoint.
+operator takeover, STOP and pack-disconnect rules. The design and its review
+gate are in [`apps.md`](apps.md) §11. A task fault releases its lease and never
+leaves a stale setpoint.
 
 Releasing the last authority drops every setpoint but keeps the state, so a
 heartbeat gap removes thrust without removing stability. An explicit stop from
@@ -98,7 +100,7 @@ versa. A Pico fault or `E_STOP` always wins and clears every source.
 A disarmed robot still reports telemetry, and `MOTOR` remains the only
 open-loop way to energise the motors while disarmed. The web STOP is not an
 emergency stop: it zeroes mission setpoints and latches web ARM off, while the
-hardware kill switch remains the emergency path.
+pack disconnect remains the only emergency path.
 
 ## Forward obstacle assist
 
@@ -136,7 +138,7 @@ latched fault, a low pack, a lost mainboard link, measured motion, the armed-sti
 state and the disarmed state, in that priority order, and it is driven by its own
 task outside the control path. Nothing it shows changes a state, a limit or an
 arm decision, and its absence proves nothing: a dark or wrong pixel may mean a
-disabled indicator, an unplugged strip or a failed data line. The kill switch and
+disabled indicator, an unplugged strip or a failed data line. The Pico state and
 the console state remain the authority.
 
 Because the codes are learned patterns rather than measurements, their timings
@@ -173,11 +175,11 @@ indicator code timings are patterns, not limits, so they stay fixed in
 ## Bench rules
 
 - No powered run without explicit approval.
-- Wheels lifted and kill switch reachable for every bench step.
-- Console arming is the bench path until the radio is bound; the web mission
-  authority is an equivalent third path and still needs `[control]` gains, a
-  home pitch (compiled or captured), fresh sensors and the explicit ARM click.
-  A captured home is RAM only and is lost on reboot. Every run
+- Wheels lifted and the pack disconnect within reach for every bench step.
+- Console arming is the bench path. The radio arm switch and the web mission
+  authority are equivalent paths: both need `[control]` gains, a home pitch
+  (compiled or captured) and fresh sensors, and the page also needs the explicit
+  ARM click. A captured home is RAM only and is lost on reboot. Every run
   starts with `[control] speed_limit` well below full authority. Each session
   begins with `[control] arm_settle_ms` of zero wheel command, because the
   mainboard enables its bridges only while both commands are below 50 units.

@@ -133,8 +133,8 @@ touches the mission link.
   explicit `MISSION_FLAG_DISARM` bit so the Pico leaves `BALANCE` for `IDLE`.
   The bit travels as a short burst retried once per second until telemetry
   confirms `IDLE`; leaving it asserted would cancel any console or radio
-  authority on every frame. Neither button is the emergency stop: the hardware
-  kill switch remains that path.
+  authority on every frame. Neither button is the emergency stop: disconnecting
+  the pack remains that path.
 - The Drive card shows the attitude horizon and the compass rose side by side,
   with the drive stick below them. The Chassis card carries the state, the
   battery, the last Pico fault and the pitch/roll/wheel detail.
@@ -170,14 +170,14 @@ touches the mission link.
   archive under `[logging] directory` and mirrored to the **Live log** panel;
   telemetry and detail rows can be hidden there. DETAIL is archived every tenth
   frame (1 Hz at the 10 Hz link rate); the page still shows every frame.
-- The Network panel lists interfaces, scans and connects through `nmcli`. It
-  opens from the top bar as a settings dialog, not as a permanent dashboard
-  card. For `wlan0` and `uap0` it shows the role (`station` or `access point`),
-  the SSID it is attached to or serves, the channel, frequency and current
-  signal quality; an Ethernet link shows its address instead. It also lists the
-  clients associated with the access point and the saved station profiles, with
-  actions to switch or delete them.
-- The **Mainboard (STM32)** card on the Settings page surfaces what the Pico
+- The Network card leads the Settings page and spans the full width. It lists
+  interfaces, scans and connects through `nmcli`. For `wlan0` and `uap0` it
+  shows the role (`station` or `access point`), the SSID it is attached to or
+  serves, the channel, frequency and current signal quality; an Ethernet link
+  shows its address instead. It also lists the clients associated with the
+  access point and the saved station profiles, with actions to switch or delete
+  them, plus a join form for a new network.
+- The **Motor (STM32)** card on the Settings page surfaces what the Pico
   receives in the 30-byte feedback frame: the decoded `status_code_mcb_t`
   fault (battery, over-temperature, either hall sensor, inactivity) with the
   raw code kept visible when it is unknown, the feedback age against
@@ -186,7 +186,7 @@ touches the mission link.
   accumulated hall position of each wheel. A non-zero status also turns the
   top-bar `MB` chip into `MB FAULT` and raises the alert banner, so it is
   visible while driving and not only on the Settings page.
-- The **Debug link (SWD)** card on the same page checks the Pico's debug port
+- The **Hub SWD (Pico2w)** card on the same page checks the Pico's debug port
   from the Pi's SPI0 link without a shell. It attaches OpenOCD, reports the
   DPIDR, both Cortex-M33 targets with their breakpoint and watchpoint counts,
   the core state from `DHCSR` and the halt reason from `DFSR`, the timer uptime,

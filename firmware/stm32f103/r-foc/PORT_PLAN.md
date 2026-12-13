@@ -247,9 +247,9 @@ Decision (2026-12-08): keep the C behaviour exactly. Revisit before relying on
    feedback, `poweroffPressCheck`, `adcCalibLim`, `updateCurSpdLim`, the STM32
    flash backend (`fw/src/flash.rs`) and the buffer/current calculations
    (`core/src/control.rs`, `fw/src/control.rs`).
-9. **Hardware validation** — wheels lifted, kill switch reachable, explicit
-   approval to flash. Flash the Rust BIN, then compare against `v0.03` with the
-   same bench script:
+9. **Hardware validation** — wheels lifted, pack disconnect within reach,
+   explicit approval to flash. Flash the Rust BIN, then compare against `v0.03`
+   with the same bench script:
    - [ ] Boot melody, LED and the button-release gate match.
    - [ ] Power-button latch, inactivity poweroff and `poweroffPressCheck`.
    - [ ] 230400 baud command decode and the 30-byte feedback frame at 10 ms.

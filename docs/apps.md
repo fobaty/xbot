@@ -34,7 +34,7 @@ Automation lives in the mission layer. It is not a fourth arming authority.
   allowed steps are `log`, `wait` and `emit`. There is no motion step yet.
 - A future motion capability is exercised only inside an operator-held mission
   lease. The operator can take over or stop at any moment; the Pico gate and the
-  hardware kill switch stay above every task.
+  physical pack disconnect stay above every task.
 - A task or application fault releases its lease and writes an audit record. It
   never leaves a stale setpoint behind: authority expiry is evaluated by the
   service and by the Pico independently.
@@ -334,8 +334,8 @@ Before any motion step is enabled:
    `robot.toml`.
 5. Tests cover lost engine heartbeat, cancellation mid-run, operator takeover,
    Pico refusal and stale telemetry.
-6. A bench run with wheels lifted and the kill switch reachable precedes any
-   powered run.
+6. A bench run with wheels lifted and the pack disconnect within reach precedes
+   any powered run.
 
 Until then, a task that names a motion step is rejected at validation.
 

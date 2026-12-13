@@ -7,8 +7,8 @@
 //!
 //! Sensor loss opens the gate: a missing obstacle sensor is a degraded assist,
 //! not a reason to disable a balancing robot. The caller reports the stale
-//! snapshot and decides whether motion stays allowed; the kill switch remains
-//! the emergency path.
+//! snapshot and decides whether motion stays allowed; the pack disconnect
+//! remains the emergency path.
 
 use crate::error::CoreError;
 

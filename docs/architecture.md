@@ -14,12 +14,13 @@ RPi ──PIO UART───────────────┘         │
 
 The Pico is the only real-time bridge and safety authority. It runs the
 speed-mode balance cascade, command arbitration and watchdog, and it arms on a
-console heartbeat or, later, on a radio switch. The STM32F103 keeps the power
-stage and its own FOC/current and wheel-speed loops, so the Pico commands wheel
-speed rather than torque; it is the only board that drives the motors. The
-mission computer owns the web UI, the UART transport and the browser deadman;
-it proposes setpoints, requests mission arming and can ask for an explicit stop,
-and the Pico decides whether that request passes the shared safety gate.
+console heartbeat, a radio switch edge or a mission ARM request. The STM32F103
+keeps the power stage and its own FOC/current and wheel-speed loops, so the Pico
+commands wheel speed rather than torque; it is the only board that drives the
+motors. The mission computer owns the web UI, the UART transport and the browser
+deadman; it proposes setpoints, requests mission arming and can ask for an
+explicit stop, and the Pico decides whether that request passes the shared
+safety gate.
 
 An optional forward VL53L5CX-class ToF lives on its own I2C0 bus. Its gate runs
 on the Pico after arbitration and before the controller, so it can withhold

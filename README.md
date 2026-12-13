@@ -50,34 +50,15 @@ Added to the robot:
 | Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF stream into Pico UART1 |
 | IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop |
 | Forward ToF | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O on I²C0 | Forward obstacle assist; optional, and an assist rather than a safety interlock |
-| Motion indicator | WS2812B-compatible smart LED, one pixel, 5.0 V `VDD`, GP6 data through a 74AHCT125 level shifter | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, plus fault/link/pack codes; display-only |
+| Motion indicator | WS2812B-compatible smart LED, one pixel, `VDD` from 5.0 V through a silicon diode, GP6 data direct | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, plus fault/link/pack codes; display-only |
 | 360° LiDAR | LDROBOT STL-27L (D800) with CP2102 adapter, 921 600 8N1 | Scan source for mapping and waypoint navigation on the mission computer; perception only, never in the balance path |
 | DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module, indicator strip and LiDAR adapter; everything except the mainboard |
-| Protection | Main fuse about 30–40 A plus a latching kill switch in the battery line | The only stop that works when firmware hangs |
 | Mission computer | Raspberry Pi Zero 2 W | Wi-Fi access point or router client, web UI, mission link, LiDAR ingest, offline mapping and navigation, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
-
-A single LM2596HVS buck steps the pack down to 5.0 V and feeds every added
-electronic load: the Pico 2 W, the Raspberry Pi Zero 2 W, the XR1 receiver, the
-BNO055, the ToF module, the indicator pixel and the LiDAR adapter. The
-STM32F103 mainboard is the only board that stays on the pack directly. The buck
-branch is fused at 2 A.
 
 The transmitter and receiver must be bound on the same ExpressLRS major version.
 The radio is a command and arming input, not a safety path. Full specifications
 live in [`docs/hardware.md`](docs/hardware.md); authoritative pins and cables
 are in [`docs/wiring.md`](docs/wiring.md).
-
-## Authority model
-
-| Actor | May propose setpoints | May arm | May command the motors |
-|---|---|---|---|
-| RC transmitter (ExpressLRS) | yes | yes (optional, later) | via Pico |
-| Mission computer (RPi web) | yes, with an explicit ARM click | yes, deadman heartbeat + Pico safety evidence | no |
-| USB console (`xbot-console`) | yes, with explicit operator flag | yes, deadman heartbeat | via Pico (`SET`, bench `MOTOR`) |
-| STM32F103 mainboard | no | no | yes, bounded by Pico + its own limits |
-
-The latching kill switch is a hardware emergency stop independent of firmware.
-The power button is not an emergency stop.
 
 ## Control architecture
 
@@ -131,12 +112,12 @@ The balance loop depends on neither external link: losing the radio or the
 mission computer zeroes setpoints, it does not cut the motor command. An
 explicit `DISARM`/STOP is different: it asks the Pico to leave `BALANCE` for
 `IDLE` and de-energise the bridges. The robot arms from the console (a 10 Hz
-`ARM` heartbeat that also acts as the deadman), from the transmitter once that
-path is enabled, or from the web UI with an arm-flagged mission frame. All three
-pass the same Pico gate, and releasing one authority only disarms when no other
-authority still holds the robot. The mainboard zeroes its target on its own
-after a command timeout even if the Pico watchdog fails. Rates, frame formats and
-limits are owned by [`robot.toml`](robot.toml) and
+`ARM` heartbeat that also acts as the deadman), from the transmitter's arm
+switch over CRSF, or from the web UI with an arm-flagged mission frame. All
+three pass the same Pico gate, and releasing one authority only disarms when no
+other authority still holds the robot. The mainboard zeroes its target on its
+own after a command timeout even if the Pico watchdog fails. Rates, frame
+formats and limits are owned by [`robot.toml`](robot.toml) and
 [`docs/protocol.md`](docs/protocol.md); the state machine and watchdog chain are
 in [`docs/safety.md`](docs/safety.md).
 
@@ -183,7 +164,7 @@ constants generated from `robot.toml`).
 xbot/
 ├── Cargo.toml              # host workspace
 ├── README.md
-├── AGENTS.md               # English-only and safety rules
+├── LICENSE
 ├── robot.toml              # the single numeric configuration file
 ├── .gitignore
 ├── firmware/
@@ -191,6 +172,7 @@ xbot/
 │   │   ├── eferu-foc/      # pristine pinned C snapshot
 │   │   ├── xbot-fork/      # the C tree that is built and flashed
 │   │   ├── r-foc/          # Rust port, bench validation pending
+│   │   ├── foc/            # MIT successor tree, no flashable image yet
 │   │   ├── patches/        # recorded delta between the two trees
 │   │   ├── SOURCES.md      # hashes and regeneration steps
 │   │   └── README.md       # build/flash procedure
@@ -211,7 +193,9 @@ xbot/
 ├── deploy/
 │   ├── mission/            # SD provisioning, install and systemd units
 │   └── swd/                # SWD flashing path: Pico 2 W primary, STM32F103 fallback
+├── releases/               # frozen firmware pairs, hashes and rollback
 └── docs/
+    ├── getting-started.md  # tools, status and the bring-up runbook
     ├── wiring.md           # THE single pin/cable table
     ├── hardware.md
     ├── bom.md
@@ -221,20 +205,20 @@ xbot/
     ├── safety.md
     ├── architecture.md
     ├── apps.md             # task schema, app catalog, automation API
+    ├── flashing.md         # flash, verify and recovery for both targets
+    ├── plan.md             # task plan and open decisions
+    ├── specs/              # FOC behaviour specs for the MIT successor tree
     └── images/             # pinout diagrams and the mission console screenshot
 ```
 
-`firmware/stm32f103/eferu-foc/` and `firmware/stm32f103/xbot-fork/` hold the
-pinned C snapshot and the XBOT build tree; `firmware/stm32f103/r-foc/` is the
-Rust port of that tree, host-tested but not yet validated on the mainboard.
 `firmware/pico2w/fw/` holds the Embassy tasks (IMU, mainboard link, balance
 tick, USB console, watchdog, XR1 radio, RPi mission link, the forward ToF
 assist and the WS2812 motion indicator); the pure `core/` layer and its host
 tests are green.
 `app/xbot-console` opens the Pico's CDC-ACM port for live command/reply testing,
 telemetry capture and session recording. Arming needs the `[control]` gains and
-the equilibrium pitch present; the console arms on a 10 Hz heartbeat, the RC
-transmitter and the web mission service are the other authorities.
+the equilibrium pitch present; the console arms on a 10 Hz heartbeat, and the
+RC transmitter and the web mission service are the other arming sources.
 `app/xbot-sim` designs `TRQ_MODE` gains, so it does not apply while the
 mainboard runs `SPD_MODE`.
 
@@ -258,7 +242,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/getting-started.md`](docs/getting-started.md) | Tools, current status, bring-up runbook |
 | [`docs/hardware.md`](docs/hardware.md) | Donor hardware, added parts, interfaces, bench checklist |
 | [`docs/wiring.md`](docs/wiring.md) | Single cross-board pin/cable table |
-| [`docs/bom.md`](docs/bom.md) | Part counts; everything listed is physically owned |
+| [`docs/bom.md`](docs/bom.md) | Part counts and owned parts |
 | [`docs/protocol.md`](docs/protocol.md) | Every byte on every link |
 | [`docs/lidar.md`](docs/lidar.md) | Spinning LiDAR: sensor facts, wire format, mounting, driver |
 | [`docs/navigation.md`](docs/navigation.md) | Pose, odometry, scan-matching, mapping, planning, calibration and recording conventions |
@@ -275,7 +259,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 ## Bench safety
 
 No powered hardware run and no push without explicit approval. Bench work starts
-with wheels lifted and the kill switch reachable. The pin and cable facts are
-those recorded in [`docs/wiring.md`](docs/wiring.md). Regenerative braking and
-the charge interlock are donor-specific hazards; see
-[`docs/safety.md`](docs/safety.md) before any powered run.
+with wheels lifted. The pin and cable facts are those recorded in
+[`docs/wiring.md`](docs/wiring.md). Regenerative braking and the charge
+interlock are donor-specific hazards; see [`docs/safety.md`](docs/safety.md)
+before any powered run.

@@ -485,7 +485,8 @@ and an absent receiver simply answers `RADIO NONE`.
 
 Operator consent is session state on the Pico. `OPERATOR OFF` clears any stored
 setpoint, stops the bench motor test and drops console authority. Consent never
-bypasses the safety evidence or the kill switch. Every setpoint axis is
+bypasses the safety evidence, and no firmware command replaces a pack
+disconnect. Every setpoint axis is
 normalised to `-1..=1`: the radio decoder clamps its channel mapping, the
 mission decoder clamps its payload, and `SET` refuses out-of-range values with
 `REJECTED: setpoint must be within -1..=1` instead of silently clamping them.

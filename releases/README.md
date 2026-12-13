@@ -92,7 +92,7 @@ The pair before `v0.02` remains under `fw-v0.01`.
 The full flash procedure, including the no-NRST power-button hold on the STM32,
 is in each target manifest and in the target READMEs. No flashing or powered run
 happens without explicit approval; bench work starts with wheels lifted and the
-kill switch reachable.
+pack disconnect within reach.
 
 ## Adding the next release
 

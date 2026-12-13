@@ -58,9 +58,10 @@ frozen manifest records the released numbers.
 
 ## Flash
 
-Flashing needs explicit approval. Wheels lifted, kill switch reachable, and the
-Pico USB disconnected so the probe or the Pi is the only host ground path. The
-board has no NRST wire: hold the mainboard power button through the entire write.
+Flashing needs explicit approval. Wheels lifted, pack disconnect within reach,
+and the Pico USB disconnected so the probe or the Pi is the only host ground
+path. The board has no NRST wire: hold the mainboard power button through the
+entire write.
 
 ### 1. Connect the probe
 
@@ -91,7 +92,7 @@ The make target runs exactly `st-flash --reset write build/hover.bin
 
 ### 3. Write
 
-1. Connect the battery through the kill switch and power the board.
+1. Connect the battery and power the board.
 2. Press and hold the power button.
 3. Run one of the write commands above.
 4. Keep holding until `st-flash` reports success.
@@ -147,7 +148,7 @@ The C tree remains the shipped build until the port passes that checklist.
 
 | Symptom | Check |
 |---|---|
-| `st-info --probe` finds nothing | Battery and kill switch on, power button state, SWDIO/SWCLK not swapped, common GND, ST-Link driver |
+| `st-info --probe` finds nothing | Battery connected, power button state, SWDIO/SWCLK not swapped, common GND, ST-Link driver |
 | Probe works, write fails | Disconnect Pico USB and other USB devices, retry with the button held, check the BIN path and `0x8000000` |
 | Write succeeds, no feedback | Power-cycle, confirm `VARIANT_USART`, check UART pins against `wiring.md` |
 | Board resets during write | The power button was released early; repeat holding it through the whole write |

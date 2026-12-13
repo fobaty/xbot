@@ -23,8 +23,9 @@ are in [`docs/wiring.md`](../../docs/wiring.md), wire bytes in
 
 The current frozen pair, `v0.03`, balances and drives from the USB console and
 adds runtime home calibration, CRSF link statistics, the baseline mission frame
-and the 47-byte `DETAIL` frame. The radio has not been bound or verified on
-hardware. The release manifest is
+and the 47-byte `DETAIL` frame. The radio is bound, and its channel map and arm
+interlock are calibrated; failsafe and drive-direction checks are still pending.
+The release manifest is
 [`releases/pico2w/v0.03/MANIFEST.md`](../../releases/pico2w/v0.03/MANIFEST.md).
 
 On top of that pair, `main` adds the forward ToF assist: a pinned pure-Rust
@@ -95,4 +96,4 @@ until reboot) and a live heartbeat are present. Commands and replies are owned b
 [`docs/protocol.md`](../../docs/protocol.md#usb-console-text-protocol).
 
 No flashing, powered run or arming without explicit approval. Bench runs start
-with wheels lifted and the kill switch reachable.
+with wheels lifted and the pack disconnect within reach.
