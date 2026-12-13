@@ -87,7 +87,7 @@ hardware verification, configuration and safety proof.
 | ID | Task | Status | Done when |
 |---|---|---|---|
 | R1 | Bind the LiteRadio 3 Pro and XR1 on the same ELRS major version; record firmware versions and binding method | planned | Link is bound, `FAULTS RADIO` does not grow with the TX on, and CRSF frames decode |
-| R2 | Move channel indices out of the codec constants or explicitly justify a compile-time map; validate unique, in-range channels | planned | Channel assignment is owned by `protocol.md` and editable without a source edit, or the exception is recorded |
+| R2 | Move channel indices out of the codec constants or explicitly justify a compile-time map; validate unique, in-range channels | implemented, bench check pending | Channel assignment is owned by `protocol.md`; indices live in `[radio]`, the build and codec reject duplicates/out-of-range, and tests decode a remapped frame |
 | R3 | Calibrate `[radio]` endpoints and arm threshold from the TX channel monitor | planned | Centre, half-span and arm threshold are measured; a missing/wrong map is rejected at boot |
 | R4 | Add arm-switch edge semantics and a rearm inhibit | implemented, bench pending | A held arm switch cannot rearm after a fault; low→high is required; tests cover it (`ArmLatch` in `fw/codec/src/radio.rs`) |
 | R5 | Configure and test the transmitter failsafe | planned | TX power-off zeroes setpoints, balancing continues, and the fault counter records the loss once |

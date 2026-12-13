@@ -84,9 +84,13 @@ pub fn home_trim_configured() -> bool {
     PITCH_TRIM_DEG.is_some()
 }
 
-/// Radio endpoints come only from `robot.toml` and the validated codec.
+/// Radio endpoints and channel indices come only from `robot.toml` and the
+/// validated codec.
 pub fn channel_map() -> ChannelMap {
     ChannelMap {
+        steer_channel: RADIO_STEER_CHANNEL,
+        throttle_channel: RADIO_THROTTLE_CHANNEL,
+        arm_channel: RADIO_ARM_CHANNEL,
         center: RADIO_CENTER,
         half_span: RADIO_HALF_SPAN,
         arm_threshold: RADIO_ARM_THRESHOLD,

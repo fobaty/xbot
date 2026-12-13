@@ -85,6 +85,12 @@ mainboard_uart_baud = 230400
 center = 992
 half_span = 819
 arm_threshold = 1500
+# Zero-based CRSF slots for the three decoded functions (0 = CH1). They must be
+# distinct and inside 0..=15; the build and the codec reject a duplicate or
+# out-of-range assignment. CH4 and CH5 are reserved.
+steer_channel = 0
+throttle_channel = 1
+arm_channel = 2
 
 [control]
 # Inner angle loop: pitch error to a common wheel-speed command. The mainboard

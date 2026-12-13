@@ -1,7 +1,8 @@
 //! CRSF channel decoding and the RC transmitter authority gate.
 //!
-//! Channel functions are marked `UNVERIFIED after binding` in `docs/protocol.md`.
-//! Endpoints are therefore supplied by the caller and never hard-coded here.
+//! Channel assignment is owned by `docs/protocol.md`. The three decoded indices
+//! come from `[radio]` in `robot.toml` and are validated here, so re-assigning a
+//! function needs no source edit.
 
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
@@ -10,15 +11,15 @@ use xbot_core::protocol::{
 };
 use xbot_core::units::checked;
 
-pub const CH_STEER: usize = 0;
-pub const CH_THROTTLE: usize = 1;
-pub const CH_ARM: usize = 2;
-pub const CH_MODE: usize = 3;
-pub const CH_RATE: usize = 4;
-
-/// CRSF endpoints and the arm threshold, all measured after binding.
+/// CRSF endpoints and channel assignment, all measured after binding.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ChannelMap {
+    /// Zero-based CRSF slot carrying steering (0 = CH1).
+    pub steer_channel: usize,
+    /// Zero-based CRSF slot carrying throttle.
+    pub throttle_channel: usize,
+    /// Zero-based CRSF slot carrying the arm switch.
+    pub arm_channel: usize,
     pub center: u16,
     pub half_span: u16,
     pub arm_threshold: u16,
@@ -31,6 +32,16 @@ impl ChannelMap {
             return Err(CoreError::InvalidConfiguration);
         }
         if !self.deadband.is_finite() || !(0.0..=1.0).contains(&self.deadband) {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        let indices = [self.steer_channel, self.throttle_channel, self.arm_channel];
+        if indices.iter().any(|&index| index >= CRSF_CHANNEL_COUNT) {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        if self.steer_channel == self.throttle_channel
+            || self.steer_channel == self.arm_channel
+            || self.throttle_channel == self.arm_channel
+        {
             return Err(CoreError::InvalidConfiguration);
         }
         Ok(())
@@ -161,12 +172,12 @@ pub fn decode_radio(frame: &[u8], map: &ChannelMap) -> Result<RadioInput, CoreEr
     let mut channels = [0u16; CRSF_CHANNEL_COUNT];
     unpack_crsf_channels(payload, &mut channels)?;
 
-    let steer = normalise_channel(channels[CH_STEER], map.center, map.half_span)?;
-    let throttle = normalise_channel(channels[CH_THROTTLE], map.center, map.half_span)?;
+    let steer = normalise_channel(channels[map.steer_channel], map.center, map.half_span)?;
+    let throttle = normalise_channel(channels[map.throttle_channel], map.center, map.half_span)?;
     Ok(RadioInput {
         steer: apply_deadband(steer, map.deadband)?,
         throttle: apply_deadband(throttle, map.deadband)?,
-        arm_request: channels[CH_ARM] >= map.arm_threshold,
+        arm_request: channels[map.arm_channel] >= map.arm_threshold,
     })
 }
 
@@ -180,6 +191,9 @@ mod tests {
 
     fn map() -> ChannelMap {
         ChannelMap {
+            steer_channel: 0,
+            throttle_channel: 1,
+            arm_channel: 2,
             center: 992,
             half_span: 819,
             arm_threshold: 1500,
@@ -187,12 +201,12 @@ mod tests {
         }
     }
 
-    fn frame(steer: u16, throttle: u16, arm: u16) -> [u8; 26] {
+    fn frame_with(channels: &[(usize, u16)]) -> [u8; 26] {
         let mut frame = [0u8; 26];
         frame[0] = CRSF_SYNC;
         frame[1] = 2 + CRSF_RC_PAYLOAD_LEN as u8;
         frame[2] = CRSF_RC_TYPE;
-        for (channel, value) in [steer, throttle, arm].into_iter().enumerate() {
+        for &(channel, value) in channels {
             for bit in 0..11 {
                 if value & (1 << bit) != 0 {
                     let index = channel * 11 + bit;
@@ -202,6 +216,10 @@ mod tests {
         }
         frame[25] = crc8_dvb_s2(&frame[2..25]);
         frame
+    }
+
+    fn frame(steer: u16, throttle: u16, arm: u16) -> [u8; 26] {
+        frame_with(&[(0, steer), (1, throttle), (2, arm)])
     }
 
     #[test]
@@ -218,6 +236,38 @@ mod tests {
         assert!(decoded.arm_request);
         assert!(decoded.steer > 0.0);
         assert_eq!(decoded.throttle, 0.0);
+    }
+
+    #[test]
+    fn custom_channel_assignment_selects_its_slots() {
+        let custom = ChannelMap {
+            steer_channel: 4,
+            throttle_channel: 5,
+            arm_channel: 7,
+            ..map()
+        };
+        let decoded =
+            decode_radio(&frame_with(&[(4, 1200), (5, 1760), (7, 1811)]), &custom).unwrap();
+        assert!(decoded.steer > 0.0);
+        assert!(decoded.throttle > 0.0);
+        assert!(decoded.arm_request);
+    }
+
+    #[test]
+    fn duplicate_or_out_of_range_channels_are_rejected() {
+        let duplicate = ChannelMap {
+            throttle_channel: 0,
+            ..map()
+        };
+        assert_eq!(duplicate.validate(), Err(CoreError::InvalidConfiguration));
+        let out_of_range = ChannelMap {
+            arm_channel: CRSF_CHANNEL_COUNT,
+            ..map()
+        };
+        assert_eq!(
+            out_of_range.validate(),
+            Err(CoreError::InvalidConfiguration)
+        );
     }
 
     #[test]

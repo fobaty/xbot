@@ -112,18 +112,18 @@ CRC-8 uses polynomial `0xD5`, initial value `0x00`, no final xor. Golden vector:
 CRC-8 of ASCII `123456789` is `0xBC`.
 
 RC channels payload is 22 bytes holding 16 channels of 11 bits each, packed
-least-significant-bit first. Channel endpoints are owned by `[radio]` in
-`robot.toml` and start at the CRSF standard values; adjust them after binding.
-Channel assignment:
+least-significant-bit first. Channel assignment is owned here; the endpoints and
+the three decoded slot numbers live in `[radio]` of `robot.toml` and start at the
+CRSF standard values. Indices are zero-based, must stay inside `0..=15` and be
+distinct: the build and the codec reject a duplicate or out-of-range assignment.
 
-| Channel | Function |
-|---|---|
-| CH1 | Steering |
-| CH2 | Throttle |
-| CH3 | Arm (up = armed) |
-| CH4 | Mode |
-| CH5 | Rate limit |
-| CH6–CH8 | Spare / telemetry |
+| Channel | Index | Function | `[radio]` key |
+|---|---|---|---|
+| CH1 | 0 | Steering | `steer_channel` |
+| CH2 | 1 | Throttle | `throttle_channel` |
+| CH3 | 2 | Arm (up = armed) | `arm_channel` |
+| CH4–CH5 | 3–4 | Reserved, not decoded | — |
+| CH6–CH8 | 5–7 | Spare / telemetry | — |
 
 The receiver also emits CRSF link statistics as type `0x14`, payload 10 bytes;
 the uplink fields are what the dashboard shows:

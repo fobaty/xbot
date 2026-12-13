@@ -260,6 +260,29 @@ fn main() {
         output.push_str(&format!("pub const {key}: u16 = {value}u16;\n"));
     }
 
+    let mut radio_channels = Vec::new();
+    for (key, group) in [
+        ("RADIO_STEER_CHANNEL", "steer_channel"),
+        ("RADIO_THROTTLE_CHANNEL", "throttle_channel"),
+        ("RADIO_ARM_CHANNEL", "arm_channel"),
+    ] {
+        let value: u32 = get("radio", group)
+            .parse()
+            .unwrap_or_else(|_| panic!("robot.toml: [radio] {group} is not u32"));
+        assert!(
+            value < 16,
+            "robot.toml: [radio] {group} must be in 0..=15 (CRSF has 16 channels)"
+        );
+        radio_channels.push(value);
+        output.push_str(&format!("pub const {key}: usize = {value}usize;\n"));
+    }
+    assert!(
+        radio_channels[0] != radio_channels[1]
+            && radio_channels[0] != radio_channels[2]
+            && radio_channels[1] != radio_channels[2],
+        "robot.toml: [radio] steer, throttle and arm channels must be distinct"
+    );
+
     let control = sections.get("control");
     let angle_keys = ["tilt_kp", "tilt_ki", "tilt_kd"];
     let angle_present = angle_keys
