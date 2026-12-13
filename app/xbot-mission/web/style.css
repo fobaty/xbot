@@ -109,22 +109,24 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 }
 
 /* Two columns from tablet width up. Drive and the navigation map share the top
-   rows because both are tall; the short telemetry cards pair below them so no
-   column ends in a tall hole. The log closes the page full width, last. */
+   rows because both are tall; the short cards pair below them so no column ends
+   in a tall hole. The sensor strip spans the width between them, and the log
+   closes the page last. */
 @media (min-width: 900px) {
   .grid {
     grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
     grid-template-areas:
-      "drive   nav"
-      "drive   nav"
-      "chassis tof"
-      "lidar   trends"
-      "log     log";
+      "drive  nav"
+      "drive  nav"
+      "tof    trends"
+      "lidar  lidar"
+      "log    log";
   }
   .control-card { grid-area: drive; align-content: start; }
-  .chassis-card { grid-area: chassis; align-content: start; }
   .tof-card { grid-area: tof; align-content: start; }
+  /* Full width buys the LiDAR counters one row of eight instead of two of four. */
   .lidar-card { grid-area: lidar; align-content: start; }
+  .lidar-card .stats { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .nav-card { grid-area: nav; align-content: start; }
   .trends-card { grid-area: trends; align-content: start; }
   .log-card { grid-area: log; }
@@ -185,8 +187,13 @@ input:focus, select:focus, button:focus-visible {
   outline-offset: 2px;
 }
 
-.arm-row { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.arm-row button { min-height: 42px; font-size: 14px; letter-spacing: 0.12em; }
+/* ARM and DISARM sit in the card head, so the drive surface starts with the
+   gauges instead of a full-width button bar; the lease keeps its own line on a
+   phone through the ellipsis rather than pushing the buttons. */
+.drive-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.drive-head #lease { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.arm-row { display: flex; gap: 6px; }
+.arm-row button { min-height: 32px; padding: 0 12px; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; }
 
 .rejection {
   padding: 6px 10px;
@@ -273,6 +280,37 @@ input:focus, select:focus, button:focus-visible {
 
 .detail-line { margin: 0; font-variant-numeric: tabular-nums; }
 .hint { margin: 0; line-height: 1.35; }
+
+/* The drive card carries the chassis telemetry too, so its own rows are denser
+   than the other cards: same information, no taller card. The single strip is
+   four cells on a phone and one row of eight on a wide screen. */
+.control-card { gap: 7px; }
+.control-card .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
+.control-card .stat { padding: 4px 8px; }
+.control-card .stat span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.control-card .stat b { font-size: 13px; white-space: nowrap; }
+.control-card .small { font-size: 11px; }
+
+/* On a single-column page this wide the card has the whole row, so the strip
+   fits on one line; the two-column layout below 1280 keeps two rows of four. */
+@media (min-width: 700px) and (max-width: 899px) {
+  .control-card .stats { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+}
+
+/* Arm authority and the fault history share one wrapping line instead of three
+   rows, which keeps the card's height with the gauges. */
+.fault-row { gap: 4px 6px; font-size: 12px; }
+.fault-row b { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+.link-line {
+  margin: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.link-line b { color: var(--text); font-weight: 600; }
 
 .authority { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; }
 .badge {
@@ -397,7 +435,7 @@ input:focus, select:focus, button:focus-visible {
 }
 
 /* Network and calibration live on their own page, not on the drive card: the
-   live view keeps room for drive, chassis and the log. Network is the most
+   live view keeps room for drive, its telemetry and the log. Network is the most
    visited block, so it spans the full width at the top; home calibration is
    rarely touched and closes the page. */
 .settings-view {
@@ -596,9 +634,11 @@ input:focus, select:focus, button:focus-visible {
   .top-actions button { min-height: 34px; padding: 6px 8px; font-size: 13px; }
   button.danger { min-height: 40px; padding: 0 14px; }
   .card { padding: 10px; gap: 8px; }
-  .arm-row button { min-height: 42px; font-size: 14px; }
+  .arm-row button { min-height: 34px; }
   #stick { width: min(230px, 100%); }
   .stick-readout { gap: 16px; }
+  /* A 13px value ellipsised "BALANCE" in a four-up strip on a phone. */
+  .control-card .stat b { font-size: 12px; }
   .net-row { grid-template-columns: 1fr; }
   .events { max-height: 180px; }
   .events li.log { grid-template-columns: 1fr; gap: 1px; }
@@ -617,6 +657,11 @@ input:focus, select:focus, button:focus-visible {
   #stick { width: min(190px, 100%); }
   .hint { font-size: 11px; }
   .stat b { font-size: 15px; }
+  /* One row of eight keeps the drive strip on a single line once the card is
+     wide enough for the longest value; below this it stays two rows of four. */
+  @media (min-width: 1280px) {
+    .control-card .stats { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+  }
   #trend { height: 170px; }
   .events { max-height: 320px; height: auto; }
 }

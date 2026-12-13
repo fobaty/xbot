@@ -51,7 +51,6 @@ const ui = {
   webRtt: el("web-rtt"),
   tickGap: el("tick-gap"),
   leaseMs: el("lease-ms"),
-  picoTelem: el("pico-telem"),
   throttle: el("throttle"),
   steer: el("steer"),
   state: el("state"),
@@ -62,7 +61,6 @@ const ui = {
   roll: el("roll"),
   wheelR: el("wheel-r"),
   wheelL: el("wheel-l"),
-  age: el("age"),
   tofState: el("tof-state"),
   tofGrid: el("tof-grid"),
   tofNearest: el("tof-nearest"),
@@ -564,7 +562,6 @@ function render() {
     ui.roll.textContent = telemetry.rollDeg.toFixed(2) + "°";
     ui.wheelR.textContent = telemetry.speedRRpm + " rpm";
     ui.wheelL.textContent = telemetry.speedLRpm + " rpm";
-    ui.age.textContent = ageMs + " ms old";
     ui.authConsole.className = "badge" + (telemetry.authority.console ? " on" : "");
     ui.authRadio.className = "badge" + (telemetry.authority.radio ? " on" : "");
     ui.authMission.className = "badge" + (telemetry.authority.mission ? " on" : "");
@@ -580,7 +577,6 @@ function render() {
     ui.roll.textContent = "--";
     ui.wheelR.textContent = "--";
     ui.wheelL.textContent = "--";
-    ui.age.textContent = "--";
     ui.authConsole.className = "badge";
     ui.authRadio.className = "badge";
     ui.authMission.className = "badge";
@@ -593,7 +589,7 @@ function render() {
     ? `lease ${Math.max(0, Math.round(control.leaseMs))} ms`
     : "no lease";
   ui.lease.classList.toggle("muted", !control.armRequested);
-  renderControlLink(control, telemetry, stale);
+  renderControlLink(control);
 
   renderDetail(detail, stale);
   renderMainboard(detail, telemetry, limits, detailFresh, snapshot.odometry);
@@ -1170,8 +1166,9 @@ function renderHome(home, limits) {
 
 // The diagnostics answer "why did control stop or feel laggy" without reading
 // the log: browser→Pi latency and aborts, the lease margin the server enforces,
-// the widest gap it accepted, and the age of the newest Pico frame.
-function renderControlLink(control, telemetry, telemetryStale) {
+// the widest gap it accepted. The Pico frame age is not repeated here: the HUB
+// chip already carries it.
+function renderControlLink(control) {
   const drift = snapshotDrift();
   const rttMax = rttHistory.reduce((max, sample) => Math.max(max, sample.ms), 0);
   if (clientRttMs == null) {
@@ -1215,17 +1212,6 @@ function renderControlLink(control, telemetry, telemetryStale) {
     ui.tickGap.className = "";
     ui.tickGap.title = "No accepted ticks yet in this arm session";
   }
-
-  // A stale Pico frame is what makes the state chip and the horizon disagree
-  // with the robot, so the age stays visible even when the link itself is open.
-  if (!telemetry || telemetryStale) {
-    ui.picoTelem.textContent = telemetry ? `${telemetryAge(telemetry)} ms` : "--";
-    ui.picoTelem.className = "warn-text";
-  } else {
-    ui.picoTelem.textContent = `${telemetryAge(telemetry)} ms`;
-    ui.picoTelem.className = "ok-text";
-  }
-  ui.picoTelem.title = "Age of the newest TELEMETRY frame over the Raspberry Pi ↔ Pico UART";
 }
 
 function renderLinkChips(detail, detailFresh, limits) {

@@ -49,13 +49,13 @@
 
     <main id="drive-view" class="grid">
       <section class="card control-card">
-        <div class="card-head">
+        <div class="card-head drive-head">
           <h2>Drive</h2>
-          <span id="lease" class="muted">no lease</span>
-        </div>
-        <div class="arm-row">
-          <button id="arm" class="primary" type="button">ARM</button>
-          <button id="disarm" class="ghost" type="button">DISARM</button>
+          <span id="lease" class="muted small">no lease</span>
+          <div class="arm-row">
+            <button id="arm" class="primary" type="button">ARM</button>
+            <button id="disarm" class="ghost" type="button">DISARM</button>
+          </div>
         </div>
         <div id="rejection" class="rejection hidden"></div>
         <div class="drive-stage">
@@ -77,48 +77,37 @@
             </div>
           </div>
         </div>
-        <p id="detail-line" class="muted small detail-line">Pico detail: --</p>
-        <div class="stats link-stats">
-          <div class="stat"><span>Web RTT</span><b id="web-rtt">--</b></div>
-          <div class="stat"><span>Tick gap</span><b id="tick-gap">--</b></div>
-          <div class="stat"><span>Lease</span><b id="lease-ms">--</b></div>
-          <div class="stat"><span>Pico telem</span><b id="pico-telem">--</b></div>
-        </div>
-        <p class="muted small hint">
-          Drag to drive; release, hide the tab or lose the network and the mission
-          lease expires. The Pico then keeps balancing with zero thrust; press
-          DISARM before the next ARM. Keyboard: W/S/A/D or arrows.
-        </p>
-      </section>
-
-      <section class="card chassis-card">
-        <div class="card-head"><h2>Chassis</h2><span id="age" class="muted">--</span></div>
-        <div class="stats">
+        <div class="stats drive-stats">
           <div class="stat"><span>State</span><b id="state">--</b></div>
           <div class="stat"><span>Battery</span><b id="battery">--</b></div>
           <div class="stat"><span>Forward</span><b id="forward">--</b></div>
           <div class="stat"><span>Faults</span><b id="faults">--</b></div>
-        </div>
-        <div class="stats">
           <div class="stat"><span>Pitch</span><b id="pitch">--</b></div>
           <div class="stat"><span>Roll</span><b id="roll">--</b></div>
           <div class="stat"><span>Wheel R</span><b id="wheel-r">--</b></div>
           <div class="stat"><span>Wheel L</span><b id="wheel-l">--</b></div>
         </div>
-        <div class="authority">
-          <span class="muted">Arm authority</span>
+        <div class="authority fault-row">
+          <span class="muted">Arm</span>
           <span id="auth-console" class="badge">console</span>
           <span id="auth-radio" class="badge">radio</span>
           <span id="auth-mission" class="badge">mission</span>
-        </div>
-        <div class="authority">
-          <span class="muted">Last fault</span>
+          <span class="muted">fault</span>
           <b id="last-fault">none</b>
-        </div>
-        <div class="authority">
-          <span class="muted">Fault counters</span>
+          <span class="muted">counters</span>
           <b id="fault-counters">--</b>
         </div>
+        <p id="detail-line" class="muted small detail-line">Pico detail: --</p>
+        <p class="muted small link-line">
+          <span>web</span> <b id="web-rtt">--</b>
+          <span>tick</span> <b id="tick-gap">--</b>
+          <span>lease</span> <b id="lease-ms">--</b>
+        </p>
+        <p class="muted small hint">
+          Drag to drive; release, hide the tab or lose the network and the lease
+          expires. The Pico then keeps balancing with zero thrust; press DISARM
+          before the next ARM. Keyboard: W/S/A/D or arrows.
+        </p>
       </section>
 
       <section class="card tof-card">
@@ -152,8 +141,6 @@
           <div class="stat"><span>Coverage</span><b id="lidar-coverage">--</b></div>
           <div class="stat"><span>Frames/s</span><b id="lidar-fps">--</b></div>
           <div class="stat"><span>Revolutions</span><b id="lidar-revolutions">--</b></div>
-        </div>
-        <div class="stats">
           <div class="stat"><span>CRC errors</span><b id="lidar-crc">--</b></div>
           <div class="stat"><span>Skipped bytes</span><b id="lidar-skipped">--</b></div>
           <div class="stat"><span>Implausible</span><b id="lidar-implausible">--</b></div>
