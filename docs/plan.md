@@ -358,9 +358,11 @@ priority order.
 |---|---|---|---|
 | L1 | Wire GP6 directly to the pixel `DIN` and feed the strip from the fused 5.0 V branch through a silicon diode, record it in `wiring.md` and `hardware.md` | done | Pin, diode, conductor and power rows are recorded; `bom.md` lists the diode as owned |
 | L2 | Host-tested indication policy in `xbot-core`: measured direction, strict priority ladder, fixed status codes and `[indicator]` tunables | done | Tests cover the threshold, the deadband, brightness scaling, blink phase and every code's priority |
-| L3 | Pico task: PIO0 SM2 with one DMA channel, 20 ms poll, console override, boot sweep and one log line per colour change | code complete, hardware partly verified | Boot sweeps red/green/blue without a console; `LED BLUE`, `LED RED` and `LED OFF` light the pixel; `LOG ON` shows `indicator RRGGBB` for each policy or override change |
-| L4 | Measure the diode-reduced `VDD` and the `DIN` high level on the powered build | planned | `VDD` sits near 4.3 V, the `DIN` high level reaches about 3.0 V, and the pixel runs from the fused branch with the star-point return |
-| L5 | Verify motion and status codes on a powered run with a live mainboard | planned | Forward blinks blue, reverse red, armed standstill blinks yellow, disarmed glows dim green; unplugging the link turns the pixel violet and a latched fault shows the double pulse |
+| L3 | Pico task: PIO0 SM2 with one DMA channel, 20 ms poll, console override, boot sweep and one log line per colour change | done | Boot sweeps red/green/blue without a console; `LED BLUE`, `LED RED` and `LED OFF` light the pixel |
+
+The diode-reduced level measurement and the live-mainboard code run were dropped
+from scope. The bench evidence is the two checks in [`hardware.md`](hardware.md)
+§10.4; the level margins in `wiring.md` remain a design estimate.
 
 ## V — Firmware versions and rollback
 

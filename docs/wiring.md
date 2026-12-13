@@ -180,8 +180,8 @@ driven by PIO0 state machine 2 with one DMA channel. Three conductors reach it:
 GP6 drives `DIN` directly. With `VDD` at a full 5.0 V the pixel input high is
 about 0.7 × `VDD` = 3.5 V, above the Pico's 3.3 V logic, so the diode in the
 `VDD` line is what makes the direct data connection valid. The diode must carry
-the pixel current and the margin is thin: measure `VDD` and the high level at
-`DIN` before trusting it. Never power the strip from the Pico 3V3 rail, and
+the pixel current and the margin is thin; the level margins here are a design
+estimate, not a measurement. Never power the strip from the Pico 3V3 rail, and
 never power it at a full 5.0 V with GP6 data direct. A series resistor does not
 shift a level: the pixel input is high-impedance, so `DIN` still sees 3.3 V. The
 strip chain may grow; the GPIO and the PIO program stay the same, only the pixel

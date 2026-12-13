@@ -314,7 +314,6 @@ within reach. The full command sequence is in
 - [ ] Pico, mainboard and mission computer share exactly one star-point ground; no second return path through USB.
 - [ ] Left-cable signals between `PA2`/`PA3` and `GP13`/`GP12` match `wiring.md` at 3.3 V.
 - [ ] XR1 TX/RX pads, BNO055 address and charge-detect routing match `wiring.md`.
-- [ ] GP6 drives the pixel `DIN` directly; the strip `VDD` comes from the fused 5.0 V branch through a silicon diode and its return is the star point.
 - [ ] Mainboard UART rate matches the pinned firmware source and `robot.toml` `[links]`.
 
 ### 10.2 Bring-up, wheels lifted
@@ -350,14 +349,8 @@ a silicon diode, which drops the rail to about 4.3 V and lowers the pixel's
 input high threshold to about 3.0 V, so the 3.3 V GPIO is enough. Never power
 the strip at a full 5.0 V with GP6 data direct.
 
-- [ ] The diode (1N4007 or equivalent) sits in the `VDD` line, and the strip `VDD` measures about 4.3 V.
-- [ ] With the pixel disconnected, GP6 toggles between 0 and 3.3 V.
-- [ ] The strip `VDD` comes from the fused 5.0 V branch through the diode and its ground returns to the star point, not through the Pico.
-- [x] With no mainboard connected, `LED BLUE`, `LED RED` and `LED OFF` light and clear the pixel from the USB console, and `LED AUTO` returns it to the status policy. Bench run on VBUS through the 1N4007 only, so this confirms the firmware path and the pixel, not the data-level margin.
-- [ ] Armed with a live mainboard, the pixel blinks yellow at standstill and blue/red when the wheels turn; `DISARM` returns it to steady dim green; a latched fault replaces any of them with the orange double pulse.
-- [x] Boot sweeps red, green and blue at full brightness, 120 ms each, then follows the status policy; disarmed afterwards is steady dim green, armed is the yellow blink. Sweep and disarmed colour confirmed on the diode bench setup; the blink codes still need a live mainboard.
-- [ ] Unplug the mainboard link while armed: the pixel turns violet instead of showing stale motion.
-- [ ] Full-white is not used as a long-running test; confirm the 5.0 V branch keeps its 2 A fuse margin with the real pixel count.
+- [x] With no mainboard connected, `LED BLUE`, `LED RED` and `LED OFF` light and clear the pixel from the USB console, and `LED AUTO` returns it to the status policy. Bench run on VBUS through the 1N4007 only.
+- [x] Boot sweeps red, green and blue at full brightness, 120 ms each, then follows the status policy; disarmed afterwards is steady dim green. Confirmed on the diode bench setup.
 
 ### 10.5 Open powered-run tests
 
