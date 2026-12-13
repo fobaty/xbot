@@ -116,38 +116,38 @@ header.
 |---|---|---|---|---|
 | 1 | GP0 | unused | — | Not wired |
 | 2 | GP1 | unused | — | Not wired |
-| 3 | GND | — | — | Ground |
+| 3 | GND | GND | GND | Ground |
 | 4 | GP2 | I2C1 SDA | BNO055 SDA | Rate in `robot.toml`; module pull-ups |
 | 5 | GP3 | I2C1 SCL | BNO055 SCL | Rate in `robot.toml` |
 | 6 | GP4 | UART1 TX | XR1 RX | CRSF rate in `robot.toml`; XR1 pads as documented |
 | 7 | GP5 | UART1 RX | XR1 TX | CRSF rate in `robot.toml`; XR1 pads as documented |
-| 8 | GND | — | — | Ground |
+| 8 | GND | GND | GND | Ground |
 | 9 | GP6 | PIO0 WS2812 data | Smart LED strip `DIN` | Through a 74AHCT125 level shifter; strip `VDD` is 5.0 V |
 | 10 | GP7 | unused | — | Not wired |
 | 11 | GP8 | unused | — | Not wired |
 | 12 | GP9 | unused | — | Not wired |
-| 13 | GND | — | — | Ground |
+| 13 | GND | GND | GND | Ground |
 | 14 | GP10 | unused | — | Not wired; also the retired timing-marker pin |
 | 15 | GP11 | GPIO input | STM32 PA12 | Charge detect; reserved, unimplemented in step 4 |
-| 16 | GND | — | — | Ground |
+| 16 | GND | GND | GND | Ground |
 | 17 | GP12 | UART0 TX | STM32 PA3 (USART2 RX) | Command frames, left cable |
 | 18 | GP13 | UART0 RX | STM32 PA2 (USART2 TX) | Feedback frames, left cable |
 | 19 | GP14 | unused | — | Not wired |
 | 20 | GP15 | unused | — | Not wired |
 | 21 | GP16 | PIO UART TX | RPi GPIO15 RX | Mission link; rate in `robot.toml` |
 | 22 | GP17 | PIO UART RX | RPi GPIO14 TX | Mission link; rate in `robot.toml` |
-| 23 | GND | — | — | Ground |
+| 23 | GND | GND | GND | Ground |
 | 24 | GP18 | GPIO output | VL53L5CX `LPn` | High enables the sensor's I2C interface |
 | 25 | GP19 | reserved input | VL53L5CX `INT` | Optional; the firmware polls data-ready instead |
 | 26 | GP20 | I2C0 SDA | VL53L5CX SDA | Dedicated ToF bus; 3.3 V only |
 | 27 | GP21 | I2C0 SCL | VL53L5CX SCL | Dedicated ToF bus; rate in `robot.toml` |
-| 28 | GND | — | — | Ground |
+| 28 | GND | GND | GND | Ground |
 | 29 | GP22 | unused | — | Not wired |
 | 31 | GP26 | unused | — | Not wired; ADC0-capable |
 | 32 | GP27 | unused | — | Not wired; ADC1-capable |
-| 33 | GND | — | — | Ground |
+| 33 | GND | GND | GND | Ground |
 | 34 | GP28 | unused | — | Not wired; ADC2-capable |
-| 38 | GND | — | — | Ground |
+| 38 | GND | GND | GND | Ground |
 | USB | USB | CDC-ACM | Host PC | `xbot-console`, debug only |
 | USB | USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; fallback method |
 | SWD | DEBUG SWDIO / SWCLK | SWD | Mission Raspberry Pi | Primary flashing path and debug |
