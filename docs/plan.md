@@ -122,6 +122,7 @@ the only arming and motor authority.
 | M6 | Web server in Rust with embedded assets, cookie authentication, polling telemetry and a deadman setpoint API | implemented, bench check pending | Loss of the page or service zeroes mission setpoints; endpoints are documented |
 | M7 | Responsive dashboard and control UI | implemented, device check pending | Works at phone and desktop widths; the horizon and compass share one row above the stick; touch targets, reconnect and release-on-blur are tested |
 | M8 | Service operations: logs, health, restart policy, bounded storage, firewall review | implemented, firewall review pending | Service survives reboot and crash; open ports and credentials are documented |
+| M9 | Radio setup in the app: channel roles and stick/switch calibration | planned | The Settings → Radio card gains a guided pass that walks each control, captures raw extremes, and proposes the `[radio]` block (`steer_channel`, `throttle_channel`, `arm_channel`, `center`, `half_span`, `arm_threshold`, `arm_throttle_window`) with the same validation the codec applies; the operator copies it into `robot.toml` and rebuilds, because the map stays compile-time and is never rewritten at runtime. The page stays display-only: it never arms, disarms or commands a setpoint, and proposed values are shown, not applied |
 
 Authority rule for M6/M7: the web UI may request mission authority with an
 explicit ARM click, but the Pico applies the same gains, home, fresh-sensor and
@@ -131,6 +132,16 @@ release its own setpoints on tab hide, blur, network loss or service loss, and
 must not present STOP as an emergency stop; the kill switch remains the
 emergency path. The automation layer in § A inherits the same rule and adds no
 new arming path.
+
+Radio setup note for M9: the `0x0A` frame already carries all 16 raw channels,
+so calibration needs no protocol change. The guided pass takes `center` and
+`half_span` from the throttle's measured stops, `arm_threshold` from the midpoint
+of the switch's two levels, and `arm_throttle_window` from the bottom slop, then
+checks the result against the codec rules (distinct in-range channels,
+`center >= half_span`, `center + half_span <= 2047`, `arm_threshold > center`,
+`0 < arm_throttle_window < 2 * half_span`). The proposed block is text for
+`robot.toml`; applying it means a rebuild and a flash, so a page mistake cannot
+desynchronise the running firmware.
 
 Network policy: the manager joins the last saved uplink, then any other saved
 network in range, and keeps that station link. On a dual-vif radio (Zero 2 W,
