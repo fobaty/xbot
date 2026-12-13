@@ -40,6 +40,10 @@ pub const RADIO_LINK_PRESENT: u8 = 0x01;
 pub const RADIO_CHANNELS_PRESENT: u8 = 0x01;
 /// RADIO_CHANNELS flag bit 1: the decoded arm switch is high.
 pub const RADIO_CHANNELS_ARM_HIGH: u8 = 0x02;
+/// RADIO_CHANNELS flag bit 2: the throttle stick is inside the bottom window.
+pub const RADIO_CHANNELS_THROTTLE_LOW: u8 = 0x04;
+/// RADIO_CHANNELS flag bit 3: the steering stick is inside the deadband.
+pub const RADIO_CHANNELS_STEER_CENTERED: u8 = 0x08;
 /// HOME flag bit 0: a trim is recorded, so the value is meaningful.
 pub const HOME_TRIM_PRESENT: u8 = 0x01;
 /// HOME_BASE flag bit 0: `robot.toml` carries a compiled baseline trim.
@@ -258,6 +262,10 @@ pub fn encode_radio_payload(
 pub struct RadioChannelsSnapshot {
     pub present: bool,
     pub arm_high: bool,
+    /// Throttle stick at the bottom of its travel: the arm interlock half.
+    pub throttle_low: bool,
+    /// Steering stick centred: the other half of the arm interlock.
+    pub steer_centered: bool,
     pub age_ms: u32,
     pub steer: f32,
     pub throttle: f32,
@@ -303,9 +311,15 @@ pub fn encode_radio_channels_payload(
     if snapshot.present && snapshot.arm_high {
         flags |= RADIO_CHANNELS_ARM_HIGH;
     }
+    if snapshot.present && snapshot.throttle_low {
+        flags |= RADIO_CHANNELS_THROTTLE_LOW;
+    }
+    if snapshot.present && snapshot.steer_centered {
+        flags |= RADIO_CHANNELS_STEER_CENTERED;
+    }
     output[0] = flags;
     if snapshot.present {
-        if !(-1.0..=1.0).contains(&snapshot.steer) || !(-1.0..=1.0).contains(&snapshot.throttle) {
+        if !(-1.0..=1.0).contains(&snapshot.steer) || !(0.0..=1.0).contains(&snapshot.throttle) {
             return Err(CoreError::OutOfRange);
         }
         // Age shares its `u16` field with the "no sample" sentinel, so a very
@@ -664,9 +678,11 @@ mod tests {
         RadioChannelsSnapshot {
             present: true,
             arm_high: true,
+            throttle_low: true,
+            steer_centered: false,
             age_ms: 42,
             steer: 0.25,
-            throttle: -0.5,
+            throttle: 0.76,
             steer_channel: 0,
             throttle_channel: 1,
             arm_channel: 2,
@@ -684,10 +700,13 @@ mod tests {
     fn radio_channels_payload_matches_the_documented_layout() {
         let mut output = [0u8; RADIO_CHANNELS_PAYLOAD_LEN];
         encode_radio_channels_payload(&radio_channels(), &mut output).unwrap();
-        assert_eq!(output[0], RADIO_CHANNELS_PRESENT | RADIO_CHANNELS_ARM_HIGH);
+        assert_eq!(
+            output[0],
+            RADIO_CHANNELS_PRESENT | RADIO_CHANNELS_ARM_HIGH | RADIO_CHANNELS_THROTTLE_LOW
+        );
         assert_eq!(u16::from_le_bytes([output[1], output[2]]), 42);
         assert_eq!(i16::from_le_bytes([output[3], output[4]]), 250);
-        assert_eq!(i16::from_le_bytes([output[5], output[6]]), -500);
+        assert_eq!(i16::from_le_bytes([output[5], output[6]]), 760);
         assert_eq!(&output[7..10], &[0, 1, 2]);
         assert_eq!(u16::from_le_bytes([output[10], output[11]]), 992);
         assert_eq!(u16::from_le_bytes([output[12], output[13]]), 819);
@@ -706,6 +725,19 @@ mod tests {
         assert_eq!(u16::from_le_bytes([output[50], output[51]]), 7);
         assert_eq!(output[52], 2, "UART error total");
         assert_eq!(output.len(), 53, "the frozen payload ceiling");
+
+        let ready = RadioChannelsSnapshot {
+            steer_centered: true,
+            ..radio_channels()
+        };
+        encode_radio_channels_payload(&ready, &mut output).unwrap();
+        assert_eq!(
+            output[0],
+            RADIO_CHANNELS_PRESENT
+                | RADIO_CHANNELS_ARM_HIGH
+                | RADIO_CHANNELS_THROTTLE_LOW
+                | RADIO_CHANNELS_STEER_CENTERED
+        );
     }
 
     #[test]
@@ -716,7 +748,7 @@ mod tests {
             ..radio_channels()
         };
         encode_radio_channels_payload(&snapshot, &mut output).unwrap();
-        assert_eq!(output[0], 0, "no sample and no arm gate");
+        assert_eq!(output[0], 0, "no sample and no gate bits");
         assert_eq!(u16::from_le_bytes([output[1], output[2]]), u16::MAX);
         assert_eq!(&output[7..10], &[0, 1, 2]);
         assert_eq!(u16::from_le_bytes([output[10], output[11]]), 992);
@@ -753,6 +785,14 @@ mod tests {
         };
         assert_eq!(
             encode_radio_channels_payload(&axis, &mut output),
+            Err(CoreError::OutOfRange)
+        );
+        let reverse = RadioChannelsSnapshot {
+            throttle: -0.1,
+            ..radio_channels()
+        };
+        assert_eq!(
+            encode_radio_channels_payload(&reverse, &mut output),
             Err(CoreError::OutOfRange)
         );
     }

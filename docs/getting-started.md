@@ -249,19 +249,27 @@ in §9 rather than editing firmware.
 
 1. Bind the LiteRadio 3 Pro and XR1 on the same ExpressLRS major version.
 2. Send `RADIO` on the USB console and watch the raw channels while moving each
-   stick and switch; `STEER`/`THROTTLE` show the normalised result. Set
-   `[radio]` endpoints, centre and arm threshold in `robot.toml` from the
-   observed values. `RADIO LINK` shows the receiver's RSSI, link quality and
-   SNR. The web Settings → Radio card mirrors the same monitor over the mission
-   link: raw channels, axes, arm gate, the compiled map and the receiver UART/CRC
-   totals, display only. `NO UART` means no bytes reached the Pico; `UART, NO
-   FRAME` means bytes arrive but none decode. An invalid or duplicate channel
-   map refuses to boot.
+   stick and switch; `STEER`/`THROTTLE` show the normalised result. The left
+   stick is a speed axis: fully down is zero and fully up is full forward. Set
+   `[radio] center` and `half_span` from the measured stick endpoints,
+   `arm_throttle_window` from the slop at the bottom, and `arm_threshold`
+   between the switch's low and high values. The transmitter is forward-only;
+   use the console or the web joystick when a reverse setpoint is needed.
+   `RADIO LINK` shows the receiver's
+   RSSI, link quality and SNR. The web Settings → Radio card mirrors the same
+   monitor over the mission link: raw channels, axes, the arm gate and launch
+   interlock, the compiled map and the receiver UART/CRC totals, display only.
+   `NO UART` means no bytes reached the Pico; `UART, NO FRAME` means bytes
+   arrive but none decode. An invalid or duplicate channel map refuses to boot.
 3. Confirm the channel map (`docs/protocol.md`) and configure the transmitter
-   failsafe; verify CH3 arm/disarm and that a CRC or link gap zeroes setpoints
-   while balancing continues (`docs/safety.md`). At boot the firmware assumes
-   CH3 is high, so lower and raise it for the first arm. After a gap, release
-   and raise CH3 again; a switch held high must not re-arm the robot.
+   failsafe. To arm: left stick fully down, right stick centred, then a fresh
+   CH5 low→high edge (press the switch). If the switch is raised with the
+   throttle up or the steer off-centre the arm is refused and stays refused
+   after the sticks are corrected; release CH5, correct the sticks and raise it
+   again. At boot the firmware assumes the switch is high, so the first arm
+   always needs that cycle.
+   Verify a CRC or link gap zeroes setpoints while balancing continues
+   (`docs/safety.md`); after a gap the switch must be released and raised again.
 4. The radio stays out of the arm chain until this step is complete; console
    arming is the bench path meanwhile.
 

@@ -144,6 +144,7 @@ const ui = {
   radioLink: el("radio-link"),
   radioMap: el("radio-map"),
   radioAxes: el("radio-axes"),
+  radioRange: el("radio-range"),
   radioArm: el("radio-arm"),
   radioReceiver: el("radio-receiver"),
   radioFailsafe: el("radio-failsafe"),
@@ -155,6 +156,9 @@ const ui = {
 };
 
 let snapshot = null;
+// Per-channel extremes since the page loaded, sampled from the 5 Hz monitor.
+// This is the calibration aid for `[radio]` endpoints; it never feeds control.
+let radioChannelRange = null;
 let loggedIn = false;
 let controlActive = false;
 let navEngaged = false;
@@ -641,6 +645,7 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
     ui.radioMap.textContent = "--";
     ui.radioAxes.textContent = "--";
     ui.radioArm.textContent = "--";
+    ui.radioRange.textContent = "--";
     ui.radioReceiver.textContent = "--";
     ui.radioChannels.replaceChildren();
     return;
@@ -682,19 +687,53 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
   const fresh = !telemetryStale && channels.ageMs <= RADIO_STALE_MS;
   ui.radioState.textContent = fresh ? "LIVE" : "STALE";
   ui.radioState.className = "badge" + (fresh ? " on" : " bad");
+  // The arm gate is the switch plus the launch interlock: the left stick must
+  // be at the bottom and the right stick centred, or a raised switch is refused
+  // until it is lowered and raised again.
+  const stickIssues = [];
+  if (!channels.throttleLow) stickIssues.push("throttle not down");
+  if (!channels.steerCentered) stickIssues.push("steer off-centre");
   ui.radioSummary.textContent =
-    `RC frame ${channels.ageMs} ms old` +
-    (channels.armHigh ? " · arm switch high (requests arm)" : " · arm switch low") +
+    `RC frame ${channels.ageMs} ms old · ` +
+    (channels.armHigh
+      ? stickIssues.length
+        ? `arm refused: ${stickIssues.join(", ")}`
+        : "arm switch high (requests arm)"
+      : "arm switch low") +
     ` · data timeout ${limits.commandTimeoutMs} ms`;
   ui.radioSummary.className = fresh ? "muted small" : "muted small bad-text";
   ui.radioAxes.textContent =
     `steer ${channels.steer.toFixed(2)} · throttle ${channels.throttle.toFixed(2)}`;
-  ui.radioArm.textContent = channels.armHigh ? "HIGH" : "low";
-  ui.radioArm.className = channels.armHigh ? "warn-text" : "";
+  ui.radioArm.textContent = channels.armHigh
+    ? stickIssues.length
+      ? `HIGH · refused (${stickIssues.join(", ")})`
+      : "HIGH · sticks ready"
+    : stickIssues.length
+      ? `low · ${stickIssues.join(", ")}`
+      : "low · sticks ready";
+  ui.radioArm.className =
+    channels.armHigh && stickIssues.length ? "bad-text" : channels.armHigh ? "warn-text" : "";
   drawRadioChannels(channels, fresh);
 }
 
 function drawRadioChannels(channels, fresh) {
+  if (channels.present) {
+    if (!radioChannelRange || radioChannelRange.length !== channels.channels.length) {
+      radioChannelRange = channels.channels.map((value) => ({ min: value, max: value }));
+    } else {
+      channels.channels.forEach((value, index) => {
+        const range = radioChannelRange[index];
+        range.min = Math.min(range.min, value);
+        range.max = Math.max(range.max, value);
+      });
+    }
+  }
+  const span = (index) =>
+    radioChannelRange ? `${radioChannelRange[index].min}–${radioChannelRange[index].max}` : "--";
+  ui.radioRange.textContent = channels.present
+    ? `steer ${span(channels.steerChannel)} · ` +
+      `throttle ${span(channels.throttleChannel)} · arm ${span(channels.armChannel)}`
+    : "--";
   let cells = [...ui.radioChannels.children];
   if (cells.length !== channels.channels.length) {
     ui.radioChannels.replaceChildren();
@@ -726,8 +765,9 @@ function drawRadioChannels(channels, fresh) {
     cell.children[2].style.setProperty("--level", `${level.toFixed(1)}%`);
     cell.className += fresh ? "" : " stale";
     cell.title = role
-      ? `${role} input · raw ${raw} · fully left/down is 0 and fully right/up is 2047`
-      : `raw channel ${index + 1}`;
+      ? `${role} input · raw ${raw} · fully left/down is 0 and fully right/up is 2047` +
+        (radioChannelRange ? ` · seen ${span(index)}` : "")
+      : `raw channel ${index + 1}` + (radioChannelRange ? ` · seen ${span(index)}` : "");
   });
 }
 

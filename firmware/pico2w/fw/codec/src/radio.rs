@@ -23,12 +23,24 @@ pub struct ChannelMap {
     pub center: u16,
     pub half_span: u16,
     pub arm_threshold: u16,
+    /// Raw units above the throttle stick's bottom endpoint that still count as
+    /// fully down for the arm interlock.
+    pub arm_throttle_window: u16,
     pub deadband: f32,
 }
 
 impl ChannelMap {
     pub fn validate(&self) -> Result<(), CoreError> {
-        if self.half_span == 0 || self.center >= self.arm_threshold {
+        if self.half_span == 0
+            || self.center >= self.arm_threshold
+            || self.center < self.half_span
+            || u32::from(self.center) + u32::from(self.half_span) > 2047
+        {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        if self.arm_throttle_window == 0
+            || u32::from(self.arm_throttle_window) >= 2 * u32::from(self.half_span)
+        {
             return Err(CoreError::InvalidConfiguration);
         }
         if !self.deadband.is_finite() || !(0.0..=1.0).contains(&self.deadband) {
@@ -52,8 +64,15 @@ impl ChannelMap {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RadioInput {
     pub steer: f32,
+    /// Forward-only speed axis: the bottom endpoint is zero and the top is full
+    /// forward, so a stick resting at the bottom never commands motion.
     pub throttle: f32,
+    /// Raw arm switch level, not the gated request.
     pub arm_request: bool,
+    /// Throttle raw value inside the bottom window from `arm_throttle_window`.
+    pub throttle_low: bool,
+    /// Steering stick inside the deadband, so arming does not add a turn.
+    pub steer_centered: bool,
     /// Raw 11-bit channel values. Retained so the console monitor can show the
     /// values that `[radio]` endpoints and the arm threshold are measured from.
     pub channels: [u16; CRSF_CHANNEL_COUNT],
@@ -65,6 +84,11 @@ pub struct RadioInput {
 /// loss. The latch starts with the switch assumed high, so the first arm needs
 /// an observed low sample; `require_release` forces the same release window
 /// after an event that dropped radio authority.
+///
+/// Arming also needs the sticks in the launch position: throttle fully down and
+/// steering centred. A refused edge consumes the edge, so the operator must
+/// release and raise the switch again instead of arming as soon as the sticks
+/// come back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArmLatch {
     switch_high: bool,
@@ -91,15 +115,16 @@ impl ArmLatch {
         self.awaiting_release
     }
 
-    /// Feeds one valid frame's raw switch level and returns the arm request.
-    /// Only an observed low-to-high edge arms.
-    pub fn update(&mut self, switch_high: bool) -> bool {
+    /// Feeds one valid frame's raw switch level and the stick interlock state,
+    /// and returns the arm request. Only a low-to-high edge with the sticks safe
+    /// arms; once armed, stick movement does not disarm.
+    pub fn update(&mut self, switch_high: bool, sticks_ready: bool) -> bool {
         let rising = switch_high && !self.switch_high;
         self.switch_high = switch_high;
         if !switch_high {
             self.armed = false;
         }
-        if rising {
+        if rising && sticks_ready {
             self.armed = true;
             self.awaiting_release = false;
         }
@@ -167,6 +192,19 @@ pub fn decode_link_statistics(frame: &[u8]) -> Result<LinkStatistics, CoreError>
     })
 }
 
+/// Maps the left stick as a speed axis: `center - half_span` is zero and
+/// `center + half_span` is full forward. Values outside the endpoints clamp, so
+/// a stick resting below its calibrated bottom never reads as reverse.
+fn normalise_throttle(raw: u16, center: u16, half_span: u16) -> Result<f32, CoreError> {
+    if half_span == 0 || center < half_span {
+        return Err(CoreError::InvalidConfiguration);
+    }
+    let low = i32::from(center) - i32::from(half_span);
+    let span = 2.0 * f32::from(half_span);
+    let value = (i32::from(raw) - low) as f32 / span;
+    Ok(value.clamp(0.0, 1.0))
+}
+
 /// Validates a CRSF frame and maps the five active channels.
 pub fn decode_radio(frame: &[u8], map: &ChannelMap) -> Result<RadioInput, CoreError> {
     map.validate()?;
@@ -176,11 +214,15 @@ pub fn decode_radio(frame: &[u8], map: &ChannelMap) -> Result<RadioInput, CoreEr
     unpack_crsf_channels(payload, &mut channels)?;
 
     let steer = normalise_channel(channels[map.steer_channel], map.center, map.half_span)?;
-    let throttle = normalise_channel(channels[map.throttle_channel], map.center, map.half_span)?;
+    let throttle = normalise_throttle(channels[map.throttle_channel], map.center, map.half_span)?;
+    let throttle_low = i32::from(channels[map.throttle_channel])
+        <= i32::from(map.center) - i32::from(map.half_span) + i32::from(map.arm_throttle_window);
     Ok(RadioInput {
         steer: apply_deadband(steer, map.deadband)?,
-        throttle: apply_deadband(throttle, map.deadband)?,
+        throttle,
         arm_request: channels[map.arm_channel] >= map.arm_threshold,
+        throttle_low,
+        steer_centered: steer.abs() <= map.deadband,
         channels,
     })
 }
@@ -211,6 +253,7 @@ mod tests {
             center: 992,
             half_span: 819,
             arm_threshold: 1500,
+            arm_throttle_window: 120,
             deadband: 0.15,
         }
     }
@@ -237,19 +280,32 @@ mod tests {
     }
 
     #[test]
-    fn centred_sticks_do_not_arm() {
-        let decoded = decode_radio(&frame(992, 992, 992), &map()).unwrap();
-        assert_eq!(decoded.steer, 0.0);
-        assert_eq!(decoded.throttle, 0.0);
-        assert!(!decoded.arm_request);
+    fn throttle_bottom_is_zero_and_the_top_is_full_forward() {
+        let bottom = decode_radio(&frame(992, 173, 992), &map()).unwrap();
+        assert_eq!(bottom.throttle, 0.0);
+        assert!(bottom.throttle_low);
+        let centre = decode_radio(&frame(992, 992, 992), &map()).unwrap();
+        assert_eq!(centre.throttle, 0.5);
+        assert!(!centre.throttle_low);
+        let top = decode_radio(&frame(992, 1811, 992), &map()).unwrap();
+        assert_eq!(top.throttle, 1.0);
+        assert!(!top.throttle_low);
+        // A stick resting below its calibrated bottom is still zero, never reverse.
+        let below = decode_radio(&frame(992, 100, 992), &map()).unwrap();
+        assert_eq!(below.throttle, 0.0);
+        assert!(below.throttle_low);
     }
 
     #[test]
     fn arm_channel_above_threshold_and_deadband_on_sticks() {
-        let decoded = decode_radio(&frame(1200, 992, 1811), &map()).unwrap();
+        let decoded = decode_radio(&frame(1200, 173, 1811), &map()).unwrap();
         assert!(decoded.arm_request);
         assert!(decoded.steer > 0.0);
+        assert!(!decoded.steer_centered);
         assert_eq!(decoded.throttle, 0.0);
+        assert!(decoded.throttle_low);
+        let inside = decode_radio(&frame(1000, 173, 1811), &map()).unwrap();
+        assert!(inside.steer_centered);
     }
 
     #[test]
@@ -321,6 +377,35 @@ mod tests {
             unreachable_arm.validate(),
             Err(CoreError::InvalidConfiguration)
         );
+        let no_window = ChannelMap {
+            arm_throttle_window: 0,
+            ..map()
+        };
+        assert_eq!(no_window.validate(), Err(CoreError::InvalidConfiguration));
+        let window_too_wide = ChannelMap {
+            arm_throttle_window: 1638,
+            ..map()
+        };
+        assert_eq!(
+            window_too_wide.validate(),
+            Err(CoreError::InvalidConfiguration)
+        );
+        let centre_below_span = ChannelMap {
+            center: 800,
+            ..map()
+        };
+        assert_eq!(
+            centre_below_span.validate(),
+            Err(CoreError::InvalidConfiguration)
+        );
+        let past_full_scale = ChannelMap {
+            half_span: 1100,
+            ..map()
+        };
+        assert_eq!(
+            past_full_scale.validate(),
+            Err(CoreError::InvalidConfiguration)
+        );
     }
 
     fn link_statistics(rssi: u8, lq: u8, snr: i8, antenna: u8) -> [u8; 14] {
@@ -358,50 +443,73 @@ mod tests {
     #[test]
     fn arm_latch_requires_a_low_to_high_edge() {
         let mut latch = ArmLatch::new();
-        assert!(!latch.update(true), "high at boot is not an edge");
-        assert!(!latch.update(true));
-        assert!(!latch.update(false));
-        assert!(latch.update(true));
-        assert!(latch.update(true));
-        assert!(!latch.update(false));
+        assert!(!latch.update(true, true), "high at boot is not an edge");
+        assert!(!latch.update(true, true));
+        assert!(!latch.update(false, true));
+        assert!(latch.update(true, true));
+        assert!(latch.update(true, true));
+        assert!(!latch.update(false, true));
         assert!(!latch.armed());
     }
 
     #[test]
     fn link_loss_requires_a_release_before_rearm() {
         let mut latch = ArmLatch::new();
-        assert!(!latch.update(false));
-        assert!(latch.update(true));
+        assert!(!latch.update(false, true));
+        assert!(latch.update(true, true));
         latch.require_release();
-        assert!(!latch.update(true), "held high must not re-arm");
+        assert!(!latch.update(true, true), "held high must not re-arm");
         assert!(latch.awaiting_release());
-        assert!(!latch.update(false));
+        assert!(!latch.update(false, true));
         assert!(latch.awaiting_release());
-        assert!(latch.update(true));
+        assert!(latch.update(true, true));
         assert!(!latch.awaiting_release());
     }
 
     #[test]
     fn returning_high_after_loss_is_not_an_edge_even_from_low() {
         let mut latch = ArmLatch::new();
-        assert!(!latch.update(false));
+        assert!(!latch.update(false, true));
         latch.require_release();
-        assert!(!latch.update(true), "raise during the gap does not count");
-        assert!(!latch.update(false));
-        assert!(latch.update(true));
+        assert!(
+            !latch.update(true, true),
+            "raise during the gap does not count"
+        );
+        assert!(!latch.update(false, true));
+        assert!(latch.update(true, true));
     }
 
     #[test]
     fn fault_release_does_not_arm_on_a_held_switch() {
         let mut latch = ArmLatch::new();
-        assert!(!latch.update(false));
-        assert!(latch.update(true));
+        assert!(!latch.update(false, true));
+        assert!(latch.update(true, true));
         latch.require_release();
-        assert!(!latch.update(true));
+        assert!(!latch.update(true, true));
         latch.require_release();
-        assert!(!latch.update(true));
-        assert!(!latch.update(false));
-        assert!(latch.update(true));
+        assert!(!latch.update(true, true));
+        assert!(!latch.update(false, true));
+        assert!(latch.update(true, true));
+    }
+
+    #[test]
+    fn a_refused_arm_edge_needs_a_fresh_switch_cycle() {
+        let mut latch = ArmLatch::new();
+        assert!(!latch.update(false, true));
+        assert!(
+            !latch.update(true, false),
+            "switch raised with the throttle up must not arm"
+        );
+        assert!(
+            !latch.update(true, true),
+            "centring the sticks with the switch held high is not an edge"
+        );
+        assert!(!latch.update(false, true));
+        assert!(latch.update(true, true));
+        assert!(
+            latch.update(true, false),
+            "movement after arming must not disarm"
+        );
     }
 
     #[test]

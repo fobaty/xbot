@@ -25,6 +25,10 @@ const RADIO_LINK_PRESENT: u8 = 0x01;
 const RADIO_CHANNELS_PRESENT: u8 = 0x01;
 /// RADIO_CHANNELS flag bit 1: the decoded arm switch is high.
 const RADIO_CHANNELS_ARM_HIGH: u8 = 0x02;
+/// RADIO_CHANNELS flag bit 2: the throttle stick is inside the bottom window.
+const RADIO_CHANNELS_THROTTLE_LOW: u8 = 0x04;
+/// RADIO_CHANNELS flag bit 3: the steering stick is inside the deadband.
+const RADIO_CHANNELS_STEER_CENTERED: u8 = 0x08;
 /// TOF flag bit 0: the Pico has at least one frame since boot.
 const TOF_PRESENT: u8 = 0x01;
 /// TOF flag bit 1: the gate removed forward motion.
@@ -147,6 +151,10 @@ pub struct RadioLink {
 pub struct RadioChannels {
     pub present: bool,
     pub arm_high: bool,
+    /// Left stick inside the bottom window: half of the arm interlock.
+    pub throttle_low: bool,
+    /// Right stick inside the deadband: the other half.
+    pub steer_centered: bool,
     pub age_ms: u32,
     pub steer: f32,
     pub throttle: f32,
@@ -353,7 +361,13 @@ pub fn decode_radio_channels(payload: &[u8]) -> Result<RadioChannels, CoreError>
         return Err(CoreError::InvalidLength);
     }
     let flags = payload[0];
-    if flags & !(RADIO_CHANNELS_PRESENT | RADIO_CHANNELS_ARM_HIGH) != 0 {
+    if flags
+        & !(RADIO_CHANNELS_PRESENT
+            | RADIO_CHANNELS_ARM_HIGH
+            | RADIO_CHANNELS_THROTTLE_LOW
+            | RADIO_CHANNELS_STEER_CENTERED)
+        != 0
+    {
         return Err(CoreError::OutOfRange);
     }
     let steer_channel = payload[7];
@@ -388,11 +402,13 @@ pub fn decode_radio_channels(payload: &[u8]) -> Result<RadioChannels, CoreError>
 
     let present = flags & RADIO_CHANNELS_PRESENT != 0;
     let arm_high = flags & RADIO_CHANNELS_ARM_HIGH != 0;
+    let throttle_low = flags & RADIO_CHANNELS_THROTTLE_LOW != 0;
+    let steer_centered = flags & RADIO_CHANNELS_STEER_CENTERED != 0;
     if !present {
         // The map stays valid, but a gate bit, an axis or a raw channel without
         // a sample would be a receiver state the Pico cannot produce.
         let age = u16::from_le_bytes([payload[1], payload[2]]);
-        if arm_high
+        if flags != 0
             || age != AGE_NONE
             || payload[3..7].iter().any(|&byte| byte != 0)
             || payload[16..48].iter().any(|&byte| byte != 0)
@@ -402,6 +418,8 @@ pub fn decode_radio_channels(payload: &[u8]) -> Result<RadioChannels, CoreError>
         return Ok(RadioChannels {
             present: false,
             arm_high: false,
+            throttle_low: false,
+            steer_centered: false,
             age_ms: u32::from(AGE_NONE),
             steer: 0.0,
             throttle: 0.0,
@@ -431,9 +449,16 @@ pub fn decode_radio_channels(payload: &[u8]) -> Result<RadioChannels, CoreError>
         }
         Ok(f32::from(raw) / COMMAND_SCALE)
     };
+    // The throttle axis is forward-only; a negative value can only come from a
+    // firmware that predates the bottom-is-zero mapping.
+    if throttle < 0 {
+        return Err(CoreError::OutOfRange);
+    }
     Ok(RadioChannels {
         present: true,
         arm_high,
+        throttle_low,
+        steer_centered,
         age_ms: u32::from(age),
         steer: axis(steer)?,
         throttle: axis(throttle)?,
@@ -991,10 +1016,13 @@ mod tests {
 
     fn radio_channels_payload() -> [u8; RADIO_CHANNELS_PAYLOAD_LEN] {
         let mut payload = [0u8; RADIO_CHANNELS_PAYLOAD_LEN];
-        payload[0] = RADIO_CHANNELS_PRESENT | RADIO_CHANNELS_ARM_HIGH;
+        payload[0] = RADIO_CHANNELS_PRESENT
+            | RADIO_CHANNELS_ARM_HIGH
+            | RADIO_CHANNELS_THROTTLE_LOW
+            | RADIO_CHANNELS_STEER_CENTERED;
         payload[1..3].copy_from_slice(&42u16.to_le_bytes());
         payload[3..5].copy_from_slice(&250i16.to_le_bytes());
-        payload[5..7].copy_from_slice(&(-500i16).to_le_bytes());
+        payload[5..7].copy_from_slice(&500i16.to_le_bytes());
         payload[7] = 0;
         payload[8] = 1;
         payload[9] = 2;
@@ -1016,9 +1044,11 @@ mod tests {
         let channels = decode_radio_channels(&radio_channels_payload()).unwrap();
         assert!(channels.present);
         assert!(channels.arm_high);
+        assert!(channels.throttle_low);
+        assert!(channels.steer_centered);
         assert_eq!(channels.age_ms, 42);
         assert_eq!(channels.steer, 0.25);
-        assert_eq!(channels.throttle, -0.5);
+        assert_eq!(channels.throttle, 0.5);
         assert_eq!(channels.steer_channel, 0);
         assert_eq!(channels.throttle_channel, 1);
         assert_eq!(channels.arm_channel, 2);
@@ -1041,6 +1071,8 @@ mod tests {
         let channels = decode_radio_channels(&payload).unwrap();
         assert!(!channels.present);
         assert!(!channels.arm_high);
+        assert!(!channels.throttle_low);
+        assert!(!channels.steer_centered);
         assert_eq!((channels.steer_channel, channels.throttle_channel), (0, 1));
         assert_eq!(channels.arm_channel, 2);
         assert_eq!(channels.half_span, 819);
@@ -1078,6 +1110,13 @@ mod tests {
             "axis beyond full scale"
         );
         payload = radio_channels_payload();
+        payload[5..7].copy_from_slice(&(-1i16).to_le_bytes());
+        assert_eq!(
+            decode_radio_channels(&payload),
+            Err(CoreError::OutOfRange),
+            "negative throttle from an older mapping"
+        );
+        payload = radio_channels_payload();
         payload[1..3].copy_from_slice(&AGE_NONE.to_le_bytes());
         assert_eq!(
             decode_radio_channels(&payload),
@@ -1085,11 +1124,11 @@ mod tests {
             "present flag cannot coexist with no age"
         );
         payload = radio_channels_payload();
-        payload[0] = RADIO_CHANNELS_ARM_HIGH;
+        payload[0] = RADIO_CHANNELS_ARM_HIGH | RADIO_CHANNELS_THROTTLE_LOW;
         assert_eq!(
             decode_radio_channels(&payload),
             Err(CoreError::OutOfRange),
-            "arm gate without a sample"
+            "gate bits without a sample"
         );
         payload = radio_channels_payload();
         payload[0] = 0;

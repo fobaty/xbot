@@ -233,9 +233,17 @@ holds the latch on PA5, while the hardware kill switch is the real safety path.
 | Failsafe | Set on the transmitter; loss of frames zeroes radio setpoints and keeps the robot balancing. Returning radio input needs a fresh arm-switch edge ([`plan.md`](plan.md) D7) |
 
 Both ends are bound on the same ExpressLRS major version; the channel map and
-failsafe are in [`protocol.md`](protocol.md). The TX/RX pad assignment of the
-XR1 is recorded in [`wiring.md`](wiring.md); receiver label order is not used
-as evidence.
+failsafe are in [`protocol.md`](protocol.md). Measured on the assembled set:
+
+| Control | Channel | Raw range |
+|---|---|---|
+| Steering (right stick, horizontal) | CH1 | 186–1811 |
+| Steering (right stick, vertical) | CH2 | unused |
+| Throttle (left stick, ratcheted) | CH3 | 196–1784 |
+| Arm switch (pressed) | CH5 | 191 / 1792 |
+
+The TX/RX pad assignment of the XR1 is recorded in [`wiring.md`](wiring.md);
+receiver label order is not used as evidence.
 
 ## 7. IMU
 

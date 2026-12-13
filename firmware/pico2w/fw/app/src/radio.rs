@@ -57,7 +57,10 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
                                     }
                                     last_state = runtime.state;
                                 }
-                                let arm_request = arm.update(input.arm_request);
+                                let arm_request = arm.update(
+                                    input.arm_request,
+                                    input.throttle_low && input.steer_centered,
+                                );
                                 runtime.note_radio(input, arm_request);
                                 if !arm.awaiting_release() {
                                     update_arming(&mut runtime, arm_request);

@@ -490,10 +490,10 @@ mod tests {
 
     fn radio_channels_payload() -> [u8; RADIO_CHANNELS_PAYLOAD_LEN] {
         let mut payload = [0u8; RADIO_CHANNELS_PAYLOAD_LEN];
-        payload[0] = 0x03; // present | arm high
+        payload[0] = 0x0F; // present | arm high | throttle low | steer centred
         payload[1..3].copy_from_slice(&42u16.to_le_bytes());
         payload[3..5].copy_from_slice(&250i16.to_le_bytes());
-        payload[5..7].copy_from_slice(&(-500i16).to_le_bytes());
+        payload[5..7].copy_from_slice(&500i16.to_le_bytes());
         payload[7] = 0;
         payload[8] = 1;
         payload[9] = 2;
@@ -521,8 +521,9 @@ mod tests {
         let snapshot = state.snapshot(Instant::now()).await;
         let channels = snapshot.radio_channels.expect("channel monitor");
         assert!(channels.present && channels.arm_high);
+        assert!(channels.throttle_low && channels.steer_centered);
         assert_eq!(channels.steer, 0.25);
-        assert_eq!(channels.throttle, -0.5);
+        assert_eq!(channels.throttle, 0.5);
         assert_eq!((channels.steer_channel, channels.throttle_channel), (0, 1));
         assert_eq!(channels.arm_channel, 2);
         assert_eq!(channels.center, 992);

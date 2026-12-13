@@ -216,6 +216,10 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             let radio_channels = RadioChannelsSnapshot {
                 present: runtime.radio_input.is_some(),
                 arm_high: runtime.radio_input.is_some_and(|input| input.arm_request),
+                throttle_low: runtime.radio_input.is_some_and(|input| input.throttle_low),
+                steer_centered: runtime
+                    .radio_input
+                    .is_some_and(|input| input.steer_centered),
                 age_ms: runtime.radio_input_age_ms().unwrap_or(u32::MAX),
                 steer: runtime.radio_input.map_or(0.0, |input| input.steer),
                 throttle: runtime.radio_input.map_or(0.0, |input| input.throttle),

@@ -290,8 +290,10 @@ async fn handle_line(
                     }
                     let _ = write!(
                         answer,
-                        " ARM {} STEER {:.2} THROTTLE {:.2} AGE {}",
+                        " ARM {} THR_LOW {} STEER_C {} STEER {:.2} THROTTLE {:.2} AGE {}",
                         u8::from(input.arm_request),
+                        u8::from(input.throttle_low),
+                        u8::from(input.steer_centered),
                         input.steer,
                         input.throttle,
                         runtime.radio_input_age_ms().unwrap_or(0),
