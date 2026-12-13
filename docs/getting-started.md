@@ -277,8 +277,11 @@ in §9 rather than editing firmware.
    RSSI, link quality and SNR. The web Settings → Radio card mirrors the same
    monitor over the mission link: raw channels, axes, the arm gate and launch
    interlock, the compiled map and the receiver UART/CRC totals, display only.
-   `NO UART` means no bytes reached the Pico; `UART, NO FRAME` means bytes
-   arrive but none decode. An invalid or duplicate channel map refuses to boot.
+   `NOT CONNECTED` means no bytes have reached the Pico since boot, so the
+   receiver is treated as absent and RC control stays inactive; `RECEIVER LOST`
+   means bytes arrived and then stopped, which is the unplugged or unpowered
+   case; `UART, NO FRAME` means bytes arrive but none decode. An invalid or
+   duplicate channel map refuses to boot.
 3. Confirm the channel map (`docs/protocol.md`) and configure the transmitter
    failsafe. To arm: right stick centred, then a fresh
    CH5 low→high edge (press the switch). If the switch is raised with the

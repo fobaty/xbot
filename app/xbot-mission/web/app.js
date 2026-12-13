@@ -666,18 +666,34 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
     channels.crcErrors > 0 || channels.uartErrors > 0 ? "bad-text" : "";
 
   if (!channels.present) {
-    // The receiver UART diagnostics are the only way to separate a silent
-    // unbound receiver from a wired one that never decodes.
-    const bytes = channels.lastRxAgeMs != null;
-    ui.radioState.textContent = bytes ? "UART, NO FRAME" : "NO UART";
-    ui.radioState.className = "badge " + (bytes ? "bad" : "warn");
-    ui.radioSummary.textContent = bytes
-      ? `XR1 bytes arrived ${channels.lastRxAgeMs} ms ago, but no CRSF frame ` +
+    // The UART diagnostics separate three states the badge must not conflate:
+    // a receiver that was never wired, one that dropped off the link, and a
+    // wired one whose bytes never decode. Only the last two are faults.
+    const never = channels.lastRxAgeMs == null;
+    const lost = !never && channels.lastRxAgeMs > RADIO_STALE_MS;
+    if (never) {
+      ui.radioState.textContent = "NOT CONNECTED";
+      ui.radioState.className = "badge";
+      ui.radioSummary.textContent =
+        "No CRSF bytes since boot: the XR1 is not connected, so RC control is " +
+        "inactive. Console and mission arming are unaffected.";
+      ui.radioSummary.className = "muted small";
+    } else if (lost) {
+      ui.radioState.textContent = "RECEIVER LOST";
+      ui.radioState.className = "badge warn";
+      ui.radioSummary.textContent =
+        `No CRSF bytes for ${channels.lastRxAgeMs} ms: the receiver lost power ` +
+        `or was unplugged (CRC ${channels.crcErrors}, UART errors ${channels.uartErrors}).`;
+      ui.radioSummary.className = "muted small warn-text";
+    } else {
+      ui.radioState.textContent = "UART, NO FRAME";
+      ui.radioState.className = "badge bad";
+      ui.radioSummary.textContent =
+        `XR1 bytes arrived ${channels.lastRxAgeMs} ms ago, but no CRSF frame ` +
         `decoded (CRC ${channels.crcErrors}, UART errors ${channels.uartErrors}). ` +
-        "Check the 420000 baud rate and the RX/TX pins; binding is still required."
-      : "No UART bytes from the XR1 since boot: check its 5 V supply and the " +
-        "TX→GP5 wire. An unbound receiver can also stay completely silent.";
-    ui.radioSummary.className = "muted small" + (bytes ? " bad-text" : "");
+        "Check the 420000 baud rate and the RX/TX pins; binding is still required.";
+      ui.radioSummary.className = "muted small bad-text";
+    }
     ui.radioAxes.textContent = "--";
     ui.radioArm.textContent = "--";
     drawRadioChannels(channels, false);
@@ -1245,7 +1261,17 @@ function renderLinkChips(detail, detailFresh, limits) {
   }
 
   const radio = snapshot.radio;
-  if (!radio) {
+  const channels = snapshot.radioChannels;
+  // No bytes since boot means the receiver is not wired, not that the radio
+  // link is failing: keep the chip neutral so a deliberately removed XR1 does
+  // not read as a fault.
+  const radioAbsent =
+    channels != null && !channels.present && channels.lastRxAgeMs == null;
+  if (radioAbsent) {
+    ui.radioChip.textContent = "RADIO OFF";
+    ui.radioChip.className = "chip";
+    ui.radioChip.title = "XR1 not connected: no CRSF bytes since boot";
+  } else if (!radio) {
     ui.radioChip.textContent = "RADIO --";
     ui.radioChip.className = "chip";
     ui.radioChip.title = "Radio transmitter ↔ XR1: no link statistics yet";
