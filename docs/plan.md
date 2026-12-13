@@ -87,24 +87,26 @@ hardware verification, configuration and safety proof.
 
 | ID | Task | Status | Done when |
 |---|---|---|---|
-| R1 | Bind the LiteRadio 3 Pro and XR1 on the same ELRS major version; record firmware versions and binding method | done, ELRS versions not recorded | Link is bound, `FAULTS RADIO` does not grow with the TX on, and CRSF frames decode |
-| R2 | Move channel indices out of the codec constants or explicitly justify a compile-time map; validate unique, in-range channels | implemented, bench check pending | Channel assignment is owned by `protocol.md`; indices live in `[radio]`, the build and codec reject duplicates/out-of-range, and tests decode a remapped frame |
+| R1 | Bind the LiteRadio 3 Pro and XR1 on the same ELRS major version; record firmware versions and binding method | done: TX 3.3.2 / RX 3.5.2, FCC both ends, bind by button, no bind phrase; minors differ | Link is bound, `FAULTS RADIO` does not grow with the TX on, and CRSF frames decode |
+| R2 | Move channel indices out of the codec constants or explicitly justify a compile-time map; validate unique, in-range channels | done | Channel assignment is owned by `protocol.md`; indices live in `[radio]`, the build and codec reject duplicates/out-of-range, and tests decode a remapped frame; the assembled link decodes the compiled map (CH1/CH3/CH5) live on the Settings → Radio card |
 | R3 | Calibrate `[radio]` endpoints and the throttle window from the TX channel monitor | done | The `RADIO` console monitor and the web Settings → Radio card show raw channels, the decoded arm gate, the launch interlock, the normalised axes, the compiled `[radio]` map and receiver UART/CRC diagnostics; centre, half-span, arm threshold and throttle window are measured; a missing/wrong map is rejected at boot |
 | R4 | Add arm-switch edge semantics, a rearm inhibit and a throttle-down interlock | done | A held arm switch cannot rearm after a fault; low→high is required; an edge with the throttle up or the steer off-centre is refused and needs a fresh cycle; tests cover it (`ArmLatch` in `fw/codec/src/radio.rs`); the refusal and the fresh-cycle arm were exercised on the bench |
-| R5 | Configure and test the transmitter failsafe | planned | TX power-off zeroes setpoints, balancing continues, and the fault counter records the loss once |
+| R5 | Configure and test the transmitter failsafe | done | TX power-off zeroes setpoints, balancing continues, and the fault counter records the loss once; verified on the assembled link, see step 5 of `getting-started.md` §8 |
 | R6 | Decide radio-vs-mission precedence and update arbitration | decided: radio reasserts for `radio_reassert_ms` | Radio stick deflection can interrupt an autonomous setpoint within `radio_reassert_ms`; the arbitration tests cover it |
-| R7 | Verify drive directions, deadband, neutral and arm/disarm on wheels-lifted, tether and open runs | planned | Both axes, both directions, neutral braking and disarm are recorded in `getting-started.md` |
+| R7 | Verify drive directions, deadband, neutral and arm/disarm on wheels-lifted, tether and open runs | done on wheels-lifted; tether and open runs pending | Drive, steering in both directions, neutral braking, radio arm and disarm and the TX-off failsafe are recorded in step 5 of `getting-started.md` §8; the tether and open runs still need the ground session |
 | R8 | Range, antenna placement and EMC check | planned | Usable range is recorded; CRC/link faults do not rise at the expected distance |
 | R9 | CRSF telemetry back to the transmitter (battery, state, link quality) | backlog | Optional; must not delay R1–R8 |
 | R10 | Reverse from the transmitter | backlog, blocked on the safety sensors | The ratcheted throttle is forward-only, so reverse exists only in the console and web setpoints. Revisit once rear obstacle sensing is fitted: a reverse range needs a direction the stick cannot express without losing the bottom-stop arm interlock |
+| R11 | Clear a latched fault without the USB console | planned | A latched `FAULT` blocks arming from every authority, but only the console `CLEAR` or a power cycle returns it to `IDLE`; an observed hot-plug latched `mainboard_link_lost` while the radio was the only input, and the web could not recover it. Decide between a radio/web clear gated on the fault source being healthy again and keeping the reboot rule, then record it in `safety.md` |
 
 Radio link-loss policy (D7): a lost transmitter while radio-armed leaves the
 robot balancing with zero setpoints. Returning frames require a fresh arm-switch
 edge with the throttle down and the steer centred before radio authority
 resumes; a switch held high through the gap cannot re-arm the robot. No link-loss
 timer enters `DAMPING`/`FAULT`; cutting the bridges mid-balance would make the
-robot fall. This is recorded in `safety.md` and `protocol.md`; R5 must verify it
-on hardware.
+robot fall. This is recorded in `safety.md` and `protocol.md`, and R5 verified it
+on the assembled link: cutting the transmitter while radio-armed kept the state
+in `BALANCE` with zero setpoints and counted one `radio_failsafe`.
 
 ## M — Mission computer
 

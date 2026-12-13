@@ -228,10 +228,14 @@ remove power.
 | Receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output |
 | Link | CRSF on Pico UART1, rate in `robot.toml`, 3.3 V logic |
 | Arming | USB console heartbeat (`OPERATOR ON` + `ARM`), radio arm switch with the throttle down and the steer centred, or the web mission heartbeat with its explicit ARM click |
-| Failsafe | Not bench-tested yet ([`plan.md`](plan.md) R5); loss of frames zeroes radio setpoints and keeps the robot balancing. Returning radio input needs a fresh arm-switch edge ([`plan.md`](plan.md) D7) |
+| Failsafe | Verified on the assembled link (`getting-started.md` §8 step 5): loss of frames zeroes radio setpoints and keeps the robot balancing, with one `radio_failsafe` counted. Returning radio input needs a fresh arm-switch edge ([`plan.md`](plan.md) D7) |
 
-Both ends are bound on the same ExpressLRS major version; the channel map and
-failsafe are in [`protocol.md`](protocol.md). Measured on the assembled set:
+Both ends run ExpressLRS v3 but not the same minor version: the transmitter is
+3.3.2 and the XR1 is 3.5.2. Both ends are on the FCC regulatory domain and are
+bound from the module button with no bind phrase; the link binds and decodes
+because the major version and the domain match. Aligning the minor versions is
+a follow-up, not a blocker. The channel map and failsafe are in
+[`protocol.md`](protocol.md). Measured on the assembled set:
 
 | Control | Channel | Raw range |
 |---|---|---|
@@ -324,7 +328,8 @@ within reach. The full command sequence is in
 - [x] Pico is flashed over SWD from the Raspberry Pi and verified against flash (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
 - [x] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.
 - [x] Radio is bound on the same ELRS major version; channel map and arm gate calibrated from the channel monitor, and `[radio]` in `robot.toml` updated.
-- [ ] Transmitter failsafe, drive directions, neutral and range verified (`plan.md` R5, R7, R8).
+- [x] Transmitter failsafe, drive directions and neutral braking verified on lifted wheels (`plan.md` R5, R7).
+- [ ] Range, antenna placement and EMC verified (`plan.md` R8).
 - [x] Equilibrium pitch recorded as `[control] pitch_trim_deg` and `[control]` gains present, before arming is enabled.
 
 On the rope, with the wheels loaded: a settled hold stays inside 1.3° rms, and

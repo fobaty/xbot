@@ -6,7 +6,7 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (updated 2026-12-10).** The robot balances and drives on the
+**Current state (updated 2026-12-12).** The robot balances and drives on the
 bench. The STM32F103 tree builds, is flashed and read-back-verified, and runs the
 patched `SPD_MODE` build with tank steering; its serial link, wheel feedback and
 non-blocking enable cue all work on the bench. The Pico `core/` and `fw/codec/`
@@ -16,7 +16,9 @@ and verified against flash. The console smoke test passes:
 is implemented, and each session starts with `arm_settle_ms` of zero wheel
 command. A settled hold keeps the chassis inside 1.3° rms and averages 19/1000
 command; the console joystick drives it forward, backward and in both turn
-directions without a fall. The angle loop is a PI with `tilt_kd = 0.001` and the
+directions without a fall. The radio is bound and drives the robot on the bench
+with the transmitter as the arming source; the transmitter failsafe is verified.
+The angle loop is a PI with `tilt_kd = 0.001` and the
 outer speed loop is proportional (`speed_kp = 0.01`, `speed_ki = 0`); §9 records
 why. Every powered step still requires explicit approval.
 
@@ -251,7 +253,13 @@ in §9 rather than editing firmware.
 
 ## 8. Bind and calibrate the radio
 
-1. Bind the LiteRadio 3 Pro and XR1 on the same ExpressLRS major version.
+1. Bind the LiteRadio 3 Pro and XR1 on the same ExpressLRS major version. The
+   assembled pair runs v3 on both ends but not the same minor: transmitter
+   3.3.2, XR1 3.5.2, FCC domain on both, bound from the module button with no bind phrase. Power the robot down before
+   plugging the receiver in. A latched critical fault
+   (`FAULT`, for example `mainboard_link_lost` from a hot-plug) blocks arming
+   from the console, the radio and the web alike; clear it with `CLEAR` on the
+   USB console or a power cycle, which is the only path today.
 2. Send `RADIO` on the USB console and watch the raw channels while moving each
    stick and switch; `STEER`/`THROTTLE` show the normalised result. The left
    stick is a speed axis: fully down is zero and fully up is full forward. Set
@@ -276,6 +284,14 @@ in §9 rather than editing firmware.
    (`docs/safety.md`); after a gap the switch must be released and raised again.
 4. The radio stays out of the arm chain until this step is complete; console
    arming is the bench path meanwhile.
+5. Bench record (2026-12-12), wheels lifted. The arm switch armed and disarmed
+   the robot with no console session, the throttle drove the wheel pair and the
+   steering differential was exercised in both directions (wheel speeds up to
+   38 rpm), and neutral returned both wheels to zero. Cutting the transmitter
+   while radio-armed left the state in `BALANCE`, dropped radio authority, held
+   both setpoints at zero and counted exactly one `radio_failsafe`; the counter
+   then stopped, and the link resumes only after CH5 is released and raised
+   again. Reverse remains console and web only.
 
 ## 9. Record home, check the mapping, then enable arming
 

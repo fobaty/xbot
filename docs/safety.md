@@ -191,6 +191,11 @@ indicator code timings are patterns, not limits, so they stay fixed in
   most `motor_hold_ms` without a refresh, stops on `MOTOR OFF`/`OPERATOR
   OFF`/leaving `IDLE`/disconnect, and its demand is capped by `[bench]
   motor_speed_limit`. It never feeds the balance controller.
+- Connect or disconnect the XR1 only with the robot powered down. Hot-plugging
+  the receiver glitches the STM32 link: an observed plug with the robot armed
+  produced a `mainboard_link_lost` gap, latched `FAULT` and dropped the SWD
+  debug port until the next power cycle. Arming is refused in `FAULT` from every
+  authority, not just the radio.
 - Regeneration is expected when leaning back; keep regen current limited and
   start runs near the configured charge limit.
 - Never introduce a second ground path through USB while powered.
