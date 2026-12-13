@@ -96,6 +96,7 @@ hardware verification, configuration and safety proof.
 | R7 | Verify drive directions, deadband, neutral and arm/disarm on wheels-lifted, tether and open runs | planned | Both axes, both directions, neutral braking and disarm are recorded in `getting-started.md` |
 | R8 | Range, antenna placement and EMC check | planned | Usable range is recorded; CRC/link faults do not rise at the expected distance |
 | R9 | CRSF telemetry back to the transmitter (battery, state, link quality) | backlog | Optional; must not delay R1–R8 |
+| R10 | Reverse from the transmitter | backlog, blocked on the safety sensors | The ratcheted throttle is forward-only, so reverse exists only in the console and web setpoints. Revisit once rear obstacle sensing is fitted: a reverse range needs a direction the stick cannot express without losing the bottom-stop arm interlock |
 
 Radio link-loss policy (D7): a lost transmitter while radio-armed leaves the
 robot balancing with zero setpoints. Returning frames require a fresh arm-switch
