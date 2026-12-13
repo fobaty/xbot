@@ -108,11 +108,10 @@ harness are recorded as reserved below and carry no active signal.
 
 Rows follow the physical 40-pin order: pin 1 is the top-left pad next to the USB
 connector, pins 1–20 run down the left edge, and pins 21–40 run back up the right
-edge. Every header GPIO and every GND is listed; pins with no wire are marked
-`unused`. Power and control pins are omitted, and so is GP29, which is not on the
-header.
+edge. All 40 header pins are listed: power, GND, analog and every GPIO. A pin
+with no wire is marked `unused`, and GP29 is not on the header at all.
 
-| Pin | GPIO | Function | Peer | Notes |
+| Pin | Name | Function | Peer | Notes |
 |---|---|---|---|---|
 | 1 | GP0 | unused | — | Not wired |
 | 2 | GP1 | unused | — | Not wired |
@@ -143,11 +142,17 @@ header.
 | 27 | GP21 | I2C0 SCL | VL53L5CX SCL | Dedicated ToF bus; rate in `robot.toml` |
 | 28 | GND | GND | GND | Ground |
 | 29 | GP22 | unused | — | Not wired |
-| 31 | GP26 | unused | — | Not wired; ADC0-capable |
-| 32 | GP27 | unused | — | Not wired; ADC1-capable |
+| 30 | RUN | Reset | — | Pulled up on the board; not wired |
+| 31 | GP26 | unused | — | Not wired; analog channel ADC0 |
+| 32 | GP27 | unused | — | Not wired; analog channel ADC1 |
 | 33 | GND | GND | GND | Ground |
-| 34 | GP28 | unused | — | Not wired; ADC2-capable |
+| 34 | GP28 | unused | — | Not wired; analog channel ADC2 |
+| 35 | ADC_VREF | ADC reference | — | 3V3 through the board filter; not wired |
+| 36 | 3V3(OUT) | 3.3 V regulator output | — | Output only; no load connected |
+| 37 | 3V3_EN | Regulator enable | — | Pulled up on the board; not wired |
 | 38 | GND | GND | GND | Ground |
+| 39 | VSYS | DC supply input | — | Not wired; the board is fed through VBUS |
+| 40 | VBUS | 5.0 V supply input | 5.0 V buck rail | Robot supply, also the USB 5 V node when the console cable is attached |
 | USB | USB | CDC-ACM | Host PC | `xbot-console`, debug only |
 | USB | USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; fallback method |
 | SWD | DEBUG SWDIO / SWCLK | SWD | Mission Raspberry Pi | Primary flashing path and debug |
