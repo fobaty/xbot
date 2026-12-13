@@ -195,7 +195,7 @@ in [`bom.md`](bom.md).
 
 ### Signal codes
 
-One pixel carries six codes. The order below is the priority: the first match
+One pixel carries seven codes. The order below is the priority: the first match
 wins, because every later code assumes the earlier ones are nominal.
 
 | Code | Colour | Pattern | Condition |
@@ -203,26 +203,28 @@ wins, because every later code assumes the earlier ones are nominal.
 | Fault | orange | two 80 ms pulses 120 ms apart, repeated every second | `FAULT` or `E_STOP` latched |
 | Low pack | amber | one 100 ms tick every two seconds | newest frame reports a pack at or below `[voltage] warn_v` |
 | Link lost | violet | one 200 ms pulse every second | no mainboard frame inside `[timing] command_timeout_ms`, after at least one frame since boot |
-| Armed | green | steady | `BALANCE` or `DAMPING`: the bridges are energised |
-| Forward | blue | blink at `[indicator] blink_period_ms` | measured forward speed at or above `motion_rpm` |
-| Reverse | red | blink at `[indicator] blink_period_ms` | measured forward speed at or below `-motion_rpm` |
-| Idle | dark | — | everything else, including a stale frame and a malformed threshold |
+| Forward | blue | blink at `[indicator] blink_period_ms` | measured forward speed at or above `motion_rpm`, armed or not |
+| Reverse | red | blink at `[indicator] blink_period_ms` | measured forward speed at or below `-motion_rpm`, armed or not |
+| Armed, still | yellow | blink at `[indicator] blink_period_ms` | `BALANCE` or `DAMPING` and no measured motion: the bridges are energised |
+| Disarmed | green, half scale | steady | any other state, including `IDLE` and self-test |
 
 The link code needs one frame first: on a bench with no mainboard the pixel stays
-dark instead of reporting a link that was never established. Fault, low pack,
-link and armed outrank motion, so a blinking blue pixel always means "the wheels
-are turning and nothing more urgent is wrong".
+dim green instead of reporting a link that was never established. Fault, low pack
+and link outrank everything; motion outranks the armed state, so a rolling armed
+robot shows its direction rather than the yellow blink; with no motion the armed
+state outranks the disarmed colour. A blinking blue pixel therefore always means
+"the wheels are turning and nothing more urgent is wrong".
 
 ### Bench check without a mainboard
 
-The pixel shows measured motion, so with the STM32 absent it stays dark and the
-console is the only way to light it. Over the USB console:
+The pixel shows measured motion, so with the STM32 absent it stays dim green and
+the console is the only way to light it. Over the USB console:
 
 ```text
 LED BLUE     -> steady blue, reply OK BLUE
 LED RED      -> steady red, reply OK RED
 LED OFF      -> dark, reply OK OFF
-LED AUTO     -> measured-motion blink again, reply OK AUTO
+LED AUTO     -> the status policy again, reply OK AUTO
 ```
 
 A dark pixel after `LED BLUE` means the wiring, not the motion policy: check the

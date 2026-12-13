@@ -129,12 +129,12 @@ The bottom grid row is masked because it sees the floor.
 ## Motion indicator
 
 The pixel on GP6 is a convenience display, not a safety indicator. It shows a
-latched fault, a low pack, a lost mainboard link, the armed state and measured
-motion, in that priority order, and it is driven by its own task outside the
-control path. Nothing it shows changes a state, a limit or an arm decision, and
-its absence proves nothing: a dark pixel may mean standstill, a disabled
-indicator, an unplugged strip or a failed data line. The kill switch and the
-console state remain the authority.
+latched fault, a low pack, a lost mainboard link, measured motion, the armed-still
+state and the disarmed state, in that priority order, and it is driven by its own
+task outside the control path. Nothing it shows changes a state, a limit or an
+arm decision, and its absence proves nothing: a dark or wrong pixel may mean a
+disabled indicator, an unplugged strip or a failed data line. The kill switch and
+the console state remain the authority.
 
 Because the codes are learned patterns rather than measurements, their timings
 (80/120 ms fault pulse, 2 s pack tick, 1 s link pulse) are fixed in

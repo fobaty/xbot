@@ -453,7 +453,7 @@ line at 128 characters. Replies are one line each.
 | `RADIO` | Reply `RADIO CH <ch1> ... <ch8> ARM <0\|1> STEER <f> THROTTLE <f> AGE <ms>` with the latest raw 11-bit channels, decoded arm gate, normalised axes and sample age; reply `RADIO NONE` before the first RC frame |
 | `RADIO LINK` | Reply `RADIO_LINK RSSI <dbm> LQ <pct> SNR <db> ANT <n> MODE <n> PWR <n> AGE <ms>` from the latest `0x14` frame; reply `RADIO_LINK NONE` before the first sample |
 | `LED BLUE` / `LED RED` / `LED OFF` | Bench override of the indicator pixel: a steady blue, red or dark pixel regardless of measured motion; reply `OK <mode>` |
-| `LED AUTO` | Drop the override and return the pixel to the measured-motion blink; reply `OK AUTO` |
+| `LED AUTO` | Drop the override and return the pixel to the measured-motion and status policy; reply `OK AUTO` |
 
 `BRIDGE_BYTES` is reserved: the right-cable debug bridge is not wired, so the
 firmware always reports zero and no byte contract is defined for it.

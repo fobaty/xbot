@@ -50,7 +50,7 @@ Added to the robot:
 | Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF stream into Pico UART1 |
 | IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop |
 | Forward ToF | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O on I²C0 | Forward obstacle assist; optional, and an assist rather than a safety interlock |
-| Motion indicator | WS2812B-compatible smart LED, one pixel, 5.0 V `VDD`, GP6 data through a 74AHCT125 level shifter | Blue blink while the measured forward speed is positive, red while it is negative, steady green while armed, and fault/link/pack codes; display-only |
+| Motion indicator | WS2812B-compatible smart LED, one pixel, 5.0 V `VDD`, GP6 data through a 74AHCT125 level shifter | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, plus fault/link/pack codes; display-only |
 | 360° LiDAR | LDROBOT STL-27L (D800) with CP2102 adapter, 921 600 8N1 | Scan source for mapping and waypoint navigation on the mission computer; perception only, never in the balance path |
 | DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module, indicator strip and LiDAR adapter; everything except the mainboard |
 | Protection | Main fuse about 30–40 A plus a latching kill switch in the battery line | The only stop that works when firmware hangs |
@@ -151,9 +151,10 @@ drives exactly as before.
 
 A single WS2812B pixel on GP6 reports motion and status without a cable: blue
 blink while the measured forward speed is positive, red while it is negative,
-steady green while armed, and fixed fault, low-pack and link-loss codes above
-those. Direction comes from mainboard feedback rather than the commanded
-setpoint, so a wheel held still stays dark. The pixel is display-only and sits
+yellow blink while armed and standing still, dim green while disarmed, and fixed
+fault, low-pack and link-loss codes above those. Direction comes from mainboard
+feedback rather than the commanded setpoint, so a wheel held still shows the
+armed blink instead of a motion colour. The pixel is display-only and sits
 outside the control path; the code table is in
 [`docs/wiring.md`](docs/wiring.md).
 

@@ -64,10 +64,10 @@ Only these connections are populated on the bench so far:
   rejection. Telemetry does not require a fresh setpoint.
 - GP6 → WS2812B motion and status indicator through a 74AHCT125 level shifter:
   PIO0 SM2, DMA_CH4. Blue blinking while the measured forward speed is positive,
-  red while it is negative, dark inside `[indicator] motion_rpm`, steady green
-  while armed, violet for a lost mainboard link, amber for a pack at or below
-  `[voltage] warn_v`, and an orange double pulse for a latched fault. The pixel
-  never feeds the control path.
+  red while it is negative, yellow blink in `BALANCE`/`DAMPING` with no motion,
+  dim green when disarmed, violet for a lost mainboard link, amber for a pack at
+  or below `[voltage] warn_v`, and an orange double pulse for a latched fault.
+  The pixel never feeds the control path.
 
 The STM32 right-cable pair PB10/PB11 stays unused: the pinned `VARIANT_USART`
 build disables USART3 and `docs/protocol.md` defines no debug-bridge contract.

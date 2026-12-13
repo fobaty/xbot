@@ -206,12 +206,13 @@ zone_mask = 4095
 [indicator]
 # Single WS2812B pixel on GP6, data through a 5 V level shifter. The colour is
 # display-only: blue blinks while the measured forward speed is positive, red
-# while it is negative, and the pixel stays dark inside the deadband. Direction
-# comes from the mainboard feedback, so a wheel held still by hand does not
-# light the strip. Status codes sit above motion: orange double pulse for a
-# latched fault, amber tick for a pack at or below [voltage] warn_v, violet pulse
-# for a lost mainboard link, steady green in BALANCE/DAMPING. docs/wiring.md owns
-# the full code table.
+# while it is negative. Direction comes from the mainboard feedback, so a wheel
+# held still by hand does not light the motion colours. Inside the deadband the
+# pixel blinks yellow in BALANCE/DAMPING and glows dim green otherwise, so armed
+# and disarmed are distinguishable at a glance. Status codes sit above all of
+# them: orange double pulse for a latched fault, amber tick for a pack at or
+# below [voltage] warn_v, violet pulse for a lost mainboard link.
+# docs/wiring.md owns the full code table.
 enabled = true
 # Measured forward wheel speed that counts as motion, in rpm. The mainboard
 # reports whole rpm and the balance loop sways a few rpm while standing; 4 rpm

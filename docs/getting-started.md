@@ -189,7 +189,7 @@ accepted. Console commands and replies are owned by
 
 The indicator pixel is the one output that needs no mainboard: at boot it sweeps
 red, green and blue for 120 ms each, and `LED BLUE`, `LED RED`, `LED OFF` and
-`LED AUTO` then hold a steady colour or return to the measured-motion blink.
+`LED AUTO` then hold a steady colour or return to the status policy.
 `LOG ON` shows one `indicator RRGGBB` line for each policy or override colour
 change, which separates a firmware that never asked for light from a pixel that
 cannot show it.

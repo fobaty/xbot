@@ -41,7 +41,7 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
 | ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O, I²C `0x29`, `VIN` from the fused LM2596HVS 5.0 V branch | Forward obstacle assist |
-| Indicator (**added**) | 1 | WS2812B-compatible smart LED, currently a single pixel, 5.0 V `VDD`, GP6 data through a 74AHCT125 level shifter | Blue blink forward, red blink reverse, steady green armed, orange fault pulse, amber low-pack tick, violet link-loss pulse; display-only |
+| Indicator (**added**) | 1 | WS2812B-compatible smart LED, currently a single pixel, 5.0 V `VDD`, GP6 data through a 74AHCT125 level shifter | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, orange fault pulse, amber low-pack tick, violet link-loss pulse; display-only |
 | Level shifter (**needed**) | 1 | 74AHCT125 or 74AHCT1G125, TTL input thresholds, 5.0 V supply, 3.3 V input to 5.0 V output | WS2812B data line; listed under **Not yet owned** in [`bom.md`](bom.md) |
 | DC-DC (**added**) | 1 | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module |
 | Protection (**added**) | 1 | Main fuse about 30–40 A, latching kill switch in the battery line | Hardware emergency stop |
@@ -344,9 +344,9 @@ Do not connect `DIN` until the shifter is in place: GP6 must never drive a
 - [ ] 74AHCT125 (or 74AHCT1G125) is fitted: `VCC` on the 5.0 V branch, used `OE` low, unused gates disabled with `nOE` high and inputs at ground, 100 nF at the package.
 - [ ] With the pixel disconnected, GP6 toggles between 0 and 3.3 V and `1Y` between 0 and 5.0 V.
 - [ ] The strip `VDD` comes from the fused 5.0 V branch and its ground returns to the star point, not through the Pico.
-- [x] With no mainboard connected, `LED BLUE`, `LED RED` and `LED OFF` light and clear the pixel from the USB console, and `LED AUTO` returns it to measured motion. Bench run on VBUS through the 1N4007 only, so this confirms the firmware path and the pixel, not the shifter.
-- [ ] Armed with a live mainboard, the pixel is steady green at standstill and blinks blue/red when the wheels turn; a latched fault replaces it with the orange double pulse.
-- [x] Boot sweeps red, green and blue at full brightness, 120 ms each, then follows the motion policy; standing still afterwards stays dark, forward blinks blue, reverse blinks red. Sweep and standby confirmed on the diode bench setup; the blink directions still need a live mainboard.
+- [x] With no mainboard connected, `LED BLUE`, `LED RED` and `LED OFF` light and clear the pixel from the USB console, and `LED AUTO` returns it to the status policy. Bench run on VBUS through the 1N4007 only, so this confirms the firmware path and the pixel, not the shifter.
+- [ ] Armed with a live mainboard, the pixel blinks yellow at standstill and blue/red when the wheels turn; `DISARM` returns it to steady dim green; a latched fault replaces any of them with the orange double pulse.
+- [x] Boot sweeps red, green and blue at full brightness, 120 ms each, then follows the status policy; disarmed afterwards is steady dim green, armed is the yellow blink. Sweep and disarmed colour confirmed on the diode bench setup; the blink codes still need a live mainboard.
 - [ ] Unplug the mainboard link while armed: the pixel turns violet instead of showing stale motion.
 - [ ] Full-white is not used as a long-running test; confirm the 5.0 V branch keeps its 2 A fuse margin with the real pixel count.
 

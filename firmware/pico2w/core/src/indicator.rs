@@ -4,8 +4,8 @@
 //! changes a limit. Direction comes from the measured forward wheel speed, so a
 //! robot that is commanded forward but physically held still stays dark.
 //!
-//! Beyond motion the pixel carries four status codes: fault, low pack, lost
-//! mainboard link and the armed state. They are fixed visual codes, not
+//! Beyond motion the pixel carries fault, low pack, lost mainboard link, the
+//! armed-still state and the disarmed state. They are fixed visual codes, not
 //! tunables, for the same reason a blink code is fixed: an operator learns one
 //! pattern per condition. Only the motion blink period comes from
 //! `[indicator]` in `robot.toml`.
@@ -45,9 +45,21 @@ impl IndicatorColor {
 pub const FORWARD: IndicatorColor = IndicatorColor { r: 0, g: 0, b: 255 };
 /// Measured reverse motion at or below `-motion_rpm`.
 pub const REVERSE: IndicatorColor = IndicatorColor { r: 255, g: 0, b: 0 };
-/// Bridges are energised in `BALANCE` or `DAMPING`; held steady so a stationary
-/// armed robot is distinguishable from an idle one.
-pub const ARMED: IndicatorColor = IndicatorColor { r: 0, g: 255, b: 0 };
+/// Full-scale green. The boot sweep lights it, and [`DISARMED`] is the same hue
+/// at half channel scale.
+pub const GREEN: IndicatorColor = IndicatorColor { r: 0, g: 255, b: 0 };
+/// Armed with the bridges energised but no measured motion: a yellow blink, so
+/// an armed robot standing still is distinguishable from a dark robot and from a
+/// moving one.
+pub const ARMED_STILL: IndicatorColor = IndicatorColor {
+    r: 255,
+    g: 255,
+    b: 0,
+};
+/// Bridges are not energised. Green at half channel scale before `[indicator]
+/// brightness` is applied, so a disarmed robot still says "alive and safe"
+/// without competing with an active code.
+pub const DISARMED: IndicatorColor = IndicatorColor { r: 0, g: 128, b: 0 };
 /// Latched `FAULT` or `E_STOP`, shown as a double pulse.
 pub const FAULT: IndicatorColor = IndicatorColor {
     r: 255,
@@ -140,10 +152,12 @@ fn fault_on(now_ms: u32) -> bool {
 
 /// Selects the colour for one poll.
 ///
-/// The ladder is deliberately strict: a latched fault and a flat pack outrank
-/// the armed state, which outranks motion, because each lower signal assumes the
-/// higher ones are nominal. Within a code the pixel blinks, so a code always
-/// passes through dark.
+/// The ladder is deliberately strict: a latched fault, a low pack and a lost
+/// link outrank everything, because each lower signal assumes the higher ones are
+/// nominal. Motion then outranks the armed state, so an armed robot that rolls
+/// shows its direction; with no motion the pixel blinks yellow while armed and
+/// stays dim green while disarmed. Within a code the pixel blinks, so a code
+/// always passes through dark.
 pub fn indicator_color(
     input: IndicatorInput,
     now_ms: u32,
@@ -170,14 +184,32 @@ pub fn indicator_color(
             IndicatorColor::DARK
         };
     }
-    if matches!(input.state, State::Balance | State::Damping) {
-        return ARMED;
-    }
     let lit = blink_on(now_ms, config.blink_period_ms);
-    match (motion_direction(input.forward_rpm, config.motion_rpm), lit) {
-        (Some(MotionDirection::Forward), true) => FORWARD,
-        (Some(MotionDirection::Reverse), true) => REVERSE,
-        _ => IndicatorColor::DARK,
+    match motion_direction(input.forward_rpm, config.motion_rpm) {
+        // Motion outranks the armed state: an armed robot that is rolling shows
+        // where it goes, not that it is armed.
+        Some(MotionDirection::Forward) => {
+            if lit {
+                FORWARD
+            } else {
+                IndicatorColor::DARK
+            }
+        }
+        Some(MotionDirection::Reverse) => {
+            if lit {
+                REVERSE
+            } else {
+                IndicatorColor::DARK
+            }
+        }
+        None if matches!(input.state, State::Balance | State::Damping) => {
+            if lit {
+                ARMED_STILL
+            } else {
+                IndicatorColor::DARK
+            }
+        }
+        None => DISARMED,
     }
 }
 
@@ -259,23 +291,45 @@ mod tests {
     #[test]
     fn motion_blinks_in_the_measured_direction() {
         let cfg = config();
-        assert_eq!(indicator_color(idle(0.0), 0, cfg), IndicatorColor::DARK);
+        assert_eq!(indicator_color(idle(0.0), 0, cfg), DISARMED);
         assert_eq!(indicator_color(idle(5.0), 0, cfg), FORWARD);
         assert_eq!(indicator_color(idle(5.0), 250, cfg), IndicatorColor::DARK);
         assert_eq!(indicator_color(idle(-5.0), 0, cfg), REVERSE);
-        assert_eq!(indicator_color(idle(3.0), 0, cfg), IndicatorColor::DARK);
+        assert_eq!(indicator_color(idle(3.0), 0, cfg), DISARMED);
     }
 
     #[test]
-    fn armed_is_steady_green() {
+    fn armed_still_blinks_yellow() {
         let cfg = config();
         let mut input = idle(0.0);
         input.state = State::Balance;
-        for now in [0, 100, 250, 400, 900] {
-            assert_eq!(indicator_color(input, now, cfg), ARMED);
-        }
+        assert_eq!(indicator_color(input, 0, cfg), ARMED_STILL);
+        assert_eq!(indicator_color(input, 249, cfg), ARMED_STILL);
+        assert_eq!(indicator_color(input, 250, cfg), IndicatorColor::DARK);
+        assert_eq!(indicator_color(input, 500, cfg), ARMED_STILL);
         input.state = State::Damping;
-        assert_eq!(indicator_color(input, 250, cfg), ARMED);
+        assert_eq!(indicator_color(input, 0, cfg), ARMED_STILL);
+    }
+
+    #[test]
+    fn armed_motion_outranks_the_yellow_blink() {
+        let cfg = config();
+        let mut input = idle(5.0);
+        input.state = State::Balance;
+        assert_eq!(indicator_color(input, 0, cfg), FORWARD);
+        input.forward_rpm = -5.0;
+        assert_eq!(indicator_color(input, 0, cfg), REVERSE);
+    }
+
+    #[test]
+    fn disarmed_is_half_scale_green() {
+        let cfg = config();
+        let mut input = idle(0.0);
+        assert_eq!(indicator_color(input, 0, cfg), DISARMED);
+        assert_eq!(DISARMED, GREEN.scaled(128));
+        assert_eq!(DISARMED, IndicatorColor { r: 0, g: 128, b: 0 });
+        input.state = State::SelfTest;
+        assert_eq!(indicator_color(input, 250, cfg), DISARMED);
     }
 
     #[test]
@@ -284,7 +338,7 @@ mod tests {
         let mut input = idle(0.0);
         input.link_stale = true;
         input.link_seen = false;
-        assert_eq!(indicator_color(input, 0, cfg), IndicatorColor::DARK);
+        assert_eq!(indicator_color(input, 0, cfg), DISARMED);
 
         input.link_seen = true;
         assert_eq!(indicator_color(input, 0, cfg), LINK_LOST);

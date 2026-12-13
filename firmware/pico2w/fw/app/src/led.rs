@@ -2,11 +2,11 @@
 //!
 //! The pixel is display-only: it reads the newest mainboard feedback and never
 //! feeds the controller, the safety gate or the command path. Direction is the
-//! measured forward wheel speed, so a robot held still by hand stays dark even
-//! while the stick asks for motion. The state machine, the pack voltage and the
-//! mainboard link add the status codes defined in `xbot_core::indicator`. The
-//! console `LED` command holds one steady colour instead, which is how the pixel
-//! is checked without a mainboard.
+//! measured forward wheel speed, so a robot held still by hand shows the armed
+//! blink, not a motion colour, even while the stick asks for motion. The state
+//! machine, the pack voltage and the mainboard link add the status codes defined
+//! in `xbot_core::indicator`. The console `LED` command holds one steady colour
+//! instead, which is how the pixel is checked without a mainboard.
 
 use embassy_rp::peripherals::PIO0;
 use embassy_rp::pio_programs::ws2812::{Grb, PioWs2812};
@@ -14,7 +14,7 @@ use embassy_time::{Duration, Timer};
 use smart_leds::RGB8;
 use xbot_core::config::RobotConfig;
 use xbot_core::indicator::{
-    indicator_color, IndicatorColor, IndicatorInput, ARMED, FORWARD, REVERSE,
+    indicator_color, IndicatorColor, IndicatorInput, FORWARD, GREEN, REVERSE,
 };
 use xbot_fw_codec::console::LedOverride;
 
@@ -42,7 +42,7 @@ pub async fn led_task(mut led: PioWs2812<'static, PIO0, 2, 1, Grb>, config: Robo
     let mut shown: Option<IndicatorColor> = None;
 
     if indicator.enabled {
-        for color in [REVERSE, ARMED, FORWARD] {
+        for color in [REVERSE, GREEN, FORWARD] {
             led.write(&[rgb(color)]).await;
             Timer::after(Duration::from_millis(BOOT_SWEEP_MS)).await;
         }

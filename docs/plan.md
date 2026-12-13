@@ -331,9 +331,10 @@ does not create a second control path.
 
 Goal: one pixel shows what the robot is doing without a cable or a browser.
 Direction comes from measured mainboard feedback, not from the commanded
-setpoint, so a wheel held still by hand stays dark. The pixel is display-only: it
-never feeds arbitration, the gate or the controller, and it never delays the
-balance tick because it runs as its own 20 ms task.
+setpoint, so a wheel held still by hand shows the armed blink instead of a motion
+colour. The pixel is display-only: it never feeds arbitration, the gate or the
+controller, and it never delays the balance tick because it runs as its own 20 ms
+task.
 
 The colour codes are fixed rather than configurable: an operator learns one
 pattern per condition, and only the motion threshold, blink period and
@@ -346,7 +347,7 @@ priority order.
 | L2 | Host-tested indication policy in `xbot-core`: measured direction, strict priority ladder, fixed status codes and `[indicator]` tunables | done | Tests cover the threshold, the deadband, brightness scaling, blink phase and every code's priority |
 | L3 | Pico task: PIO0 SM2 with one DMA channel, 20 ms poll, console override, boot sweep and one log line per colour change | code complete, hardware partly verified | Boot sweeps red/green/blue without a console; `LED BLUE`, `LED RED` and `LED OFF` light the pixel; `LOG ON` shows `indicator RRGGBB` for each policy or override change |
 | L4 | Fit the 74AHCT125/1G125 and move the strip to the fused branch ground and supply | planned | GP6 toggles 0–3.3 V and `1Y` 0–5.0 V; the pixel runs from the buck branch with the star-point return |
-| L5 | Verify motion and status codes on a powered run with a live mainboard | planned | Forward blinks blue, reverse red, standstill dark, armed steady green; unplugging the link turns the pixel violet and a latched fault shows the double pulse |
+| L5 | Verify motion and status codes on a powered run with a live mainboard | planned | Forward blinks blue, reverse red, armed standstill blinks yellow, disarmed glows dim green; unplugging the link turns the pixel violet and a latched fault shows the double pulse |
 
 ## V — Firmware versions and rollback
 
