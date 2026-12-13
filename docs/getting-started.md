@@ -93,9 +93,12 @@ identify and insulate the 12/15 V conductors, leave both donor sideboards
 disconnected, confirm the single star-point ground, confirm the left-cable
 signals against `docs/wiring.md`, and check XR1 pads, BNO055 address and
 charge-detect routing. Confirm the LM2596HVS output is 5.0 V before it reaches
-the Pico, the Raspberry Pi, the XR1, the BNO055 or the ToF; it feeds every added
-board except the mainboard. Keep the kill switch in the battery line and
-reachable. Nothing in this step is powered.
+the Pico, the Raspberry Pi, the XR1, the BNO055, the ToF or the indicator pixel;
+it feeds every added board except the mainboard. Fit the 74AHCT125 between GP6
+and the pixel `DIN`: the pixel is a 5 V part and taking its `DIN` straight from
+a 3.3 V GPIO is out of specification. That shifter is the one part still listed
+under **Not yet owned** in [`bom.md`](bom.md). Keep the kill switch in the
+battery line and reachable. Nothing in this step is powered.
 
 ## 5. Flash the STM32F103 mainboard
 
@@ -183,6 +186,13 @@ state; `TELEM ALL` must show populated sections. `ARM` is refused until
 missing piece; once steps 1–5 of §9 are done, `ARM` plus a 10 Hz heartbeat is
 accepted. Console commands and replies are owned by
 [`docs/protocol.md`](protocol.md#usb-console-text-protocol).
+
+The indicator pixel is the one output that needs no mainboard: at boot it sweeps
+red, green and blue for 120 ms each, and `LED BLUE`, `LED RED`, `LED OFF` and
+`LED AUTO` then hold a steady colour or return to the measured-motion blink.
+`LOG ON` shows one `indicator RRGGBB` line for each policy or override colour
+change, which separates a firmware that never asked for light from a pixel that
+cannot show it.
 
 With the link open and the firmware in `IDLE`, press **Run checks** in the
 **Bench check** panel. It scripts the same checks above plus the setpoint
@@ -373,7 +383,7 @@ The reference `MAX_ANGLE_CONTROL` was 10°; this robot uses
 
 Only after steps 1–9, and only with explicit approval: wheels lifted, kill
 switch reachable, no USB ground loop, and a clear record of what changed. Close
-the remaining items in [`docs/hardware.md` §10.4](hardware.md#104-open-powered-run-tests).
+the remaining items in [`docs/hardware.md` §10.5](hardware.md#105-open-powered-run-tests).
 The optional forward ToF has its own bring-up in
 [§10.3](hardware.md#103-forward-tof-bring-up); finish the throttle-sign check in
 §9 before trusting its gate in a powered run.

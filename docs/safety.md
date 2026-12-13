@@ -126,6 +126,21 @@ The bottom grid row is masked because it sees the floor.
 3. A missed feed drives `FAULT` and safe command zero; it does not retry
    silently.
 
+## Motion indicator
+
+The pixel on GP6 is a convenience display, not a safety indicator. It shows a
+latched fault, a low pack, a lost mainboard link, the armed state and measured
+motion, in that priority order, and it is driven by its own task outside the
+control path. Nothing it shows changes a state, a limit or an arm decision, and
+its absence proves nothing: a dark pixel may mean standstill, a disabled
+indicator, an unplugged strip or a failed data line. The kill switch and the
+console state remain the authority.
+
+Because the codes are learned patterns rather than measurements, their timings
+(80/120 ms fault pulse, 2 s pack tick, 1 s link pulse) are fixed in
+`xbot-core::indicator` and documented in `wiring.md`. Only the motion threshold,
+blink period and brightness come from `[indicator]` in `robot.toml`.
+
 ## Faults
 
 Every fault carries a severity, a fault code and a monotonic timestamp.
@@ -148,7 +163,9 @@ the same set.
 
 All numeric limits — balance period, IMU rate, voltage thresholds, tilt range,
 command timeouts, wheel speed, motor current, deadband and authority window —
-are defined only in `robot.toml`. No firmware module may hard-code a copy.
+are defined only in `robot.toml`. No firmware module may hard-code a copy. The
+indicator code timings are patterns, not limits, so they stay fixed in
+`xbot-core::indicator`.
 
 ## Bench rules
 

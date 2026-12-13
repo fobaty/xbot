@@ -16,6 +16,7 @@ pub mod config;
 pub mod control;
 pub mod error;
 pub mod filter;
+pub mod indicator;
 pub mod protocol;
 pub mod state;
 pub mod tof;

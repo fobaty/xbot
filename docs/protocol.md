@@ -418,9 +418,17 @@ line at 128 characters. Replies are one line each.
 | `DISARM` | Drop console authority immediately; reply `OK` |
 | `CLEAR` | Clear a `FAULT` latch and return to `IDLE`; reply `OK` or `REJECTED: no fault latched` |
 | `FAULTS` | Reply `FAULTS IMU <n> LINK <n> TILT <n> WDOG <n> BATT <n> RADIO <n> CHG <n> CRC <n>` |
+| `LED BLUE` / `LED RED` / `LED OFF` | Bench override of the indicator pixel: a steady blue, red or dark pixel regardless of measured motion; reply `OK <mode>` |
+| `LED AUTO` | Drop the override and return the pixel to the measured-motion blink; reply `OK AUTO` |
 
 `BRIDGE_BYTES` is reserved: the right-cable debug bridge is not wired, so the
 firmware always reports zero and no byte contract is defined for it.
+
+`LED` is display-only bench state, never part of the control path. The override
+lives in RAM, so a reboot returns to `LED AUTO`, and it still obeys
+`[indicator] enabled`: with the indicator disabled the pixel stays dark whatever
+the command asks. The forced colours are steady rather than blinking, so a
+wiring check does not have to catch the off phase.
 
 Operator consent is session state on the Pico. `OPERATOR OFF` clears any stored
 setpoint, stops the bench motor test and drops console authority. Consent never
@@ -526,7 +534,10 @@ LOG <seq> <level> <message...>
 
 `seq` is monotonic `u32`, `level` is one of `E`, `W`, `I`, `D`, and `message` is
 the remaining text on the line. The host keeps the newest entries and rejects
-a malformed or non-monotonic line.
+a malformed or non-monotonic line. `D` entries include every received console
+command; the indicator writes one `I` line, `indicator RRGGBB`, for each policy
+or override colour change, so the log shows whether the firmware asked for light
+at all. The boot sweep runs before the console attaches and is not logged.
 
 `xbot-console` is the host front end: it opens the CDC-ACM port, sends these
 commands, shows replies, keeps the full latest state of every section and the

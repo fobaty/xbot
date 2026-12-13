@@ -33,6 +33,14 @@ I2C0 discovery and the microcode upload on its own, and the gate stays open
 while it has no fresh frame. A missing, hung or unresponsive sensor therefore
 never hides the USB console, the mainboard link or the balance loop.
 
+The indicator proves the same rule from the other side: the pixel task sweeps
+red, green and blue at full brightness at boot, then polls every 20 ms and logs
+one `indicator RRGGBB` line for each policy or override colour change. A dark
+pixel with no such line means the firmware never asked for light; a line with a
+dark pixel means the wiring, the supply or the level shifter. The sweep and the
+forced colours work without a mainboard, so the indicator can be checked before
+the robot is assembled.
+
 ## Assembled links
 
 Only these connections are populated on the bench so far:
@@ -44,8 +52,9 @@ Only these connections are populated on the bench so far:
   Raspberry Pi (primary) or the USB BOOTSEL mass-storage interface (fallback),
   not CDC-ACM. The console accepts
   `OPERATOR ON/OFF` for debug setpoint consent, structured `TELEM CORE|IMU|MB`
-  sections and `LOG ON/OFF|DUMP` for the deferred log ring. `OPERATOR ON` plus
-  `ARM` is the console arming path; consent alone does not arm.
+  sections, `LOG ON/OFF|DUMP` for the deferred log ring and
+  `LED BLUE|RED|OFF|AUTO` for the indicator pixel. `OPERATOR ON` plus `ARM` is
+  the console arming path; consent alone does not arm.
 
 - GP4 UART1 TX / GP5 UART1 RX ← XR1 CRSF at `radio_baud`: radio task with
   channel map, arming gate and failsafe. Endpoints come from `robot.toml`.
@@ -53,6 +62,12 @@ Only these connections are populated on the bench so far:
   SETPOINT ingest with the arm-flag heartbeat, sequence/age/range validation and
   deferred TELEMETRY output carrying state, authority bits and the last arm
   rejection. Telemetry does not require a fresh setpoint.
+- GP6 → WS2812B motion and status indicator through a 74AHCT125 level shifter:
+  PIO0 SM2, DMA_CH4. Blue blinking while the measured forward speed is positive,
+  red while it is negative, dark inside `[indicator] motion_rpm`, steady green
+  while armed, violet for a lost mainboard link, amber for a pack at or below
+  `[voltage] warn_v`, and an orange double pulse for a latched fault. The pixel
+  never feeds the control path.
 
 The STM32 right-cable pair PB10/PB11 stays unused: the pinned `VARIANT_USART`
 build disables USART3 and `docs/protocol.md` defines no debug-bridge contract.

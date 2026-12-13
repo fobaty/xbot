@@ -45,20 +45,22 @@ Added to the robot:
 
 | Part | Selection | Role |
 |---|---|---|
-| Real-time controller | Raspberry Pi Pico 2 W (RP2350, dual Cortex-M33 150 MHz, FPU, 520 KB SRAM, 4 MB flash) | Balance loop, arbitration, safety state machine, IMU, radio, links, watchdog |
+| Real-time controller | Raspberry Pi Pico 2 W (RP2350, dual Cortex-M33 150 MHz, FPU, 520 KB SRAM, 4 MB flash) | Balance loop, arbitration, safety state machine, IMU, radio, links, motion indicator, watchdog |
 | Radio transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels | Operator input; optional arming source |
 | Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF stream into Pico UART1 |
 | IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop |
 | Forward ToF | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O on I²C0 | Forward obstacle assist; optional, and an assist rather than a safety interlock |
+| Motion indicator | WS2812B-compatible smart LED, one pixel, 5.0 V `VDD`, GP6 data through a 74AHCT125 level shifter | Blue blink while the measured forward speed is positive, red while it is negative, steady green while armed, and fault/link/pack codes; display-only |
 | 360° LiDAR | LDROBOT STL-27L (D800) with CP2102 adapter, 921 600 8N1 | Scan source for mapping and waypoint navigation on the mission computer; perception only, never in the balance path |
-| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module and LiDAR adapter; everything except the mainboard |
+| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module, indicator strip and LiDAR adapter; everything except the mainboard |
 | Protection | Main fuse about 30–40 A plus a latching kill switch in the battery line | The only stop that works when firmware hangs |
 | Mission computer | Raspberry Pi Zero 2 W | Wi-Fi access point or router client, web UI, mission link, LiDAR ingest, offline mapping and navigation, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
 
 A single LM2596HVS buck steps the pack down to 5.0 V and feeds every added
 electronic load: the Pico 2 W, the Raspberry Pi Zero 2 W, the XR1 receiver, the
-BNO055, the ToF module and the LiDAR adapter. The STM32F103 mainboard is the
-only board that stays on the pack directly. The buck branch is fused at 2 A.
+BNO055, the ToF module, the indicator pixel and the LiDAR adapter. The
+STM32F103 mainboard is the only board that stays on the pack directly. The buck
+branch is fused at 2 A.
 
 The transmitter and receiver must be bound on the same ExpressLRS major version.
 The radio is a command and arming input, not a safety path. Full specifications
@@ -147,6 +149,14 @@ because losing the assist must not leave a balancing robot without forward
 authority. The sensor is optional: with nothing attached the firmware boots and
 drives exactly as before.
 
+A single WS2812B pixel on GP6 reports motion and status without a cable: blue
+blink while the measured forward speed is positive, red while it is negative,
+steady green while armed, and fixed fault, low-pack and link-loss codes above
+those. Direction comes from mainboard feedback rather than the commanded
+setpoint, so a wheel held still stays dark. The pixel is display-only and sits
+outside the control path; the code table is in
+[`docs/wiring.md`](docs/wiring.md).
+
 ## Single source of truth
 
 | Fact | Authoritative file |
@@ -217,8 +227,9 @@ xbot/
 pinned C snapshot and the XBOT build tree; `firmware/stm32f103/r-foc/` is the
 Rust port of that tree, host-tested but not yet validated on the mainboard.
 `firmware/pico2w/fw/` holds the Embassy tasks (IMU, mainboard link, balance
-tick, USB console, watchdog, XR1 radio, RPi mission link and the forward ToF
-assist); the pure `core/` layer and its host tests are green.
+tick, USB console, watchdog, XR1 radio, RPi mission link, the forward ToF
+assist and the WS2812 motion indicator); the pure `core/` layer and its host
+tests are green.
 `app/xbot-console` opens the Pico's CDC-ACM port for live command/reply testing,
 telemetry capture and session recording. Arming needs the `[control]` gains and
 the equilibrium pitch present; the console arms on a 10 Hz heartbeat, the RC

@@ -43,6 +43,7 @@ load:
 | RadioMaster XR1 | 5.0 V buck rail |
 | Bosch BNO055 | 5.0 V buck rail (module regulator) |
 | Forward ToF (VL53L5CX) | 5.0 V buck rail (`VIN`, module LDO) |
+| Smart LED strip (WS2812B) | 5.0 V buck rail (`VDD`); data through a 5 V level shifter |
 | LiDAR STL-27L | 5.0 V buck rail through the Pi USB port (adapter VBUS) |
 
 The buck branch is fused at 2 A. The 12/15 V conductor in each 4-pin hoverboard
@@ -117,6 +118,7 @@ harness are recorded as reserved below and carry no active signal.
 | GP3 | I2C1 SCL | BNO055 SCL | Rate in `robot.toml` |
 | GP4 | UART1 TX | XR1 RX | CRSF rate in `robot.toml`; XR1 pads as documented |
 | GP5 | UART1 RX | XR1 TX | CRSF rate in `robot.toml`; XR1 pads as documented |
+| GP6 | PIO0 WS2812 data | Smart LED strip `DIN` | Through a 74AHCT125 level shifter; strip `VDD` is 5.0 V |
 | GP16 | PIO UART TX | RPi GPIO15 RX | Mission link; rate in `robot.toml` |
 | GP17 | PIO UART RX | RPi GPIO14 TX | Mission link; rate in `robot.toml` |
 | GP10 | GPIO output | Logic analyser | Toggle at each balance step (period in `robot.toml`) |
@@ -125,9 +127,110 @@ harness are recorded as reserved below and carry no active signal.
 | USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; fallback method |
 | DEBUG SWDIO / SWCLK | SWD | Mission Raspberry Pi | Primary flashing path and debug |
 
-Spare GPIOs: GP6, GP7, GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
+Spare GPIOs: GP7, GP18–GP22, GP26–GP29. Keep GP23–GP25 and regulator pins free.
 The old jbot torque-link mapping must not reuse GP0/GP1: they are the dedicated
 ToF bus now.
+
+## Smart LED strip
+
+The indicator is a WS2812B-compatible strip, currently cut to one pixel and
+driven by PIO0 state machine 2 with one DMA channel. Three conductors reach it:
+
+| Strip pad | Connection | Note |
+|---|---|---|
+| `VDD` | Fused 5.0 V buck rail | One pixel draws at most about 60 mA at full white; at the configured brightness the average is a few mA, and full white appears only during the boot sweep |
+| `GND` | Battery star point | Same return as the Pico and the buck |
+| `DIN` | GP6 through a 74AHCT125 level shifter | The shifter runs from 5.0 V; its output drives `DIN`, `OE` tied low |
+
+Gate wiring for the quad 74AHCT125: `1A` ← GP6, `1Y` → `DIN`, `1OE` → `GND`,
+`VCC` → 5.0 V with a 100 nF decoupling capacitor at the package, `GND` → star
+point, and the unused gates disabled with `nOE` at 5.0 V and inputs at `GND`. A
+single-gate 74AHCT1G125 is the
+same circuit and is enough for one pixel; either part is acceptable. The shifter
+is required: with `VDD` at 5.0 V a WS2812B input high is about
+0.7 × `VDD` = 3.5 V, above the Pico's 3.3 V logic. A 3.3 V data line is outside
+the pixel's input specification even though many pixels happen to work. Never
+power the strip from the Pico 3V3 rail: the strip is a 5 V part and its current
+belongs on the fused buck branch. The strip chain may grow; the GPIO, the
+shifter and the PIO program are unchanged, only the pixel count in the driver
+does.
+
+The shifter is not in the parts bin yet; it is the single **Not yet owned** item
+in [`bom.md`](bom.md).
+
+### Signal codes
+
+One pixel carries six codes. The order below is the priority: the first match
+wins, because every later code assumes the earlier ones are nominal.
+
+| Code | Colour | Pattern | Condition |
+|---|---|---|---|
+| Fault | orange | two 80 ms pulses 120 ms apart, repeated every second | `FAULT` or `E_STOP` latched |
+| Low pack | amber | one 100 ms tick every two seconds | newest frame reports a pack at or below `[voltage] warn_v` |
+| Link lost | violet | one 200 ms pulse every second | no mainboard frame inside `[timing] command_timeout_ms`, after at least one frame since boot |
+| Armed | green | steady | `BALANCE` or `DAMPING`: the bridges are energised |
+| Forward | blue | blink at `[indicator] blink_period_ms` | measured forward speed at or above `motion_rpm` |
+| Reverse | red | blink at `[indicator] blink_period_ms` | measured forward speed at or below `-motion_rpm` |
+| Idle | dark | — | everything else, including a stale frame and a malformed threshold |
+
+The link code needs one frame first: on a bench with no mainboard the pixel stays
+dark instead of reporting a link that was never established. Fault, low pack,
+link and armed outrank motion, so a blinking blue pixel always means "the wheels
+are turning and nothing more urgent is wrong".
+
+### Bench check without a mainboard
+
+The pixel shows measured motion, so with the STM32 absent it stays dark and the
+console is the only way to light it. Over the USB console:
+
+```text
+LED BLUE     -> steady blue, reply OK BLUE
+LED RED      -> steady red, reply OK RED
+LED OFF      -> dark, reply OK OFF
+LED AUTO     -> measured-motion blink again, reply OK AUTO
+```
+
+A dark pixel after `LED BLUE` means the wiring, not the motion policy: check the
+5.0 V rail at `VDD`, the shared ground, and the high level on `DIN`. With the
+diode bench trick the high level must still reach about 3.0 V at the pixel. The
+override is RAM only and a reboot returns to `LED AUTO`.
+
+Boot runs a full-brightness red-green-blue sweep, 120 ms per colour, before the
+motion policy takes over. A pixel that never lights during that sweep has no
+firmware path left to blame: the strip is powered, driven by PIO0 SM2 through
+DMA, and the data line is the only remaining suspect. Every policy or override
+colour change also logs one line, `indicator RRGGBB`, so `LOG ON` or `LOG DUMP`
+shows whether the firmware asked for a colour at all. The boot sweep runs before
+the console can attach, so it is not in the ring.
+
+A temporary setup that skips the shifter and feeds `DIN` straight from GP6, with
+the strip supplied through a silicon diode, is outside the pixel's input
+specification. It is good enough to prove the driver, the PIO timing and the
+wiring on a desk, but it is not the build configuration; see the alternatives
+below before the robot leaves the bench.
+
+### Level-shifter alternatives
+
+The 74AHCT125/1G125 is the preferred part. Other options:
+
+- 74LVC1T45 or 74LVC2T45: dual-supply, non-inverting, 3.3 V on the A side and
+  5.0 V on the B side.
+- Emergency bench trick: feed the strip `VDD` through a silicon diode from the
+  5.0 V rail. At 4.3 V the input high threshold falls to 0.7 × 4.3 = 3.0 V, so a
+  3.3 V GPIO usually drives it. The diode must carry the pixel current and the
+  margin is thin; measure it before trusting it.
+- Do not use a 74HC125 powered at 5.0 V: its input high threshold is 3.5 V. The
+  part needs TTL thresholds (HCT/AHCT) or dual supplies (LVC).
+- The PC917X high-speed optocoupler is not suitable: its output is an inverting
+  open-collector stage and its typical propagation delay is 0.3 µs, close to the
+  0.4 µs WS2812 `T0H`, so both the polarity and the timing margin are wrong for
+  this link. Isolation buys nothing on a common-ground robot, and the LED needs
+  more drive current than a GPIO should source continuously.
+- Powering the WS2812B from 3.3 V is outside its 3.5 V minimum; do not.
+- A series resistor does not shift a level: the pixel input is high-impedance, so
+  no current flows and `DIN` still sees 3.3 V. A 33–100 Ω resistor belongs in
+  series with a real shifter as edge damping, never instead of it; 330 Ω only
+  slows the edges further.
 
 ## Raspberry Pi pin map
 
@@ -209,6 +312,8 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
   rail through the adapter's VBUS, never from the Pi 3V3 rail.
 - The adapter enumerates as `10c4:ea60` and is bound to `/dev/xbot-lidar`; the
   mission link keeps GPIO14/GPIO15.
+- The WS2812B strip takes `VDD` from the fused 5.0 V branch, `GND` from the star
+  point and `DIN` from GP6 through the 74AHCT125; its 3.3 V side never sees 5 V.
 - The Pico is flashed over SWD from the mission Raspberry Pi by default; USB
   BOOTSEL is the fallback. SWD needs no NRST wire: the link in this file flashes
   through OpenOCD.

@@ -87,6 +87,33 @@ pub struct LinkConfig {
     pub tof_i2c_hz: u32,
 }
 
+/// Motion LED indication from `robot.toml`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct IndicatorConfig {
+    /// When false the strip is held dark but the task keeps running.
+    pub enabled: bool,
+    /// Measured forward wheel speed that counts as moving, in rpm.
+    pub motion_rpm: f32,
+    /// Full blink cycle, in milliseconds.
+    pub blink_period_ms: u32,
+    /// Colour scale applied to the selected colour, 0..=255.
+    pub brightness: u8,
+}
+
+impl IndicatorConfig {
+    /// Rejects values the indicator task cannot apply.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        positive(self.motion_rpm)?;
+        if self.blink_period_ms < 100 {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        if self.brightness == 0 {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        Ok(())
+    }
+}
+
 /// Forward obstacle assist from `robot.toml`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TofConfig {
@@ -117,6 +144,7 @@ pub struct RobotConfig {
     pub control: ControlConfig,
     pub links: LinkConfig,
     pub tof: TofConfig,
+    pub indicator: IndicatorConfig,
     pub wheel_radius_m: f32,
 }
 
@@ -199,6 +227,7 @@ impl RobotConfig {
             return Err(CoreError::InvalidConfiguration);
         }
         self.tof.validate()?;
+        self.indicator.validate()?;
         Ok(())
     }
 }
@@ -256,6 +285,12 @@ mod tests {
                     stale_ms: 200,
                     zone_mask: 0x0FFF,
                 },
+            },
+            indicator: IndicatorConfig {
+                enabled: true,
+                motion_rpm: 4.0,
+                blink_period_ms: 500,
+                brightness: 48,
             },
             wheel_radius_m: 0.0825,
         }
@@ -335,6 +370,19 @@ mod tests {
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         let mut config = valid_config();
         config.links.tof_i2c_hz = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn indicator_configuration_is_validated() {
+        let mut config = valid_config();
+        config.indicator.motion_rpm = 0.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.indicator.blink_period_ms = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.indicator.brightness = 0;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
     }
 }

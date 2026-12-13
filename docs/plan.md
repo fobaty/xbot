@@ -61,8 +61,9 @@ again instead of keeping the prompt on screen.
 
 `main` is ahead of that frozen pair. It adds the SWD and mainboard diagnostics in
 the mission service (now 0.1.12), the forward ToF assist described in section T,
-and the Rust FOC port beside the C tree. None of that is in a frozen release
-yet.
+the motion indicator in section L, a bounded I2C access in the BNO055 task so a
+stuck bus re-probes instead of freezing the gyro, and the Rust FOC port beside
+the C tree. None of that is in a frozen release yet.
 
 ## Milestones
 
@@ -325,6 +326,27 @@ unless the safety review decides otherwise.
 
 T3 is a temporary bench step. It de-risks the module and the microcode upload but
 does not create a second control path.
+
+## L — Motion indicator (WS2812B)
+
+Goal: one pixel shows what the robot is doing without a cable or a browser.
+Direction comes from measured mainboard feedback, not from the commanded
+setpoint, so a wheel held still by hand stays dark. The pixel is display-only: it
+never feeds arbitration, the gate or the controller, and it never delays the
+balance tick because it runs as its own 20 ms task.
+
+The colour codes are fixed rather than configurable: an operator learns one
+pattern per condition, and only the motion threshold, blink period and
+brightness live in `[indicator]`. `wiring.md` owns the code table and the
+priority order.
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| L1 | Wire GP6 through a 74AHCT125 to the pixel `DIN`, power the strip from the fused 5.0 V branch, record it in `wiring.md` and `hardware.md` | done | Pin, shifter, conductor and power rows are recorded; `bom.md` lists the shifter under **Not yet owned** |
+| L2 | Host-tested indication policy in `xbot-core`: measured direction, strict priority ladder, fixed status codes and `[indicator]` tunables | done | Tests cover the threshold, the deadband, brightness scaling, blink phase and every code's priority |
+| L3 | Pico task: PIO0 SM2 with one DMA channel, 20 ms poll, console override, boot sweep and one log line per colour change | code complete, hardware partly verified | Boot sweeps red/green/blue without a console; `LED BLUE`, `LED RED` and `LED OFF` light the pixel; `LOG ON` shows `indicator RRGGBB` for each policy or override change |
+| L4 | Fit the 74AHCT125/1G125 and move the strip to the fused branch ground and supply | planned | GP6 toggles 0–3.3 V and `1Y` 0–5.0 V; the pixel runs from the buck branch with the star-point return |
+| L5 | Verify motion and status codes on a powered run with a live mainboard | planned | Forward blinks blue, reverse red, standstill dark, armed steady green; unplugging the link turns the pixel violet and a latched fault shows the double pulse |
 
 ## V — Firmware versions and rollback
 

@@ -11,7 +11,7 @@ pinned `vl53-8x8` driver for the forward ToF.
   schema and the forward ToF gate. It is a member of the host workspace.
 - `fw/`: Embassy hardware tasks in a separate target workspace. It implements
   the IMU, mainboard link, balance tick, USB console, watchdog, CRSF radio,
-  mission-computer link and the forward ToF assist.
+  mission-computer link, forward ToF assist and the WS2812 motion indicator.
 - `fw/codec/`: host-tested wire codecs shared by the hardware tasks.
 
 Numeric constants are generated from [`robot.toml`](../../robot.toml) by

@@ -13,6 +13,18 @@ pub const SECTION_IMU: u8 = 0b010;
 pub const SECTION_MB: u8 = 0b100;
 pub const SECTION_ALL: u8 = SECTION_CORE | SECTION_IMU | SECTION_MB;
 
+/// Bench override of the indicator pixel, independent of measured motion.
+///
+/// Display only: it never touches the control path, and `LED AUTO` hands the
+/// pixel back to the motion policy. The override lives in RAM, so a reboot
+/// always returns to `AUTO`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LedOverride {
+    Blue,
+    Red,
+    Dark,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ConsoleCommand {
     Ping,
@@ -37,6 +49,8 @@ pub enum ConsoleCommand {
     Clear,
     /// Per-counter fault breakdown, for bench diagnosis.
     Faults,
+    /// Bench colour on the indicator pixel; `None` restores measured motion.
+    Led(Option<LedOverride>),
     /// Open-loop bench demand in normalised units, scaled by the bench limit.
     Motor {
         throttle: f32,
@@ -187,6 +201,25 @@ pub fn parse_console(line: &str) -> Result<ConsoleCommand, CoreError> {
             .then_some(ConsoleCommand::Faults)
             .ok_or(CoreError::FramingError);
     }
+    if verb.eq_ignore_ascii_case("LED") {
+        let mode = words.next().ok_or(CoreError::InvalidLength)?;
+        let command = if mode.eq_ignore_ascii_case("BLUE") {
+            ConsoleCommand::Led(Some(LedOverride::Blue))
+        } else if mode.eq_ignore_ascii_case("RED") {
+            ConsoleCommand::Led(Some(LedOverride::Red))
+        } else if mode.eq_ignore_ascii_case("OFF") {
+            ConsoleCommand::Led(Some(LedOverride::Dark))
+        } else if mode.eq_ignore_ascii_case("AUTO") {
+            ConsoleCommand::Led(None)
+        } else {
+            return Err(CoreError::OutOfRange);
+        };
+        return words
+            .next()
+            .is_none()
+            .then_some(command)
+            .ok_or(CoreError::FramingError);
+    }
     if verb.eq_ignore_ascii_case("MOTOR") {
         let first = words.next().ok_or(CoreError::InvalidLength)?;
         if first.eq_ignore_ascii_case("OFF") {
@@ -326,6 +359,26 @@ mod tests {
         assert_eq!(parse_console("FAULTS"), Ok(ConsoleCommand::Faults));
         assert!(parse_console("CLEAR all").is_err());
         assert!(parse_console("FAULTS now").is_err());
+    }
+
+    #[test]
+    fn led_override_commands_parse() {
+        assert_eq!(
+            parse_console("LED BLUE"),
+            Ok(ConsoleCommand::Led(Some(LedOverride::Blue)))
+        );
+        assert_eq!(
+            parse_console("led red"),
+            Ok(ConsoleCommand::Led(Some(LedOverride::Red)))
+        );
+        assert_eq!(
+            parse_console("LED OFF"),
+            Ok(ConsoleCommand::Led(Some(LedOverride::Dark)))
+        );
+        assert_eq!(parse_console("LED AUTO"), Ok(ConsoleCommand::Led(None)));
+        assert!(parse_console("LED").is_err());
+        assert!(parse_console("LED GREEN").is_err());
+        assert!(parse_console("LED BLUE extra").is_err());
     }
 
     #[test]

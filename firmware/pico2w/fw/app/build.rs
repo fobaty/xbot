@@ -214,6 +214,48 @@ fn main() {
     output.push_str(&format!("pub const TOF_STALE_MS: u32 = {stale_ms}u32;\n"));
     output.push_str(&format!("pub const TOF_ZONE_MASK: u64 = {zone_mask}u64;\n"));
 
+    // Motion LED indication. The numbers stay tunable from `robot.toml`, and
+    // the core validates them again at boot.
+    let indicator_enabled = match get("indicator", "enabled").as_str() {
+        "true" => true,
+        "false" => false,
+        other => panic!("robot.toml: [indicator] enabled is not a bool: {other}"),
+    };
+    let motion_rpm = number("indicator", "motion_rpm");
+    let parsed_motion_rpm: f32 = motion_rpm
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [indicator] motion_rpm is not f32"));
+    assert!(
+        parsed_motion_rpm > 0.0,
+        "robot.toml: [indicator] motion_rpm must be positive"
+    );
+    let blink_period_ms: u32 = integer("indicator", "blink_period_ms")
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [indicator] blink_period_ms is not u32"));
+    assert!(
+        (100..=5000).contains(&blink_period_ms),
+        "robot.toml: [indicator] blink_period_ms must be in 100..=5000"
+    );
+    let brightness: u32 = integer("indicator", "brightness")
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [indicator] brightness is not u32"));
+    assert!(
+        (1..=255).contains(&brightness),
+        "robot.toml: [indicator] brightness must be in 1..=255"
+    );
+    output.push_str(&format!(
+        "pub const INDICATOR_ENABLED: bool = {indicator_enabled};\n"
+    ));
+    output.push_str(&format!(
+        "pub const INDICATOR_MOTION_RPM: f32 = {motion_rpm}f32;\n"
+    ));
+    output.push_str(&format!(
+        "pub const INDICATOR_BLINK_PERIOD_MS: u32 = {blink_period_ms}u32;\n"
+    ));
+    output.push_str(&format!(
+        "pub const INDICATOR_BRIGHTNESS: u8 = {brightness}u8;\n"
+    ));
+
     // Balance authority is capped in `robot.toml` so a first powered run can
     // start well below full wheel speed without touching the firmware.
     let balance_limit = number("control", "speed_limit");

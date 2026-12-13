@@ -6,6 +6,7 @@ mod balance;
 mod config;
 mod console;
 mod imu;
+mod led;
 mod mainboard;
 mod mission;
 mod radio;
@@ -17,9 +18,10 @@ use embassy_executor::Spawner;
 use embassy_futures::join::join3;
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::peripherals::{
-    DMA_CH0, DMA_CH1, DMA_CH2, DMA_CH3, I2C0, I2C1, PIO0, UART0, UART1, USB,
+    DMA_CH0, DMA_CH1, DMA_CH2, DMA_CH3, DMA_CH4, I2C0, I2C1, PIO0, UART0, UART1, USB,
 };
 use embassy_rp::pio_programs::uart::{PioUartRx, PioUartRxProgram, PioUartTx, PioUartTxProgram};
+use embassy_rp::pio_programs::ws2812::{PioWs2812, PioWs2812Program};
 use embassy_rp::watchdog::Watchdog as RpWatchdog;
 use embassy_rp::{bind_interrupts, dma, i2c, pio, uart, usb};
 use embassy_time::{Duration, Timer};
@@ -46,7 +48,7 @@ bind_interrupts!(struct Irqs {
     USBCTRL_IRQ => usb::InterruptHandler<USB>;
     UART0_IRQ => uart::InterruptHandler<UART0>;
     UART1_IRQ => uart::InterruptHandler<UART1>;
-    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>, dma::InterruptHandler<DMA_CH2>, dma::InterruptHandler<DMA_CH3>;
+    DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>, dma::InterruptHandler<DMA_CH2>, dma::InterruptHandler<DMA_CH3>, dma::InterruptHandler<DMA_CH4>;
     I2C1_IRQ => i2c::InterruptHandler<I2C1>;
     I2C0_IRQ => i2c::InterruptHandler<I2C0>;
     PIO0_IRQ_0 => pio::InterruptHandler<PIO0>;
@@ -145,6 +147,7 @@ async fn main(spawner: Spawner) {
         mut common,
         sm0,
         sm1,
+        sm2,
         ..
     } = pio::Pio::new(p.PIO0, Irqs);
     let mission_tx_program = PioUartTxProgram::new(&mut common);
@@ -164,6 +167,14 @@ async fn main(spawner: Spawner) {
         &mission_rx_program,
     );
     spawn_task!(spawner, mission::telemetry_task(config));
+
+    // The indicator owns PIO0 SM2 and DMA_CH4; the mission UARTs keep SM0/SM1.
+    // The program must outlive the driver because the loaded instructions are
+    // freed with it, so it lives in a static cell rather than the stack.
+    static WS2812_PROGRAM: StaticCell<PioWs2812Program<'static, PIO0>> = StaticCell::new();
+    let ws2812_program = WS2812_PROGRAM.init(PioWs2812Program::new(&mut common));
+    let ws2812 = PioWs2812::new(&mut common, sm2, p.DMA_CH4, Irqs, p.PIN_6, ws2812_program);
+    spawn_task!(spawner, led::led_task(ws2812, config));
 
     // The IMU owns its I2C bus and retries discovery and initialisation on its
     // own; boot never waits for the sensor.

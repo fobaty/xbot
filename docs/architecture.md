@@ -27,6 +27,13 @@ forward motion under console, radio or mission authority alike. It is an
 assist, not a safety-rated interlock: it may only remove forward motion, never
 arm, raise a limit or disable balancing, and a missing or stale frame opens it.
 
+One WS2812B pixel on GP6 (PIO0 state machine 2, one DMA channel) carries motion
+and status. It is the only output besides the motor command and it is strictly
+display-only: a separate 20 ms task samples the newest feedback, the mainboard
+frame age, the state machine and the pack voltage under one lock, and writes the
+pixel only when the colour changes. Nothing in the indicator can change a
+setpoint, a limit or the arm decision.
+
 ## Crate split
 
 | Crate | Path | Property |
@@ -72,9 +79,10 @@ stick win. The driver and navigation cores are I/O-free, so the same code can
 later run on a command post while the robot only executes.
 
 `core/` owns units, filters, controllers, protocol codecs, the state machine,
-the config schema and the forward ToF gate. `fw/` owns IMU, mainboard link,
-balance tick, USB console, radio, mission link, forward ToF and watchdog tasks.
-No hardware access exists in `core/`.
+the config schema, the forward ToF gate and the display-only motion policy.
+`fw/` owns IMU, mainboard link, balance tick, USB console, radio, mission link,
+forward ToF, WS2812 indicator and watchdog tasks. No hardware access exists in
+`core/`.
 
 ### Mission modules (planned)
 

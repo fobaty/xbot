@@ -51,7 +51,9 @@ sent; consent is dropped, and the stored setpoint zeroed, whenever the link
 closes. Setpoints are normalised like the radio and mission paths (`-1.0` full
 reverse/left, `1.0` full forward/right) and expire after
 `command_timeout_ms`. `ARM` typed into the raw command box sends the same
-request as the button and is checked by the firmware.
+request as the button and is checked by the firmware. The same box accepts
+`LED BLUE`, `LED RED`, `LED OFF` and `LED AUTO` for an indicator wiring check;
+they are display-only and change neither a setpoint nor a limit.
 
 Recording writes two CSV files under `csv/` with a shared millisecond clock:
 one telemetry row per 100 ms and one action row per operator event. Every

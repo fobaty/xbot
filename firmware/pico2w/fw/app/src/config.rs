@@ -7,7 +7,8 @@
 //! literal. `robot.toml` remains the single source of truth.
 
 use xbot_core::config::{
-    ControlConfig, LimitConfig, LinkConfig, RobotConfig, TimingConfig, TofConfig, VoltageConfig,
+    ControlConfig, IndicatorConfig, LimitConfig, LinkConfig, RobotConfig, TimingConfig, TofConfig,
+    VoltageConfig,
 };
 use xbot_core::error::CoreError;
 use xbot_core::tof::GateConfig;
@@ -65,6 +66,12 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
                 stale_ms: TOF_STALE_MS,
                 zone_mask: TOF_ZONE_MASK,
             },
+        },
+        indicator: IndicatorConfig {
+            enabled: INDICATOR_ENABLED,
+            motion_rpm: INDICATOR_MOTION_RPM,
+            blink_period_ms: INDICATOR_BLINK_PERIOD_MS,
+            brightness: INDICATOR_BRIGHTNESS,
         },
         wheel_radius_m: WHEEL_RADIUS_M,
     };

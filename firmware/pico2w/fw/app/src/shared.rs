@@ -22,6 +22,7 @@ use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
 use xbot_core::tof::{ObstacleGate, Zone, ZONES_4X4};
 use xbot_core::units::{home_relative_pitch, radians_to_degrees, setpoint_axis};
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
+use xbot_fw_codec::console::LedOverride;
 use xbot_fw_codec::imu::ImuSample;
 use xbot_fw_codec::mainboard::{Command, Feedback};
 use xbot_fw_codec::radio::LinkStatistics;
@@ -236,6 +237,9 @@ pub struct RuntimeState {
     /// Latest accepted debug setpoint as (throttle, steer).
     pub debug_setpoint: Option<(f32, f32)>,
     pub last_setpoint_ms: u32,
+    /// Bench colour forced by the console `LED` command. The indicator task
+    /// reads it instead of the measured motion while it is set.
+    pub led_override: Option<LedOverride>,
     /// Open-loop bench demand, never used outside `IDLE`.
     pub motor_demand: Option<MotorDemand>,
     /// Latest samples retained for deferred console telemetry.
@@ -316,6 +320,7 @@ impl RuntimeState {
             tune: None,
             debug_setpoint: None,
             last_setpoint_ms: 0,
+            led_override: None,
             motor_demand: None,
             last_imu: None,
             last_feedback: None,

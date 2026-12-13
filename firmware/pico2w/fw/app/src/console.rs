@@ -19,7 +19,7 @@ use xbot_core::control::{SpeedBalanceConfig, SpeedBalanceController};
 use xbot_core::error::CoreError;
 use xbot_core::state::State;
 use xbot_fw_codec::console::{
-    parse_console, ConsoleCommand, SECTION_CORE, SECTION_IMU, SECTION_MB,
+    parse_console, ConsoleCommand, LedOverride, SECTION_CORE, SECTION_IMU, SECTION_MB,
 };
 
 use crate::config::{gains_present, BALANCE_CONFIG};
@@ -273,6 +273,13 @@ async fn handle_line(
                 counters.charger_interlock,
                 counters.crc_failure,
             );
+        }
+        Ok(ConsoleCommand::Led(override_colour)) => {
+            RUNTIME.lock().await.led_override = override_colour;
+            // The reply carries the accepted mode so a bare terminal shows
+            // which colour the bench is holding.
+            let _ = answer.push_str("OK ");
+            let _ = answer.push_str(led_override_label(override_colour));
         }
         Ok(ConsoleCommand::Motor { throttle, steer }) => {
             let outcome = RUNTIME
@@ -550,6 +557,17 @@ fn state_name(state: State) -> &'static str {
         State::Fault => "FAULT",
         State::Shutdown => "SHUTDOWN",
         State::EStop => "E_STOP",
+    }
+}
+
+/// Console reply text for an accepted indicator override. The strings are part
+/// of the documented protocol, so they stay stable.
+fn led_override_label(override_colour: Option<LedOverride>) -> &'static str {
+    match override_colour {
+        Some(LedOverride::Blue) => "BLUE",
+        Some(LedOverride::Red) => "RED",
+        Some(LedOverride::Dark) => "OFF",
+        None => "AUTO",
     }
 }
 

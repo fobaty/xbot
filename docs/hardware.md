@@ -41,6 +41,8 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
 | ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O, I²C `0x29`, `VIN` from the fused LM2596HVS 5.0 V branch | Forward obstacle assist |
+| Indicator (**added**) | 1 | WS2812B-compatible smart LED, currently a single pixel, 5.0 V `VDD`, GP6 data through a 74AHCT125 level shifter | Blue blink forward, red blink reverse, steady green armed, orange fault pulse, amber low-pack tick, violet link-loss pulse; display-only |
+| Level shifter (**needed**) | 1 | 74AHCT125 or 74AHCT1G125, TTL input thresholds, 5.0 V supply, 3.3 V input to 5.0 V output | WS2812B data line; listed under **Not yet owned** in [`bom.md`](bom.md) |
 | DC-DC (**added**) | 1 | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module |
 | Protection (**added**) | 1 | Main fuse about 30–40 A, latching kill switch in the battery line | Hardware emergency stop |
 
@@ -135,6 +137,7 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | IMU | I2C1 on GP2 SDA / GP3 SCL | BNO055 | `robot.toml` for rate |
 | Forward ToF | I2C0 on GP0 SDA / GP1 SCL, `LPn` on GP8 | VL53L5CX-class module | `robot.toml` for rate and gate |
 | Mission computer | PIO UART on GP16 TX / GP17 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
+| Motion indicator | PIO0 SM2 on GP6 | WS2812B `DIN` through 74AHCT125 | `robot.toml` for threshold and blink |
 | Timing marker | GP10 out | Logic analyser | One toggle per balance step |
 | Charge detect | GP11 in | STM32 PA12 candidate | Reserved, unimplemented in step 4 |
 | Console | USB CDC-ACM | Host PC | `xbot-console`, debug only |
@@ -208,7 +211,7 @@ chosen path must prevent driving away with the cable attached.
 |---|---|---|
 | Main fuse | about 30–40 A | Protect pack and harness |
 | Kill switch | Latching, in the battery line, reachable in a fall | The only stop that works when firmware hangs |
-| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF and the LiDAR adapter; everything except the mainboard |
+| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF, WS2812B strip and the LiDAR adapter; everything except the mainboard |
 
 The buck is the only supply for added electronics. The STM32F103 mainboard stays
 on the pack directly, as in the donor. Because the Pico and the mission computer
@@ -304,6 +307,7 @@ reachable. The full command sequence is in [`getting-started.md`](getting-starte
 - [ ] Pico, mainboard and mission computer share exactly one star-point ground; no second return path through USB.
 - [ ] Left-cable signals between `PA2`/`PA3` and `GP13`/`GP12` match `wiring.md` at 3.3 V.
 - [ ] XR1 TX/RX pads, BNO055 address and charge-detect routing match `wiring.md`.
+- [ ] GP6 reaches the pixel `DIN` only through the 74AHCT125; the strip `VDD` sits on the fused 5.0 V branch and its return is the star point.
 - [ ] Mainboard UART rate matches the pinned firmware source and `robot.toml` `[links]`.
 - [ ] Kill switch is in the battery line and reachable.
 
@@ -332,7 +336,21 @@ without a fall. The measured distances and the cable caveat are in
 - [ ] Unplug the sensor while armed: the gate opens, the robot keeps balancing and reports a stale frame rather than a fault.
 - [ ] Only after the throttle sign check of `docs/getting-started.md` §9 and the T7 review, keep `[tof] enabled = true` for a powered run.
 
-### 10.4 Open powered-run tests
+### 10.4 Motion indicator bring-up
+
+Do not connect `DIN` until the shifter is in place: GP6 must never drive a
+5.0 V-powered WS2812B directly.
+
+- [ ] 74AHCT125 (or 74AHCT1G125) is fitted: `VCC` on the 5.0 V branch, used `OE` low, unused gates disabled with `nOE` high and inputs at ground, 100 nF at the package.
+- [ ] With the pixel disconnected, GP6 toggles between 0 and 3.3 V and `1Y` between 0 and 5.0 V.
+- [ ] The strip `VDD` comes from the fused 5.0 V branch and its ground returns to the star point, not through the Pico.
+- [x] With no mainboard connected, `LED BLUE`, `LED RED` and `LED OFF` light and clear the pixel from the USB console, and `LED AUTO` returns it to measured motion. Bench run on VBUS through the 1N4007 only, so this confirms the firmware path and the pixel, not the shifter.
+- [ ] Armed with a live mainboard, the pixel is steady green at standstill and blinks blue/red when the wheels turn; a latched fault replaces it with the orange double pulse.
+- [x] Boot sweeps red, green and blue at full brightness, 120 ms each, then follows the motion policy; standing still afterwards stays dark, forward blinks blue, reverse blinks red. Sweep and standby confirmed on the diode bench setup; the blink directions still need a live mainboard.
+- [ ] Unplug the mainboard link while armed: the pixel turns violet instead of showing stale motion.
+- [ ] Full-white is not used as a long-running test; confirm the 5.0 V branch keeps its 2 A fuse margin with the real pixel count.
+
+### 10.5 Open powered-run tests
 
 - [ ] Measure continuous and peak torque per wheel and MOSFET temperature under load.
 - [ ] Verify pack cutoff and BMS behaviour under regeneration.

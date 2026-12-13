@@ -203,6 +203,26 @@ stale_ms = 200
 # rows 0..2 and excludes the floor row (12..15), which sees the ground.
 zone_mask = 4095
 
+[indicator]
+# Single WS2812B pixel on GP6, data through a 5 V level shifter. The colour is
+# display-only: blue blinks while the measured forward speed is positive, red
+# while it is negative, and the pixel stays dark inside the deadband. Direction
+# comes from the mainboard feedback, so a wheel held still by hand does not
+# light the strip. Status codes sit above motion: orange double pulse for a
+# latched fault, amber tick for a pack at or below [voltage] warn_v, violet pulse
+# for a lost mainboard link, steady green in BALANCE/DAMPING. docs/wiring.md owns
+# the full code table.
+enabled = true
+# Measured forward wheel speed that counts as motion, in rpm. The mainboard
+# reports whole rpm and the balance loop sways a few rpm while standing; 4 rpm
+# (about 3.5 cm/s) keeps that sway dark without delaying a real departure.
+motion_rpm = 4.0
+# Full on-plus-off blink cycle. 500 ms gives a 2 Hz blink at walking pace.
+blink_period_ms = 500
+# Colour scale, 0..=255. 48 is about 19 % so one pixel does not wash out the
+# bench or the camera.
+brightness = 48
+
 [lidar]
 # 360-degree STL-27L on the Pi USB OTG port. Perception only, never in the
 # balance path: docs/lidar.md owns the protocol, mounting and failure policy.
