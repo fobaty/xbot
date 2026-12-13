@@ -274,6 +274,52 @@ async fn handle_line(
                 counters.crc_failure,
             );
         }
+        Ok(ConsoleCommand::Radio) => {
+            let runtime = RUNTIME.lock().await;
+            match runtime.radio_input {
+                None => {
+                    let _ = answer.push_str("RADIO NONE");
+                }
+                Some(input) => {
+                    // The first eight channels are the transmitter's full
+                    // assignment; the decoded axes and the arm gate sit beside
+                    // them so `[radio]` can be checked against one sample.
+                    let _ = answer.push_str("RADIO CH");
+                    for channel in &input.channels[..8] {
+                        let _ = write!(answer, " {}", channel);
+                    }
+                    let _ = write!(
+                        answer,
+                        " ARM {} STEER {:.2} THROTTLE {:.2} AGE {}",
+                        u8::from(input.arm_request),
+                        input.steer,
+                        input.throttle,
+                        runtime.radio_input_age_ms().unwrap_or(0),
+                    );
+                }
+            }
+        }
+        Ok(ConsoleCommand::RadioLink) => {
+            let runtime = RUNTIME.lock().await;
+            match runtime.radio_link {
+                None => {
+                    let _ = answer.push_str("RADIO_LINK NONE");
+                }
+                Some(link) => {
+                    let _ = write!(
+                        answer,
+                        "RADIO_LINK RSSI {} LQ {} SNR {} ANT {} MODE {} PWR {} AGE {}",
+                        link.rssi_dbm,
+                        link.lq,
+                        link.snr_db,
+                        link.active_antenna,
+                        link.rf_mode,
+                        link.tx_power,
+                        runtime.radio_link_age_ms(),
+                    );
+                }
+            }
+        }
         Ok(ConsoleCommand::Led(override_colour)) => {
             RUNTIME.lock().await.led_override = override_colour;
             // The reply carries the accepted mode so a bare terminal shows

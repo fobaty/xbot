@@ -25,6 +25,8 @@ pub const TYPE_HOME: u8 = 0x07;
 pub const TYPE_HOME_BASE: u8 = 0x08;
 /// Forward multizone ToF snapshot and the gate decision.
 pub const TYPE_TOF: u8 = 0x09;
+/// Raw CRSF channel monitor and the compiled `[radio]` map.
+pub const TYPE_RADIO_CHANNELS: u8 = 0x0A;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.

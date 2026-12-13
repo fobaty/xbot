@@ -147,7 +147,9 @@ receiver that sends telemetry beside the RC channels is not counted as CRC
 corruption.
 
 A CRC failure or a `command_timeout_ms` (`robot.toml`) gap zeroes setpoints and
-keeps balancing. A link loss drops radio authority; when frames return, the
+keeps balancing. The gap is measured from the last decodable RC frame, so
+link-statistics or telemetry frames that keep the UART busy do not hold radio
+authority alive. A link loss drops radio authority; when frames return, the
 transmitter arm switch must be released and raised again before it can command,
 so a switch left high through the gap cannot re-arm the robot. Failsafe is
 configured on the transmitter.
@@ -184,6 +186,7 @@ Message types:
 | `0x07` | HOME | capture phase, progress, reject reason and the effective trim (7 bytes), sent at 10 Hz |
 | `0x08` | HOME_BASE | compiled `[control] pitch_trim_deg` baseline, sent at 10 Hz |
 | `0x09` | TOF | forward 4×4 distances, the gate decision and the frame age (53 bytes), sent at 10 Hz |
+| `0x0A` | RADIO_CHANNELS | raw CRSF channels, decoded axes, the compiled `[radio]` map and receiver UART diagnostics (53 bytes), sent at 5 Hz |
 
 SETPOINT flags:
 
@@ -259,6 +262,35 @@ radio sample" rather than a 0 % link:
 | 7 | 2 | sample age, `u16`, ms, `0xFFFF` when no sample |
 | 9 | 1 | flags: bit 0 means a link statistics sample is present; other bits are reserved and must be zero |
 
+RADIO_CHANNELS payload, offsets relative to the payload start. This is a
+display-only monitor. The map is always valid and repeated in every frame; the
+raw block is zero and the axes are zero until the receiver yields an RC frame:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | flags: bit 0 means an RC frame sample is present, bit 1 means the decoded arm switch is high; other bits are reserved and must be zero. Bit 1 without bit 0 is invalid |
+| 1 | 2 | sample age, `u16`, ms, `0xFFFF` when no sample; a present flag with `0xFFFF` is invalid |
+| 3 | 2 | steer axis, `i16`, -1000..1000 |
+| 5 | 2 | throttle axis, `i16`, -1000..1000 |
+| 7 | 1 | steer channel index, `0..15` |
+| 8 | 1 | throttle channel index, `0..15`, distinct from steer |
+| 9 | 1 | arm channel index, `0..15`, distinct from both |
+| 10 | 2 | `[radio] center`, `u16` |
+| 12 | 2 | `[radio] half_span`, `u16`, non-zero |
+| 14 | 2 | `[radio] arm_threshold`, `u16`, greater than `center` |
+| 16 | 32 | 16 raw CRSF channels, `u16` little-endian, in receiver order |
+| 48 | 2 | age of the last completed receiver UART read, `u16`, ms, `0xFFFF` when no block has arrived since boot |
+| 50 | 2 | radio decoder CRC-error total, `u16`, cumulative and saturating |
+| 52 | 1 | receiver UART framing/overrun/break error total, `u8`, saturating |
+
+An invalid map (duplicate or out-of-range index, zero span, unreachable arm
+threshold) is rejected by the firmware at boot and by the host on the wire. A
+frame whose raw block or axes are non-zero without the present flag is invalid,
+so a zero channel cannot be mistaken for a stick held at the bottom. The three
+diagnostic fields describe the receiver UART, not the RC sample: they stay
+meaningful while `present` is clear, so the host can show "bytes arrived but no
+frame decoded" instead of a bare "no radio" for a mis-bauded or unbound receiver.
+
 HOME_CMD payload:
 
 | Offset | Size | Field |
@@ -324,7 +356,7 @@ A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 ```
 
-A host that does not know type `0x05` through `0x09` ignores it, so the frames
+A host that does not know type `0x05` through `0x0A` ignores it, so the frames
 are additive to the existing version 2 mission link.
 
 Losing authority is not a stop. When the last authority (console heartbeat,
@@ -418,6 +450,8 @@ line at 128 characters. Replies are one line each.
 | `DISARM` | Drop console authority immediately; reply `OK` |
 | `CLEAR` | Clear a `FAULT` latch and return to `IDLE`; reply `OK` or `REJECTED: no fault latched` |
 | `FAULTS` | Reply `FAULTS IMU <n> LINK <n> TILT <n> WDOG <n> BATT <n> RADIO <n> CHG <n> CRC <n>` |
+| `RADIO` | Reply `RADIO CH <ch1> ... <ch8> ARM <0\|1> STEER <f> THROTTLE <f> AGE <ms>` with the latest raw 11-bit channels, decoded arm gate, normalised axes and sample age; reply `RADIO NONE` before the first RC frame |
+| `RADIO LINK` | Reply `RADIO_LINK RSSI <dbm> LQ <pct> SNR <db> ANT <n> MODE <n> PWR <n> AGE <ms>` from the latest `0x14` frame; reply `RADIO_LINK NONE` before the first sample |
 | `LED BLUE` / `LED RED` / `LED OFF` | Bench override of the indicator pixel: a steady blue, red or dark pixel regardless of measured motion; reply `OK <mode>` |
 | `LED AUTO` | Drop the override and return the pixel to the measured-motion blink; reply `OK AUTO` |
 
@@ -429,6 +463,13 @@ lives in RAM, so a reboot returns to `LED AUTO`, and it still obeys
 `[indicator] enabled`: with the indicator disabled the pixel stays dark whatever
 the command asks. The forced colours are steady rather than blinking, so a
 wiring check does not have to catch the off phase.
+
+`RADIO` is the channel monitor used to calibrate `[radio]` in `robot.toml`: the
+eight raw channels cover the transmitter's full assignment, `ARM` is the decoded
+threshold result, and `STEER`/`THROTTLE` show the values after the endpoint
+mapping and deadband. `RADIO LINK` shows the receiver's own link statistics.
+Both are display-only: they never arm, disarm or change a setpoint, and an
+absent receiver simply answers `RADIO NONE`.
 
 Operator consent is session state on the Pico. `OPERATOR OFF` clears any stored
 setpoint, stops the bench motor test and drops console authority. Consent never

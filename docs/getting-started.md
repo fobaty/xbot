@@ -248,8 +248,15 @@ in §9 rather than editing firmware.
 ## 8. Bind and calibrate the radio
 
 1. Bind the LiteRadio 3 Pro and XR1 on the same ExpressLRS major version.
-2. Watch the channel monitor and set `[radio]` endpoints, centre and arm
-   threshold in `robot.toml` from the observed values.
+2. Send `RADIO` on the USB console and watch the raw channels while moving each
+   stick and switch; `STEER`/`THROTTLE` show the normalised result. Set
+   `[radio]` endpoints, centre and arm threshold in `robot.toml` from the
+   observed values. `RADIO LINK` shows the receiver's RSSI, link quality and
+   SNR. The web Settings → Radio card mirrors the same monitor over the mission
+   link: raw channels, axes, arm gate, the compiled map and the receiver UART/CRC
+   totals, display only. `NO UART` means no bytes reached the Pico; `UART, NO
+   FRAME` means bytes arrive but none decode. An invalid or duplicate channel
+   map refuses to boot.
 3. Confirm the channel map (`docs/protocol.md`) and configure the transmitter
    failsafe; verify CH3 arm/disarm and that a CRC or link gap zeroes setpoints
    while balancing continues (`docs/safety.md`). At boot the firmware assumes

@@ -25,7 +25,7 @@ use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::console::LedOverride;
 use xbot_fw_codec::imu::ImuSample;
 use xbot_fw_codec::mainboard::{Command, Feedback};
-use xbot_fw_codec::radio::LinkStatistics;
+use xbot_fw_codec::radio::{LinkStatistics, RadioInput};
 
 use crate::config::{BENCH_HOLD_MS, BENCH_SETTLE_MS, BENCH_SPEED_LIMIT};
 
@@ -251,9 +251,17 @@ pub struct RuntimeState {
     pub radio_ms: u32,
     pub radio_armed: bool,
     pub last_deflection_ms: u32,
+    /// Latest decoded RC frame, retained for the console channel monitor.
+    pub radio_input: Option<RadioInput>,
+    pub radio_input_ms: u32,
     /// Latest CRSF link statistics sample and when it arrived.
     pub radio_link: Option<LinkStatistics>,
     pub radio_link_ms: u32,
+    /// Receiver UART diagnostics: when any block last arrived, and the
+    /// decoder's cumulative rejection totals. They survive a silent receiver.
+    pub radio_last_rx_ms: Option<u32>,
+    pub radio_crc_errors: u16,
+    pub radio_uart_errors: u8,
     /// Effective equilibrium pitch. Initialised from `robot.toml`, replaced by
     /// a successful capture. RAM only: a reboot always returns to the compiled
     /// value.
@@ -328,8 +336,13 @@ impl RuntimeState {
             radio_ms: 0,
             radio_armed: false,
             last_deflection_ms: 0,
+            radio_input: None,
+            radio_input_ms: 0,
             radio_link: None,
             radio_link_ms: 0,
+            radio_last_rx_ms: None,
+            radio_crc_errors: 0,
+            radio_uart_errors: 0,
             home_trim_deg: None,
             home: HomeCalibration::new(),
             home_request: None,
@@ -852,15 +865,40 @@ impl RuntimeState {
         now_ms().wrapping_sub(self.radio_link_ms)
     }
 
+    /// Marks a completed receiver UART read and mirrors the decoder's rejection
+    /// total. This is what tells an idle receiver from a mis-bauded one.
+    pub fn note_radio_rx(&mut self, crc_errors: u32) {
+        self.radio_last_rx_ms = Some(now_ms());
+        self.radio_crc_errors = u16::try_from(crc_errors).unwrap_or(u16::MAX);
+    }
+
+    /// Counts a UART-level receiver error (framing, overrun or break).
+    pub fn note_radio_uart_error(&mut self) {
+        self.radio_uart_errors = self.radio_uart_errors.saturating_add(1);
+    }
+
+    /// Age of the latest receiver UART read, or `None` before any byte arrives.
+    pub fn radio_rx_age_ms(&self) -> Option<u32> {
+        self.radio_last_rx_ms.map(|at| now_ms().wrapping_sub(at))
+    }
+
     /// Stores the latest radio intent and the arm request from the transmitter.
-    pub fn note_radio(&mut self, throttle: f32, steer: f32, arm_request: bool) {
+    pub fn note_radio(&mut self, input: RadioInput, arm_request: bool) {
         let now = now_ms();
-        self.radio_setpoint = Some((throttle, steer));
+        self.radio_setpoint = Some((input.throttle, input.steer));
         self.radio_ms = now;
         self.radio_armed = arm_request;
-        if steer != 0.0 || throttle != 0.0 {
+        self.radio_input = Some(input);
+        self.radio_input_ms = now;
+        if input.steer != 0.0 || input.throttle != 0.0 {
             self.last_deflection_ms = now;
         }
+    }
+
+    /// Age of the latest decoded RC frame, or `None` before the first one.
+    pub fn radio_input_age_ms(&self) -> Option<u32> {
+        self.radio_input
+            .map(|_| now_ms().wrapping_sub(self.radio_input_ms))
     }
 
     /// Drops radio authority and its setpoint after a link gap. The state is

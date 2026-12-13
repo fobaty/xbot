@@ -49,6 +49,10 @@ pub enum ConsoleCommand {
     Clear,
     /// Per-counter fault breakdown, for bench diagnosis.
     Faults,
+    /// Latest raw CRSF channel values and the decoded arm gate.
+    Radio,
+    /// Latest CRSF link statistics sample, as reported by the receiver.
+    RadioLink,
     /// Bench colour on the indicator pixel; `None` restores measured motion.
     Led(Option<LedOverride>),
     /// Open-loop bench demand in normalised units, scaled by the bench limit.
@@ -200,6 +204,17 @@ pub fn parse_console(line: &str) -> Result<ConsoleCommand, CoreError> {
             .is_none()
             .then_some(ConsoleCommand::Faults)
             .ok_or(CoreError::FramingError);
+    }
+    if verb.eq_ignore_ascii_case("RADIO") {
+        return match words.next() {
+            None => Ok(ConsoleCommand::Radio),
+            Some(mode) if mode.eq_ignore_ascii_case("LINK") => words
+                .next()
+                .is_none()
+                .then_some(ConsoleCommand::RadioLink)
+                .ok_or(CoreError::FramingError),
+            Some(_) => Err(CoreError::OutOfRange),
+        };
     }
     if verb.eq_ignore_ascii_case("LED") {
         let mode = words.next().ok_or(CoreError::InvalidLength)?;
@@ -359,6 +374,14 @@ mod tests {
         assert_eq!(parse_console("FAULTS"), Ok(ConsoleCommand::Faults));
         assert!(parse_console("CLEAR all").is_err());
         assert!(parse_console("FAULTS now").is_err());
+    }
+
+    #[test]
+    fn radio_monitor_commands_parse() {
+        assert_eq!(parse_console("RADIO"), Ok(ConsoleCommand::Radio));
+        assert_eq!(parse_console("radio link"), Ok(ConsoleCommand::RadioLink));
+        assert!(parse_console("RADIO LINK now").is_err());
+        assert!(parse_console("RADIO CHANNELS").is_err());
     }
 
     #[test]

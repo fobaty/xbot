@@ -139,6 +139,15 @@ const ui = {
   mbBattery: el("mb-battery"),
   mbPosition: el("mb-position"),
   mbPose: el("mb-pose"),
+  radioState: el("radio-state"),
+  radioSummary: el("radio-summary"),
+  radioLink: el("radio-link"),
+  radioMap: el("radio-map"),
+  radioAxes: el("radio-axes"),
+  radioArm: el("radio-arm"),
+  radioReceiver: el("radio-receiver"),
+  radioFailsafe: el("radio-failsafe"),
+  radioChannels: el("radio-channels"),
   swdStatus: el("swd-status"),
   swdRefresh: el("swd-refresh"),
   settings: el("settings"),
@@ -584,6 +593,7 @@ function render() {
 
   renderDetail(detail, stale);
   renderMainboard(detail, telemetry, limits, detailFresh, snapshot.odometry);
+  renderRadio(snapshot.radio, snapshot.radioChannels, detail, limits, stale);
   renderTof(snapshot.tof);
   renderLidar(snapshot.lidar);
   renderNavigation(snapshot.navigation);
@@ -609,6 +619,116 @@ function render() {
   drawCompass(detail, stale);
   drawTrend();
   drawStick();
+}
+
+// Display-only monitor: the receiver's raw channels and the map the Pico
+// compiled. Nothing here can arm or move the robot.
+function renderRadio(link, channels, detail, limits, telemetryStale) {
+  ui.radioFailsafe.textContent = detail
+    ? `${detail.radioFailsafeCount} failsafe · ${detail.crcFailureCount} CRC`
+    : "--";
+
+  if (!channels) {
+    // Against an older Pico build there is no channel frame at all; the link
+    // statistics row can still be useful, so keep it readable.
+    ui.radioState.textContent = "--";
+    ui.radioState.className = "badge";
+    ui.radioSummary.textContent = "Waiting for a RADIO_CHANNELS frame.";
+    ui.radioSummary.className = "muted small";
+    ui.radioLink.textContent = link
+      ? `${link.lq}% · ${link.rssiDbm} dBm · SNR ${link.snrDb} dB · ${Math.round(link.ageMs)} ms`
+      : "no link statistics";
+    ui.radioMap.textContent = "--";
+    ui.radioAxes.textContent = "--";
+    ui.radioArm.textContent = "--";
+    ui.radioReceiver.textContent = "--";
+    ui.radioChannels.replaceChildren();
+    return;
+  }
+
+  ui.radioMap.textContent =
+    `steer CH${channels.steerChannel + 1} · throttle CH${channels.throttleChannel + 1} · ` +
+    `arm CH${channels.armChannel + 1} · centre ${channels.center} · ` +
+    `span ${channels.halfSpan} · gate ${channels.armThreshold}`;
+  ui.radioLink.textContent = link
+    ? `${link.lq}% · ${link.rssiDbm} dBm · SNR ${link.snrDb} dB · ` +
+      `ANT ${link.activeAntenna + 1} · ${Math.round(link.ageMs)} ms`
+    : "no link statistics";
+  ui.radioReceiver.textContent =
+    `${channels.lastRxAgeMs == null ? "no UART bytes" : `UART ${channels.lastRxAgeMs} ms ago`} · ` +
+    `CRC ${channels.crcErrors} · err ${channels.uartErrors}`;
+  ui.radioReceiver.className =
+    channels.crcErrors > 0 || channels.uartErrors > 0 ? "bad-text" : "";
+
+  if (!channels.present) {
+    // The receiver UART diagnostics are the only way to separate a silent
+    // unbound receiver from a wired one that never decodes.
+    const bytes = channels.lastRxAgeMs != null;
+    ui.radioState.textContent = bytes ? "UART, NO FRAME" : "NO UART";
+    ui.radioState.className = "badge " + (bytes ? "bad" : "warn");
+    ui.radioSummary.textContent = bytes
+      ? `XR1 bytes arrived ${channels.lastRxAgeMs} ms ago, but no CRSF frame ` +
+        `decoded (CRC ${channels.crcErrors}, UART errors ${channels.uartErrors}). ` +
+        "Check the 420000 baud rate and the RX/TX pins; binding is still required."
+      : "No UART bytes from the XR1 since boot: check its 5 V supply and the " +
+        "TX→GP5 wire. An unbound receiver can also stay completely silent.";
+    ui.radioSummary.className = "muted small" + (bytes ? " bad-text" : "");
+    ui.radioAxes.textContent = "--";
+    ui.radioArm.textContent = "--";
+    drawRadioChannels(channels, false);
+    return;
+  }
+
+  const fresh = !telemetryStale && channels.ageMs <= RADIO_STALE_MS;
+  ui.radioState.textContent = fresh ? "LIVE" : "STALE";
+  ui.radioState.className = "badge" + (fresh ? " on" : " bad");
+  ui.radioSummary.textContent =
+    `RC frame ${channels.ageMs} ms old` +
+    (channels.armHigh ? " · arm switch high (requests arm)" : " · arm switch low") +
+    ` · data timeout ${limits.commandTimeoutMs} ms`;
+  ui.radioSummary.className = fresh ? "muted small" : "muted small bad-text";
+  ui.radioAxes.textContent =
+    `steer ${channels.steer.toFixed(2)} · throttle ${channels.throttle.toFixed(2)}`;
+  ui.radioArm.textContent = channels.armHigh ? "HIGH" : "low";
+  ui.radioArm.className = channels.armHigh ? "warn-text" : "";
+  drawRadioChannels(channels, fresh);
+}
+
+function drawRadioChannels(channels, fresh) {
+  let cells = [...ui.radioChannels.children];
+  if (cells.length !== channels.channels.length) {
+    ui.radioChannels.replaceChildren();
+    for (let index = 0; index < channels.channels.length; index += 1) {
+      const cell = document.createElement("div");
+      cell.className = "radio-channel";
+      const label = document.createElement("span");
+      label.textContent = `CH${index + 1}`;
+      const value = document.createElement("b");
+      const bar = document.createElement("i");
+      cell.append(label, value, bar);
+      ui.radioChannels.append(cell);
+    }
+    cells = [...ui.radioChannels.children];
+  }
+  const roles = new Map([
+    [channels.steerChannel, "steer"],
+    [channels.throttleChannel, "throttle"],
+    [channels.armChannel, "arm"],
+  ]);
+  cells.forEach((cell, index) => {
+    const raw = channels.channels[index];
+    const role = roles.get(index);
+    cell.className = "radio-channel" + (role ? ` ${role}` : "");
+    cell.children[1].textContent = channels.present ? String(raw) : "--";
+    // CRSF channels are 11-bit; the bar is the fraction of full scale so a
+    // stick at either end is visible without guessing the endpoint.
+    const level = channels.present ? Math.min(100, (raw / 2047) * 100) : 0;
+    cell.children[2].style.setProperty("--level", `${level.toFixed(1)}%`);
+    cell.className += fresh ? "" : " stale";
+    cell.title = role
+      ? `${role} input · raw ${raw} · fully left/down is 0 and fully right/up is 2047`
+      : `raw channel ${index + 1}`;
+  });
 }
 
 function renderTof(tof) {

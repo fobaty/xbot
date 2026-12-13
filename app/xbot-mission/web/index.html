@@ -247,6 +247,29 @@
         </p>
       </section>
 
+      <section class="card settings-card radio-card">
+        <div class="card-head">
+          <h2>Radio (CRSF)</h2>
+          <span id="radio-state" class="badge">--</span>
+        </div>
+        <p id="radio-summary" class="muted small">Waiting for a RADIO_CHANNELS frame.</p>
+        <div class="mb-rows">
+          <div class="mb-row"><span>link</span><b id="radio-link">--</b></div>
+          <div class="mb-row"><span>map</span><b id="radio-map">--</b></div>
+          <div class="mb-row"><span>sticks</span><b id="radio-axes">--</b></div>
+          <div class="mb-row"><span>arm gate</span><b id="radio-arm">--</b></div>
+          <div class="mb-row"><span>receiver</span><b id="radio-receiver">--</b></div>
+          <div class="mb-row"><span>faults</span><b id="radio-failsafe">--</b></div>
+        </div>
+        <div id="radio-channels" class="radio-channels"></div>
+        <p class="muted small hint">
+          Raw 11-bit channels on the left of each cell, from the XR1 over CRSF.
+          The map and endpoints are compiled from <code>[radio]</code> in
+          <code>robot.toml</code>; edit and rebuild to change them. Display only:
+          this card never arms, disarms or changes a setpoint.
+        </p>
+      </section>
+
       <section class="card settings-card mb-card">
         <div class="card-head">
           <h2>Mainboard (STM32)</h2>

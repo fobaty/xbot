@@ -6,8 +6,8 @@
 use serde::{Deserialize, Serialize};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
-    encode_mission, MissionHeader, MISSION_FLAG_ARM, MISSION_FLAG_DISARM, MISSION_VERSION,
-    TYPE_HOME_CMD, TYPE_SETPOINT,
+    encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM, MISSION_FLAG_DISARM,
+    MISSION_VERSION, TYPE_HOME_CMD, TYPE_SETPOINT,
 };
 use xbot_core::state::State;
 use xbot_core::tof::{MAX_RANGE_MM, ZONES_4X4};
@@ -15,11 +15,16 @@ use xbot_core::tof::{MAX_RANGE_MM, ZONES_4X4};
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const DETAIL_PAYLOAD_LEN: usize = 47;
 pub const RADIO_PAYLOAD_LEN: usize = 10;
+pub const RADIO_CHANNELS_PAYLOAD_LEN: usize = 53;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
 pub const TOF_PAYLOAD_LEN: usize = 53;
 /// RADIO flag bit 0: a CRSF link statistics sample is present.
 const RADIO_LINK_PRESENT: u8 = 0x01;
+/// RADIO_CHANNELS flag bit 0: a raw RC frame sample is present.
+const RADIO_CHANNELS_PRESENT: u8 = 0x01;
+/// RADIO_CHANNELS flag bit 1: the decoded arm switch is high.
+const RADIO_CHANNELS_ARM_HIGH: u8 = 0x02;
 /// TOF flag bit 0: the Pico has at least one frame since boot.
 const TOF_PRESENT: u8 = 0x01;
 /// TOF flag bit 1: the gate removed forward motion.
@@ -133,6 +138,32 @@ pub struct RadioLink {
     pub rf_mode: u8,
     pub tx_power: u8,
     pub age_ms: u32,
+}
+
+/// Raw channel monitor and the compiled `[radio]` map. The map is always
+/// meaningful; `present` says whether `channels` and the axes are a live frame.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioChannels {
+    pub present: bool,
+    pub arm_high: bool,
+    pub age_ms: u32,
+    pub steer: f32,
+    pub throttle: f32,
+    pub steer_channel: u8,
+    pub throttle_channel: u8,
+    pub arm_channel: u8,
+    pub center: u16,
+    pub half_span: u16,
+    pub arm_threshold: u16,
+    pub channels: [u16; CRSF_CHANNEL_COUNT],
+    /// Receiver UART activity, independent of whether a frame decoded. `None`
+    /// means no block has arrived since boot; `Some` is the age of the last one.
+    pub last_rx_age_ms: Option<u32>,
+    /// The radio decoder's cumulative rejected-frame total, capped at `u16`.
+    pub crc_errors: u16,
+    /// UART framing/overrun/break errors seen by the radio task.
+    pub uart_errors: u8,
 }
 
 /// Capture mode requested by the operator.
@@ -312,6 +343,111 @@ pub fn decode_radio(payload: &[u8]) -> Result<Option<RadioLink>, CoreError> {
         tx_power: payload[6],
         age_ms: u32::from(age),
     }))
+}
+
+/// Decodes a RADIO_CHANNELS payload. Unlike RADIO, the frame always carries the
+/// compiled map; `present` distinguishes a live channel sample from the
+/// configuration alone.
+pub fn decode_radio_channels(payload: &[u8]) -> Result<RadioChannels, CoreError> {
+    if payload.len() != RADIO_CHANNELS_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    let flags = payload[0];
+    if flags & !(RADIO_CHANNELS_PRESENT | RADIO_CHANNELS_ARM_HIGH) != 0 {
+        return Err(CoreError::OutOfRange);
+    }
+    let steer_channel = payload[7];
+    let throttle_channel = payload[8];
+    let arm_channel = payload[9];
+    let indices = [steer_channel, throttle_channel, arm_channel];
+    if indices
+        .iter()
+        .any(|&index| usize::from(index) >= CRSF_CHANNEL_COUNT)
+        || steer_channel == throttle_channel
+        || steer_channel == arm_channel
+        || throttle_channel == arm_channel
+    {
+        return Err(CoreError::OutOfRange);
+    }
+    let center = u16::from_le_bytes([payload[10], payload[11]]);
+    let half_span = u16::from_le_bytes([payload[12], payload[13]]);
+    let arm_threshold = u16::from_le_bytes([payload[14], payload[15]]);
+    if half_span == 0 || center >= arm_threshold {
+        return Err(CoreError::OutOfRange);
+    }
+    let mut channels = [0u16; CRSF_CHANNEL_COUNT];
+    for (index, channel) in channels.iter_mut().enumerate() {
+        let base = 16 + index * 2;
+        *channel = u16::from_le_bytes([payload[base], payload[base + 1]]);
+    }
+
+    let last_rx = u16::from_le_bytes([payload[48], payload[49]]);
+    let last_rx_age_ms = (last_rx != AGE_NONE).then_some(u32::from(last_rx));
+    let crc_errors = u16::from_le_bytes([payload[50], payload[51]]);
+    let uart_errors = payload[52];
+
+    let present = flags & RADIO_CHANNELS_PRESENT != 0;
+    let arm_high = flags & RADIO_CHANNELS_ARM_HIGH != 0;
+    if !present {
+        // The map stays valid, but a gate bit, an axis or a raw channel without
+        // a sample would be a receiver state the Pico cannot produce.
+        let age = u16::from_le_bytes([payload[1], payload[2]]);
+        if arm_high
+            || age != AGE_NONE
+            || payload[3..7].iter().any(|&byte| byte != 0)
+            || payload[16..48].iter().any(|&byte| byte != 0)
+        {
+            return Err(CoreError::OutOfRange);
+        }
+        return Ok(RadioChannels {
+            present: false,
+            arm_high: false,
+            age_ms: u32::from(AGE_NONE),
+            steer: 0.0,
+            throttle: 0.0,
+            steer_channel,
+            throttle_channel,
+            arm_channel,
+            center,
+            half_span,
+            arm_threshold,
+            channels: [0u16; CRSF_CHANNEL_COUNT],
+            last_rx_age_ms,
+            crc_errors,
+            uart_errors,
+        });
+    }
+
+    let age = u16::from_le_bytes([payload[1], payload[2]]);
+    if age == AGE_NONE {
+        return Err(CoreError::OutOfRange);
+    }
+    let steer = i16::from_le_bytes([payload[3], payload[4]]);
+    let throttle = i16::from_le_bytes([payload[5], payload[6]]);
+    let limit = COMMAND_SCALE as i16;
+    let axis = |raw: i16| -> Result<f32, CoreError> {
+        if !(-limit..=limit).contains(&raw) {
+            return Err(CoreError::OutOfRange);
+        }
+        Ok(f32::from(raw) / COMMAND_SCALE)
+    };
+    Ok(RadioChannels {
+        present: true,
+        arm_high,
+        age_ms: u32::from(age),
+        steer: axis(steer)?,
+        throttle: axis(throttle)?,
+        steer_channel,
+        throttle_channel,
+        arm_channel,
+        center,
+        half_span,
+        arm_threshold,
+        channels,
+        last_rx_age_ms,
+        crc_errors,
+        uart_errors,
+    })
 }
 
 /// One zone in the forward ToF grid.
@@ -851,6 +987,128 @@ mod tests {
         payload = radio_payload();
         payload[4] = 2;
         assert_eq!(decode_radio(&payload), Err(CoreError::OutOfRange));
+    }
+
+    fn radio_channels_payload() -> [u8; RADIO_CHANNELS_PAYLOAD_LEN] {
+        let mut payload = [0u8; RADIO_CHANNELS_PAYLOAD_LEN];
+        payload[0] = RADIO_CHANNELS_PRESENT | RADIO_CHANNELS_ARM_HIGH;
+        payload[1..3].copy_from_slice(&42u16.to_le_bytes());
+        payload[3..5].copy_from_slice(&250i16.to_le_bytes());
+        payload[5..7].copy_from_slice(&(-500i16).to_le_bytes());
+        payload[7] = 0;
+        payload[8] = 1;
+        payload[9] = 2;
+        payload[10..12].copy_from_slice(&992u16.to_le_bytes());
+        payload[12..14].copy_from_slice(&819u16.to_le_bytes());
+        payload[14..16].copy_from_slice(&1500u16.to_le_bytes());
+        for (index, value) in [1200u16, 1760, 1811].iter().enumerate() {
+            let base = 16 + index * 2;
+            payload[base..base + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        payload[48..50].copy_from_slice(&1234u16.to_le_bytes());
+        payload[50..52].copy_from_slice(&7u16.to_le_bytes());
+        payload[52] = 2;
+        payload
+    }
+
+    #[test]
+    fn radio_channels_decode_the_monitor_and_the_map() {
+        let channels = decode_radio_channels(&radio_channels_payload()).unwrap();
+        assert!(channels.present);
+        assert!(channels.arm_high);
+        assert_eq!(channels.age_ms, 42);
+        assert_eq!(channels.steer, 0.25);
+        assert_eq!(channels.throttle, -0.5);
+        assert_eq!(channels.steer_channel, 0);
+        assert_eq!(channels.throttle_channel, 1);
+        assert_eq!(channels.arm_channel, 2);
+        assert_eq!(channels.center, 992);
+        assert_eq!(channels.half_span, 819);
+        assert_eq!(channels.arm_threshold, 1500);
+        assert_eq!(&channels.channels[..3], &[1200, 1760, 1811]);
+        assert_eq!(channels.last_rx_age_ms, Some(1234));
+        assert_eq!(channels.crc_errors, 7);
+        assert_eq!(channels.uart_errors, 2);
+    }
+
+    #[test]
+    fn an_absent_channel_sample_keeps_the_compiled_map() {
+        let mut payload = radio_channels_payload();
+        payload[0] = 0;
+        payload[1..3].copy_from_slice(&AGE_NONE.to_le_bytes());
+        payload[3..7].fill(0);
+        payload[16..48].fill(0);
+        let channels = decode_radio_channels(&payload).unwrap();
+        assert!(!channels.present);
+        assert!(!channels.arm_high);
+        assert_eq!((channels.steer_channel, channels.throttle_channel), (0, 1));
+        assert_eq!(channels.arm_channel, 2);
+        assert_eq!(channels.half_span, 819);
+        // Diagnostics describe the UART, not the RC frame, so they survive.
+        assert_eq!(channels.last_rx_age_ms, Some(1234));
+        assert_eq!(channels.crc_errors, 7);
+        assert_eq!(channels.uart_errors, 2);
+    }
+
+    #[test]
+    fn bad_radio_channel_frames_are_rejected() {
+        assert_eq!(
+            decode_radio_channels(&[0u8; RADIO_CHANNELS_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut payload = radio_channels_payload();
+        payload[0] = 0x80;
+        assert_eq!(
+            decode_radio_channels(&payload),
+            Err(CoreError::OutOfRange),
+            "reserved flag bits are rejected"
+        );
+        payload = radio_channels_payload();
+        payload[8] = 0;
+        assert_eq!(
+            decode_radio_channels(&payload),
+            Err(CoreError::OutOfRange),
+            "duplicate channel map"
+        );
+        payload = radio_channels_payload();
+        payload[3..5].copy_from_slice(&1500i16.to_le_bytes());
+        assert_eq!(
+            decode_radio_channels(&payload),
+            Err(CoreError::OutOfRange),
+            "axis beyond full scale"
+        );
+        payload = radio_channels_payload();
+        payload[1..3].copy_from_slice(&AGE_NONE.to_le_bytes());
+        assert_eq!(
+            decode_radio_channels(&payload),
+            Err(CoreError::OutOfRange),
+            "present flag cannot coexist with no age"
+        );
+        payload = radio_channels_payload();
+        payload[0] = RADIO_CHANNELS_ARM_HIGH;
+        assert_eq!(
+            decode_radio_channels(&payload),
+            Err(CoreError::OutOfRange),
+            "arm gate without a sample"
+        );
+        payload = radio_channels_payload();
+        payload[0] = 0;
+        payload[1..3].copy_from_slice(&AGE_NONE.to_le_bytes());
+        payload[3..7].fill(0);
+        payload[16..48].fill(0);
+        payload[16] = 1;
+        assert_eq!(
+            decode_radio_channels(&payload),
+            Err(CoreError::OutOfRange),
+            "raw channel without a sample"
+        );
+        payload[16] = 0;
+        payload[1..3].fill(0);
+        assert_eq!(
+            decode_radio_channels(&payload),
+            Err(CoreError::OutOfRange),
+            "absent sample must carry the age sentinel"
+        );
     }
 
     #[test]

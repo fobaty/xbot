@@ -24,8 +24,8 @@ use crate::config::{LidarConfig, LoggingConfig, NavigationConfig, RecordingConfi
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
-    Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioLink, Telemetry, TofFrame, TofZone,
-    AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
+    Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioChannels, RadioLink, Telemetry, TofFrame,
+    TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
 };
 use crate::record::{telemetry_decimation, Recorder};
 use crate::runlog::{RunInfo, RunLog};
@@ -328,6 +328,7 @@ struct Inner {
     detail_at: Option<Instant>,
     radio: Option<RadioLink>,
     radio_at: Option<Instant>,
+    radio_channels: Option<(RadioChannels, Instant)>,
     tof: Option<TofFrame>,
     tof_at: Option<Instant>,
     home: Option<HomeStatus>,
@@ -379,6 +380,7 @@ impl Inner {
             detail_at: None,
             radio: None,
             radio_at: None,
+            radio_channels: None,
             tof: None,
             tof_at: None,
             home: None,
@@ -962,6 +964,10 @@ impl Inner {
         self.radio_at = Some(now);
     }
 
+    fn update_radio_channels(&mut self, now: Instant, channels: RadioChannels) {
+        self.radio_channels = Some((channels, now));
+    }
+
     fn clear_radio(&mut self) {
         // A RADIO frame without a sample is a deliberate statement from the
         // Pico that the receiver has not reported a link yet. Keeping the last
@@ -1106,6 +1112,21 @@ impl Inner {
                     .map(|at| now.saturating_duration_since(at).as_millis() as u64)
                     .unwrap_or(0),
         });
+        // The payload age is measured when the Pico sends the frame; a stalled
+        // link must make the sample look older here, not freeze it.
+        let radio_channels = self.radio_channels.map(|(channels, at)| {
+            let mut channels = channels;
+            let elapsed = now.saturating_duration_since(at).as_millis() as u32;
+            if channels.present {
+                channels.age_ms = channels.age_ms.saturating_add(elapsed);
+            }
+            // The UART diagnostics age with the snapshot too, so a stalled
+            // link cannot keep claiming the receiver was active moments ago.
+            if let Some(age) = channels.last_rx_age_ms.as_mut() {
+                *age = age.saturating_add(elapsed);
+            }
+            channels
+        });
         let tof = self.tof.map(|tof| TofInfo {
             present: tof.present,
             fresh: tof.fresh,
@@ -1157,6 +1178,7 @@ impl Inner {
             telemetry,
             detail: self.detail,
             radio,
+            radio_channels,
             tof,
             lidar: self.lidar.snapshot(now),
             odometry: self.odometry.info(),
@@ -1463,6 +1485,13 @@ impl MissionState {
         self.inner.write().await.update_radio(now, radio);
     }
 
+    pub async fn update_radio_channels(&self, now: Instant, channels: RadioChannels) {
+        self.inner
+            .write()
+            .await
+            .update_radio_channels(now, channels);
+    }
+
     pub async fn update_tof(&self, now: Instant, tof: TofFrame) {
         self.inner.write().await.update_tof(now, tof);
     }
@@ -1628,6 +1657,7 @@ pub struct Snapshot {
     pub telemetry: Option<TelemetryInfo>,
     pub detail: Option<Detail>,
     pub radio: Option<RadioInfo>,
+    pub radio_channels: Option<RadioChannels>,
     pub tof: Option<TofInfo>,
     pub lidar: LidarInfo,
     pub odometry: OdometryInfo,

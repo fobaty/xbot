@@ -5,6 +5,7 @@
 
 use xbot_core::calibration::{HomeMode, HomePhase, HomeReject};
 use xbot_core::error::CoreError;
+use xbot_core::protocol::CRSF_CHANNEL_COUNT;
 use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_4X4};
 use xbot_core::units::{checked, clamp};
 
@@ -12,6 +13,9 @@ pub const SETPOINT_PAYLOAD_LEN: usize = 4;
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const DETAIL_PAYLOAD_LEN: usize = 47;
 pub const RADIO_PAYLOAD_LEN: usize = 10;
+/// RADIO_CHANNELS: arm/age/axes, the compiled map, 16 raw channels and the
+/// receiver-side UART diagnostics. 53 bytes fills the frozen payload ceiling.
+pub const RADIO_CHANNELS_PAYLOAD_LEN: usize = 53;
 pub const HOME_CMD_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
@@ -32,6 +36,10 @@ pub const COMMAND_SCALE: f32 = 1000.0;
 pub const DETAIL_NO_FAULT: u8 = 0xFF;
 /// RADIO flag bit 0: a link statistics sample is present in this frame.
 pub const RADIO_LINK_PRESENT: u8 = 0x01;
+/// RADIO_CHANNELS flag bit 0: a raw RC frame sample is present.
+pub const RADIO_CHANNELS_PRESENT: u8 = 0x01;
+/// RADIO_CHANNELS flag bit 1: the decoded arm switch is high.
+pub const RADIO_CHANNELS_ARM_HIGH: u8 = 0x02;
 /// HOME flag bit 0: a trim is recorded, so the value is meaningful.
 pub const HOME_TRIM_PRESENT: u8 = 0x01;
 /// HOME_BASE flag bit 0: `robot.toml` carries a compiled baseline trim.
@@ -239,6 +247,98 @@ pub fn encode_radio_payload(
         output[7..9].copy_from_slice(&u16::MAX.to_le_bytes());
         output[9] = 0;
     }
+    Ok(())
+}
+
+/// Values encoded into a RADIO_CHANNELS payload. The compiled map is sent even
+/// before the first RC frame, so the settings page can show what `robot.toml`
+/// currently asks the decoder to read. `channels` is zero until `present`.
+/// `last_rx_age_ms` and the error totals describe the UART itself, so a silent
+/// or mis-bauded receiver is distinguishable from an idle one.
+pub struct RadioChannelsSnapshot {
+    pub present: bool,
+    pub arm_high: bool,
+    pub age_ms: u32,
+    pub steer: f32,
+    pub throttle: f32,
+    pub steer_channel: u8,
+    pub throttle_channel: u8,
+    pub arm_channel: u8,
+    pub center: u16,
+    pub half_span: u16,
+    pub arm_threshold: u16,
+    pub channels: [u16; CRSF_CHANNEL_COUNT],
+    pub last_rx_age_ms: Option<u32>,
+    pub crc_errors: u16,
+    pub uart_errors: u8,
+}
+
+/// RADIO_CHANNELS payload per `docs/protocol.md`.
+pub fn encode_radio_channels_payload(
+    snapshot: &RadioChannelsSnapshot,
+    output: &mut [u8; RADIO_CHANNELS_PAYLOAD_LEN],
+) -> Result<(), CoreError> {
+    let limit = CRSF_CHANNEL_COUNT as u8;
+    let indices = [
+        snapshot.steer_channel,
+        snapshot.throttle_channel,
+        snapshot.arm_channel,
+    ];
+    if indices.iter().any(|&index| index >= limit)
+        || snapshot.steer_channel == snapshot.throttle_channel
+        || snapshot.steer_channel == snapshot.arm_channel
+        || snapshot.throttle_channel == snapshot.arm_channel
+        || snapshot.half_span == 0
+        || snapshot.center >= snapshot.arm_threshold
+    {
+        return Err(CoreError::InvalidConfiguration);
+    }
+
+    output.fill(0);
+    let mut flags = if snapshot.present {
+        RADIO_CHANNELS_PRESENT
+    } else {
+        0
+    };
+    if snapshot.present && snapshot.arm_high {
+        flags |= RADIO_CHANNELS_ARM_HIGH;
+    }
+    output[0] = flags;
+    if snapshot.present {
+        if !(-1.0..=1.0).contains(&snapshot.steer) || !(-1.0..=1.0).contains(&snapshot.throttle) {
+            return Err(CoreError::OutOfRange);
+        }
+        // Age shares its `u16` field with the "no sample" sentinel, so a very
+        // old sample caps one millisecond below it instead of claiming absence.
+        let age = age_u16(snapshot.age_ms).min(u16::MAX - 1);
+        output[1..3].copy_from_slice(&age.to_le_bytes());
+        output[3..5].copy_from_slice(&scaled_i16(snapshot.steer, COMMAND_SCALE)?.to_le_bytes());
+        output[5..7].copy_from_slice(&scaled_i16(snapshot.throttle, COMMAND_SCALE)?.to_le_bytes());
+    } else {
+        output[1..3].copy_from_slice(&u16::MAX.to_le_bytes());
+    }
+    output[7] = snapshot.steer_channel;
+    output[8] = snapshot.throttle_channel;
+    output[9] = snapshot.arm_channel;
+    output[10..12].copy_from_slice(&snapshot.center.to_le_bytes());
+    output[12..14].copy_from_slice(&snapshot.half_span.to_le_bytes());
+    output[14..16].copy_from_slice(&snapshot.arm_threshold.to_le_bytes());
+    // Without a sample the raw block stays zero: the map above is still
+    // authoritative, but a zero channel must not read as a stick at the bottom.
+    if snapshot.present {
+        for (index, channel) in snapshot.channels.iter().enumerate() {
+            let base = 16 + index * 2;
+            output[base..base + 2].copy_from_slice(&channel.to_le_bytes());
+        }
+    }
+    // Diagnostics say whether the receiver UART is alive even when no frame
+    // decodes, which is the only way to tell silence from a mis-bauded link.
+    let last_rx = snapshot
+        .last_rx_age_ms
+        .map_or(u16::MAX, |age| age_u16(age).min(u16::MAX - 1));
+    output[48..50].copy_from_slice(&last_rx.to_le_bytes());
+    output[50..52].copy_from_slice(&snapshot.crc_errors.to_le_bytes());
+    output[52] = snapshot.uart_errors;
     Ok(())
 }
 
@@ -552,6 +652,107 @@ mod tests {
         snapshot.active_antenna = 2;
         assert_eq!(
             encode_radio_payload(&snapshot, &mut output),
+            Err(CoreError::OutOfRange)
+        );
+    }
+
+    fn radio_channels() -> RadioChannelsSnapshot {
+        let mut channels = [992u16; CRSF_CHANNEL_COUNT];
+        channels[0] = 1200;
+        channels[1] = 1760;
+        channels[2] = 1811;
+        RadioChannelsSnapshot {
+            present: true,
+            arm_high: true,
+            age_ms: 42,
+            steer: 0.25,
+            throttle: -0.5,
+            steer_channel: 0,
+            throttle_channel: 1,
+            arm_channel: 2,
+            center: 992,
+            half_span: 819,
+            arm_threshold: 1500,
+            channels,
+            last_rx_age_ms: Some(1234),
+            crc_errors: 7,
+            uart_errors: 2,
+        }
+    }
+
+    #[test]
+    fn radio_channels_payload_matches_the_documented_layout() {
+        let mut output = [0u8; RADIO_CHANNELS_PAYLOAD_LEN];
+        encode_radio_channels_payload(&radio_channels(), &mut output).unwrap();
+        assert_eq!(output[0], RADIO_CHANNELS_PRESENT | RADIO_CHANNELS_ARM_HIGH);
+        assert_eq!(u16::from_le_bytes([output[1], output[2]]), 42);
+        assert_eq!(i16::from_le_bytes([output[3], output[4]]), 250);
+        assert_eq!(i16::from_le_bytes([output[5], output[6]]), -500);
+        assert_eq!(&output[7..10], &[0, 1, 2]);
+        assert_eq!(u16::from_le_bytes([output[10], output[11]]), 992);
+        assert_eq!(u16::from_le_bytes([output[12], output[13]]), 819);
+        assert_eq!(u16::from_le_bytes([output[14], output[15]]), 1500);
+        assert_eq!(
+            u16::from_le_bytes([output[16], output[17]]),
+            1200,
+            "CH1 starts at offset 16"
+        );
+        assert_eq!(
+            u16::from_le_bytes([output[18], output[19]]),
+            1760,
+            "CH2 follows little-endian"
+        );
+        assert_eq!(u16::from_le_bytes([output[48], output[49]]), 1234);
+        assert_eq!(u16::from_le_bytes([output[50], output[51]]), 7);
+        assert_eq!(output[52], 2, "UART error total");
+        assert_eq!(output.len(), 53, "the frozen payload ceiling");
+    }
+
+    #[test]
+    fn absent_radio_channels_still_carry_the_compiled_map() {
+        let mut output = [0u8; RADIO_CHANNELS_PAYLOAD_LEN];
+        let snapshot = RadioChannelsSnapshot {
+            present: false,
+            ..radio_channels()
+        };
+        encode_radio_channels_payload(&snapshot, &mut output).unwrap();
+        assert_eq!(output[0], 0, "no sample and no arm gate");
+        assert_eq!(u16::from_le_bytes([output[1], output[2]]), u16::MAX);
+        assert_eq!(&output[7..10], &[0, 1, 2]);
+        assert_eq!(u16::from_le_bytes([output[10], output[11]]), 992);
+        assert_eq!(&output[16..48], &[0u8; 32]);
+        // Diagnostics survive the absent sample: they describe the UART, not
+        // the RC frame.
+        assert_eq!(u16::from_le_bytes([output[48], output[49]]), 1234);
+        assert_eq!(u16::from_le_bytes([output[50], output[51]]), 7);
+        assert_eq!(output[52], 2);
+    }
+
+    #[test]
+    fn invalid_radio_channels_are_rejected() {
+        let mut output = [0u8; RADIO_CHANNELS_PAYLOAD_LEN];
+        let duplicate = RadioChannelsSnapshot {
+            throttle_channel: 0,
+            ..radio_channels()
+        };
+        assert_eq!(
+            encode_radio_channels_payload(&duplicate, &mut output),
+            Err(CoreError::InvalidConfiguration)
+        );
+        let unreachable = RadioChannelsSnapshot {
+            center: 1600,
+            ..radio_channels()
+        };
+        assert_eq!(
+            encode_radio_channels_payload(&unreachable, &mut output),
+            Err(CoreError::InvalidConfiguration)
+        );
+        let axis = RadioChannelsSnapshot {
+            steer: 1.5,
+            ..radio_channels()
+        };
+        assert_eq!(
+            encode_radio_channels_payload(&axis, &mut output),
             Err(CoreError::OutOfRange)
         );
     }

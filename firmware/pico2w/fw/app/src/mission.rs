@@ -8,19 +8,20 @@ use embassy_rp::pio_programs::uart::{PioUartRx, PioUartTx};
 use embassy_time::{Duration, Instant, Timer};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{
-    decode_mission_block, encode_mission, MissionHeader, MISSION_FLAG_ARM, MISSION_FLAG_DISARM,
-    TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_RADIO, TYPE_SETPOINT,
-    TYPE_TELEMETRY, TYPE_TOF,
+    decode_mission_block, encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM,
+    MISSION_FLAG_DISARM, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_RADIO,
+    TYPE_RADIO_CHANNELS, TYPE_SETPOINT, TYPE_TELEMETRY, TYPE_TOF,
 };
 use xbot_core::state::FaultCode;
 use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_4X4};
 use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
     decode_home_command, decode_setpoint_payload, encode_detail_payload, encode_home_base_payload,
-    encode_home_payload, encode_radio_payload, encode_telemetry_payload, encode_tof_payload,
-    DetailSnapshot, HomeBaseSnapshot, HomeCommand, HomeSnapshot, RadioSnapshot, TelemetrySnapshot,
-    TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
-    RADIO_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
+    encode_home_payload, encode_radio_channels_payload, encode_radio_payload,
+    encode_telemetry_payload, encode_tof_payload, DetailSnapshot, HomeBaseSnapshot, HomeCommand,
+    HomeSnapshot, RadioChannelsSnapshot, RadioSnapshot, TelemetrySnapshot, TofSnapshot,
+    DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
+    RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
 };
 
 use crate::shared::{HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
@@ -126,9 +127,11 @@ pub async fn mission_tx(mut tx: PioUartTx<'static, PIO0, 1>) -> ! {
 #[embassy_executor::task]
 pub async fn telemetry_task(config: RobotConfig) -> ! {
     let period = Duration::from_millis(u64::from(config.timing.console_telemetry_period_ms as u32));
+    let map = crate::config::channel_map();
     let mut sequence = 0u16;
     let mut detail_sequence = 0u16;
     let mut radio_sequence = 0u16;
+    let mut radio_channels_sequence = 0u16;
     let mut home_sequence = 0u16;
     let mut home_base_sequence = 0u16;
     let mut tof_sequence = 0u16;
@@ -137,7 +140,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
         Timer::after(period).await;
         // Telemetry is independent of setpoint freshness: the web page must be
         // able to show state and arm rejection before it sends its first frame.
-        let (snapshot, detail, radio, home, tof) = {
+        let (snapshot, detail, radio, radio_channels, home, tof) = {
             let runtime = RUNTIME.lock().await;
             let imu = runtime.last_imu;
             let feedback = runtime.last_feedback;
@@ -207,6 +210,28 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                     u32::MAX
                 },
             };
+            // The channel monitor is display-only. The compiled map is repeated
+            // so the settings page can show what the decoder is configured to
+            // read even before the transmitter is bound.
+            let radio_channels = RadioChannelsSnapshot {
+                present: runtime.radio_input.is_some(),
+                arm_high: runtime.radio_input.is_some_and(|input| input.arm_request),
+                age_ms: runtime.radio_input_age_ms().unwrap_or(u32::MAX),
+                steer: runtime.radio_input.map_or(0.0, |input| input.steer),
+                throttle: runtime.radio_input.map_or(0.0, |input| input.throttle),
+                steer_channel: map.steer_channel as u8,
+                throttle_channel: map.throttle_channel as u8,
+                arm_channel: map.arm_channel as u8,
+                center: map.center,
+                half_span: map.half_span,
+                arm_threshold: map.arm_threshold,
+                channels: runtime
+                    .radio_input
+                    .map_or([0u16; CRSF_CHANNEL_COUNT], |input| input.channels),
+                last_rx_age_ms: runtime.radio_rx_age_ms(),
+                crc_errors: runtime.radio_crc_errors,
+                uart_errors: runtime.radio_uart_errors,
+            };
             let home = HomeSnapshot {
                 trim_deg: runtime.home_trim_deg,
                 phase: runtime.home.phase(),
@@ -227,7 +252,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                     }; ZONES_4X4],
                 ),
             };
-            (snapshot, detail, radio, home, tof)
+            (snapshot, detail, radio, radio_channels, home, tof)
         };
         let mut payload = [0u8; TELEMETRY_PAYLOAD_LEN];
         if encode_telemetry_payload(&snapshot, &mut payload).is_err() {
@@ -352,6 +377,27 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
                 let _ = TELEMETRY_TX.try_send((encoded, length));
                 radio_sequence = radio_sequence.wrapping_add(1);
+            }
+        }
+
+        // The channel monitor shares the radio cadence. It is diagnostic only,
+        // but the settings page needs a live sample to show what the sticks do.
+        if tick.is_multiple_of(10) {
+            let mut payload = [0u8; RADIO_CHANNELS_PAYLOAD_LEN];
+            if encode_radio_channels_payload(&radio_channels, &mut payload).is_err() {
+                continue;
+            }
+            let header = MissionHeader {
+                version: xbot_core::protocol::MISSION_VERSION,
+                kind: TYPE_RADIO_CHANNELS,
+                flags: 0,
+                seq: radio_channels_sequence,
+                timestamp_us: Instant::now().as_micros() as u32,
+            };
+            let mut encoded = [0u8; ENCODED_CAPACITY];
+            if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
+                let _ = TELEMETRY_TX.try_send((encoded, length));
+                radio_channels_sequence = radio_channels_sequence.wrapping_add(1);
             }
         }
     }

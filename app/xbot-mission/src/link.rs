@@ -13,12 +13,13 @@ use tokio::time::MissedTickBehavior;
 use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
-    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_RADIO, TYPE_TELEMETRY, TYPE_TOF,
+    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_RADIO, TYPE_RADIO_CHANNELS,
+    TYPE_TELEMETRY, TYPE_TOF,
 };
 
 use crate::protocol::{
-    decode_detail, decode_home, decode_home_base, decode_radio, decode_telemetry, decode_tof,
-    encode_home_command, encode_setpoint,
+    decode_detail, decode_home, decode_home_base, decode_radio, decode_radio_channels,
+    decode_telemetry, decode_tof, encode_home_command, encode_setpoint,
 };
 use crate::state::{MissionState, MISSION_BAUD, MISSION_CONTROL_PERIOD_MS};
 
@@ -159,6 +160,27 @@ async fn process_frame(frame: &[u8], state: &MissionState) {
                 state.crc_error().await;
             }
         },
+        Ok(decoded) if decoded.header.kind == TYPE_RADIO_CHANNELS => {
+            match decode_radio_channels(decoded.payload) {
+                Ok(channels) => {
+                    let now = Instant::now();
+                    state.frame_received(now).await;
+                    state.update_radio_channels(now, channels).await;
+                }
+                Err(error) => {
+                    if error == CoreError::InvalidLength {
+                        state
+                            .link_error(
+                                Instant::now(),
+                                "RADIO_CHANNELS frame rejected: reflash the Pico with this build"
+                                    .to_owned(),
+                            )
+                            .await;
+                    }
+                    state.crc_error().await;
+                }
+            }
+        }
         Ok(decoded) if decoded.header.kind == TYPE_TOF => match decode_tof(decoded.payload) {
             Ok(tof) => {
                 let now = Instant::now();
@@ -273,8 +295,8 @@ mod tests {
     use super::*;
     use crate::config::LoggingConfig;
     use crate::protocol::{
-        HomeMode, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
-        TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
+        HomeMode, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
+        RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
     };
     use xbot_core::protocol::TYPE_HOME_CMD;
     use xbot_core::protocol::{
@@ -464,6 +486,75 @@ mod tests {
 
         process_frame(&block(TYPE_RADIO, &radio_payload(false)), &state).await;
         assert!(state.snapshot(Instant::now()).await.radio.is_none());
+    }
+
+    fn radio_channels_payload() -> [u8; RADIO_CHANNELS_PAYLOAD_LEN] {
+        let mut payload = [0u8; RADIO_CHANNELS_PAYLOAD_LEN];
+        payload[0] = 0x03; // present | arm high
+        payload[1..3].copy_from_slice(&42u16.to_le_bytes());
+        payload[3..5].copy_from_slice(&250i16.to_le_bytes());
+        payload[5..7].copy_from_slice(&(-500i16).to_le_bytes());
+        payload[7] = 0;
+        payload[8] = 1;
+        payload[9] = 2;
+        payload[10..12].copy_from_slice(&992u16.to_le_bytes());
+        payload[12..14].copy_from_slice(&819u16.to_le_bytes());
+        payload[14..16].copy_from_slice(&1500u16.to_le_bytes());
+        for (index, value) in [1200u16, 1760, 1811].iter().enumerate() {
+            let base = 16 + index * 2;
+            payload[base..base + 2].copy_from_slice(&value.to_le_bytes());
+        }
+        payload[48..50].copy_from_slice(&1234u16.to_le_bytes());
+        payload[50..52].copy_from_slice(&7u16.to_le_bytes());
+        payload[52] = 2;
+        payload
+    }
+
+    #[tokio::test]
+    async fn a_radio_channel_frame_reaches_the_snapshot() {
+        let state = state();
+        process_frame(
+            &block(TYPE_RADIO_CHANNELS, &radio_channels_payload()),
+            &state,
+        )
+        .await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        let channels = snapshot.radio_channels.expect("channel monitor");
+        assert!(channels.present && channels.arm_high);
+        assert_eq!(channels.steer, 0.25);
+        assert_eq!(channels.throttle, -0.5);
+        assert_eq!((channels.steer_channel, channels.throttle_channel), (0, 1));
+        assert_eq!(channels.arm_channel, 2);
+        assert_eq!(channels.center, 992);
+        assert_eq!(channels.channels[0], 1200);
+        assert_eq!(channels.last_rx_age_ms, Some(1234));
+        assert_eq!(channels.crc_errors, 7);
+        assert_eq!(channels.uart_errors, 2);
+        // A channel sample must not be mistaken for link statistics.
+        assert!(snapshot.radio.is_none());
+        assert!(snapshot.telemetry.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_channel_frame_without_a_sample_keeps_the_map() {
+        let state = state();
+        let mut payload = radio_channels_payload();
+        payload[0] = 0;
+        payload[1..3].copy_from_slice(&u16::MAX.to_le_bytes());
+        payload[3..7].fill(0);
+        payload[16..48].fill(0);
+        process_frame(&block(TYPE_RADIO_CHANNELS, &payload), &state).await;
+        let channels = state
+            .snapshot(Instant::now())
+            .await
+            .radio_channels
+            .expect("channel monitor");
+        assert!(!channels.present);
+        assert_eq!(channels.half_span, 819);
+        assert_eq!(channels.arm_threshold, 1500);
+        assert_eq!(channels.last_rx_age_ms, Some(1234));
+        assert_eq!(channels.crc_errors, 7);
+        assert_eq!(channels.uart_errors, 2);
     }
 
     fn tof_payload() -> [u8; TOF_PAYLOAD_LEN] {

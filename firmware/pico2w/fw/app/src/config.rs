@@ -76,6 +76,10 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
         wheel_radius_m: WHEEL_RADIUS_M,
     };
     config.validate()?;
+    // A duplicated, out-of-range or unreachable channel map is a configuration
+    // defect: refuse to boot instead of running with a radio path that can
+    // never decode an intent.
+    channel_map().validate()?;
     Ok(config)
 }
 

@@ -54,6 +54,9 @@ pub struct RadioInput {
     pub steer: f32,
     pub throttle: f32,
     pub arm_request: bool,
+    /// Raw 11-bit channel values. Retained so the console monitor can show the
+    /// values that `[radio]` endpoints and the arm threshold are measured from.
+    pub channels: [u16; CRSF_CHANNEL_COUNT],
 }
 
 /// Edge-gated arm switch.
@@ -178,7 +181,18 @@ pub fn decode_radio(frame: &[u8], map: &ChannelMap) -> Result<RadioInput, CoreEr
         steer: apply_deadband(steer, map.deadband)?,
         throttle: apply_deadband(throttle, map.deadband)?,
         arm_request: channels[map.arm_channel] >= map.arm_threshold,
+        channels,
     })
+}
+
+/// True when no decodable RC frame arrived within `timeout_ms`.
+///
+/// Authority follows RC frame freshness, not UART activity: link statistics or
+/// other telemetry frames arriving beside a dead RC stream must still expire
+/// the last setpoint. Wrapping arithmetic keeps a millisecond counter rollover
+/// from looking like a stall.
+pub const fn rc_frame_stale(now_ms: u32, last_rc_ms: u32, timeout_ms: u32) -> bool {
+    now_ms.wrapping_sub(last_rc_ms) >= timeout_ms
 }
 
 #[cfg(test)]
@@ -251,6 +265,24 @@ mod tests {
         assert!(decoded.steer > 0.0);
         assert!(decoded.throttle > 0.0);
         assert!(decoded.arm_request);
+        assert_eq!(decoded.channels[4], 1200);
+        assert_eq!(decoded.channels[5], 1760);
+        assert_eq!(decoded.channels[7], 1811);
+    }
+
+    #[test]
+    fn channel_monitor_retains_the_raw_frame() {
+        let decoded = decode_radio(&frame(1200, 1760, 1811), &map()).unwrap();
+        assert_eq!(&decoded.channels[..3], &[1200, 1760, 1811]);
+    }
+
+    #[test]
+    fn rc_staleness_is_measured_from_the_last_frame() {
+        assert!(!rc_frame_stale(99, 0, 100));
+        assert!(rc_frame_stale(100, 0, 100));
+        assert!(rc_frame_stale(250, 100, 100));
+        // A millisecond counter rollover is not a link loss.
+        assert!(!rc_frame_stale(5, u32::MAX - 4, 100));
     }
 
     #[test]
@@ -280,6 +312,15 @@ mod tests {
             ..map()
         };
         assert_eq!(bad.validate(), Err(CoreError::InvalidConfiguration));
+        let unreachable_arm = ChannelMap {
+            center: 1500,
+            arm_threshold: 1500,
+            ..map()
+        };
+        assert_eq!(
+            unreachable_arm.validate(),
+            Err(CoreError::InvalidConfiguration)
+        );
     }
 
     fn link_statistics(rssi: u8, lq: u8, snr: i8, antenna: u8) -> [u8; 14] {

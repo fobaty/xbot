@@ -445,6 +445,44 @@ input:focus, select:focus, button:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.radio-channels {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(58px, 1fr));
+  gap: 5px;
+}
+.radio-channel {
+  display: grid;
+  gap: 3px;
+  padding: 5px 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+.radio-channel span {
+  color: var(--muted);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: 9px;
+}
+.radio-channel b { font-weight: 600; }
+.radio-channel i {
+  display: block;
+  height: 3px;
+  border-radius: 2px;
+  background: linear-gradient(
+    to right,
+    var(--accent) var(--level, 0%),
+    var(--line) var(--level, 0%)
+  );
+}
+.radio-channel.stale { opacity: 0.55; }
+.radio-channel.steer { border-color: rgba(63, 182, 255, 0.65); }
+.radio-channel.throttle { border-color: rgba(53, 208, 127, 0.65); }
+.radio-channel.arm { border-color: rgba(255, 176, 32, 0.75); }
+
 .swd-targets { display: grid; gap: 5px; }
 .swd-target {
   display: flex;
