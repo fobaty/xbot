@@ -1233,9 +1233,11 @@ function renderLinkChips(detail, detailFresh, limits) {
     ui.mbChip.title =
       `motor board reports ${detail.mainboardStatus || `code ${detail.statusCode}`}`;
   } else if (detail.mainboardAgeMs <= limits.commandTimeoutMs) {
-    ui.mbChip.textContent = "MOTOR OK";
+    // Same shape as the HUB chip: a healthy link shows its feedback age
+    // instead of a bare OK, so a slowing mainboard is visible before it trips.
+    ui.mbChip.textContent = `MOTOR ${detail.mainboardAgeMs} ms`;
     ui.mbChip.className = "chip ok";
-    ui.mbChip.title = `motor feedback ${detail.mainboardAgeMs} ms old`;
+    ui.mbChip.title = `motor feedback ${detail.mainboardAgeMs} ms old; limit ${limits.commandTimeoutMs} ms`;
   } else {
     ui.mbChip.textContent = "MOTOR LATE";
     ui.mbChip.className = "chip warn";
