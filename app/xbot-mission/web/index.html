@@ -11,7 +11,7 @@
   <div id="login" class="login">
     <form id="login-form" autocomplete="on">
       <h1>XBOT <span>mission</span></h1>
-      <p class="muted">Local operator console. The kill switch stays the emergency stop.</p>
+      <p class="muted">Local operator console. The pack disconnect stays the emergency stop.</p>
       <label for="password">Web password</label>
       <input id="password" name="password" type="password" autocomplete="current-password" required>
       <button type="submit" class="primary">Sign in</button>
@@ -221,30 +221,42 @@
     </main>
 
     <main id="settings-view" class="settings-view hidden">
-      <section class="card settings-card">
-        <div class="card-head">
-          <h2>Home calibration</h2>
-          <span id="home-phase" class="badge">--</span>
+      <section class="card settings-card network-card">
+        <div class="card-head"><h2>Network</h2><span class="muted small">Wi-Fi and uplink</span></div>
+        <p id="net-summary" class="net-summary muted small"></p>
+        <div class="net-body">
+          <div class="net-block net-if">
+            <div class="sub-head"><h3>Interfaces</h3></div>
+            <div id="interfaces" class="interfaces"></div>
+            <div class="sub-head">
+              <h3>Connected clients (AP)</h3>
+              <span id="ap-clients-count" class="muted small">--</span>
+            </div>
+            <div id="ap-clients" class="clients"></div>
+          </div>
+          <div class="net-block net-profiles">
+            <div class="sub-head">
+              <h3>Saved profiles</h3>
+              <span id="profiles-status" class="muted small">--</span>
+            </div>
+            <div id="profiles" class="profiles"></div>
+          </div>
+          <div class="net-block net-join">
+            <div class="sub-head"><h3>Join network</h3></div>
+            <div class="net-connect">
+              <div class="net-row">
+                <select id="net-list"><option value="">Scan for networks…</option></select>
+                <button id="net-scan" class="ghost" type="button">Scan</button>
+              </div>
+              <div class="net-row">
+                <input id="net-ssid" type="text" placeholder="SSID" maxlength="32">
+                <input id="net-password" type="password" placeholder="Password (8+ chars)" maxlength="63">
+              </div>
+              <button id="net-connect" class="primary" type="button">Connect</button>
+            </div>
+            <p id="net-status" class="muted small"></p>
+          </div>
         </div>
-        <p id="home-summary" class="home-summary muted small">trim -- · robot.toml --</p>
-        <div class="home-controls">
-          <label class="muted small" for="home-mode">Mode</label>
-          <select id="home-mode">
-            <option value="manual">Manual · motors off</option>
-            <option value="auto">Auto · while balancing</option>
-          </select>
-          <button id="home-calibrate" class="ghost" type="button">Calibrate home</button>
-        </div>
-        <div class="home-controls">
-          <button id="home-restore" class="ghost" type="button">Restore robot.toml trim</button>
-          <span id="home-status" class="muted small">trim --</span>
-        </div>
-        <p class="muted small hint">
-          Manual records the angle you hold with the motors off; it is a coarse
-          starting point. Auto keeps only the passes where the wheels barely
-          correct and is the value that stops a steady forward or backward pull.
-          Restore returns to the compiled trim and needs IDLE with the motors off.
-        </p>
       </section>
 
       <section class="card settings-card radio-card">
@@ -278,7 +290,7 @@
 
       <section class="card settings-card mb-card">
         <div class="card-head">
-          <h2>Mainboard (STM32)</h2>
+          <h2>Motor (STM32)</h2>
           <span id="mb-state" class="badge">--</span>
         </div>
         <p id="mb-status" class="muted small">Waiting for a Pico detail frame.</p>
@@ -301,7 +313,7 @@
 
       <section class="card settings-card swd-card">
         <div class="card-head">
-          <h2>Debug link (SWD)</h2>
+          <h2>Hub SWD (Pico2w)</h2>
           <span id="swd-state" class="badge">--</span>
         </div>
         <p id="swd-summary" class="muted small">Not checked yet.</p>
@@ -319,32 +331,30 @@
         </p>
       </section>
 
-      <section class="card settings-card network-card">
-        <div class="card-head"><h2>Network</h2><span class="muted small">Wi-Fi and uplink</span></div>
-        <p id="net-summary" class="net-summary muted small"></p>
-        <div id="interfaces" class="interfaces"></div>
-        <div class="sub-head">
-          <h3>Connected clients (AP)</h3>
-          <span id="ap-clients-count" class="muted small">--</span>
+      <section class="card settings-card home-card">
+        <div class="card-head">
+          <h2>Home calibration</h2>
+          <span id="home-phase" class="badge">--</span>
         </div>
-        <div id="ap-clients" class="clients"></div>
-        <div class="sub-head">
-          <h3>Saved profiles</h3>
-          <span id="profiles-status" class="muted small">--</span>
+        <p id="home-summary" class="home-summary muted small">trim -- · robot.toml --</p>
+        <div class="home-controls">
+          <label class="muted small" for="home-mode">Mode</label>
+          <select id="home-mode">
+            <option value="manual">Manual · motors off</option>
+            <option value="auto">Auto · while balancing</option>
+          </select>
+          <button id="home-calibrate" class="ghost" type="button">Calibrate home</button>
         </div>
-        <div id="profiles" class="profiles"></div>
-        <div class="net-connect">
-          <div class="net-row">
-            <select id="net-list"><option value="">Scan for networks…</option></select>
-            <button id="net-scan" class="ghost" type="button">Scan</button>
-          </div>
-          <div class="net-row">
-            <input id="net-ssid" type="text" placeholder="SSID" maxlength="32">
-            <input id="net-password" type="password" placeholder="Password (8+ chars)" maxlength="63">
-          </div>
-          <button id="net-connect" class="primary" type="button">Connect</button>
+        <div class="home-controls">
+          <button id="home-restore" class="ghost" type="button">Restore robot.toml trim</button>
+          <span id="home-status" class="muted small">trim --</span>
         </div>
-        <p id="net-status" class="muted small"></p>
+        <p class="muted small hint">
+          Manual records the angle you hold with the motors off; it is a coarse
+          starting point. Auto keeps only the passes where the wheels barely
+          correct and is the value that stops a steady forward or backward pull.
+          Restore returns to the compiled trim and needs IDLE with the motors off.
+        </p>
       </section>
     </main>
   </div>
