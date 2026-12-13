@@ -119,15 +119,17 @@ For the frozen release, use the stored BIN directly:
 ls -l releases/stm32f103/v0.03/hover-v0.03.bin
 ```
 
-For a local build, use the pinned tree:
+For a local build, fetch and build the pinned fork branch:
 
 ```sh
-make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART
+make -C firmware/stm32f103 build
 ```
 
-The build output is `firmware/stm32f103/xbot-fork/build/hover.bin`. Do not edit
-`Inc/config.h` or `Src/` in place; settings come from `robot.toml` through the
-recorded patches. Build output is ignored by git.
+The first run clones the pinned commit into the ignored
+`firmware/stm32f103/xbot-fork/`; the build output is
+`firmware/stm32f103/xbot-fork/build/hover.bin`. Do not edit `Inc/config.h` or
+`Src/` in place: the fork branch is the source of truth and its settings mirror
+`robot.toml`.
 
 ### 4.3 Write the image
 
@@ -148,9 +150,10 @@ connected:
 3. Keep holding the power button until `st-flash` finishes.
 4. Release the button and power-cycle the board.
 
-`make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART flash` runs the
-same `st-flash --reset write` command against the local build directory. It does
-not replace the power-button hold.
+`make -C firmware/stm32f103 flash` fetches the fork if needed, builds it and
+runs the same `st-flash --reset write` command. `make -C firmware/stm32f103
+flash-release` writes the frozen `v0.03` BIN without a source tree. Neither
+target replaces the power-button hold.
 
 ### 4.4 Verify the write
 

@@ -5,7 +5,7 @@ Behaviour-preserving Rust replacement for the pinned C tree in
 function is translated 1:1, including the buzzer melodies and the status LED.
 Nothing here is a simplified re-implementation.
 
-License: GPL-3.0-only, inherited from `eferu-foc`.
+License: GPL-3.0-only, inherited from the upstream EFeru tree.
 
 ## Layout
 
@@ -15,7 +15,8 @@ License: GPL-3.0-only, inherited from `eferu-foc`.
 | `r-foc-fw` | `fw/` | `no_std` binary: clock, GPIO, SysTick, 16 kHz tick, buzzer pin, USART2 DMA link, flash backend, main control loop | cross-build + target clippy |
 
 The C source of truth is `../xbot-fork/Src/*.c` and `../xbot-fork/Inc/*.h`.
-Each Rust module names the C function it mirrors.
+The tree is fetched on demand with `make -C firmware/stm32f103 fetch`; it is
+not committed. Each Rust module names the C function it mirrors.
 
 ## Implemented in this increment
 

@@ -1,6 +1,7 @@
 # Port plan — C `xbot-fork` → Rust `r-foc`
 
-The C tree in `../xbot-fork/` is the reference oracle. This file lists every C
+The C tree in `../xbot-fork/` (fetched with `make -C firmware/stm32f103 fetch`,
+not committed) is the reference oracle. This file lists every C
 source file and every function, so nothing is silently dropped. A function is
 only marked **ported** when the Rust translation exists, is wired where the C
 code calls it, and is covered by a host test or a documented equivalence check.

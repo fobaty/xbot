@@ -2,8 +2,8 @@
 
 Goal: replace `firmware/stm32f103/r-foc/` with an MIT-licensed implementation
 written from the behavioural specification in this directory, without copying
-the GPLv3 expression in `eferu-foc/`, `xbot-fork/` or the existing `r-foc/`
-translation.
+the GPLv3 expression in the upstream EFeru tree, `xbot-fork/` or the existing
+`r-foc/` translation.
 
 Status: modules 1–3 (command link, feedback frame, input stage) are implemented
 in `firmware/stm32f103/foc/core/` and host-tested. Persistence is next.
@@ -11,11 +11,11 @@ in `firmware/stm32f103/foc/core/` and host-tested. Persistence is next.
 
 ## Why a rewrite is required
 
-`eferu-foc/` is third-party firmware under GPLv3 and `xbot-fork/` is that tree
-plus patches, so it stays GPLv3. `r-foc/` is a 1:1 translation of that tree: a
-translation is a derivative work, and authorship of the translation does not
-replace the upstream licence. MIT can only cover code that does not reproduce
-the GPL expression.
+The upstream EFeru tree is third-party firmware under GPLv3, and `xbot-fork/`
+is that tree plus the XBOT changes, so it stays GPLv3. `r-foc/` is a 1:1
+translation of that tree: a translation is a derivative work, and authorship of
+the translation does not replace the upstream licence. MIT can only cover code
+that does not reproduce the GPL expression.
 
 Facts (pin numbers, frame layouts, numeric constants, register settings) are not
 copyrightable and may be reused. The implementation must be independent.
@@ -25,8 +25,8 @@ copyrightable and may be reused. The implementation must be independent.
 - **Spec author** reads the C tree and writes `docs/specs/foc/*.md` plus golden
   vectors. Output describes behaviour; it never transcribes code.
 - **Implementer** sees only the spec, `docs/protocol.md`, `docs/wiring.md`,
-  `robot.toml` and the golden vectors. It must not open `eferu-foc/`,
-  `xbot-fork/`, the old `r-foc/` sources or their git history.
+  `robot.toml` and the golden vectors. It must not open `xbot-fork/`, the fork
+  repository, the old `r-foc/` sources or their git history.
 - **Reviewer** checks the diff for structural resemblance and re-runs the
   acceptance tests.
 
@@ -81,7 +81,7 @@ build and docs at `foc/` and records the provenance.
 Keeping both trees during the migration is deliberate: it lets the implementer
 work without opening GPL sources, and it keeps a known-good reference for the
 bench comparison. It is not a firmware variant; it disappears at the swap, and
-`xbot-fork/` remains the only flashed image until then.
+The C firmware remains the only flashed image until then.
 
 ## Order and acceptance
 

@@ -375,6 +375,7 @@ from scope. The bench evidence is the two checks in [`hardware.md`](hardware.md)
 | V2 | Embed a version string in each image and report it over the console | planned | `STATUS` or a dedicated command identifies the flashed version; tests cover it |
 | V3 | Add a release checklist and automated artifact hashing | planned | A release cannot be tagged without both targets, checksums and test evidence |
 | V4 | Validate and freeze the Rust FOC port | planned | The bench checklist in `r-foc/PORT_PLAN.md` passes; a release pair ships the Rust BIN with size, hash and rollback |
+| V5 | Retire the C firmware | planned | A Rust image (the MIT `foc` tree or `r-foc`) is the released one and passes the bench checklist; the STM32 `Makefile`/fork fetch path, `SOURCES.md` and the C references in the release docs are removed |
 
 Until V2 lands, identify a board by the release tag and image hash, not by
 `STATUS`.

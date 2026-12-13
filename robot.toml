@@ -77,8 +77,8 @@ imu_i2c_hz = 400000
 # Dedicated bus for the forward ToF on I2C0. The BNO055 keeps I2C1 to itself,
 # so the 84 KB ToF microcode upload can never stall the 100 Hz IMU.
 tof_i2c_hz = 400000
-# Read from the pinned STM32F103 build tree (firmware/stm32f103/xbot-fork/Inc/config.h,
-# USART2_BAUD). The physical left-cable rate is still on the bench checklist in
+# Read from the pinned STM32F103 fork clone (firmware/stm32f103/xbot-fork/Inc/config.h,
+# fetched by firmware/stm32f103/Makefile; USART2_BAUD). The physical left-cable rate is still on the bench checklist in
 # docs/wiring.md; the conflicting jbot value 115200 was not copied.
 mainboard_uart_baud = 230400
 

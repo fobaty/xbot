@@ -6,7 +6,8 @@
 //! rolling FNV-1a hash of every `DW` field and every output after one step, so
 //! a single wrong bit is reported at the step where it first appears.
 //!
-//! Regenerate the golden file from the r-foc workspace with:
+//! Fetch the C tree first with `make -C firmware/stm32f103 fetch`, then
+//! regenerate the golden file from the r-foc workspace with:
 //!
 //! ```text
 //! cc -O0 -fwrapv -std=c99 -I../xbot-fork/Inc -I../xbot-fork/Src \

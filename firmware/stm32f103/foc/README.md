@@ -1,7 +1,7 @@
 # foc — MIT successor tree
 
 Spec-derived replacement for [`../r-foc/`](../r-foc/README.md). `r-foc` is a
-translation of the GPLv3 `eferu-foc` tree and stays GPL-3.0-only; this tree is
+translation of the GPLv3 upstream EFeru tree and stays GPL-3.0-only; this tree is
 written from the behavioural specifications in
 [`docs/specs/foc/`](../../../docs/specs/foc/README.md) and the public protocol
 documents, so it is MIT from the first commit. It must never be edited by

@@ -108,9 +108,13 @@ disconnect within reach. Nothing in this step is powered.
 
 ## 5. Flash the STM32F103 mainboard
 
-The shipped build tree is `firmware/stm32f103/xbot-fork/`. Its settings are
-derived from `robot.toml` through `patches/0002`, and its main-loop deltas live
-in `patches/0004`; do not edit `Inc/config.h` or `Src/` in place.
+The C sources are not stored in this repository. A build fetches the pinned
+`xbot` branch of `fobaty/hoverboard-firmware-hack-FOC` with
+`make -C firmware/stm32f103 fetch`, which clones it into the ignored
+`xbot-fork/` path; `make build` and `make flash` call it. The settings mirror
+`robot.toml`, so change the fork branch rather than editing `Inc/config.h` or
+`Src/`. `firmware/stm32f103/SOURCES.md` records the commit. A frozen image can
+be written with `make -C firmware/stm32f103 flash-release` and needs no source.
 
 The Rust port in `firmware/stm32f103/r-foc/` builds and is host-tested, but it
 is not a release and has not been validated on the mainboard. This procedure
@@ -118,8 +122,8 @@ stays on the C tree until it passes the checklist in
 [`r-foc/PORT_PLAN.md`](../firmware/stm32f103/r-foc/PORT_PLAN.md).
 
 ```sh
-make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART
-make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART flash
+make -C firmware/stm32f103 build
+make -C firmware/stm32f103 flash
 ```
 
 Hold the power button during the write: no NRST wire is connected. Full detail,
@@ -467,9 +471,9 @@ heartbeat lapse.
 |---|---|
 | Periods, timeouts, limits, baud rates, voltage thresholds, radio endpoints, gains | `robot.toml` |
 | Pico firmware constants | generated from `robot.toml` by `firmware/pico2w/fw/app/build.rs` |
-| STM32 build-time settings | `firmware/stm32f103/xbot-fork/Inc/config.h`, derived from `robot.toml` via `firmware/stm32f103/patches/0002`; main-loop deltas in `patches/0004`; change only the patch |
+| STM32 build-time settings | `firmware/stm32f103/xbot-fork/Inc/config.h` in the fetched clone, mirroring `robot.toml`; the fork branch is the source of truth |
 | Bytes on every wire | `docs/protocol.md` |
 | Pins, cables, pads, voltages | `docs/wiring.md` |
 | State machine, watchdog chain, fault rules | `docs/safety.md` |
 | Hardware identity and inventory | `docs/hardware.md`, `docs/bom.md` |
-| Vendor C snapshot hashes and regeneration | `firmware/stm32f103/SOURCES.md` |
+| Fork branch, snapshot hashes and refresh | `firmware/stm32f103/SOURCES.md` |

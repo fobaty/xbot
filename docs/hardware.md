@@ -324,7 +324,7 @@ within reach. The full command sequence is in
 ### 10.2 Bring-up, wheels lifted
 
 - [x] Host quality gates pass (`README.md`) and `xbot-fw` cross-builds (`firmware/pico2w/fw/README.md`).
-- [x] STM32F103 is built and flashed from `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
+- [x] STM32F103 is built and flashed from the fetched fork tree `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
 - [x] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
 - [x] Pico is flashed over SWD from the Raspberry Pi and verified against flash (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
 - [x] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.

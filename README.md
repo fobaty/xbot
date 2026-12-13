@@ -154,9 +154,16 @@ No value is repeated in prose with a different meaning. Cross-references point
 to the owner instead of copying values.
 
 Build-time copies are derived from these owners and are never edited by hand:
-`firmware/stm32f103/xbot-fork/Inc/config.h` (STM32 settings from `robot.toml` via
-`firmware/stm32f103/patches/0002`) and `firmware/pico2w/fw/app/build.rs` (Pico
-constants generated from `robot.toml`).
+`firmware/stm32f103/xbot-fork/Inc/config.h` (STM32 settings mirroring
+`robot.toml`; the fetched fork clone is the source of truth) and
+`firmware/pico2w/fw/app/build.rs` (Pico constants generated from
+`robot.toml`).
+
+The STM32 C sources live in
+[`fobaty/hoverboard-firmware-hack-FOC`](https://github.com/fobaty/hoverboard-firmware-hack-FOC),
+branch `xbot`. `make -C firmware/stm32f103 fetch` clones the pinned commit into
+the ignored `xbot-fork/` path; the frozen images under `releases/stm32f103/`
+need no source and no network.
 
 ## Repository layout
 
@@ -169,12 +176,11 @@ xbot/
 ├── .gitignore
 ├── firmware/
 │   ├── stm32f103/
-│   │   ├── eferu-foc/      # pristine pinned C snapshot
-│   │   ├── xbot-fork/      # the C tree that is built and flashed
+│   │   ├── Makefile        # fetch/build/flash the C fork
+│   │   ├── xbot-fork/      # fetched clone, ignored by git
 │   │   ├── r-foc/          # Rust port, bench validation pending
 │   │   ├── foc/            # MIT successor tree, no flashable image yet
-│   │   ├── patches/        # recorded delta between the two trees
-│   │   ├── SOURCES.md      # hashes and regeneration steps
+│   │   ├── SOURCES.md      # fork branch, pinned commit and fetch steps
 │   │   └── README.md       # build/flash procedure
 │   └── pico2w/
 │       ├── core/           # no_std, I/O-free, host-tested; owns the ToF gate

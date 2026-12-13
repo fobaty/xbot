@@ -11,8 +11,8 @@
 | Release tag | `fw-v0.02` |
 | Paired target | [Pico 2 W v0.02](../../pico2w/v0.02/MANIFEST.md) |
 
-This is the STM32 half of the second release pair. The tree is the pinned vendor
-firmware plus patches `0001`–`0004`, built in speed/`SPD_MODE` with tank
+This is the STM32 half of the second release pair. The tree is the pinned
+commit of the XBOT fork's `xbot` branch, built in speed/`SPD_MODE` with tank
 steering. The image is byte-identical to `v0.01`; it is frozen again so the pair
 shares one tag. The two targets share the command and feedback contract and must
 be flashed from the same release tag.
@@ -47,13 +47,13 @@ Linked image size:
 From the repository root:
 
 ```sh
-make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART
+make -C firmware/stm32f103 build
 ```
 
-`robot.toml` reaches this tree through patch `0002`. Rebuilding from the tag with
-a different `robot.toml` produces a different image and is not a rollback of this
-release. The patch provenance and regeneration steps are in
-[`SOURCES.md`](../../../firmware/stm32f103/SOURCES.md).
+`robot.toml` is mirrored by this tree, and the fork's `xbot` branch is the
+source of truth. Rebuilding from the tag with a different `robot.toml` produces
+a different image and is not a rollback of this release. The provenance and
+fetch steps are in [`SOURCES.md`](../../../firmware/stm32f103/SOURCES.md).
 
 ## Validation
 
@@ -61,7 +61,7 @@ Run on 2026-12-06 against the code commit above:
 
 | Check | Result |
 |---|---|
-| `make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART` | pass |
+| `make -C firmware/stm32f103 build` | pass |
 | `hover.bin` compared with `v0.01` | byte-identical |
 | Host workspace tests | 204 passed, 0 failed |
 

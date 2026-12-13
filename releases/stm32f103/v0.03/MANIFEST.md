@@ -11,12 +11,12 @@
 | Release tag | `fw-v0.03` |
 | Paired target | [Pico 2 W v0.03](../../pico2w/v0.03/MANIFEST.md) |
 
-This is the STM32 half of the third release pair. The tree is the pinned vendor
-firmware plus patches `0001`–`0004`, built in speed/`SPD_MODE` with tank
-steering. No source, patch or `robot.toml` line changed since `v0.02`, so the
-flashable image is byte-identical; it is frozen again so both halves of the pair
-share `v0.03`. The two targets share the command and feedback contract and must
-be flashed from the same release tag.
+This is the STM32 half of the third release pair. The tree is the pinned
+commit of the XBOT fork's `xbot` branch, built in speed/`SPD_MODE` with tank
+steering. No source or `robot.toml` line changed since `v0.02`, so the flashable
+image is byte-identical; it is frozen again so both halves of the pair share
+`v0.03`. The two targets share the command and feedback contract and must be
+flashed from the same release tag.
 
 ## Changes since v0.02
 
@@ -58,13 +58,13 @@ Linked image size:
 From the repository root:
 
 ```sh
-make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART
+make -C firmware/stm32f103 build
 ```
 
-`robot.toml` reaches this tree through patch `0002`. Rebuilding from the tag with
-a different `robot.toml` produces a different image and is not a rollback of this
-release. The patch provenance and regeneration steps are in
-[`SOURCES.md`](../../../firmware/stm32f103/SOURCES.md).
+`robot.toml` is mirrored by this tree, and the fork's `xbot` branch is the
+source of truth. Rebuilding from the tag with a different `robot.toml` produces
+a different image and is not a rollback of this release. The provenance and
+fetch steps are in [`SOURCES.md`](../../../firmware/stm32f103/SOURCES.md).
 
 ## Validation
 
@@ -72,7 +72,7 @@ Run on 2026-12-08 against the code commit above:
 
 | Check | Result |
 |---|---|
-| `make -C firmware/stm32f103/xbot-fork clean` then rebuild | pass |
+| `make -C firmware/stm32f103 clean` then rebuild | pass |
 | `hover.bin` compared with `v0.02` | byte-identical |
 | ELF code sections compared with `v0.02` | identical |
 | Host workspace tests | 218 passed, 0 failed |
@@ -86,8 +86,8 @@ Known state at this release:
 
 - `SPD_MODE` with tank steering; the mainboard closes the wheel-speed loop.
 - The serial timeout zeroes the wheel command when the Pico stops sending.
-- The non-blocking enable cue and live-link inactivity suppression from patch
-  `0004` are present.
+- The non-blocking enable cue and live-link inactivity suppression from the
+  fork branch are present.
 - The FOC/current loop remains the pinned vendor implementation.
 
 ## Flashing
