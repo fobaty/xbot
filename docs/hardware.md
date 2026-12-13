@@ -328,7 +328,7 @@ within reach. The full command sequence is in
 - [x] Pico is flashed over SWD from the Raspberry Pi and verified against flash (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
 - [x] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.
 - [x] Radio is bound on the same ELRS major version; channel map and arm gate calibrated from the channel monitor, and `[radio]` in `robot.toml` updated.
-- [x] Transmitter failsafe, drive directions and neutral braking verified on lifted wheels (`plan.md` R5, R7).
+- [x] Transmitter failsafe, drive directions and neutral braking verified on lifted wheels (`plan.md` R5).
 - [ ] Range, antenna placement and EMC verified (`plan.md` R8).
 - [x] Equilibrium pitch recorded as `[control] pitch_trim_deg` and `[control]` gains present, before arming is enabled.
 

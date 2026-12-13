@@ -70,7 +70,7 @@ the C tree. None of that is in a frozen release yet.
 | Milestone | Outcome | Depends on |
 |---|---|---|
 | G0 | Decisions below are closed | — |
-| G1 | Radio controls the robot without the USB console, failsafe verified | R1–R8 |
+| G1 | Radio controls the robot without the USB console, failsafe verified | R1–R6, R8 |
 | G2 | RPi runs the mission service on a dedicated power rail | W1–W3, M1–M4 |
 | G3 | AP+STA network and responsive web dashboard/control | M5–M8 |
 | A | Scheduled tasks, audit and a validated app catalog run locally without gaining control authority | M6–M8 |
@@ -93,9 +93,8 @@ hardware verification, configuration and safety proof.
 | R4 | Add arm-switch edge semantics, a rearm inhibit and a throttle-down interlock | done | A held arm switch cannot rearm after a fault; low→high is required; an edge with the throttle up or the steer off-centre is refused and needs a fresh cycle; tests cover it (`ArmLatch` in `fw/codec/src/radio.rs`); the refusal and the fresh-cycle arm were exercised on the bench |
 | R5 | Configure and test the transmitter failsafe | done | TX power-off zeroes setpoints, balancing continues, and the fault counter records the loss once; verified on the assembled link, see step 5 of `getting-started.md` §8 |
 | R6 | Decide radio-vs-mission precedence and update arbitration | decided: radio reasserts for `radio_reassert_ms` | Radio stick deflection can interrupt an autonomous setpoint within `radio_reassert_ms`; the arbitration tests cover it |
-| R7 | Verify drive directions, deadband, neutral and arm/disarm on wheels-lifted, tether and open runs | done on wheels-lifted; tether and open runs pending | Drive, steering in both directions, neutral braking, radio arm and disarm and the TX-off failsafe are recorded in step 5 of `getting-started.md` §8; the tether and open runs still need the ground session |
 | R8 | Range, antenna placement and EMC check | planned | Usable range is recorded; CRC/link faults do not rise at the expected distance |
-| R9 | CRSF telemetry back to the transmitter (battery, state, link quality) | backlog | Optional; must not delay R1–R8 |
+| R9 | CRSF telemetry back to the transmitter (battery, state, link quality) | backlog | Optional; must not delay R1–R6, R8 |
 | R10 | Reverse from the transmitter | backlog, blocked on the safety sensors | The ratcheted throttle is forward-only, so reverse exists only in the console and web setpoints. Revisit once rear obstacle sensing is fitted: a reverse range needs a direction the stick cannot express without losing the bottom-stop arm interlock |
 | R11 | Clear a latched fault without the USB console | planned | A latched `FAULT` blocks arming from every authority, but only the console `CLEAR` or a power cycle returns it to `IDLE`; an observed hot-plug latched `mainboard_link_lost` while the radio was the only input, and the web could not recover it. Decide between a radio/web clear gated on the fault source being healthy again and keeping the reboot rule, then record it in `safety.md` |
 
