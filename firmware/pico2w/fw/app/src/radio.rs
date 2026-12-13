@@ -1,14 +1,19 @@
-//! Radio receiver task for the RadioMaster XR1 on UART1 (GP5 RX).
+//! Radio link with the RadioMaster XR1 on UART1 (GP5 RX, GP4 TX).
 //!
 //! Only the transmitter can arm from the radio path. A CRC failure or a frame
 //! gap zeroes setpoints and counts a failsafe fault, while balancing continues.
+//! The TX side carries the CRSF telemetry the handset displays.
 
-use embassy_rp::uart::{self, Async, UartRx};
-use embassy_time::{with_timeout, Duration};
+use embassy_rp::uart::{self, Async, UartRx, UartTx};
+use embassy_time::{with_timeout, Duration, Timer};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{CRSF_LINK_STAT_TYPE, CRSF_RC_TYPE};
 use xbot_core::state::{Event, FaultCode, State};
-use xbot_fw_codec::crsf::CrsfDecoder;
+use xbot_core::units::battery_percent;
+use xbot_fw_codec::crsf::{
+    battery_frame, flight_mode_frame, CrsfDecoder, CRSF_BATTERY_FRAME_LEN,
+    CRSF_FLIGHT_MODE_FRAME_LEN,
+};
 use xbot_fw_codec::radio::{
     decode_link_statistics, decode_radio, rc_frame_stale, ArmLatch, ChannelMap,
 };
@@ -131,6 +136,82 @@ async fn enter_failsafe(arm: &mut ArmLatch, failsafe: &mut bool) {
     }
     runtime.note_radio_loss();
     runtime.record_counter(FaultCode::RadioFailsafe);
+}
+
+/// Sends the CRSF telemetry the handset can display: a battery frame and the
+/// current state as the flight-mode label.
+///
+/// Battery data is reported only while mainboard feedback is fresh, because a
+/// stale voltage on the transmitter would look like a real reading. Consumed
+/// capacity accumulates from the two motor currents and resets on reboot; the
+/// percentage is the voltage estimate from `battery_percent`, not a coulomb
+/// count. Link statistics are not sent here: the receiver already emits its
+/// own `0x14` frame.
+#[embassy_executor::task]
+pub async fn radio_telemetry_task(
+    mut tx: UartTx<'static, Async>,
+    period_ms: u32,
+    config: RobotConfig,
+) -> ! {
+    let mut capacity_mah: u32 = 0;
+    let mut capacity_remainder: u32 = 0;
+    let fresh_ms = config.timing.command_timeout_ms as u32;
+    loop {
+        let (state, feedback, feedback_age) = {
+            let runtime = RUNTIME.lock().await;
+            (
+                runtime.state,
+                runtime.last_feedback,
+                runtime.mainboard_age_ms(),
+            )
+        };
+        if let Some(frame) = feedback.filter(|_| feedback_age <= fresh_ms) {
+            let voltage_centi_v = u16::try_from(frame.battery_centi_v.max(0)).unwrap_or(u16::MAX);
+            let current_centi_a = u16::try_from(
+                (i32::from(frame.current_r_centi_a) + i32::from(frame.current_l_centi_a)).max(0),
+            )
+            .unwrap_or(u16::MAX);
+            // mAh = centi-amps * ms / 360000; the remainder keeps low currents
+            // from rounding every period to nothing.
+            capacity_remainder += u32::from(current_centi_a) * period_ms;
+            capacity_mah = capacity_mah.saturating_add(capacity_remainder / 360_000);
+            capacity_remainder %= 360_000;
+            let percent = battery_percent(
+                f32::from(voltage_centi_v) / 100.0,
+                config.voltage.full_v,
+                config.voltage.stop_v,
+            )
+            .unwrap_or(0);
+            let mut bytes = [0u8; CRSF_BATTERY_FRAME_LEN];
+            let length = battery_frame(
+                voltage_centi_v,
+                current_centi_a,
+                capacity_mah,
+                percent,
+                &mut bytes,
+            );
+            let _ = tx.write(&bytes[..length]).await;
+        }
+        let mut bytes = [0u8; CRSF_FLIGHT_MODE_FRAME_LEN];
+        let length = flight_mode_frame(mode_label(state), &mut bytes);
+        let _ = tx.write(&bytes[..length]).await;
+        Timer::after(Duration::from_millis(u64::from(period_ms))).await;
+    }
+}
+
+/// Short ASCII label for the transmitter screen, kept at five characters or
+/// fewer because the handset widget truncates longer text.
+fn mode_label(state: State) -> &'static str {
+    match state {
+        State::Boot => "BOOT",
+        State::SelfTest => "TEST",
+        State::Idle => "IDLE",
+        State::Balance => "BAL",
+        State::Damping => "DAMP",
+        State::Fault => "FAULT",
+        State::Shutdown => "OFF",
+        State::EStop => "ESTOP",
+    }
 }
 
 fn update_arming(runtime: &mut RuntimeState, arm_request: bool) {

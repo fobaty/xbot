@@ -228,7 +228,8 @@ remove power.
 | Receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output |
 | Link | CRSF on Pico UART1, rate in `robot.toml`, 3.3 V logic |
 | Arming | USB console heartbeat (`OPERATOR ON` + `ARM`), radio arm switch with the throttle down and the steer centred, or the web mission heartbeat with its explicit ARM click |
-| Failsafe | Verified on the assembled link (`getting-started.md` §8 step 5): loss of frames zeroes radio setpoints and keeps the robot balancing, with one `radio_failsafe` counted. Returning radio input needs a fresh arm-switch edge ([`plan.md`](plan.md) D7) |
+| Failsafe | Verified on the assembled link (`getting-started.md` §8 step 6): loss of frames zeroes radio setpoints and keeps the robot balancing, with one `radio_failsafe` counted. Returning radio input needs a fresh arm-switch edge ([`plan.md`](plan.md) D7) |
+| Downlink | Verified on the assembled link (`getting-started.md` §8 step 6): the handset discovers `RxBt` and `FM` from the battery frame `0x08` and state text `0x21` every `[radio] telemetry_period_ms` ([`protocol.md`](protocol.md)) |
 
 Both ends run ExpressLRS v3 but not the same minor version: the transmitter is
 3.3.2 and the XR1 is 3.5.2. Both ends are on the FCC regulatory domain and are

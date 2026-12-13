@@ -82,11 +82,30 @@ RP2350 reset sequence in `probe-rs` drops the debug power request and the bit-ba
 driver retries the resulting `WAIT` only once, so a write fails deterministically.
 OpenOCD uses a different reset flow and is the supported writer here.
 
+When the DP does not answer, separate a dead data line from a dead clock with a
+raw spidev transfer. The 1 kOhm resistor ties MOSI to SWDIO and MISO reads the
+same node, so a working SWDIO echoes the MOSI pattern even while SWCLK is open
+and the DP stays silent:
+
+```sh
+python3 - <<'EOF'
+import spidev
+spi = spidev.SpiDev(); spi.open(0, 0); spi.mode = 3; spi.max_speed_hz = 100000
+for tx in (0xAA, 0x55, 0x00, 0xFF):
+    print(f"{tx:02X} -> " + " ".join(f"{b:02X}" for b in spi.xfer2([tx] * 4)))
+EOF
+```
+
+A clean echo proves the SWDIO conductor and pad; `cannot read IDR` then points at
+SWCLK, ground or a latched debug port, not at the data line.
+
 ## Known quirks
 
 After a session that halts the core, the SWD link can stop answering
 (`Error connecting DP: cannot read IDR`). Power-cycle the Pico and retry; the
-flash contents are unaffected.
+flash contents are unaffected. If a power cycle does not bring the DP back,
+check the SWCLK conductor and the pad order before assuming the port is dead:
+the SWDIO echo above still passes with SWCLK open.
 
 `target was in unknown state when halt was requested` is expected on this flow:
 the reset hands the core to the bootrom before the write begins, and OpenOCD halts

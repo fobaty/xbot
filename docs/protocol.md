@@ -148,6 +148,24 @@ disarm or change a setpoint. Frames of other CRSF types are ignored, so a
 receiver that sends telemetry beside the RC channels is not counted as CRC
 corruption.
 
+Downlink, the Pico writes two CRSF telemetry frames on UART1 TX (GP4) and the
+receiver forwards them over the air to the handset. Both use the framing above:
+
+| Type | Payload | Content |
+|---|---|---|
+| `0x08` | 8 | battery: voltage `u16` big-endian in 0.1 V, current `u16` big-endian in 0.1 A, consumed capacity `u24` big-endian in mAh, remaining `u8` percent |
+| `0x21` | 0–16 | flight mode: ASCII state label, at most five characters so the handset widget fits (`BOOT`, `TEST`, `IDLE`, `BAL`, `DAMP`, `FAULT`, `OFF`, `ESTOP`) |
+
+The Pico rounds the mainboard's centivolt and centiamp values to these 0.1
+steps; EdgeTX shows the voltage as `RxBt` with one decimal, so a 36.58 V pack
+reads 36.6 V. Both frames are sent every `[radio] telemetry_period_ms`. The
+battery frame is omitted while mainboard feedback is stale, so a frozen pack
+voltage never looks live on the transmitter. Remaining charge is the linear estimate between
+`[voltage] full_v` and `stop_v`; the pack has no coulomb counter, so the value
+sags under load and decides nothing. Consumed capacity accumulates from the two
+motor currents and resets on reboot. Link quality is not repeated here: the
+receiver already emits its own `0x14` frame.
+
 A CRC failure or a `command_timeout_ms` (`robot.toml`) gap zeroes setpoints and
 keeps balancing. The gap is measured from the last decodable RC frame, so
 link-statistics or telemetry frames that keep the UART busy do not hold radio

@@ -43,6 +43,9 @@ control_period_ms = 50.0
 telemetry_timeout_ms = 500.0
 
 [voltage]
+# 10s2p Li-ion: 4.2 V per cell full, 3.0 V per cell cutoff. full_v only drives
+# the transmitter gauge; warn_v, derate_v and stop_v stay the safety thresholds.
+full_v = 42.0
 warn_v = 36.0
 derate_v = 33.0
 stop_v = 30.0
@@ -101,6 +104,10 @@ arm_throttle_window = 120
 steer_channel = 0
 throttle_channel = 2
 arm_channel = 4
+# CRSF telemetry sent back through the receiver to the transmitter: a battery
+# frame and the current state as a flight-mode label. One period is also the
+# keepalive that stops the handset from marking the sensors lost.
+telemetry_period_ms = 500
 
 [control]
 # Inner angle loop: pitch error to a common wheel-speed command. The mainboard

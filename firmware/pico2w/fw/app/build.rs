@@ -94,6 +94,7 @@ fn main() {
         ));
     }
     for (key, group) in [
+        ("VOLTAGE_FULL_V", "full_v"),
         ("VOLTAGE_WARN_V", "warn_v"),
         ("VOLTAGE_DERATE_V", "derate_v"),
         ("VOLTAGE_STOP_V", "stop_v"),
@@ -325,6 +326,16 @@ fn main() {
             && radio_channels[1] != radio_channels[2],
         "robot.toml: [radio] steer, throttle and arm channels must be distinct"
     );
+    let telemetry_period_ms: u32 = get("radio", "telemetry_period_ms")
+        .parse()
+        .unwrap_or_else(|_| panic!("robot.toml: [radio] telemetry_period_ms is not u32"));
+    assert!(
+        (100..=10_000).contains(&telemetry_period_ms),
+        "robot.toml: [radio] telemetry_period_ms must be in 100..=10000"
+    );
+    output.push_str(&format!(
+        "pub const RADIO_TELEMETRY_PERIOD_MS: u32 = {telemetry_period_ms}u32;\n"
+    ));
 
     let control = sections.get("control");
     let angle_keys = ["tilt_kp", "tilt_ki", "tilt_kd"];

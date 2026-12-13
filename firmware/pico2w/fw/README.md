@@ -57,7 +57,8 @@ Only these connections are populated on the bench so far:
   the console arming path; consent alone does not arm.
 
 - GP4 UART1 TX / GP5 UART1 RX ← XR1 CRSF at `radio_baud`: radio task with
-  channel map, arming gate and failsafe. Endpoints come from `robot.toml`.
+  channel map, arming gate and failsafe, plus battery and flight-mode telemetry
+  back through the receiver. Endpoints come from `robot.toml`.
 - GP16 PIO UART TX / GP17 PIO UART RX ← RPi at `mission_baud`: COBS + CRC-16
   SETPOINT ingest with the arm-flag heartbeat, sequence/age/range validation and
   deferred TELEMETRY output carrying state, authority bits and the last arm

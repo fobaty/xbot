@@ -313,7 +313,7 @@ flash.
 |---|---|
 | `... is missing; enable SPI0 and reboot` | SPI0 is disabled; rerun `deploy/swd/install.sh` and reboot |
 | `openocd has no linuxspidev adapter` | The distribution OpenOCD is too old; it must list `linuxspidev` in `openocd -c "adapter list"` |
-| `Error connecting DP: cannot read IDR` | SWDIO/SWCLK swapped, missing resistor, no common ground, or a stale link after a halted session; power-cycle the Pico and retry |
+| `Error connecting DP: cannot read IDR` | SWDIO/SWCLK swapped, missing resistor, no common ground, or a stale link after a halted session; power-cycle the Pico and retry. If it persists, run the spidev echo in `deploy/swd/README.md`: SWDIO can still echo while SWCLK is open |
 | `SWD DPIDR` printed but no flash bank | Not an RP2350 board, or the wrong OpenOCD target script |
 | Write succeeds but the image does not run | Pico 1 (RP2040), or an image from another release |
 

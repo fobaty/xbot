@@ -113,6 +113,24 @@ pub fn classify_voltage(
     }
 }
 
+/// Linear state-of-charge estimate between the configured full and stop
+/// voltages, rounded to whole percent.
+///
+/// The pack has no coulomb counter, so this is a voltage estimate and moves
+/// with load sag; it exists to give the transmitter a coarse gauge, not to
+/// decide a cutoff. Cutoffs stay with `classify_voltage` and the balance task.
+pub fn battery_percent(voltage_v: f32, full_v: f32, stop_v: f32) -> Result<u8, CoreError> {
+    let voltage = checked(voltage_v)?;
+    let full = checked(full_v)?;
+    let stop = checked(stop_v)?;
+    if stop < 0.0 || full <= stop {
+        return Err(CoreError::InvalidConfiguration);
+    }
+    let fraction = ((voltage - stop) / (full - stop)).clamp(0.0, 1.0);
+    // `f32::round` needs libm, which the core crate does not pull in.
+    Ok((fraction * 100.0 + 0.5) as u8)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -203,6 +221,31 @@ mod tests {
         assert_eq!(
             classify_voltage(35.0, 30.0, 33.0, 36.0),
             Err(CoreError::InvalidConfiguration)
+        );
+    }
+
+    #[test]
+    fn battery_percent_is_linear_and_clamped() {
+        assert_eq!(battery_percent(42.0, 42.0, 30.0), Ok(100));
+        assert_eq!(battery_percent(30.0, 42.0, 30.0), Ok(0));
+        assert_eq!(battery_percent(36.0, 42.0, 30.0), Ok(50));
+        assert_eq!(battery_percent(43.5, 42.0, 30.0), Ok(100));
+        assert_eq!(battery_percent(27.0, 42.0, 30.0), Ok(0));
+    }
+
+    #[test]
+    fn battery_percent_rejects_impossible_thresholds() {
+        assert_eq!(
+            battery_percent(36.0, 30.0, 42.0),
+            Err(CoreError::InvalidConfiguration)
+        );
+        assert_eq!(
+            battery_percent(36.0, 42.0, -1.0),
+            Err(CoreError::InvalidConfiguration)
+        );
+        assert_eq!(
+            battery_percent(f32::NAN, 42.0, 30.0),
+            Err(CoreError::NonFiniteValue)
         );
     }
 }

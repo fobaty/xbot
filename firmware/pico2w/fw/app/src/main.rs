@@ -137,7 +137,11 @@ async fn main(spawner: Spawner) {
         p.DMA_CH3,
         radio::uart_config(),
     );
-    let (_, radio_rx) = radio_uart.split();
+    let (radio_tx, radio_rx) = radio_uart.split();
+    spawn_task!(
+        spawner,
+        radio::radio_telemetry_task(radio_tx, config::radio_telemetry_period_ms(), config)
+    );
     spawn_task!(
         spawner,
         radio::radio_task(radio_rx, config::channel_map(), config)

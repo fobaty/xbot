@@ -33,6 +33,7 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
             warn_v: VOLTAGE_WARN_V,
             derate_v: VOLTAGE_DERATE_V,
             stop_v: VOLTAGE_STOP_V,
+            full_v: VOLTAGE_FULL_V,
         },
         limits: LimitConfig {
             tilt_limit_deg: TILT_LIMIT_DEG,
@@ -93,6 +94,11 @@ pub fn gains_present() -> bool {
 /// arming possible even when this is false; the value is only the boot default.
 pub fn home_trim_configured() -> bool {
     PITCH_TRIM_DEG.is_some()
+}
+
+/// CRSF telemetry period back to the transmitter, from `robot.toml`.
+pub const fn radio_telemetry_period_ms() -> u32 {
+    RADIO_TELEMETRY_PERIOD_MS
 }
 
 /// Radio endpoints and channel indices come only from `robot.toml` and the

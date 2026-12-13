@@ -45,6 +45,9 @@ pub struct VoltageConfig {
     pub warn_v: f32,
     pub derate_v: f32,
     pub stop_v: f32,
+    /// Pack voltage at full charge. Only the transmitter gauge uses it; the
+    /// safety thresholds above stay independent.
+    pub full_v: f32,
 }
 
 /// Safety and motion limits from `robot.toml`.
@@ -178,7 +181,10 @@ impl RobotConfig {
         positive(voltage.warn_v)?;
         positive(voltage.derate_v)?;
         positive(voltage.stop_v)?;
-        if !(voltage.stop_v < voltage.derate_v && voltage.derate_v < voltage.warn_v) {
+        positive(voltage.full_v)?;
+        if !(voltage.stop_v < voltage.derate_v && voltage.derate_v < voltage.warn_v)
+            || voltage.warn_v >= voltage.full_v
+        {
             return Err(CoreError::InvalidConfiguration);
         }
 
@@ -252,6 +258,7 @@ mod tests {
                 warn_v: 36.0,
                 derate_v: 33.0,
                 stop_v: 30.0,
+                full_v: 42.0,
             },
             limits: LimitConfig {
                 tilt_limit_deg: 30.0,
@@ -312,6 +319,9 @@ mod tests {
     fn bad_ordering_is_rejected() {
         let mut config = valid_config();
         config.voltage.warn_v = 30.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.voltage.full_v = 35.0;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         let mut config = valid_config();
         config.limits.tilt_limit_deg = 40.0;

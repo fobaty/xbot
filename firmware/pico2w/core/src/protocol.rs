@@ -42,6 +42,14 @@ pub const CRSF_RC_PAYLOAD_LEN: usize = 22;
 /// CRSF link statistics frame type, sent by the receiver at about 1 Hz.
 pub const CRSF_LINK_STAT_TYPE: u8 = 0x14;
 pub const CRSF_LINK_STAT_PAYLOAD_LEN: usize = 10;
+/// CRSF telemetry the Pico sends back through the receiver: battery voltage,
+/// current, consumed capacity and remaining percent.
+pub const CRSF_BATTERY_TYPE: u8 = 0x08;
+pub const CRSF_BATTERY_PAYLOAD_LEN: usize = 8;
+/// CRSF telemetry the Pico sends back through the receiver: flight-mode text.
+pub const CRSF_FLIGHT_MODE_TYPE: u8 = 0x21;
+/// Longest flight-mode string the transmitter stores, in bytes.
+pub const CRSF_FLIGHT_MODE_MAX: usize = 16;
 
 /// CRC-16/CCITT-FALSE: polynomial 0x1021, initial 0xFFFF, no reflection.
 pub fn crc16_ccitt_false(data: &[u8]) -> u16 {

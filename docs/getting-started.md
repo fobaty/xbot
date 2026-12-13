@@ -35,7 +35,8 @@ and offline mapping tool are code-complete and host-tested without the sensor;
 the 30-minute LiDAR soak, the `[geometry]` bench measurements and a room run are
 still pending, and nothing in that path can arm the robot or enter the balance
 loop. The radio is bound, its `[radio]` map and arm interlock are calibrated,
-and reverse from the transmitter is still backlog. The STM32 Rust port in
+its handset telemetry (`RxBt`, `FM`) is verified, and reverse from the
+transmitter is still backlog. The STM32 Rust port in
 `firmware/stm32f103/r-foc/` builds and is host-tested, but it is not validated
 on the mainboard.
 
@@ -282,16 +283,27 @@ in §9 rather than editing firmware.
    always needs that cycle.
    Verify a CRC or link gap zeroes setpoints while balancing continues
    (`docs/safety.md`); after a gap the switch must be released and raised again.
-4. The radio stays out of the arm chain until this step is complete; console
+4. Discover the telemetry sensors on the handset once the link is up. The Pico
+   sends a battery frame and the state as a flight-mode label every
+   `[radio] telemetry_period_ms`, and the receiver forwards both over the air.
+   On the LiteRadio 3 Pro open the model's telemetry page and run **Discover
+   sensors**: expect `RxBt` (pack volts), `Bat%`, `Curr`, `Capa`, `FM` (state
+   text) and the receiver's own `1RSS`/`2RSS`, `RQly` and `TQly`. `RxBt` stays
+   absent until mainboard feedback is fresh and shows 0.1 V steps, so a 36.58 V
+   pack reads 36.6 V. The percentage is a voltage estimate and sags with load,
+   and `Capa` restarts at boot.
+5. The radio stays out of the arm chain until this step is complete; console
    arming is the bench path meanwhile.
-5. Bench record (2026-12-12), wheels lifted. The arm switch armed and disarmed
+6. Bench record (2026-12-12), wheels lifted. The arm switch armed and disarmed
    the robot with no console session, the throttle drove the wheel pair and the
    steering differential was exercised in both directions (wheel speeds up to
    38 rpm), and neutral returned both wheels to zero. Cutting the transmitter
    while radio-armed left the state in `BALANCE`, dropped radio authority, held
    both setpoints at zero and counted exactly one `radio_failsafe`; the counter
    then stopped, and the link resumes only after CH5 is released and raised
-   again. Reverse remains console and web only.
+   again. Reverse remains console and web only. The image with CRSF telemetry
+   was flashed later the same day over SWD; the handset discovered `RxBt` and
+   `FM` and both updated live, while the transmitter stays forward-only.
 
 ## 9. Record home, check the mapping, then enable arming
 
