@@ -69,6 +69,37 @@ The frozen `v0.03` build recorded `text 32408 / data 460 / bss 3160` and a
 32868-byte `hover.bin`. The size and symbols of a local build can differ; the
 frozen manifest records the released numbers.
 
+## Change the firmware
+
+`fetch` leaves the clone on the pinned commit in detached HEAD, so a change
+starts by returning it to the branch and pointing the push URL at the fork:
+
+```sh
+git -C firmware/stm32f103/xbot-fork checkout xbot
+git -C firmware/stm32f103/xbot-fork remote set-url --push origin \
+  git@github.com:fobaty/hoverboard-firmware-hack-FOC.git
+```
+
+Edit `Inc/config.h` for numbers and `Src/` for behaviour. The values mirror
+[`robot.toml`](../../robot.toml), pins and cables belong to
+[`docs/wiring.md`](../../docs/wiring.md), wire bytes to
+[`docs/protocol.md`](../../docs/protocol.md). Build and check on the bench with
+the wheels lifted:
+
+```sh
+make -C firmware/stm32f103/xbot-fork -e VARIANT=VARIANT_USART
+```
+
+Commit on `xbot` and push it to the fork, then pin the new commit in this
+repository: `FORK_COMMIT` in [`Makefile`](Makefile) and the commit line in
+[`SOURCES.md`](SOURCES.md). `make -C firmware/stm32f103 update` moves the
+existing clone to the new pin and `make flash` builds and writes it.
+
+A change that must be flashed and rolled back later also needs a frozen pair:
+copy `build/hover.bin` and `build/hover.elf` into
+`releases/stm32f103/vX.YY/`, write its `MANIFEST.md` and `SHA256SUMS`, and point
+`RELEASE_BIN` in the Makefile at the new BIN.
+
 ## Flash
 
 Flashing needs explicit approval. Wheels lifted, pack disconnect within reach,
