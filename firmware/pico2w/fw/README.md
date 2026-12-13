@@ -26,10 +26,12 @@ reboot returns to the compiled value.
 the IMU, and every task is spawned regardless of sensor health. The BNO055 task
 waits for its power-on time, then retries discovery and initialisation on its
 own; the state machine stays in self-test until the first good initialisation.
-The ToF task follows the same rule: it retries I2C0 discovery and the microcode
-upload on its own, and the gate stays open while it has no fresh frame. A
-missing, slow or unresponsive sensor therefore never hides the USB console, the
-mainboard link or the balance loop.
+Every register access is bounded by a 20 ms timeout, so a bus held low by the
+sensor becomes a counted error and a re-probe instead of a task blocked forever
+on an interrupt that never fires. The ToF task follows the same rule: it retries
+I2C0 discovery and the microcode upload on its own, and the gate stays open
+while it has no fresh frame. A missing, hung or unresponsive sensor therefore
+never hides the USB console, the mainboard link or the balance loop.
 
 ## Assembled links
 

@@ -6,7 +6,7 @@
 
 use embassy_rp::i2c::{Async, I2c as EmbassyI2c};
 use embassy_rp::peripherals::I2C1;
-use embassy_time::{Duration, Ticker, Timer};
+use embassy_time::{with_timeout, Duration, Ticker, Timer};
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::i2c::I2c;
 use xbot_core::config::RobotConfig;
@@ -42,6 +42,15 @@ const INIT_RETRY_MS: u64 = 500;
 const INIT_RETRIES: u32 = 3;
 /// Consecutive read failures before the driver re-probes and re-initialises.
 const SAMPLE_ERROR_LIMIT: u32 = 20;
+/// Upper bound for a single register access on the IMU bus.
+///
+/// A 12-byte burst at the configured rate finishes far below a millisecond, so
+/// a transfer that runs longer means the bus is stuck: the BNO055 can hold SDA
+/// low, and the `embassy-rp` async driver then waits on an interrupt that never
+/// arrives. Bounding every access turns that hang into an ordinary error, and
+/// the driver's next transfer disables and re-enables the controller, which
+/// aborts the stuck one.
+const I2C_TIMEOUT_MS: u64 = 20;
 
 /// Non-blocking `DelayNs`: the 650 ms sensor reset must never stall the USB
 /// and mainboard tasks that share the executor thread.
@@ -61,6 +70,9 @@ pub enum Error<E> {
     ModeSwitchFailed,
     Decode(CoreError),
     I2c(E),
+    /// The transfer did not complete inside [`I2C_TIMEOUT_MS`]: a stuck bus,
+    /// not a slow sensor.
+    Timeout,
 }
 
 /// Probes both candidate addresses by reading CHIP_ID without writing.
@@ -71,12 +83,12 @@ where
     let mut found = None;
     for address in [FIRST_ADDRESS, SECOND_ADDRESS] {
         let mut id = [0u8; 1];
-        if i2c
-            .write_read(address, &[REG_CHIP_ID], &mut id)
-            .await
-            .is_ok()
-            && id[0] == CHIP_ID
-        {
+        let probe = with_timeout(
+            Duration::from_millis(I2C_TIMEOUT_MS),
+            i2c.write_read(address, &[REG_CHIP_ID], &mut id),
+        )
+        .await;
+        if probe.is_ok_and(|result| result.is_ok()) && id[0] == CHIP_ID {
             if found.is_some() {
                 return Err(Error::AmbiguousAddress);
             }
@@ -101,17 +113,23 @@ where
     }
 
     async fn write(&mut self, register: u8, value: u8) -> Result<(), Error<I2C::Error>> {
-        self.i2c
-            .write(self.address, &[register, value])
-            .await
-            .map_err(Error::I2c)
+        with_timeout(
+            Duration::from_millis(I2C_TIMEOUT_MS),
+            self.i2c.write(self.address, &[register, value]),
+        )
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(Error::I2c)
     }
 
     async fn read(&mut self, register: u8, output: &mut [u8]) -> Result<(), Error<I2C::Error>> {
-        self.i2c
-            .write_read(self.address, &[register], output)
-            .await
-            .map_err(Error::I2c)
+        with_timeout(
+            Duration::from_millis(I2C_TIMEOUT_MS),
+            self.i2c.write_read(self.address, &[register], output),
+        )
+        .await
+        .map_err(|_| Error::Timeout)?
+        .map_err(Error::I2c)
     }
 
     async fn select_page_zero(&mut self) -> Result<(), Error<I2C::Error>> {

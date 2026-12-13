@@ -351,6 +351,9 @@ Until V2 lands, identify a board by the release tag and image hash, not by
   the cross-build; the STM32 build is recorded with its size and provenance.
 - A change to the control path needs before/after jitter evidence from GP10 or a
   statement that the path is unchanged.
+- Every asynchronous bus access is bounded by a timeout. A sensor that holds the
+  bus must degrade to a counted fault and a re-probe, never to a task blocked
+  forever on an interrupt that will not fire.
 - Security: local-only services, no default credentials, no secrets in git,
   bounded logs and a minimal open-port list.
 

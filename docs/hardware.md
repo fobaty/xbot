@@ -253,6 +253,11 @@ term from the mapped pitch-rate gyro instead of differencing the fused angle.
 `xbot-core::filter` implements gyro propagation between fusion samples; the
 shipped path does not use it.
 
+Every register access is bounded by a 20 ms timeout. A BNO055 that holds SDA low
+would otherwise block the async I2C driver forever, which looks like a frozen
+gyro on the mission page and in the console while the rest of the robot keeps
+running; with the timeout it counts as an `IMU` fault and the task re-probes.
+
 The module's chip frame is a quarter turn away from the chassis frame, so the
 chip reports chassis pitch as Euler roll. The BNO055 also reports Euler roll
 inverted against its own Y gyro, so the map flips that rate's sign as well.
