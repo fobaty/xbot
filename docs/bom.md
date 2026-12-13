@@ -21,7 +21,7 @@ ordered without explicit user approval.
 | 12 | Main fuse ~30–40 A | 1 | Owned | In battery line |
 | 13 | Latching kill switch | 1 | Owned | Hardware emergency stop |
 | 14 | ST-Link compatible probe | 1 | Owned | SWD, no NRST wire |
-| 15 | Logic analyser | 1 | Owned | GP10 jitter measurement |
+| 15 | Logic analyser | 1 | Owned | Jitter and timing measurement on a spare GPIO |
 | 16 | Multimeter | 1 | Owned | Required for `docs/wiring.md` verification |
 | 17 | Raspberry Pi Zero 2 W mission computer | 1 | Owned | Web UI and arm-flagged setpoint heartbeat; on the 5.0 V buck rail; the Pico decides |
 | 18 | VL53L5CX-class 8×8 ToF module | 1 | Owned | Forward assist on I2C0; 3.3 V I/O, onboard 5-pin LDO |

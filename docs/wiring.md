@@ -106,32 +106,38 @@ Board: Raspberry Pi Pico 2 W (RP2350). Link rates are owned by `robot.toml`;
 CRSF channel map by `docs/protocol.md`. Pins not present in the assembled
 harness are recorded as reserved below and carry no active signal.
 
-| GPIO | Function | Peer | Notes |
-|---|---|---|---|
-| GP12 | UART0 TX | STM32 PA3 (USART2 RX) | Command frames, left cable |
-| GP13 | UART0 RX | STM32 PA2 (USART2 TX) | Feedback frames, left cable |
-| GP18 | GPIO output | VL53L5CX `LPn` | High enables the sensor's I2C interface |
-| GP19 | reserved input | VL53L5CX `INT` | Optional; the firmware polls data-ready instead |
-| GP20 | I2C0 SDA | VL53L5CX SDA | Dedicated ToF bus; 3.3 V only |
-| GP21 | I2C0 SCL | VL53L5CX SCL | Dedicated ToF bus; rate in `robot.toml` |
-| GP2 | I2C1 SDA | BNO055 SDA | Rate in `robot.toml`; module pull-ups |
-| GP3 | I2C1 SCL | BNO055 SCL | Rate in `robot.toml` |
-| GP4 | UART1 TX | XR1 RX | CRSF rate in `robot.toml`; XR1 pads as documented |
-| GP5 | UART1 RX | XR1 TX | CRSF rate in `robot.toml`; XR1 pads as documented |
-| GP6 | PIO0 WS2812 data | Smart LED strip `DIN` | Through a 74AHCT125 level shifter; strip `VDD` is 5.0 V |
-| GP16 | PIO UART TX | RPi GPIO15 RX | Mission link; rate in `robot.toml` |
-| GP17 | PIO UART RX | RPi GPIO14 TX | Mission link; rate in `robot.toml` |
-| GP10 | GPIO output | Logic analyser | Toggle at each balance step (period in `robot.toml`) |
-| GP11 | GPIO input | STM32 PA12 | Charge detect; reserved, unimplemented in step 4 |
-| USB | CDC-ACM | Host PC | `xbot-console`, debug only |
-| USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; fallback method |
-| DEBUG SWDIO / SWCLK | SWD | Mission Raspberry Pi | Primary flashing path and debug |
+Rows follow the physical 40-pin order: pin 1 is the top-left pad next to the USB
+connector, pins 1–20 run down the left edge, and pins 21–40 run back up the right
+edge. GND, power and unused pins are omitted.
+
+| Pin | GPIO | Function | Peer | Notes |
+|---|---|---|---|---|
+| 4 | GP2 | I2C1 SDA | BNO055 SDA | Rate in `robot.toml`; module pull-ups |
+| 5 | GP3 | I2C1 SCL | BNO055 SCL | Rate in `robot.toml` |
+| 6 | GP4 | UART1 TX | XR1 RX | CRSF rate in `robot.toml`; XR1 pads as documented |
+| 7 | GP5 | UART1 RX | XR1 TX | CRSF rate in `robot.toml`; XR1 pads as documented |
+| 9 | GP6 | PIO0 WS2812 data | Smart LED strip `DIN` | Through a 74AHCT125 level shifter; strip `VDD` is 5.0 V |
+| 15 | GP11 | GPIO input | STM32 PA12 | Charge detect; reserved, unimplemented in step 4 |
+| 17 | GP12 | UART0 TX | STM32 PA3 (USART2 RX) | Command frames, left cable |
+| 18 | GP13 | UART0 RX | STM32 PA2 (USART2 TX) | Feedback frames, left cable |
+| 21 | GP16 | PIO UART TX | RPi GPIO15 RX | Mission link; rate in `robot.toml` |
+| 22 | GP17 | PIO UART RX | RPi GPIO14 TX | Mission link; rate in `robot.toml` |
+| 24 | GP18 | GPIO output | VL53L5CX `LPn` | High enables the sensor's I2C interface |
+| 25 | GP19 | reserved input | VL53L5CX `INT` | Optional; the firmware polls data-ready instead |
+| 26 | GP20 | I2C0 SDA | VL53L5CX SDA | Dedicated ToF bus; 3.3 V only |
+| 27 | GP21 | I2C0 SCL | VL53L5CX SCL | Dedicated ToF bus; rate in `robot.toml` |
+| USB | USB | CDC-ACM | Host PC | `xbot-console`, debug only |
+| USB | USB (BOOTSEL) | Mass storage | Host PC | UF2 flashing; fallback method |
+| SWD | DEBUG SWDIO / SWCLK | SWD | Mission Raspberry Pi | Primary flashing path and debug |
 
 The ToF group GP18–GP21 is contiguous on the header, with GND on both sides, so
 one four-way pigtail reaches the module without crossing other signals.
 
-Spare GPIOs: GP0, GP1, GP7–GP9, GP22, GP26–GP29. Keep GP23–GP25 and regulator
-pins free.
+No timing-marker pin is assigned: the balance-step toggle is not wired, and any
+jitter measurement uses a spare GPIO when it happens.
+
+Spare GPIOs: GP0, GP1, GP7–GP9, GP14, GP15, GP22, GP26–GP29. Keep GP23–GP25 and
+regulator pins free.
 
 ## Smart LED strip
 

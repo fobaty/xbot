@@ -72,9 +72,10 @@ Only these connections are populated on the bench so far:
 The STM32 right-cable pair PB10/PB11 stays unused: the pinned `VARIANT_USART`
 build disables USART3 and `docs/protocol.md` defines no debug-bridge contract.
 
-GP10 timing marker and GP11 charge detect remain reserved, as recorded in
-`docs/wiring.md`. The RPi-side access point, web API and deployment scripts live
-in `app/xbot-mission/` and `deploy/mission/` and are not part of this firmware.
+GP11 charge detect remains reserved, as recorded in `docs/wiring.md`; no timing
+marker pin is assigned. The RPi-side access point, web API and deployment
+scripts live in `app/xbot-mission/` and `deploy/mission/` and are not part of
+this firmware.
 
 The forward ToF is wired by `docs/wiring.md` (GP20 I2C0 SDA / GP21 SCL, `LPn` on
 GP18, optional `INT` on GP19) but is not populated on the bench yet. It is

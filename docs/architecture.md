@@ -147,5 +147,5 @@ cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 No change to the control path is complete without before/after jitter evidence
-from GP10 and a logic analyser, or an explicit statement that the path is
+from a spare GPIO and a logic analyser, or an explicit statement that the path is
 unchanged.

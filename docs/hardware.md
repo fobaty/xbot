@@ -138,7 +138,6 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | Forward ToF | I2C0 on GP20 SDA / GP21 SCL, `LPn` on GP18, `INT` optional on GP19 | VL53L5CX-class module | `robot.toml` for rate and gate |
 | Mission computer | PIO UART on GP16 TX / GP17 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
 | Motion indicator | PIO0 SM2 on GP6 | WS2812B `DIN` through 74AHCT125 | `robot.toml` for threshold and blink |
-| Timing marker | GP10 out | Logic analyser | One toggle per balance step |
 | Charge detect | GP11 in | STM32 PA12 candidate | Reserved, unimplemented in step 4 |
 | Console | USB CDC-ACM | Host PC | `xbot-console`, debug only |
 | Programming | SWD from the Raspberry Pi (primary); USB mass storage (BOOTSEL) fallback | Pi / host PC | OpenOCD writes and verifies the ELF; `picotool` converts and verifies the UF2 fallback |
@@ -355,4 +354,4 @@ Do not connect `DIN` until the shifter is in place: GP6 must never drive a
 
 - [ ] Measure continuous and peak torque per wheel and MOSFET temperature under load.
 - [ ] Verify pack cutoff and BMS behaviour under regeneration.
-- [ ] Measure actuator delay and jitter with the GP10 marker, to interpret the gains rather than guess them.
+- [ ] Measure actuator delay and jitter on a spare GPIO with a logic analyser, to interpret the gains rather than guess them.
