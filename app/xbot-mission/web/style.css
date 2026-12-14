@@ -69,9 +69,27 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
   backdrop-filter: blur(10px);
 }
 
-.brand { display: flex; align-items: center; gap: 8px; letter-spacing: 0.12em; }
-.brand strong { font-size: 17px; }
-.chips { display: flex; gap: 6px; flex-wrap: wrap; flex: 1; }
+.brand { display: flex; align-items: center; gap: 8px; letter-spacing: 0.12em; min-width: 0; }
+.brand strong { font-size: 17px; white-space: nowrap; }
+/* REC rides with the brand instead of the status row: the pills then always
+   fill exact rows, and a recording that starts mid-session cannot add a row.
+   A chip squeezed below one character says nothing, so it steps aside there. */
+#rec-chip { flex: 0 1 auto; min-width: 0; }
+@media (max-width: 340px) {
+  #rec-chip { display: none; }
+}
+/* Equal, fixed cells: a chip whose text grows ("HUB 12 MS" → "HUB NO TELEM")
+   must not rewrap the row and push the drive surface down under the operator's
+   thumb. Every chip ellipsises inside its own cell instead. */
+.chips {
+  display: grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  gap: 6px;
+  flex: 1 1 auto;
+  max-width: 780px;
+  min-width: 0;
+}
 .top-actions { display: flex; gap: 6px; align-items: center; }
 
 .clock {
@@ -96,10 +114,39 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
   letter-spacing: 0.08em;
   text-transform: uppercase;
   color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 .chip.ok { color: var(--good); border-color: rgba(53, 208, 127, 0.45); }
 .chip.warn { color: var(--warn); border-color: rgba(255, 176, 32, 0.45); }
 .chip.bad { color: var(--bad); border-color: rgba(255, 77, 94, 0.55); }
+
+/* Below the desktop console width the chips take a line of their own: brand and
+   the actions keep the first row, so the pills never squeeze the buttons and
+   never rewrap as their text changes. */
+@media (max-width: 1299px) {
+  .topbar {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+  }
+  .brand { grid-column: 1; grid-row: 1; min-width: 0; }
+  .chips { grid-column: 1 / -1; grid-row: 2; }
+  .top-actions { grid-column: 2; grid-row: 1; }
+}
+
+/* Six pills of 123 px are the narrowest row that still shows "MISSION ARMED"
+   whole; under that the row becomes two even rows of three instead of
+   ellipsising a status label. */
+@media (max-width: 811px) {
+  .chips {
+    grid-auto-flow: row;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
 
 .grid {
   display: grid;
