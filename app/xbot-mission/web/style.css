@@ -237,8 +237,12 @@ input:focus, select:focus, button:focus-visible {
 /* ARM and DISARM sit in the card head, so the drive surface starts with the
    gauges instead of a full-width button bar; the lease keeps its own line on a
    phone through the ellipsis rather than pushing the buttons. */
-.drive-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.drive-head { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .drive-head #lease { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Pack voltage rides with the title and the buttons: the head row already
+   wraps around them on a phone, so a dedicated tile would only cost height. */
+.bat { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.bat b { font-weight: 600; }
 .arm-row { display: flex; gap: 6px; }
 .arm-row button { min-height: 32px; padding: 0 12px; font-size: 12px; font-weight: 700; letter-spacing: 0.08em; }
 
@@ -269,9 +273,12 @@ input:focus, select:focus, button:focus-visible {
 
 .ok-text { color: var(--good); }
 
-/* The pair stays on one row and scales with the card. Flex growth uses the
-   available width, the cap keeps the desktop row compact, and the canvases
-   shrink together on a narrow phone instead of wrapping onto a second row. */
+/* The three instruments the operator reads while driving: the attitude and
+   compass circles, the stick, and one small wheel dial on each side of it. The
+   wheels hug the stick so the cluster reads as one panel and stays compact on a
+   phone. The gauge pair stays on one row: flex growth uses the available width,
+   the cap keeps the desktop row compact, and the canvases shrink together on a
+   narrow phone instead of wrapping onto a second row. */
 .drive-stage { display: grid; gap: 8px; }
 .drive-panels {
   display: flex;
@@ -288,7 +295,25 @@ input:focus, select:focus, button:focus-visible {
   justify-items: center;
   gap: 2px;
 }
-.stick-wrap { display: grid; justify-items: center; gap: 2px; }
+.stick-row { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.stick-wrap { flex: 0 1 230px; min-width: 0; display: grid; justify-items: center; gap: 2px; }
+/* One small dial per side of the stick: the spoke angle is the speed against the
+   compiled limit, the side it leans to is the direction of travel, and the
+   number under it is the same reading in rpm. */
+.wheel-gauge {
+  flex: 0 0 auto;
+  display: grid;
+  justify-items: center;
+  gap: 2px;
+  width: clamp(26px, 8vw, 72px);
+}
+.wheel-gauge .wheel-dial { width: 100%; height: auto; }
+.wheel-gauge b { font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wheel-tyre { fill: #0a1016; stroke: var(--line); stroke-width: 3; }
+.wheel-spokes { stroke: var(--accent); stroke-width: 2; stroke-linecap: round; }
+.wheel-hub { fill: var(--accent); }
+.wheel-gauge.l .wheel-spokes { stroke: var(--warn); }
+.wheel-gauge.l .wheel-hub { fill: var(--warn); }
 #horizon, #compass { display: block; width: 100%; height: auto; aspect-ratio: 1; }
 .gauge-panel figcaption {
   font-size: 11px;
@@ -298,7 +323,15 @@ input:focus, select:focus, button:focus-visible {
 }
 #stick { width: min(240px, 100%); height: auto; aspect-ratio: 1; touch-action: none; cursor: grab; }
 #stick:active { cursor: grabbing; }
-.stick-readout { display: flex; gap: 20px; font-variant-numeric: tabular-nums; color: var(--muted); font-size: 13px; }
+.stick-readout {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 2px 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-size: 12px;
+}
 .stick-readout b { color: var(--text); }
 
 .tof-body { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 10px; align-items: start; }
@@ -328,21 +361,12 @@ input:focus, select:focus, button:focus-visible {
 .detail-line { margin: 0; font-variant-numeric: tabular-nums; }
 .hint { margin: 0; line-height: 1.35; }
 
-/* The drive card carries the chassis telemetry too, so its own rows are denser
-   than the other cards: same information, no taller card. The single strip is
-   four cells on a phone and one row of eight on a wide screen. */
+/* The drive card carries the chassis telemetry too. Attitude already lives on
+   the gyro gauge, so the wheels ride beside the stick instead of in their own
+   card. State lives in the header chip, the pack next to the buttons and the
+   fault total in the fault row, so nothing here repeats. */
 .control-card { gap: 7px; }
-.control-card .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 5px; }
-.control-card .stat { padding: 4px 8px; }
-.control-card .stat span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.control-card .stat b { font-size: 13px; white-space: nowrap; }
 .control-card .small { font-size: 11px; }
-
-/* On a single-column page this wide the card has the whole row, so the strip
-   fits on one line; the two-column layout below 1280 keeps two rows of four. */
-@media (min-width: 700px) and (max-width: 899px) {
-  .control-card .stats { grid-template-columns: repeat(8, minmax(0, 1fr)); }
-}
 
 /* Arm authority and the fault history share one wrapping line instead of three
    rows, which keeps the card's height with the gauges. */
@@ -681,11 +705,14 @@ input:focus, select:focus, button:focus-visible {
   .top-actions button { min-height: 34px; padding: 6px 8px; font-size: 13px; }
   button.danger { min-height: 40px; padding: 0 14px; }
   .card { padding: 10px; gap: 8px; }
-  .arm-row button { min-height: 34px; }
+  .arm-row button { min-height: 34px; padding: 0 9px; }
+  .drive-head { gap: 6px; }
+  .drive-head #lease { font-size: 10px; }
   #stick { width: min(230px, 100%); }
-  .stick-readout { gap: 16px; }
-  /* A 13px value ellipsised "BALANCE" in a four-up strip on a phone. */
-  .control-card .stat b { font-size: 12px; }
+  .stick-readout { gap: 2px 10px; font-size: 11px; }
+  /* The wheels flank the stick, so the phone keeps them a touch smaller and the
+     value under each stays on one line. */
+  .wheel-gauge { width: clamp(24px, 8vw, 44px); }
   .net-row { grid-template-columns: 1fr; }
   .events { max-height: 180px; }
   .events li.log { grid-template-columns: 1fr; gap: 1px; }
@@ -702,13 +729,9 @@ input:focus, select:focus, button:focus-visible {
   }
 
   #stick { width: min(190px, 100%); }
+  .stick-wrap { flex-basis: 190px; }
   .hint { font-size: 11px; }
   .stat b { font-size: 15px; }
-  /* One row of eight keeps the drive strip on a single line once the card is
-     wide enough for the longest value; below this it stays two rows of four. */
-  @media (min-width: 1280px) {
-    .control-card .stats { grid-template-columns: repeat(8, minmax(0, 1fr)); }
-  }
   #trend { height: 170px; }
   .events { max-height: 320px; height: auto; }
 }

@@ -53,14 +53,15 @@ const ui = {
   leaseMs: el("lease-ms"),
   throttle: el("throttle"),
   steer: el("steer"),
-  state: el("state"),
   battery: el("battery"),
   forward: el("forward"),
   faults: el("faults"),
-  pitch: el("pitch"),
-  roll: el("roll"),
-  wheelR: el("wheel-r"),
+  wheelLGauge: el("wheel-l-gauge"),
   wheelL: el("wheel-l"),
+  wheelLNeedle: el("wheel-l-needle"),
+  wheelRGauge: el("wheel-r-gauge"),
+  wheelR: el("wheel-r"),
+  wheelRNeedle: el("wheel-r-needle"),
   tofState: el("tof-state"),
   tofGrid: el("tof-grid"),
   tofNearest: el("tof-nearest"),
@@ -497,7 +498,11 @@ function render() {
 
   const ageMs = telemetryAge(telemetry);
   const stale = !telemetry || ageMs > limits.telemetryTimeoutMs;
-  ui.state.textContent = telemetry ? telemetry.stateName : "--";
+  // The wheel dials scale against the same compiled limit the Pico enforces, so
+  // the tooltip carries it instead of a second copy of the threshold.
+  const wheelScale = `full scale ±${limits.wheelSpeedLimitRpm.toFixed(0)} rpm`;
+  ui.wheelLGauge.title = `Left wheel speed; ${wheelScale}`;
+  ui.wheelRGauge.title = `Right wheel speed; ${wheelScale}`;
   ui.stateChip.textContent = telemetry ? telemetry.stateName : "NO TELEM";
   ui.stateChip.className = "chip " + stateClass(telemetry, stale);
 
@@ -552,16 +557,15 @@ function render() {
     "chip " + (armed || otherAuthority ? "warn" : control.armRequested ? "warn" : "");
 
   if (telemetry) {
-    ui.state.textContent = telemetry.stateName;
     ui.battery.textContent = telemetry.batteryV.toFixed(2) + " V";
     ui.battery.className = batteryClass(telemetry.batteryV, limits);
     ui.forward.textContent = telemetry.forwardSpeedMps.toFixed(2) + " m/s";
     ui.faults.textContent = String(telemetry.faults);
     ui.faults.className = telemetry.faults ? "bad-text" : "";
-    ui.pitch.textContent = telemetry.pitchDeg.toFixed(2) + "°";
-    ui.roll.textContent = telemetry.rollDeg.toFixed(2) + "°";
-    ui.wheelR.textContent = telemetry.speedRRpm + " rpm";
-    ui.wheelL.textContent = telemetry.speedLRpm + " rpm";
+    ui.wheelR.textContent = String(telemetry.speedRRpm);
+    ui.wheelL.textContent = String(telemetry.speedLRpm);
+    setWheelNeedle(ui.wheelRNeedle, telemetry.speedRRpm, limits.wheelSpeedLimitRpm);
+    setWheelNeedle(ui.wheelLNeedle, telemetry.speedLRpm, limits.wheelSpeedLimitRpm);
     ui.authConsole.className = "badge" + (telemetry.authority.console ? " on" : "");
     ui.authRadio.className = "badge" + (telemetry.authority.radio ? " on" : "");
     ui.authMission.className = "badge" + (telemetry.authority.mission ? " on" : "");
@@ -569,14 +573,14 @@ function render() {
       setRejection("ARM refused: " + telemetry.rejectionLabel);
     }
   } else {
-    ui.state.textContent = "--";
     ui.battery.textContent = "--";
+    ui.battery.className = "";
     ui.forward.textContent = "--";
     ui.faults.textContent = "--";
-    ui.pitch.textContent = "--";
-    ui.roll.textContent = "--";
     ui.wheelR.textContent = "--";
     ui.wheelL.textContent = "--";
+    setWheelNeedle(ui.wheelRNeedle, 0, 1);
+    setWheelNeedle(ui.wheelLNeedle, 0, 1);
     ui.authConsole.className = "badge";
     ui.authRadio.className = "badge";
     ui.authMission.className = "badge";
@@ -1593,6 +1597,13 @@ function batteryClass(volts, limits) {
   if (volts <= limits.voltageStopV) return "bad-text";
   if (volts <= limits.voltageWarnV) return "warn-text";
   return "";
+}
+
+// The dial spoke turns against the compiled limit: straight up is stopped and
+// the side it leans to is the direction of travel.
+function setWheelNeedle(needle, value, limit) {
+  const ratio = Number.isFinite(value) && limit > 0 ? clamp(value / limit, -1, 1) : 0;
+  needle.setAttribute("transform", `rotate(${(ratio * 80).toFixed(1)} 12 12)`);
 }
 
 function setRejection(message) {

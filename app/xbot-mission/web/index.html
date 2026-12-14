@@ -51,6 +51,9 @@
       <section class="card control-card">
         <div class="card-head drive-head">
           <h2>Drive</h2>
+          <span class="bat" title="Pack voltage; the warn and stop limits come from robot.toml">
+            <span class="muted">BAT</span> <b id="battery">--</b>
+          </span>
           <span id="lease" class="muted small">no lease</span>
           <div class="arm-row">
             <button id="arm" class="primary" type="button">ARM</button>
@@ -69,23 +72,38 @@
               <figcaption id="heading">--</figcaption>
             </figure>
           </div>
-          <div class="stick-wrap">
-            <canvas id="stick" width="360" height="360" aria-label="Drive joystick"></canvas>
-            <div class="stick-readout">
-              <span>throttle <b id="throttle">0.00</b></span>
-              <span>steer <b id="steer">0.00</b></span>
+          <div class="stick-row">
+            <div id="wheel-l-gauge" class="wheel-gauge l" title="Left wheel speed in rpm">
+              <svg class="wheel-dial" viewBox="0 0 24 24" aria-hidden="true">
+                <circle class="wheel-tyre" cx="12" cy="12" r="9.5"></circle>
+                <g id="wheel-l-needle" class="wheel-spokes">
+                  <line x1="12" y1="12" x2="12" y2="4"></line>
+                  <line x1="12" y1="12" x2="12" y2="20"></line>
+                </g>
+                <circle class="wheel-hub" cx="12" cy="12" r="1.6"></circle>
+              </svg>
+              <b id="wheel-l">--</b>
+            </div>
+            <div class="stick-wrap">
+              <canvas id="stick" width="360" height="360" aria-label="Drive joystick"></canvas>
+              <div class="stick-readout">
+                <span>throttle <b id="throttle">0.00</b></span>
+                <span>steer <b id="steer">0.00</b></span>
+                <span>speed <b id="forward">--</b></span>
+              </div>
+            </div>
+            <div id="wheel-r-gauge" class="wheel-gauge r" title="Right wheel speed in rpm">
+              <svg class="wheel-dial" viewBox="0 0 24 24" aria-hidden="true">
+                <circle class="wheel-tyre" cx="12" cy="12" r="9.5"></circle>
+                <g id="wheel-r-needle" class="wheel-spokes">
+                  <line x1="12" y1="12" x2="12" y2="4"></line>
+                  <line x1="12" y1="12" x2="12" y2="20"></line>
+                </g>
+                <circle class="wheel-hub" cx="12" cy="12" r="1.6"></circle>
+              </svg>
+              <b id="wheel-r">--</b>
             </div>
           </div>
-        </div>
-        <div class="stats drive-stats">
-          <div class="stat"><span>State</span><b id="state">--</b></div>
-          <div class="stat"><span>Battery</span><b id="battery">--</b></div>
-          <div class="stat"><span>Forward</span><b id="forward">--</b></div>
-          <div class="stat"><span>Faults</span><b id="faults">--</b></div>
-          <div class="stat"><span>Pitch</span><b id="pitch">--</b></div>
-          <div class="stat"><span>Roll</span><b id="roll">--</b></div>
-          <div class="stat"><span>Wheel R</span><b id="wheel-r">--</b></div>
-          <div class="stat"><span>Wheel L</span><b id="wheel-l">--</b></div>
         </div>
         <div class="authority fault-row">
           <span class="muted">Arm</span>
@@ -94,6 +112,8 @@
           <span id="auth-mission" class="badge">mission</span>
           <span class="muted">fault</span>
           <b id="last-fault">none</b>
+          <span class="muted">faults</span>
+          <b id="faults">--</b>
           <span class="muted">counters</span>
           <b id="fault-counters">--</b>
         </div>
