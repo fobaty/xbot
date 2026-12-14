@@ -20,7 +20,10 @@ use xbot_record::Record;
 
 use crate::mapview::MapView;
 
-use crate::config::{LidarConfig, LoggingConfig, NavigationConfig, RecordingConfig, SwdConfig};
+use crate::audio::Audio;
+use crate::config::{
+    AudioConfig, LidarConfig, LoggingConfig, NavigationConfig, RecordingConfig, SwdConfig,
+};
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
@@ -1275,6 +1278,9 @@ pub struct MissionState {
     nav_view: RwLock<Option<MapView>>,
     /// Read-only diagnostics for the Pico link on SPI0.
     pub swd: SwdConfig,
+    /// Capture-only microphone. Independent of the control path: the request
+    /// path can save a clip, never a setpoint.
+    pub audio: Arc<Audio>,
     password: String,
     name: String,
 }
@@ -1289,6 +1295,7 @@ pub struct ServiceOptions {
     pub name: String,
     pub device: String,
     pub lidar: LidarConfig,
+    pub audio: AudioConfig,
     pub navigation: NavigationConfig,
     pub logging: LoggingConfig,
     pub swd: SwdConfig,
@@ -1304,6 +1311,7 @@ impl ServiceOptions {
             name,
             device,
             lidar: LidarConfig::default(),
+            audio: AudioConfig::default(),
             navigation: NavigationConfig::default(),
             logging: LoggingConfig::default(),
             swd: SwdConfig::default(),
@@ -1319,6 +1327,7 @@ impl MissionState {
             name,
             device,
             lidar,
+            audio,
             navigation,
             logging,
             swd,
@@ -1332,6 +1341,11 @@ impl MissionState {
         );
         let lidar = LidarStatus::new(lidar.device, lidar.enabled);
         let runs = RunLog::start(&recording);
+        let audio = if audio.enabled {
+            Audio::start(&audio)
+        } else {
+            Audio::disabled()
+        };
         let started = Instant::now();
         Arc::new(Self {
             inner: RwLock::new(Inner::new(
@@ -1348,6 +1362,7 @@ impl MissionState {
             logs: logger,
             runs,
             swd,
+            audio,
             password,
             name,
         })

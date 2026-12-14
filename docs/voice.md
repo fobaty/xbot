@@ -1,0 +1,134 @@
+# Voice
+
+Ownership: authority rules live in [`safety.md`](safety.md), hardware in
+[`hardware.md`](hardware.md), pins in [`wiring.md`](wiring.md), numbers in
+`robot.toml [audio]`, deployment facts in `mission.toml [audio]`. This file
+defines where audio sits and what it may never do.
+
+## 1. Boundary
+
+Audio is perception. It cannot arm, disarm, raise a limit, open a device or send
+a setpoint. The only arming authorities stay the console `ARM` heartbeat and the
+RC transmitter; the mission service still only proposes setpoints and the Pico
+still arbitrates every frame.
+
+A future voice command is therefore one of two things:
+
+- an **operator request** handled by the mission service (time, weather, music,
+  calendar, language practice), which never reaches the motor path;
+- a **motion proposal** inside an already-held operator lease, capped and
+  expired like any other mission setpoint. A false positive must be harmless,
+  and a voice "stop" may latch a stop but never start motion.
+
+This is the A9 review in [`plan.md`](plan.md): no voice-driven movement before
+that review closes.
+
+## 2. Current slice
+
+The mission computer owns a capture-only I2S microphone:
+
+| Layer | Behaviour |
+|---|---|
+| Device | INMP441-class mono I2S on GPIO18/19/20, ALSA card `xbotmic` |
+| Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms |
+| Meter | RMS in dBFS plus a VAD gate with hangover, published in `/api/audio` |
+| Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips/:name` downloads it |
+| Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb` |
+| UI | Settings page card with level, speech flag, counters and a record button |
+| Failure | A missing device or unwritable directory is shown and retried; the robot keeps balancing |
+
+The microphone is on the Pi's 3V3 rail, so it is available only while the
+mission computer is awake. That is the accepted limitation of this slice.
+
+## 3. What the requested assistant needs
+
+The command list (time, alarm, weather, air quality, music, news, mail,
+calendar, reminders, language practice) is a cognition workload, not a robot
+control workload. It changes the architecture in four places.
+
+### 3.1 Compute split
+
+A Pi Zero 2 W has four 1 GHz A53 cores and 512 MB RAM, and the same board also
+runs the web service, the LiDAR task and navigation. Speech recognition, speaker
+identification, an LLM and TTS do not fit beside that with acceptable latency.
+
+The robot stays a thin audio endpoint: capture, VAD, wake, playback. A cognition
+host on the LAN (or a cloud endpoint when the operator opts in) runs STT,
+diarisation, NLU, the skills and TTS. [`apps.md`](apps.md) already names this
+layer "Cognition | Pi or external host".
+
+### 3.2 Multi-speaker recognition
+
+The INMP441 is one mono capsule. Single-channel speaker embeddings can separate
+voices at close range, but far-field accuracy in a room with music and motor
+noise is poor. Reliable "several people" needs an array for beamforming and
+direction of arrival, plus enrolment clips per person.
+
+The array is a later hardware change (2-4 capsules or a ReSpeaker-class HAT).
+The capture layer must keep the source abstract so the mono path can be replaced
+without touching the control service.
+
+### 3.3 Playback and barge-in
+
+There is no speaker in the current build, and music or spoken answers require
+one. The planned path is an I2S amplifier (MAX98357A class) on the free
+`PCM_DOUT`/GPIO21 pin; the Pico firmware already has a PIO I2S output driver for
+its side of the same pattern.
+
+With playback comes echo: the microphone hears the answer. Barge-in and music
+need acoustic echo cancellation with the playback signal as the reference,
+which is a host-side pipeline, not something the ALSA capture can do alone.
+
+### 3.4 Skills and credentials
+
+| Skill group | Needs | Where it runs |
+|---|---|---|
+| Time, alarm, reminders | Local clock, durable store | Cognition host |
+| Calendar, mail | CalDAV/IMAP credentials, read-mostly, confirmation before writes | Cognition host |
+| Weather, air quality | HTTP API; optional local sensor | Cognition host |
+| Music, news | Local library or streaming account; RSS | Cognition host |
+| Language practice | STT + LLM + TTS | Cognition host |
+
+Keys and account tokens never go into `/var/lib/xbot` (`apps.md` forbids it) and
+never into the repository. A calendar or mail write requires an explicit
+confirmation step; a misheard "delete" is not recoverable.
+
+## 4. Wake path
+
+The Pico will later carry its own microphone so voice can wake the mission
+computer while the Pi is off. That mic must be on a rail that survives the Pi
+shutdown, and the Pico only raises a wake request: the same `W3` power handshake
+still decides when the Pi rail comes up.
+
+Two consequences are worth stating now:
+
+- a cold boot is 15-25 s, so "robot, what time is it" cannot wait for it; either
+  the Pi stays in a low-power listening state or the answer comes from the Pico
+  or the cognition host without the Pi;
+- the Pico microphone path is added after the Pi path is measured, and it never
+  shares the balance loop.
+
+## 5. Failure policy
+
+| Failure | Result |
+|---|---|
+| Microphone absent or `arecord` missing | Card shows the error and retries; balance and mission control unaffected |
+| Recordings directory unwritable | Capture continues for the meter; record requests return the storage error |
+| Cognition host unreachable | Local time/alarm still work; no motion proposal is created |
+| Low confidence or ambiguous speaker | Ask again; never guess a calendar write or a motion request |
+| Mic hears a false "stop" | Harmless: stop is fail-safe |
+| Mic hears a false motion command | Refused unless a real operator lease is already held |
+
+## 6. Phases
+
+| Phase | Deliverable | Gate |
+|---|---|---|
+| V1 | Pi capture, VAD, bounded clips, page card | this build; bench check with `arecord` |
+| V2 | STT and intent on the cognition host, text answers on the page | no motor path |
+| V3 | Wake word and TTS playback | speaker and AEC measured |
+| V4 | Speaker enrolment and array | far-field accuracy recorded |
+| V5 | Skills from the table above | credentials and confirmation policy agreed |
+| V6 | Pico wake microphone | W3 power handshake and W4 policy |
+
+Only V1 exists in the tree today. The rest stays in this document until its
+gate closes; a stub that looks implemented is worse than a missing feature.

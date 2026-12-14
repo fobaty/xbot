@@ -238,9 +238,9 @@ the console can attach, so it is not in the ring.
 ## Raspberry Pi pin map
 
 Board: Raspberry Pi Zero 2 W, 40-pin header. On the robot the mission-link pins
-below and the SWD link in the next section are assigned; every other header pin
-stays free. Header numbering and GPIO names follow the reference diagram in
-[`hardware.md`](hardware.md).
+below, the I2S microphone group and the SWD link in the next section are
+assigned; every other header pin stays free. Header numbering and GPIO names
+follow the reference diagram in [`hardware.md`](hardware.md).
 
 | Header pin | GPIO | Function | Peer | Notes |
 |---|---|---|---|---|
@@ -270,6 +270,43 @@ link stays untouched.
 Sensor-side pinout, protocol and driver: [`lidar.md`](lidar.md). The adapter's
 ground arrives through the same Pi USB port, so it does not add a second return
 path. Plugging the adapter into a laptop while the robot is powered does.
+
+### Raspberry Pi I2S microphone
+
+The INMP441 is an I2S slave: the Pi's PCM block drives BCLK and LRCLK and the
+microphone drives `SD`. It is a mono part, so `L/R` is tied low and the sample
+sits in the left slot. `install.sh` enables the `adau7002-simple` overlay with
+`card-name=xbotmic` and switches the onboard audio off, which makes the ALSA
+device name independent of the card index.
+
+| Pi header pin | GPIO | Function | INMP441 pin | Notes |
+|---|---|---|---|---|
+| 1 | 3V3 | 3.3 V supply | VDD | ~1.4 mA; add 100 nF at the module |
+| 6 | GND | Ground | GND | Short return to the header, not the motor star |
+| 12 | GPIO18 | PCM_CLK / BCLK | SCK | Pi is the clock master |
+| 35 | GPIO19 | PCM_FS / LRCLK | WS | 50 % duty, one frame per sample period |
+| 38 | GPIO20 | PCM_DIN | SD | Mic output; 3.3 V logic |
+| 9 | GND | Ground | L/R | Low selects the left slot; floating is undefined |
+
+GPIO21 (`PCM_DOUT`, header pin 40) stays free: this build has no audio output.
+Keep the three clock and data conductors short and away from the motor phase
+cables and the buck inductor; a 33 Ohm series resistor at the Pi end of `SCK`
+and `WS` tames ringing on the 1-3 MHz clocks.
+
+The microphone is powered from the Pi's 3V3 rail, so it stops with the mission
+computer. That is deliberate for this slice: the always-on wake path belongs to
+the Pico, which will own its own microphone on the 5.0 V/3V3 rail that survives
+an RPi shutdown.
+
+Verify after the reboot:
+
+```sh
+arecord -l                      # card xbotmic must appear
+arecord -D plughw:CARD=xbotmic,DEV=0 -f S16_LE -r 16000 -c 1 -d 3 ./mic.wav
+```
+
+The service exposes the same path from the Settings page; the ALSA device is
+`mission.toml [audio] device`, the rate and VAD gate are `robot.toml [audio]`.
 
 ## Pico SWD link (Raspberry Pi)
 

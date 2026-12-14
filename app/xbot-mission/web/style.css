@@ -474,6 +474,7 @@ input:focus, select:focus, button:focus-visible {
 #net-connect { width: 100%; }
 .net-summary { margin: 0; }
 .bad-text { color: var(--bad); }
+.good-text { color: var(--good); }
 .warn-text { color: var(--warn); }
 
 /* The network card spans the settings page, so its lists sit in columns:
@@ -735,3 +736,21 @@ input:focus, select:focus, button:focus-visible {
   #trend { height: 170px; }
   .events { max-height: 320px; height: auto; }
 }
+
+/* The audio level is a display-only meter: a filled bar cannot be confused
+   with a control, and it costs one style write per poll. */
+.audio-meter {
+  margin: 8px 0;
+  height: 10px;
+  border-radius: 999px;
+  background: #0a1016;
+  border: 1px solid var(--line);
+  overflow: hidden;
+}
+.audio-level {
+  width: 0;
+  height: 100%;
+  background: linear-gradient(90deg, var(--good), var(--warn));
+  transition: width 120ms linear;
+}
+.audio-clip { width: 100%; margin: 8px 0; }

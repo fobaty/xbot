@@ -113,6 +113,42 @@ configure_uart() {
   fi
 }
 
+# The INMP441 is an I2S slave: the Pi's PCM block provides BCLK/LRCLK on
+# GPIO18/19 and the mic drives SD on GPIO20. The adau7002-simple overlay is a
+# generic capture card with a silent codec, and its card-name parameter makes
+# the ALSA device independent of the card index. Onboard audio is switched off
+# so the I2S card is the only capture device.
+configure_audio() {
+  local boot
+  boot=$(boot_dir)
+  local config="${boot}/config.txt"
+  if [[ ! -f ${config} ]]; then
+    log "warning: ${config} not found; enable the I2S microphone manually"
+    return 0
+  fi
+  local changed=0
+  # A stock image enables snd_bcm2835 with `dtparam=audio=on`. Flip that line in
+  # place so config.txt keeps one audio setting instead of two contradictory
+  # ones; only append when the image has no audio dtparam at all.
+  if grep -q '^dtparam=audio=on' "${config}"; then
+    sed -i 's/^dtparam=audio=on$/dtparam=audio=off/' "${config}"
+    changed=1
+  elif ! grep -q '^dtparam=audio=off' "${config}"; then
+    printf '\n# XBOT: onboard audio off; the I2S microphone is the capture card\ndtparam=audio=off\n' >>"${config}"
+    changed=1
+  fi
+  if ! grep -q '^dtoverlay=adau7002-simple' "${config}"; then
+    printf '# XBOT: I2S microphone, GPIO18 BCLK / GPIO19 LRCLK / GPIO20 DIN\ndtoverlay=adau7002-simple,card-name=xbotmic\n' >>"${config}"
+    changed=1
+  fi
+  if [[ ${changed} -eq 1 ]]; then
+    log "configured the I2S microphone on GPIO18/19/20; reboot required"
+  fi
+  if ! command -v arecord >/dev/null 2>&1; then
+    log "warning: arecord not found; install alsa-utils"
+  fi
+}
+
 # The LiDAR adapter is a CP2102 and the only such device on the robot, so the
 # VID/PID pair is the whole match. A serial-number match replaces it if a second
 # adapter ever appears; docs/wiring.md owns the connection facts.
@@ -184,6 +220,10 @@ device = "/dev/serial0"
 [lidar]
 device = "/dev/xbot-lidar"
 
+[audio]
+enabled = true
+device = "plughw:CARD=xbotmic,DEV=0"
+
 [ui]
 name = "XBOT"
 EOF
@@ -193,6 +233,7 @@ fi
 
 configure_uart
 configure_lidar
+configure_audio
 prepare_network
 
 password=$(sed -n 's/^password = "\(.*\)"$/\1/p' "${CONFIG_DIR}/mission.toml" | head -n 1)

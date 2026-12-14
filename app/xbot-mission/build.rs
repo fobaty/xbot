@@ -130,6 +130,42 @@ fn main() {
         "pub const LIDAR_SCAN_STALE_MS: u64 = {lidar_stale}u64;\n"
     ));
 
+    // Audio capture is perception only. The rate is a robot number because the
+    // same microphone will later feed the Pico wake path, and the VAD gate is
+    // measured against the assembled chassis, not guessed in deployment.
+    let audio_rate = integer("audio", "sample_rate_hz");
+    assert!(
+        (8_000..=48_000).contains(&audio_rate),
+        "robot.toml: [audio] sample_rate_hz is outside 8000..=48000"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_SAMPLE_RATE_HZ: u32 = {audio_rate}u32;\n"
+    ));
+    let audio_vad = finite("audio", "vad_dbfs");
+    assert!(
+        (-90.0..=-10.0).contains(&audio_vad),
+        "robot.toml: [audio] vad_dbfs is outside -90..=-10"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_VAD_DBFS: f32 = {audio_vad}f32;\n"
+    ));
+    let audio_hangover = integer("audio", "vad_hangover_ms");
+    assert!(
+        audio_hangover <= 2_000,
+        "robot.toml: [audio] vad_hangover_ms is above 2000"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_VAD_HANGOVER_MS: u32 = {audio_hangover}u32;\n"
+    ));
+    let audio_clip = finite("audio", "max_clip_seconds");
+    assert!(
+        (1.0..=30.0).contains(&audio_clip),
+        "robot.toml: [audio] max_clip_seconds is outside 1..=30"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_MAX_CLIP_SECONDS: f32 = {audio_clip}f32;\n"
+    ));
+
     let authority_window = finite("time", "mission_authority_window_ms");
     let command_timeout = finite("time", "command_timeout_ms");
     assert!(authority_window > 0.0);

@@ -10,13 +10,14 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use axum::extract::connect_info::ConnectInfo;
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 
+use crate::audio::AudioError;
 use crate::network;
 use crate::protocol::HomeMode;
 use crate::state::{ControlError, MissionState};
@@ -37,6 +38,9 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/state", get(read_state))
         .route("/api/log", get(log_tail))
+        .route("/api/audio", get(audio_status))
+        .route("/api/audio/record", post(audio_record))
+        .route("/api/audio/clips/:name", get(audio_clip))
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
         .route("/api/home/calibrate", post(calibrate_home))
@@ -143,6 +147,13 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_router_accepts_every_route() {
+        // Route syntax and duplicate paths panic at construction, not at
+        // compile time, so building the real router is the check.
+        let _ = router(state());
+    }
+
+    #[tokio::test]
     async fn embedded_assets_disable_caching() {
         for response in [
             index().await.into_response(),
@@ -187,6 +198,54 @@ mod tests {
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             "application/json"
         );
+    }
+
+    #[tokio::test]
+    async fn the_microphone_endpoints_need_a_session() {
+        let state = state();
+        let response = audio_status(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = audio_record(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(AudioRecordRequest { seconds: Some(3.0) }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = audio_clip(
+            State(state),
+            HeaderMap::new(),
+            Path("clip-0000000000001-0001.wav".to_owned()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn a_disabled_microphone_refuses_recording() {
+        let state = state();
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = audio_record(
+            State(state.clone()),
+            session(),
+            Json(AudioRecordRequest { seconds: Some(3.0) }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let response = audio_clip(
+            State(state),
+            session(),
+            Path("../clip-0000000000001-0001.wav".to_owned()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     }
 }
 
@@ -265,6 +324,79 @@ async fn read_state(State(state): State<Arc<MissionState>>, headers: HeaderMap) 
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
     Json(state.snapshot(Instant::now()).await).into_response()
+}
+
+async fn audio_status(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.audio.status()).into_response()
+}
+
+#[derive(Deserialize)]
+struct AudioRecordRequest {
+    #[serde(default)]
+    seconds: Option<f32>,
+}
+
+async fn audio_record(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<AudioRecordRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    // The service clamps the upper bound to robot.toml; this only rejects a
+    // meaningless body before it reaches the capture task.
+    let seconds = request.seconds.unwrap_or(3.0);
+    match state.audio.record(seconds).await {
+        Ok(clip) => Json(clip).into_response(),
+        Err(AudioError::Disabled) => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "microphone is disabled in [audio]",
+        ),
+        Err(AudioError::Busy) => {
+            api_error(StatusCode::CONFLICT, "another recording is in progress")
+        }
+        Err(AudioError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
+        Err(AudioError::NotFound) => api_error(StatusCode::NOT_FOUND, "clip not found"),
+        Err(AudioError::Unavailable(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
+    }
+}
+
+async fn audio_clip(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.read_clip(&name).await {
+        Ok(bytes) => {
+            let mut response = bytes.into_response();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("audio/wav"));
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if let Ok(value) = HeaderValue::from_str(&format!("inline; filename=\"{name}\"")) {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, value);
+            }
+            response
+        }
+        Err(AudioError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
+        Err(AudioError::NotFound) => api_error(StatusCode::NOT_FOUND, "clip not found"),
+        Err(AudioError::Disabled) | Err(AudioError::Busy) | Err(AudioError::Unavailable(_)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, "microphone is unavailable")
+        }
+    }
 }
 
 #[derive(Deserialize)]

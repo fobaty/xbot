@@ -203,9 +203,11 @@ powered down and woken without risking the balance authority or the SD card.
 
 The Zero 2 W has no suspend-to-RAM. The practical low-power state is a rail cut
 with a cold boot on wake. Wake sources are the console, radio activity, a
-physical button or a schedule; a sleeping RPi cannot wake itself from the web.
-Do not sleep the Pico while armed. Pico dormant mode is a later optimisation and
-needs measurement, not an assumption.
+physical button, a schedule or the Pico's future microphone; a sleeping RPi
+cannot wake itself from the web. Voice capture on the Pi today is
+[`voice.md`](voice.md) V1 and does not change the sleep policy. Do not sleep the
+Pico while armed. Pico dormant mode is a later optimisation and needs
+measurement, not an assumption.
 
 ## C — Camera
 

@@ -20,6 +20,7 @@ moment the page or the link is lost.
 | `/opt/xbot` | Installed `README.md` and the Wi-Fi manager's saved uplink |
 | `/var/lib/xbot/logs` | Rotating JSONL archive, created by `StateDirectory=xbot` |
 | `/var/lib/xbot/maps` | Saved occupancy maps for `[navigation]` |
+| `/var/lib/xbot/recordings` | Bounded microphone clips, created and pruned by the service |
 
 The service binds `0.0.0.0:8080` by default. It has no TLS because it runs on a
 local AP or a trusted bench LAN; do not expose the port to the internet.
@@ -34,6 +35,8 @@ local AP or a trusted bench LAN; do not expose the port to the internet.
   create a login account).
 - Wired mission link: Pico GP16 TX → Pi GPIO15 RX, Pico GP17 RX → Pi GPIO14 TX,
   common ground. See [`docs/wiring.md`](../../docs/wiring.md).
+- `alsa-utils` when `[audio] enabled = true`: the service spawns `arecord`, and
+  a missing binary shows as a capture error on the Settings card.
 - Wi-Fi country code if required by local regulation.
 
 ## Build on the workstation
@@ -176,6 +179,21 @@ The JSONL logging release adds `StateDirectory=xbot` to the unit, so its first
 deploy needs `--full`. A fast deploy still runs, but an existing
 `ProtectSystem=strict` unit cannot create `/var/lib/xbot/logs`: the archive is
 disabled with a journal error and the in-memory tail keeps working.
+
+The audio release also needs `--full`: `install.sh` appends
+`dtparam=audio=off` and `dtoverlay=adau7002-simple,card-name=xbotmic` to
+`config.txt` and then asks for a reboot. An existing `/etc/xbot/mission.toml` is
+preserved, so add the section by hand to enable capture:
+
+```toml
+[audio]
+enabled = true
+device = "plughw:CARD=xbotmic,DEV=0"
+```
+
+Without it the service reports `disabled` on the Settings card and never starts
+`arecord`. The rate, VAD gate and clip cap come from `robot.toml [audio]` and
+need a rebuild to change.
 
 ## Network behaviour
 
@@ -397,6 +415,8 @@ Run with the wheels lifted and the pack disconnect within reach.
 | UART unplugged while armed | Link error, web ARM latched off, zero setpoints sent |
 | Pico refuses ARM | Page names the rejection (gains, home, tilt, stale sensor, other authority) |
 | Service restart | Page reconnects; robot is not armed automatically |
+| Microphone absent with `[audio] enabled = true` | Card shows `error` with the `arecord` reason and retries; balance and mission control unaffected |
+| Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |
 
 ## Limitations
 

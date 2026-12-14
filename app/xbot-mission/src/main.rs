@@ -4,6 +4,7 @@
 //! the browser deadman and the local web UI; it requests mission arming and the
 //! Pico decides whether the request is acceptable.
 
+mod audio;
 mod config;
 mod control;
 mod lidar;
@@ -77,11 +78,21 @@ fn main() -> ExitCode {
             name: config.ui.name.clone(),
             device: config.link.device.clone(),
             lidar: config.lidar.clone(),
+            audio: config.audio.clone(),
             navigation: config.navigation.clone(),
             logging: config.logging.clone(),
             swd: config.swd.clone(),
             recording: config.recording.clone(),
         });
+        if config.audio.enabled {
+            log::info!(
+                "audio capture from {} at {} Hz",
+                config.audio.device,
+                state::AUDIO_SAMPLE_RATE_HZ
+            );
+        } else {
+            log::info!("audio disabled in [audio]");
+        }
         if let Some(directory) = state.logs.directory() {
             log::info!("logging to {}", directory.display());
         }

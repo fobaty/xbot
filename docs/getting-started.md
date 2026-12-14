@@ -34,7 +34,11 @@ navigation loop in-process. The LiDAR driver, navigation core, JSONL recorder
 and offline mapping tool are code-complete and host-tested without the sensor;
 the 30-minute LiDAR soak, the `[geometry]` bench measurements and a room run are
 still pending, and nothing in that path can arm the robot or enter the balance
-loop. The radio is bound, its `[radio]` map and arm interlock are calibrated,
+loop. The mission service also captures a capture-only I2S microphone
+(`[audio]`, [`voice.md`](voice.md)): level, a VAD gate and bounded WAV clips
+through `arecord`, under the same rule that audio never arms and never sets a
+setpoint. Its bench check with the real INMP441 is pending. The radio is bound,
+its `[radio]` map and arm interlock are calibrated,
 its handset telemetry (`RxBt`, `FM`) is verified, reverse is available on the
 same stick, and the remaining radio work is range and fault clearing. The STM32 Rust port in
 `firmware/stm32f103/r-foc/` builds and is host-tested, but it is not validated

@@ -266,6 +266,43 @@
         </div>
       </section>
 
+      <section class="card settings-card audio-card">
+        <div class="card-head">
+          <h2>Audio (I2S)</h2>
+          <span id="audio-state" class="badge">--</span>
+        </div>
+        <p id="audio-summary" class="muted small">Waiting for the capture task.</p>
+        <div class="mb-rows">
+          <div class="mb-row"><span>device</span><b id="audio-device">--</b></div>
+          <div class="mb-row"><span>level</span><b id="audio-level-text">--</b></div>
+          <div class="mb-row"><span>speech</span><b id="audio-speech">--</b></div>
+          <div class="mb-row"><span>frames</span><b id="audio-frames">0</b></div>
+          <div class="mb-row"><span>restarts</span><b id="audio-restarts">0</b></div>
+        </div>
+        <div class="audio-meter" aria-hidden="true">
+          <div id="audio-level" class="audio-level"></div>
+        </div>
+        <div class="home-controls">
+          <select id="audio-seconds">
+            <option value="3">3 s</option>
+            <option value="5">5 s</option>
+            <option value="10">10 s</option>
+          </select>
+          <button id="audio-record" class="ghost" type="button">Record clip</button>
+          <span id="audio-status" class="muted small">--</span>
+        </div>
+        <audio id="audio-clip" class="audio-clip hidden" controls preload="none"></audio>
+        <p id="audio-error" class="muted small bad-text"></p>
+        <p class="muted small hint">
+          Capture only: this card records a bounded WAV and never arms, disarms
+          or changes a setpoint. The service runs <code>arecord</code> against
+          the ALSA device in <code>mission.toml [audio]</code>; the rate, VAD
+          gate and clip cap are compiled from <code>robot.toml [audio]</code>.
+          Clips stay under the service data root and are pruned by the configured
+          file and size quota.
+        </p>
+      </section>
+
       <section class="card settings-card radio-card">
         <div class="card-head">
           <h2>Radio (CRSF)</h2>

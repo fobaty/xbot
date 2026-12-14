@@ -20,6 +20,20 @@ device = "/dev/serial0"
 enabled = true
 device = "/dev/xbot-lidar"
 
+[audio]
+# Capture-only I2S microphone (INMP441 class) on GPIO18 BCLK / GPIO19 LRCLK /
+# GPIO20 DIN. install.sh adds the adau7002-simple overlay, names the card
+# xbotmic and switches onboard audio off. The service spawns arecord, publishes
+# a level/VAD snapshot and saves bounded WAV clips on request; it never arms or
+# sends a setpoint. Rate, VAD gate and the clip cap live in robot.toml [audio].
+enabled = true
+device = "plughw:CARD=xbotmic,DEV=0"
+# Clips are pruned to the newest max_files and max_total_mb. An unwritable
+# directory leaves capture running and reports the storage error on the page.
+directory = "/var/lib/xbot/recordings"
+max_files = 32
+max_total_mb = 64
+
 [ui]
 name = "XBOT"
 

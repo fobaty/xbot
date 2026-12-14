@@ -261,6 +261,23 @@ mirror = true
 # the nominal 10 Hz.
 scan_stale_ms = 300
 
+[audio]
+# Capture-only I2S microphone on the mission computer. Perception, never
+# authority: nothing in this path can arm, set a setpoint or touch the Pico
+# link. 16 kHz mono is the speech-recognition rate; the INMP441 itself runs at
+# the Pi's I2S clock, not this number.
+sample_rate_hz = 16000
+# Frame energy above this counts as speech. The INMP441 is -26 dBFS at 94 dB
+# SPL, so a quiet room sits near -60 dBFS and normal speech peaks around
+# -25..-10 dBFS. Raise it if the fan or the buck converter keeps the gate open.
+vad_dbfs = -45.0
+# How long the speech flag stays set after the last loud frame. 400 ms bridges
+# the gaps between syllables without holding a whole sentence.
+vad_hangover_ms = 400
+# Hard cap on one recorded clip. Long clips belong to the STT host, not to a
+# bounded request on the mission service.
+max_clip_seconds = 10.0
+
 [navigation]
 # Pure-pursuit speed and lookahead. Unmeasured as of this writing: the bench
 # drives with the wheels lifted first, and every value here stays inside the

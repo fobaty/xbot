@@ -150,6 +150,19 @@ const ui = {
   radioChannels: el("radio-channels"),
   swdStatus: el("swd-status"),
   swdRefresh: el("swd-refresh"),
+  audioState: el("audio-state"),
+  audioSummary: el("audio-summary"),
+  audioDevice: el("audio-device"),
+  audioLevelText: el("audio-level-text"),
+  audioSpeech: el("audio-speech"),
+  audioFrames: el("audio-frames"),
+  audioRestarts: el("audio-restarts"),
+  audioLevel: el("audio-level"),
+  audioSeconds: el("audio-seconds"),
+  audioRecord: el("audio-record"),
+  audioStatus: el("audio-status"),
+  audioClip: el("audio-clip"),
+  audioError: el("audio-error"),
   settings: el("settings"),
   clock: el("clock"),
 };
@@ -171,6 +184,7 @@ let pollTimer = null;
 let tickTimer = null;
 let clockTimer = null;
 let networkTimer = null;
+let audioTimer = null;
 let logTimer = null;
 let lastTelemetryAt = null;
 let snapshotAt = 0;
@@ -185,6 +199,13 @@ let tickAborts = 0;
 let lastAbortAt = null;
 // One debug-port attach at a time; the endpoint itself is slow.
 let swdInFlight = false;
+// The capture status is polled while Settings is open; a record request holds
+// this flag so a second click cannot race the one-clip-at-a-time backend.
+let audioInFlight = false;
+let audioRecording = false;
+// Cap the duration select was last trimmed to, so the poll does not rewrite
+// the option list every 500 ms.
+let audioCapApplied = null;
 const rttHistory = [];
 let logCursor = 0;
 let logLive = true;
@@ -264,6 +285,10 @@ function enterApp() {
   networkTimer = setInterval(() => {
     if (document.visibilityState === "visible" && settingsVisible()) refreshInterfaces();
   }, 20000);
+  clearInterval(audioTimer);
+  audioTimer = setInterval(() => {
+    if (document.visibilityState === "visible" && settingsVisible()) refreshAudio();
+  }, 500);
   route();
   clearInterval(clientLinkTimer);
   clientLinkTimer = setInterval(refreshClientLink, CLIENT_LINK_POLL_MS);
@@ -293,6 +318,7 @@ function showView(view) {
     resetStick();
     refreshInterfaces();
     refreshSwd();
+    refreshAudio();
   } else {
     redrawCanvases();
   }
@@ -2305,6 +2331,7 @@ function bindEvents() {
   ui.netScan.addEventListener("click", scanNetworks);
   ui.netConnect.addEventListener("click", connectNetwork);
   ui.swdRefresh.addEventListener("click", refreshSwd);
+  ui.audioRecord.addEventListener("click", recordClip);
   ui.profiles.addEventListener("click", handleProfileAction);
   ui.settings.addEventListener("click", () => {
     location.hash = settingsVisible() ? "" : "#settings";
@@ -2421,6 +2448,122 @@ function setSwdBadge(state) {
   ui.swdState.textContent = state === "ok" ? "ok" : state === "error" ? "error" : "--";
   ui.swdState.className =
     "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
+}
+
+// ------------------------------------------------------------------ audio
+
+async function refreshAudio() {
+  if (!loggedIn || audioInFlight || audioRecording) return;
+  audioInFlight = true;
+  try {
+    renderAudio(await api("/api/audio"));
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.audioState.textContent = "error";
+      ui.audioState.className = "badge bad";
+      ui.audioSummary.textContent = "audio status unavailable";
+      ui.audioError.textContent = error.message;
+      ui.audioError.className = "muted small bad-text";
+    }
+  } finally {
+    audioInFlight = false;
+  }
+}
+
+function renderAudio(data) {
+  const state = data.state || "unknown";
+  ui.audioState.textContent = state;
+  ui.audioState.className =
+    "badge" +
+    (state === "listening"
+      ? " on"
+      : state === "error" || state === "disabled"
+        ? " bad"
+        : "");
+  ui.audioSummary.textContent = data.enabled
+    ? `${data.device} · ${data.sampleRateHz} Hz · VAD ${Number(data.vadDbfs).toFixed(0)} dBFS`
+    : "disabled in mission.toml [audio]";
+  ui.audioDevice.textContent = data.device || "--";
+
+  // The clip cap is compiled from robot.toml, so drop any option the service
+  // would silently clamp and fall back to a length it accepts. Only touched
+  // when the cap changes: this runs at the poll rate.
+  const cap = Number(data.maxClipSeconds) || 10;
+  if (cap !== audioCapApplied) {
+    audioCapApplied = cap;
+    for (const option of [...ui.audioSeconds.options]) {
+      if (Number(option.value) > cap) option.remove();
+    }
+    if (!ui.audioSeconds.options.length) {
+      ui.audioSeconds.add(new Option(`${cap} s`, String(cap)));
+    }
+    const selected = Number(ui.audioSeconds.value);
+    if (!(selected > 0 && selected <= cap)) {
+      ui.audioSeconds.value = ui.audioSeconds.options[ui.audioSeconds.options.length - 1].value;
+    }
+  }
+
+  const level = data.levelDbfs;
+  const percent =
+    level == null ? 0 : Math.max(0, Math.min(100, ((level + 60) / 60) * 100));
+  ui.audioLevel.style.width = `${percent.toFixed(0)}%`;
+  ui.audioLevelText.textContent =
+    level == null ? "--" : `${Number(level).toFixed(1)} dBFS`;
+  ui.audioSpeech.textContent = data.speech ? "speech" : "quiet";
+  ui.audioSpeech.className = data.speech ? "good-text" : "";
+  ui.audioFrames.textContent = String(data.frames || 0);
+  ui.audioRestarts.textContent = String(data.restarts || 0);
+
+  const problems = [];
+  if (data.storageError) problems.push(`storage: ${data.storageError}`);
+  if (data.lastError) problems.push(data.lastError);
+  ui.audioError.textContent = problems.join(" · ");
+  ui.audioError.className = "muted small" + (problems.length ? " bad-text" : "");
+
+  if (data.lastClip && !audioRecording) {
+    ui.audioStatus.textContent = `last ${data.lastClip.name} · ${Number(
+      data.lastClip.seconds,
+    ).toFixed(1)} s · ${formatUptime(data.lastClip.ageMs)} ago`;
+    ui.audioStatus.className = "muted small";
+  }
+}
+
+async function recordClip() {
+  if (!loggedIn || audioRecording) return;
+  const seconds = Number(ui.audioSeconds.value) || 3;
+  audioRecording = true;
+  ui.audioRecord.disabled = true;
+  ui.audioStatus.textContent = `recording ${seconds} s…`;
+  ui.audioStatus.className = "muted small warn-text";
+  // The request waits for the clip to reach the disk. A dropped Wi-Fi link must
+  // not leave the button disabled for the rest of the session.
+  const controller = new AbortController();
+  const cutoff = setTimeout(() => controller.abort(), seconds * 1000 + 8000);
+  try {
+    const clip = await api("/api/audio/record", {
+      method: "POST",
+      body: JSON.stringify({ seconds }),
+      signal: controller.signal,
+    });
+    ui.audioStatus.textContent = `saved ${clip.name} · ${Number(
+      clip.seconds,
+    ).toFixed(1)} s · peak ${Number(clip.peakDbfs).toFixed(0)} dBFS`;
+    ui.audioStatus.className = "muted small good-text";
+    ui.audioClip.src = `/api/audio/clips/${encodeURIComponent(clip.name)}`;
+    ui.audioClip.classList.remove("hidden");
+    ui.audioClip.load();
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      const message =
+        error.name === "AbortError" ? "no answer from the service" : error.message;
+      ui.audioStatus.textContent = message;
+      ui.audioStatus.className = "muted small bad-text";
+    }
+  } finally {
+    clearTimeout(cutoff);
+    audioRecording = false;
+    ui.audioRecord.disabled = false;
+  }
 }
 
 // ----------------------------------------------------------------- network

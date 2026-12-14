@@ -21,6 +21,8 @@ pub struct Config {
     #[serde(default)]
     pub lidar: LidarConfig,
     #[serde(default)]
+    pub audio: AudioConfig,
+    #[serde(default)]
     pub ui: UiConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
@@ -66,6 +68,53 @@ impl Default for LidarConfig {
         Self {
             enabled: default_lidar_enabled(),
             device: default_lidar_device(),
+        }
+    }
+}
+
+/// Capture-only microphone. The device is an ALSA PCM name, not a pin or a
+/// rate: the sample rate and the VAD gate live in `robot.toml`, and the
+/// `arecord` child is the only thing that knows about libasound.
+#[derive(Clone, Debug, Deserialize)]
+pub struct AudioConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_audio_device")]
+    pub device: String,
+    #[serde(default = "default_audio_directory")]
+    pub directory: PathBuf,
+    #[serde(default = "default_audio_max_files")]
+    pub max_files: u32,
+    #[serde(default = "default_audio_max_total_mb")]
+    pub max_total_mb: u64,
+}
+
+fn default_audio_device() -> String {
+    // The card name comes from the `adau7002-simple` overlay, so a second USB
+    // audio device cannot shift the index.
+    "plughw:CARD=xbotmic,DEV=0".to_owned()
+}
+
+fn default_audio_directory() -> PathBuf {
+    PathBuf::from("/var/lib/xbot/recordings")
+}
+
+fn default_audio_max_files() -> u32 {
+    32
+}
+
+fn default_audio_max_total_mb() -> u64 {
+    64
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            device: default_audio_device(),
+            directory: default_audio_directory(),
+            max_files: default_audio_max_files(),
+            max_total_mb: default_audio_max_total_mb(),
         }
     }
 }
@@ -248,6 +297,20 @@ impl Config {
         if self.lidar.enabled && self.lidar.device.trim().is_empty() {
             return Err("[lidar] device must not be empty while enabled".to_owned());
         }
+        if self.audio.enabled {
+            if self.audio.device.trim().is_empty() {
+                return Err("[audio] device must not be empty while enabled".to_owned());
+            }
+            if !self.audio.directory.is_absolute() {
+                return Err("[audio] directory must be an absolute path".to_owned());
+            }
+            if !(1..=1_024).contains(&self.audio.max_files) {
+                return Err("[audio] max_files must be in 1..=1024".to_owned());
+            }
+            if !(1..=4_096).contains(&self.audio.max_total_mb) {
+                return Err("[audio] max_total_mb must be in 1..=4096".to_owned());
+            }
+        }
         if self.ui.name.trim().is_empty() {
             return Err("[ui] name must not be empty".to_owned());
         }
@@ -323,6 +386,31 @@ name = "XBOT bench"
         let config = Config::parse(sample()).unwrap();
         assert!(!config.recording.enabled);
         assert_eq!(config.recording.directory, "/var/lib/xbot/runs");
+    }
+
+    #[test]
+    fn audio_is_off_and_uses_the_named_card_until_configured() {
+        let config = Config::parse(sample()).unwrap();
+        assert!(!config.audio.enabled);
+        assert_eq!(config.audio.device, "plughw:CARD=xbotmic,DEV=0");
+        assert_eq!(
+            config.audio.directory,
+            PathBuf::from("/var/lib/xbot/recordings")
+        );
+    }
+
+    #[test]
+    fn an_enabled_audio_section_needs_a_device_and_an_absolute_directory() {
+        let text = format!("{}\n[audio]\nenabled = true\ndevice = \"\"\n", sample());
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[audio] device"), "{error}");
+
+        let text = format!(
+            "{}\n[audio]\nenabled = true\ndevice = \"plughw:0,0\"\ndirectory = \"recordings\"\n",
+            sample()
+        );
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[audio] directory"), "{error}");
     }
 
     #[test]
