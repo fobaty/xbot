@@ -39,7 +39,7 @@ const ERROR_CHARS: usize = 200;
 const CLIP_PREFIX: &str = "clip-";
 const CLIP_SUFFIX: &str = ".wav";
 /// Noise sessions live in their own subdirectory so the clip quota cannot drop
-/// a night log and a CSV download cannot be confused with a WAV clip.
+/// a noise log and a CSV download cannot be confused with a WAV clip.
 const NOISE_DIR: &str = "noise";
 const NOISE_PREFIX: &str = "noise-";
 const NOISE_SUFFIX: &str = ".csv";
@@ -49,7 +49,7 @@ const NOISE_MIN_HOURS: f32 = 1.0 / 60.0;
 const NOISE_MAX_HOURS: f32 = 12.0;
 const NOISE_MAX_FILES: usize = 16;
 const NOISE_MAX_BYTES: u64 = 64 * 1024 * 1024;
-/// The chart does not need one point per second: a twelve-hour night becomes
+/// The chart does not need one point per second: a twelve-hour session becomes
 /// 900 buckets of 48 s, each keeping the crest of its own seconds.
 const NOISE_POINT_MAX: usize = 900;
 /// Event clips sit next to the CSV, named so the two quotas never touch each
@@ -99,7 +99,7 @@ pub struct AudioStatus {
     pub noise: NoiseStatus,
 }
 
-/// A night noise log writes one CSV row per second: wall clock, elapsed time,
+/// A noise log writes one CSV row per second: wall clock, elapsed time,
 /// RMS level, peak level and whether the VAD called it speech. A row also names
 /// the event clip that started during that second, if any. The clips hold the
 /// sound; the CSV holds the timeline.
@@ -595,7 +595,7 @@ impl Audio {
         }
     }
 
-    /// Reads the night CSV as a downsampled timeline for the chart. Rows are
+    /// Reads the noise CSV as a downsampled timeline for the chart. Rows are
     /// located by header name, so a file from an older build without the local
     /// timestamp still loads.
     pub async fn read_noise_points(&self, name: &str) -> Result<NoisePoints, AudioError> {

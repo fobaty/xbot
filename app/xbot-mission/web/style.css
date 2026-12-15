@@ -237,10 +237,10 @@ input:focus, select:focus, button:focus-visible {
 /* ARM and DISARM sit in the card head, so the drive surface starts with the
    gauges instead of a full-width button bar; the lease keeps its own line on a
    phone through the ellipsis rather than pushing the buttons. */
-.drive-head { display: grid; grid-template-columns: auto auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
+.drive-head { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 8px; }
 .drive-head #lease { text-align: right; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* Pack voltage rides with the title and the buttons: the head row already
-   wraps around them on a phone, so a dedicated tile would only cost height. */
+/* Pack voltage lives in the header so it stays visible on every view: the
+   drive head already carries the lease and arm buttons on a phone. */
 .bat { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .bat b { font-weight: 600; }
 .arm-row { display: flex; gap: 6px; }
@@ -363,8 +363,8 @@ input:focus, select:focus, button:focus-visible {
 
 /* The drive card carries the chassis telemetry too. Attitude already lives on
    the gyro gauge, so the wheels ride beside the stick instead of in their own
-   card. State lives in the header chip, the pack next to the buttons and the
-   fault total in the fault row, so nothing here repeats. */
+   card. State and pack voltage live in the header and the fault total in the
+   fault row, so nothing here repeats. */
 .control-card { gap: 7px; }
 .control-card .small { font-size: 11px; }
 

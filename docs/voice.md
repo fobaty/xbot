@@ -35,10 +35,10 @@ The mission computer owns a capture-only I2S microphone:
 | Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips/:name` downloads it |
 | Noise log | `POST /api/audio/noise/start` writes one CSV row per second with a local timestamp and cuts event clips to `recordings/noise`; `GET /api/audio/noise/:name` downloads the CSV and `GET /api/audio/noise/:name/points` serves the downsampled timeline the card charts |
 | Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb`; noise files have their own quota |
-| UI | Settings page card with level, speech flag, counters, a record button and the night log controls |
+| UI | Settings page card with level, speech flag, counters, a record button and the noise log controls |
 | Failure | A missing device or unwritable directory is shown and retried; the robot keeps balancing |
 
-### 2.1 Night noise log
+### 2.1 Noise log
 
 The noise log exists to answer "when did the room get loud" and to keep the
 sound of that moment. It writes a CSV row per second with the UTC millisecond,
@@ -60,7 +60,7 @@ loads and charts without it.
 The card draws the session as a timeline that scrolls in time: RMS within a
 band up to the crest of each bucket, the dBFS scale on the left, local clock
 labels under the hours, and a red tick for every event clip. Clicking a tick
-opens that clip. The page asks for a downsampled series, so a twelve-hour night
+opens that clip. The page asks for a downsampled series, so a twelve-hour session
 stays one small request rather than a megabyte of CSV.
 
 An event clip is cut when the frame level stays 400 ms above the room baseline
@@ -79,11 +79,11 @@ under `/var/lib/xbot/recordings/noise` and can be removed with `rm`; a delete
 action on the card is not implemented yet.
 
 A service restart ends the session: the CSV keeps every row written before the
-restart, but the page forgets the name because sessions live in memory. For an
-overnight run, start the log after the last deploy of the day.
+restart, but the page forgets the name because sessions live in memory. For a
+long run, start the log after the last deploy of the day.
 
-The microphone is on the Pi's 3V3 rail, so a night run needs the Pi awake for
-the whole session. Powering the robot from its pack overnight drains the pack;
+The microphone is on the Pi's 3V3 rail, so a long run needs the Pi awake for
+the whole session. Powering the robot from its pack for hours drains the pack;
 use a bench supply or a mains PSU with the drive stage off, and remember that
 the microphone stops when the Pi stops.
 
@@ -171,7 +171,7 @@ Two consequences are worth stating now:
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| V1 | Pi capture, VAD, bounded clips, night noise log, page card | this build; INMP441 and card `xbotmic` verified on the Pi 2026-12-14 |
+| V1 | Pi capture, VAD, bounded clips, noise log, page card | this build; INMP441 and card `xbotmic` verified on the Pi 2026-12-14 |
 | V2 | STT and intent on the cognition host, text answers on the page | no motor path |
 | V3 | Wake word and TTS playback | speaker and AEC measured |
 | V4 | Speaker enrolment and array | far-field accuracy recorded |

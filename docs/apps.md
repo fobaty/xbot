@@ -267,7 +267,7 @@ script.
 | `events` | Publish the listed topics | Available to tasks; app execution arrives with A10 |
 | `motion` | Propose setpoints inside an operator lease | Not grantable until §11 |
 | `led` | Set status or effect | Not implemented |
-| `audio` | Speak or record | Not implemented; the mission service has a capture-only path outside the app runtime (meter, clips, night noise log), see [`voice.md`](voice.md) |
+| `audio` | Speak or record | Not implemented; the mission service has a capture-only path outside the app runtime (meter, clips, noise log), see [`voice.md`](voice.md) |
 | `camera` | Snapshot or stream | Not implemented |
 | `storage` | Read/write a named subdirectory | Not implemented |
 | `net` | Call an allowlisted host | Not implemented |

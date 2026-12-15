@@ -206,7 +206,7 @@ xbot/
     ├── hardware.md
     ├── bom.md
     ├── lidar.md            # sensor facts, wire format, driver and bench plan
-    ├── voice.md            # audio boundary, capture and night noise log, wake and skills plan
+    ├── voice.md            # audio boundary, capture and noise log, wake and skills plan
     ├── navigation.md       # pose, odometry, mapping, records
     ├── protocol.md
     ├── safety.md
@@ -252,7 +252,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/bom.md`](docs/bom.md) | Part counts and owned parts |
 | [`docs/protocol.md`](docs/protocol.md) | Every byte on every link |
 | [`docs/lidar.md`](docs/lidar.md) | Spinning LiDAR: sensor facts, wire format, mounting, driver |
-| [`docs/voice.md`](docs/voice.md) | Audio boundary, capture and night noise log, wake and skills plan |
+| [`docs/voice.md`](docs/voice.md) | Audio boundary, capture and noise log, wake and skills plan |
 | [`docs/navigation.md`](docs/navigation.md) | Pose, odometry, scan-matching, mapping, planning, calibration and recording conventions |
 | [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |
 | [`docs/architecture.md`](docs/architecture.md) | Components, crate split, build order |

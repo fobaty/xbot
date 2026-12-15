@@ -20,7 +20,7 @@ moment the page or the link is lost.
 | `/opt/xbot` | Installed `README.md` and the Wi-Fi manager's saved uplink |
 | `/var/lib/xbot/logs` | Rotating JSONL archive, created by `StateDirectory=xbot` |
 | `/var/lib/xbot/maps` | Saved occupancy maps for `[navigation]` |
-| `/var/lib/xbot/recordings` | Bounded microphone clips, plus the night noise CSV and event clips, created and pruned by the service |
+| `/var/lib/xbot/recordings` | Bounded microphone clips, plus the noise log CSV and event clips, created and pruned by the service |
 | `/var/lib/xbot/tls` | Local CA, HTTPS leaf certificate and private keys, created on first start |
 
 The service binds `0.0.0.0:443` and terminates TLS itself. It runs on a local
@@ -220,7 +220,7 @@ device = "plughw:CARD=xbotmic,DEV=0"
 
 Without it the service reports `disabled` on the Settings card and never starts
 `arecord`. The rate, VAD gate and clip cap come from `robot.toml [audio]` and
-need a rebuild to change. Night noise logs use the same capture task and are
+need a rebuild to change. Noise logs use the same capture task and are
 written to `/var/lib/xbot/recordings/noise`: one CSV row per second, stamped
 with the Pi's local time, plus short WAV clips for loud events, capped at 12
 hours. The event threshold comes from `robot.toml [audio] noise_event_*` and
@@ -463,7 +463,7 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Service restart | Page reconnects; robot is not armed automatically |
 | Microphone absent with `[audio] enabled = true` | Card shows `error` with the `arecord` reason and retries; balance and mission control unaffected |
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |
-| Night log running | One CSV row per second with the Pi's local time; a loud event adds a clip under `recordings/noise`, pruned separately from the request clips |
+| Noise log running | One CSV row per second with the Pi's local time; a loud event adds a clip under `recordings/noise`, pruned separately from the request clips |
 | Service restart while logging | Earlier rows stay in the CSV, but the page loses the session name; start a new log |
 
 ## Limitations

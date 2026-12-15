@@ -36,11 +36,11 @@ the 30-minute LiDAR soak, the `[geometry]` bench measurements and a room run are
 still pending, and nothing in that path can arm the robot or enter the balance
 loop. The mission service also captures a capture-only I2S microphone
 (`[audio]`, [`voice.md`](voice.md)): level, a VAD gate, bounded WAV clips and a
-night noise log through `arecord`, under the same rule that audio never arms and
+noise log through `arecord`, under the same rule that audio never arms and
 never sets a setpoint. The INMP441 and ALSA card `xbotmic` are verified on the
-Pi as of 2026-12-14, including a night session that writes the local-time CSV,
+Pi as of 2026-12-14, including a session that writes the local-time CSV,
 event clips and scrollable chart; deciding whether a loud event was snoring
-still needs a later classifier. The Settings card starts the night log for 1-12
+still needs a later classifier. The Settings card starts the noise log for 1-12
 hours, charts the session against local time and opens each event clip. The
 radio is bound, its `[radio]` map and arm interlock are calibrated,
 its handset telemetry (`RxBt`, `FM`) is verified, reverse is available on the

@@ -37,7 +37,7 @@ enabled = true
 device = "plughw:CARD=xbotmic,DEV=0"
 # Clips are pruned to the newest max_files and max_total_mb. An unwritable
 # directory leaves capture running and reports the storage error on the page.
-# Night noise logs go to directory/noise: one CSV row per second plus short WAV
+# Noise logs go to directory/noise: one CSV row per second plus short WAV
 # clips for loud events. Both keep their own quota, separate from the clips.
 directory = "/var/lib/xbot/recordings"
 max_files = 32

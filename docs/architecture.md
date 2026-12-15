@@ -9,7 +9,7 @@ VL53L5CX ──I2C0─────────────┤
 USB ──CDC-ACM────────────────┼──> Pico 2 W ──USART2──> STM32F103 ──> hub motors
 RPi ──PIO UART───────────────┘         │
   ├── web UI / AP+STA                  └──> telemetry / blackbox / defmt
-  └── LiDAR (USB) · maps · navigation · I2S mic (capture, night noise log)
+  └── LiDAR (USB) · maps · navigation · I2S mic (capture, noise log)
 ```
 
 The Pico is the only real-time bridge and safety authority. It runs the
@@ -42,7 +42,7 @@ setpoint, a limit or the arm decision.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested; owns the ToF gate |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
-| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive, LiDAR USB task, in-process navigation pump, capture-only audio and night noise log |
+| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive, LiDAR USB task, in-process navigation pump, capture-only audio and noise log |
 | `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
 | `xbot-lidar` | `app/xbot-lidar/` | I/O-free STL-27L frame parser and revolution builder; no dependencies, `forbid(unsafe_code)` |
 | `xbot-nav-core` | `app/xbot-nav-core/` | I/O-free odometry, scan matching, occupancy map, localisation, planning and following; no dependencies, `forbid(unsafe_code)` |

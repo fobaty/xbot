@@ -219,9 +219,9 @@ let swdInFlight = false;
 let audioInFlight = false;
 let audioRecording = false;
 let noiseBusy = false;
-// The night chart redraws from a downsampled timeline. Fetch it only when the
+// The noise chart redraws from a downsampled timeline. Fetch it only when the
 // row count moves, and keep the view pinned to the newest row unless the
-// operator scrolled back into the night.
+// operator scrolled back into the session.
 let noiseChartName = null;
 let noiseChartRows = -1;
 let noiseChartAt = 0;
@@ -2614,8 +2614,8 @@ async function recordClip() {
   }
 }
 
-// A night log stores levels only. The page shows the same summary the CSV
-// carries, so an overnight run can be checked without downloading anything.
+// A noise log stores levels only. The page shows the same summary the CSV
+// carries, so a long session can be checked without downloading anything.
 function renderNoise(noise, available = true) {
   syncNoiseChart(noise);
   if (!noise) {
@@ -2627,7 +2627,7 @@ function renderNoise(noise, available = true) {
     ui.noiseRange.textContent = "--";
     ui.noiseSpeech.textContent = "0 s";
     ui.noiseEvents.textContent = "0";
-    ui.noiseToggle.textContent = "Start night log";
+    ui.noiseToggle.textContent = "Start noise log";
     ui.noiseToggle.dataset.active = "0";
     ui.noiseToggle.disabled = !loggedIn || noiseBusy || !available;
     ui.noiseHours.disabled = !available;
@@ -2647,11 +2647,11 @@ function renderNoise(noise, available = true) {
       })
     : "--";
   ui.noiseToggle.dataset.active = active ? "1" : "0";
-  ui.noiseToggle.textContent = active ? "Stop night log" : "Start night log";
+  ui.noiseToggle.textContent = active ? "Stop noise log" : "Start noise log";
   ui.noiseToggle.disabled = !loggedIn || noiseBusy || (!available && !active);
   ui.noiseHours.disabled = active || noiseBusy || !available;
   // The select shows what the running session asked for, not the 8 h default,
-  // so the card never claims a shorter night than the one being written.
+  // so the card never claims a shorter session than the one being written.
   const targetHours = Math.round((Number(noise.targetSeconds) || 0) / 3600);
   if (targetHours > 0 && String(targetHours) !== ui.noiseHours.value) {
     ui.noiseHours.value = String(targetHours);
@@ -2760,7 +2760,7 @@ function syncNoiseChart(noise) {
     noiseChartFollow = true;
   }
   const rows = Number(noise.rows) || 0;
-  // Parsing the whole night CSV costs the Pi a blocking read, so the chart
+  // Parsing the whole noise CSV costs the Pi a blocking read, so the chart
   // asks at most every fifteen seconds, not once per polled row.
   if (!switched && now - noiseChartAt < 15000) return;
   if (!switched && noiseChartData && rows === noiseChartRows) return;
