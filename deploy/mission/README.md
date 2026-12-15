@@ -230,6 +230,18 @@ retried while the access point serves clients: restart `xbot-wifi` to return to
 station-first. `--force-ap` disconnects the station and serves the hotspot
 regardless of saved networks; `--force` reconnects a saved uplink from scratch.
 
+Joining or switching the uplink from the page restarts `xbot-wifi` once, because
+the access point has to move to the station's new channel; an AP left on the old
+channel drops every client. The restart is in the journal and takes the AP down
+for a few seconds, so a browser served by the AP reconnects after it.
+
+Every profile the page creates stores its PSK in
+`/etc/NetworkManager/system-connections` with `psk-flags` 0. A profile that kept
+the passphrase in an agent keyring (`psk-flags` 1 or 2) can never be activated by
+this deployment, because every `nmcli` call runs with stdin closed; the page then
+reports that the profile has no saved password and prefills the Join form, which
+rewrites the profile with the secret.
+
 ```sh
 # /etc/xbot/network.conf
 SSID=XBOT_C15D            # access point name
@@ -414,6 +426,8 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Saved uplink reachable | Robot joins the LAN and serves `XBOT_XXXX` on `uap0` on the same channel |
 | AP client associates | BSSID stays stable, DHCP lease arrives, page loads through the AP |
 | Wrong uplink password | Hotspot appears; journal names the failed profile |
+| Saved profile without a stored PSK | Switch reports `… has no saved password`, the Join form is prefilled; joining repairs the profile |
+| Uplink switched from the page | `xbot-wifi` restarts once, the AP moves to the new channel, clients reconnect |
 | AP activation fails | Radio is power-cycled once and retried; journal shows the retry |
 | Uplink lost after boot | Hotspot starts after 60 s without a usable uplink and is not recreated |
 | Browser hidden or closed while armed | Mission lease expires; Pico disarms mission authority |
@@ -434,8 +448,9 @@ Run with the wheels lifted and the pack disconnect within reach.
 - On the Zero 2 W the access point is stable only while the watchdog leaves an
   active AP alone. Rerunning `wifi_hotspot_manager.sh` resets `uap0`, changes its
   BSSID and drops every client; `xbot-wifi-watchdog.service` therefore never
-  reruns the manager while an AP is active. A manual `systemctl restart
-  xbot-wifi` still resets the AP once.
+  reruns the manager while an AP is active. Joining or switching the uplink from
+  the page restarts `xbot-wifi` once for the new channel, and so does a manual
+  `systemctl restart xbot-wifi`.
 - `xbot-wifi.service` is a oneshot unit: it selects the uplink or the hotspot
   once at boot. `xbot-wifi-watchdog.service` only fails over from station to
   hotspot, never back: restart `xbot-wifi` after moving the robot to another

@@ -3166,6 +3166,12 @@ async function activateProfile(button, uuid, ssid) {
   } catch (error) {
     if (error.message !== "unauthorized") {
       ui.profilesStatus.textContent = error.message;
+      // A profile that kept its passphrase in a keyring cannot be activated
+      // from here; the join form is the only place that can supply one.
+      if (error.message.includes("no saved password")) {
+        ui.netSsid.value = ssid;
+        ui.netPassword.focus();
+      }
       button.disabled = false;
     }
   }

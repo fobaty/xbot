@@ -358,9 +358,13 @@ pub async fn activate_profile(uuid: &str) -> Result<String, String> {
         .await
         .map_err(|error| format!("cannot run nmcli: {error}"))?;
     if output.status.success() {
+        // The access point the manager built follows the station channel, and
+        // this station just moved to another one.
+        refresh_access_point().await;
         Ok(format!("connected to {}", profile.ssid))
     } else {
-        Err(command_error(&output))
+        let message = command_error(&output);
+        Err(missing_secret(&profile.ssid, &message).unwrap_or(message))
     }
 }
 
@@ -475,9 +479,105 @@ pub async fn connect(ssid: &str, password: &str) -> Result<String, String> {
         .await
         .map_err(|error| format!("cannot run nmcli: {error}"))?;
     if output.status.success() {
+        store_secret(ssid, password).await;
+        refresh_access_point().await;
         Ok(format!("connected to {ssid}"))
     } else {
         Err(command_error(&output))
+    }
+}
+
+/// UUID of the saved station profile for `ssid`; the active entry wins when the
+/// SSID is saved more than once.
+async fn station_uuid(ssid: &str) -> Option<String> {
+    let mut profiles = saved_profiles().await.ok()?;
+    profiles.retain(|profile| profile.ssid == ssid);
+    profiles.sort_by_key(|profile| std::cmp::Reverse(profile.active));
+    profiles.into_iter().next().map(|profile| profile.uuid)
+}
+
+/// Puts the passphrase into the root-only keyfile. NetworkManager leaves the
+/// secret in an agent keyring when a profile carries `psk-flags` 1 or 2, and
+/// every activation path in this deployment runs `nmcli` with stdin closed, so
+/// such a profile can never come up again. Writing the secret with flags 0
+/// makes the profile self-contained without asking the operator to retype it.
+async fn store_secret(ssid: &str, password: &str) {
+    if password.is_empty() {
+        return;
+    }
+    let Some(uuid) = station_uuid(ssid).await else {
+        log::warn!("no saved profile for {ssid} after connecting");
+        return;
+    };
+    let key_mgmt = value(&[
+        "-g",
+        "802-11-wireless-security.key-mgmt",
+        "connection",
+        "show",
+        &uuid,
+    ])
+    .await
+    .unwrap_or_default();
+    let Some(property) = secret_property(&key_mgmt) else {
+        log::warn!("profile {uuid} uses {key_mgmt:?}; the secret is not stored");
+        return;
+    };
+    let secret = format!("802-11-wireless-security.{property}");
+    let flags = format!("{secret}-flags");
+    if let Err(error) = run(&[
+        "connection",
+        "modify",
+        &uuid,
+        &secret,
+        password,
+        &flags,
+        "0",
+    ])
+    .await
+    {
+        log::warn!("cannot store the {ssid} secret: {error}");
+    }
+}
+
+/// Security property that holds the passphrase for `key_mgmt`. Enterprise
+/// profiles need credentials the page does not collect, so they stay as they
+/// are.
+fn secret_property(key_mgmt: &str) -> Option<&'static str> {
+    match key_mgmt.trim() {
+        "wpa-psk" => Some("psk"),
+        "sae" => Some("sae-password"),
+        _ => None,
+    }
+}
+
+/// Rewrites NetworkManager's keyring verdict into an instruction. The page is
+/// the only place that collects a passphrase, so it has to know that the
+/// profile cannot be repaired from here.
+fn missing_secret(ssid: &str, message: &str) -> Option<String> {
+    let message = message.to_lowercase();
+    let missing =
+        message.contains("secrets were required") || message.contains("not given in 'passwd-file'");
+    missing
+        .then(|| format!("'{ssid}' has no saved password: enter it under Join network to store it"))
+}
+
+/// Rebuilds the access point after the station moved to another channel.
+///
+/// The manager derives the AP channel from the live station link at start-up,
+/// so switching profiles leaves `uap0` on the old channel and every client
+/// drops. Restarting the unit runs the manager again and re-creates the AP on
+/// the new channel; `--no-block` keeps the HTTP answer independent from the
+/// start timeout of this oneshot unit.
+async fn refresh_access_point() {
+    match Command::new("systemctl")
+        .args(["--no-block", "restart", "xbot-wifi"])
+        .stdin(Stdio::null())
+        .output()
+        .await
+    {
+        Ok(output) if output.status.success() => {}
+        Ok(output) => log::warn!("cannot refresh the access point: {}", output.status),
+        Err(error) => log::warn!("cannot run systemctl: {error}"),
     }
 }
 
@@ -1032,5 +1132,25 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
         assert_eq!(signal_percent(-75), 50);
         assert_eq!(signal_percent(-100), 0);
         assert_eq!(signal_percent(-110), 0);
+    }
+
+    #[test]
+    fn missing_secrets_become_a_repair_instruction() {
+        let nmcli = "Warning: password for '802-11-wireless-security.psk' not given in \
+                     'passwd-file' and nmcli cannot ask without '--ask' option.\n\
+                     Error: Connection activation failed: Secrets were required, but not \
+                     provided";
+        let message = missing_secret("Towersemi-guest", nmcli).unwrap();
+        assert!(message.contains("Towersemi-guest"));
+        assert!(message.contains("no saved password"));
+        assert!(missing_secret("lab", "Error: unknown connection ''.").is_none());
+    }
+
+    #[test]
+    fn secrets_are_written_for_the_matching_key_management() {
+        assert_eq!(secret_property("wpa-psk"), Some("psk"));
+        assert_eq!(secret_property(" sae "), Some("sae-password"));
+        assert_eq!(secret_property("wpa-eap"), None);
+        assert_eq!(secret_property(""), None);
     }
 }
