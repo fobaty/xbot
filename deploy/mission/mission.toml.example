@@ -5,8 +5,15 @@
 
 [server]
 # Reachable on the local AP, the uplink LAN and a direct Ethernet link.
-bind = "0.0.0.0:8080"
+# The service terminates TLS itself on port 443.
+bind = "0.0.0.0:443"
 password = "replace-with-at-least-8-characters"
+# On first start the service creates a local CA and signs a leaf certificate
+# in this directory; trust tls_dir/ca.pem on every browser that opens the UI.
+tls_dir = "/var/lib/xbot/tls"
+# Names and addresses placed in the leaf certificate. Add the uplink LAN
+# address when the page is opened through a router instead of the hotspot.
+tls_names = ["xbot.local", "localhost", "192.168.11.1", "127.0.0.1"]
 
 [link]
 # Raspberry Pi primary UART: GPIO14 TX / GPIO15 RX, with the Bluetooth overlay

@@ -1,9 +1,9 @@
-//! HTTP surface and embedded single-page UI.
+//! HTTPS surface and embedded single-page UI.
 //!
-//! The page is served from the same origin as the API, sessions live in an
-//! `HttpOnly`, `SameSite=Strict` cookie and every mutating endpoint requires a
-//! valid session. Control requests are deliberately small JSON bodies; there
-//! is no generic "set motor" endpoint.
+//! The page is served from the same origin as the API over TLS, sessions live
+//! in an `HttpOnly`, `SameSite=Strict`, `Secure` cookie and every mutating
+//! endpoint requires a valid session. Control requests are deliberately small
+//! JSON bodies; there is no generic "set motor" endpoint.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -15,6 +15,8 @@ use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use axum_server::tls_rustls::RustlsConfig;
+use axum_server::Handle;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioError;
@@ -22,6 +24,7 @@ use crate::network;
 use crate::protocol::HomeMode;
 use crate::state::{ControlError, MissionState};
 use crate::swd;
+use crate::tls::TlsPaths;
 
 const SESSION_COOKIE: &str = "xbot_session";
 
@@ -66,18 +69,6 @@ pub fn router(state: Arc<MissionState>) -> Router {
         )
         .route("/api/network/profiles/delete", post(network_profile_delete))
         .with_state(state)
-}
-
-pub async fn serve(
-    listener: tokio::net::TcpListener,
-    state: Arc<MissionState>,
-) -> std::io::Result<()> {
-    axum::serve(
-        listener,
-        router(state).into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(shutdown_signal())
-    .await
 }
 
 async fn shutdown_signal() {
@@ -149,6 +140,37 @@ mod tests {
             HeaderValue::from_static("xbot_session=test-token"),
         );
         headers
+    }
+
+    #[tokio::test]
+    async fn session_cookies_are_secure() {
+        let state = state();
+        let response = login(
+            State(state.clone()),
+            Json(LoginRequest {
+                password: "test-password".to_owned(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(cookie.contains("; Secure"), "{cookie}");
+        assert!(cookie.contains("HttpOnly"), "{cookie}");
+        assert!(cookie.contains("SameSite=Strict"), "{cookie}");
+
+        let response = logout(State(state), HeaderMap::new()).await;
+        let cookie = response
+            .headers()
+            .get(header::SET_COOKIE)
+            .unwrap()
+            .to_str()
+            .unwrap();
+        assert!(cookie.contains("; Secure"), "{cookie}");
     }
 
     #[tokio::test]
@@ -342,7 +364,7 @@ async fn login(
         return api_error(StatusCode::UNAUTHORIZED, "invalid password");
     }
     let token = state.create_session().await;
-    let cookie = format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/");
+    let cookie = format!("{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Secure");
     let mut response = Json(LoginResponse { ok: true }).into_response();
     match HeaderValue::from_str(&cookie) {
         Ok(value) => {
@@ -357,7 +379,7 @@ async fn logout(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> R
     if let Some(token) = session_token(&headers) {
         state.remove_session(&token).await;
     }
-    let cookie = format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0");
+    let cookie = format!("{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0; Secure");
     let mut response = Json(LoginResponse { ok: true }).into_response();
     if let Ok(value) = HeaderValue::from_str(&cookie) {
         response.headers_mut().append(header::SET_COOKIE, value);
@@ -884,8 +906,23 @@ struct ErrorBody {
 }
 
 /// Binds the configured address. Kept here so `main` stays a wiring file.
-pub async fn bind(state: Arc<MissionState>, address: SocketAddr) -> std::io::Result<()> {
-    let listener = tokio::net::TcpListener::bind(address).await?;
-    log::info!("web UI on http://{address}");
-    serve(listener, state).await
+pub async fn bind(
+    state: Arc<MissionState>,
+    address: SocketAddr,
+    tls: &TlsPaths,
+) -> std::io::Result<()> {
+    let config = RustlsConfig::from_pem_file(&tls.cert, &tls.key).await?;
+    let handle = Handle::new();
+    let signal = handle.clone();
+    tokio::spawn(async move {
+        shutdown_signal().await;
+        // Bound the drain so a wedged client cannot hold shutdown past the
+        // supervisor's patience.
+        signal.graceful_shutdown(Some(std::time::Duration::from_secs(5)));
+    });
+    log::info!("web UI on https://{address}");
+    axum_server::bind_rustls(address, config)
+        .handle(handle)
+        .serve(router(state).into_make_service_with_connect_info::<SocketAddr>())
+        .await
 }

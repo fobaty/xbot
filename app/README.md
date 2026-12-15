@@ -195,13 +195,16 @@ touches the mission link.
   the Pico, so a wiring fault or a core left halted by another debugger is
   visible before a flash attempt fails. `[swd] device` and `speed_khz` default
   to the wiring in `docs/wiring.md`.
-- Sessions use an `HttpOnly`, `SameSite=Strict` cookie and a constant-time
-  password check. The service is intended for a local AP or trusted bench LAN,
-  not for internet exposure.
+- Sessions use an `HttpOnly`, `SameSite=Strict`, `Secure` cookie over TLS and a
+  constant-time password check. The service generates a local CA and leaf
+  certificate on first start; the page and API listen on HTTPS. It is intended
+  for a local AP or trusted bench LAN, not for internet exposure.
 
 ```sh
 cargo run -p xbot-mission -- --config deploy/mission/mission.toml.example
-# local test with the example password; open http://127.0.0.1:8080
+# Deployment default is https://<robot-ip> on port 443. For a local test copy
+# the example, set bind = "127.0.0.1:8443" and tls_dir = "target/tmp/tls",
+# then open https://127.0.0.1:8443 after trusting target/tmp/tls/ca.pem.
 ```
 
 The example config is documentation only: `install.sh` generates the real

@@ -211,8 +211,9 @@ if [[ ! -f ${CONFIG_DIR}/mission.toml ]]; then
   password=$(random_secret 24)
   cat >"${CONFIG_DIR}/mission.toml" <<EOF
 [server]
-bind = "0.0.0.0:8080"
+bind = "0.0.0.0:443"
 password = "${password}"
+tls_names = ["xbot.local", "localhost", "192.168.11.1", "127.0.0.1"]
 
 [link]
 device = "/dev/serial0"
@@ -229,6 +230,14 @@ name = "XBOT"
 EOF
   chmod 0600 "${CONFIG_DIR}/mission.toml"
   log "created ${CONFIG_DIR}/mission.toml with a generated web password"
+fi
+
+# Older installs bound plain HTTP on 8080. Move only that exact default to the
+# HTTPS port so custom bind addresses are left alone.
+if grep -qx 'bind = "0.0.0.0:8080"' "${CONFIG_DIR}/mission.toml"; then
+  sed -i 's/^bind = "0\.0\.0\.0:8080"$/bind = "0.0.0.0:443"/' "${CONFIG_DIR}/mission.toml"
+  chmod 0600 "${CONFIG_DIR}/mission.toml"
+  log "moved the web UI from port 8080 to HTTPS port 443 in ${CONFIG_DIR}/mission.toml"
 fi
 
 configure_uart
@@ -272,8 +281,9 @@ if command -v systemctl >/dev/null 2>&1; then
   report_network "${ap_ssid}" "${ap_gateway}"
 fi
 
-log "installed. Web UI: http://<robot-ip>:8080"
+log "installed. Web UI: https://<robot-ip>"
 log "web password:   ${password}"
+log "local CA:       /var/lib/xbot/tls/ca.pem (trust it on clients)"
 log "AP:             ${ap_ssid} / ${ap_password}"
 log "config:         ${CONFIG_DIR}/mission.toml (mode 0600)"
 if [[ ${XBOT_FIRSTRUN:-0} != 1 ]]; then

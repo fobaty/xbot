@@ -129,4 +129,4 @@ bash "${WORK}/bundle/install.sh"
 
 printf '\n'
 printf 'xbot-bootstrap: installed. Reboot once so the UART overlay takes effect.\n'
-printf 'xbot-bootstrap: the web UI then listens on http://<robot-ip>:8080\n'
+printf 'xbot-bootstrap: the web UI then listens on https://<robot-ip>\n'

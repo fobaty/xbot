@@ -38,6 +38,25 @@ pub struct Config {
 pub struct ServerConfig {
     pub bind: String,
     pub password: String,
+    #[serde(default = "default_tls_dir")]
+    pub tls_dir: PathBuf,
+    #[serde(default = "default_tls_names")]
+    pub tls_names: Vec<String>,
+}
+
+fn default_tls_dir() -> PathBuf {
+    PathBuf::from("/var/lib/xbot/tls")
+}
+
+fn default_tls_names() -> Vec<String> {
+    // The default hotspot gateway plus loopback names cover the normal
+    // browser entry points; an uplink address must be added explicitly.
+    vec![
+        "xbot.local".to_owned(),
+        "localhost".to_owned(),
+        "192.168.11.1".to_owned(),
+        "127.0.0.1".to_owned(),
+    ]
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -291,6 +310,22 @@ impl Config {
                 "[server] password must contain at least {MIN_PASSWORD_LEN} characters"
             ));
         }
+        if !self.server.tls_dir.is_absolute() {
+            return Err("[server] tls_dir must be an absolute path".to_owned());
+        }
+        if self.server.tls_names.is_empty() {
+            return Err("[server] tls_names must name at least one host or address".to_owned());
+        }
+        if self
+            .server
+            .tls_names
+            .iter()
+            .any(|name| name.is_empty() || name.bytes().any(|byte| byte.is_ascii_whitespace()))
+        {
+            return Err(
+                "[server] tls_names must contain non-empty names without whitespace".to_owned(),
+            );
+        }
         if self.link.device.trim().is_empty() {
             return Err("[link] device must not be empty".to_owned());
         }
@@ -356,7 +391,7 @@ mod tests {
     fn sample() -> &'static str {
         r#"
 [server]
-bind = "0.0.0.0:8080"
+bind = "0.0.0.0:443"
 password = "correct horse battery"
 
 [link]
@@ -371,7 +406,46 @@ name = "XBOT bench"
     fn a_complete_configuration_parses() {
         let config = Config::parse(sample()).unwrap();
         assert_eq!(config.ui.name, "XBOT bench");
-        assert_eq!(config.bind_address().unwrap().port(), 8080);
+        assert_eq!(config.bind_address().unwrap().port(), 443);
+    }
+
+    #[test]
+    fn tls_defaults_cover_the_hotspot_and_loopback() {
+        let config = Config::parse(sample()).unwrap();
+        assert_eq!(config.server.tls_dir, PathBuf::from("/var/lib/xbot/tls"));
+        assert_eq!(
+            config.server.tls_names,
+            vec![
+                "xbot.local".to_owned(),
+                "localhost".to_owned(),
+                "192.168.11.1".to_owned(),
+                "127.0.0.1".to_owned()
+            ]
+        );
+    }
+
+    #[test]
+    fn tls_directory_and_names_are_validated() {
+        let relative = sample().replace(
+            "password = \"correct horse battery\"",
+            "password = \"correct horse battery\"\ntls_dir = \"tls\"",
+        );
+        let error = Config::parse(&relative).unwrap_err();
+        assert!(error.contains("[server] tls_dir"), "{error}");
+
+        let empty = sample().replace(
+            "password = \"correct horse battery\"",
+            "password = \"correct horse battery\"\ntls_names = []",
+        );
+        let error = Config::parse(&empty).unwrap_err();
+        assert!(error.contains("[server] tls_names"), "{error}");
+
+        let spaced = sample().replace(
+            "password = \"correct horse battery\"",
+            "password = \"correct horse battery\"\ntls_names = [\" xbot.local\"]",
+        );
+        let error = Config::parse(&spaced).unwrap_err();
+        assert!(error.contains("[server] tls_names"), "{error}");
     }
 
     #[test]
@@ -491,7 +565,7 @@ name = "XBOT bench"
     fn short_passwords_and_bad_addresses_are_rejected() {
         let short = sample().replace("correct horse battery", "short");
         assert!(Config::parse(&short).is_err());
-        let bad = sample().replace("0.0.0.0:8080", "not-an-address");
+        let bad = sample().replace("0.0.0.0:443", "not-an-address");
         assert!(Config::parse(&bad).is_err());
     }
 }

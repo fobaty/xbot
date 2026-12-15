@@ -19,6 +19,7 @@ mod runlog;
 mod server;
 mod state;
 mod swd;
+mod tls;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -60,6 +61,16 @@ fn main() -> ExitCode {
     }
 
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
+
+    let tls = match tls::provision(&config.server.tls_dir, &config.server.tls_names) {
+        Ok(paths) => paths,
+        Err(message) => {
+            eprintln!("xbot-mission: {message}");
+            return ExitCode::FAILURE;
+        }
+    };
+    log::info!("TLS certificate {}", tls.cert.display());
+    log::info!("local CA certificate {}", tls.ca_cert.display());
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -127,7 +138,7 @@ fn main() -> ExitCode {
             log::info!("navigation disabled in [navigation]");
             None
         };
-        let served = server::bind(state.clone(), address).await;
+        let served = server::bind(state.clone(), address, &tls).await;
         link.abort();
         // Park the motor and drop the map before the process exits; the shared
         // notify wakes both tasks, and a timeout keeps a wedged adapter from
@@ -143,7 +154,7 @@ fn main() -> ExitCode {
         match served {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("xbot-mission: http server failed: {error}");
+                eprintln!("xbot-mission: https server failed: {error}");
                 ExitCode::FAILURE
             }
         }

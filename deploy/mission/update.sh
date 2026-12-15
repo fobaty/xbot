@@ -86,14 +86,16 @@ else
     sudo install -m 0755 \"\$tmp\" /usr/local/bin/xbot-mission
     sudo systemctl restart xbot-mission" <"${binary}"
 
-  # shellcheck disable=SC2016 # $(seq) must run on the Pi, not here.
-  "${ssh_cmd}" "${host}" 'for _ in $(seq 1 20); do
-      if curl -fsS -o /dev/null http://127.0.0.1:8080/healthz; then
+  # shellcheck disable=SC2016 # $(seq) and the port lookup run on the Pi.
+  "${ssh_cmd}" "${host}" 'port=$(sudo sed -n "s/^bind = \".*:\([0-9][0-9]*\)\"$/\1/p" /etc/xbot/mission.toml | head -n 1)
+    port=${port:-443}
+    for _ in $(seq 1 20); do
+      if curl -fsSk -o /dev/null "https://127.0.0.1:${port}/healthz"; then
         echo "xbot-mission is up"
         exit 0
       fi
       sleep 0.5
     done
-    echo "xbot-mission did not answer on 127.0.0.1:8080" >&2
+    echo "xbot-mission did not answer on https://127.0.0.1:${port}" >&2
     exit 1'
 fi

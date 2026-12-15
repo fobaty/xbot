@@ -44,10 +44,15 @@ else
   fi
 
   linker_var="CARGO_TARGET_$(printf '%s' "${TARGET}" | tr '[:lower:]-' '[:upper:]_')_LINKER"
+  target_env=$(printf '%s' "${TARGET}" | tr '-' '_')
   # Zig supplies the musl startup objects, so rustc's self-contained set would
   # duplicate crt1.o at link time.
   if [[ ${linker} == *zig* ]]; then
     export RUSTFLAGS="${RUSTFLAGS:+${RUSTFLAGS} }-C link-self-contained=no"
+    # Crates with C sources (ring) compile through the cc crate, which needs a
+    # target C compiler and archiver rather than just the Rust linker.
+    export "CC_${target_env}=${SOURCE_DIR}/zig-cc.sh"
+    export "AR_${target_env}=${SOURCE_DIR}/zig-ar.sh"
   fi
   echo "cross build for ${TARGET} with ${linker}"
   export "${linker_var}=${linker}"

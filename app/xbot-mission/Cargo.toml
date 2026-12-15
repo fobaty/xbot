@@ -1,6 +1,6 @@
 [package]
 name = "xbot-mission"
-version = "0.1.29"
+version = "0.1.30"
 edition = "2021"
 license = "MIT"
 description = "Raspberry Pi mission-computer web service for XBOT"
@@ -11,11 +11,14 @@ path = "src/main.rs"
 
 [dependencies]
 axum = "0.7"
+axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 env_logger = "0.11"
 log = "0.4"
+rcgen = "0.14"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+time = "0.3"
 tokio = { version = "1", features = ["full"] }
 tokio-serial = "5.5"
 toml = "0.8"
@@ -27,3 +30,8 @@ xbot-record = { path = "../xbot-record" }
 [dev-dependencies]
 # `start_paused` in the LiDAR retry test needs the controllable clock.
 tokio = { version = "1", features = ["test-util"] }
+# The HTTPS test drives a real rustls client against the local CA; versions
+# and the ring provider match the stack axum-server already links.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }

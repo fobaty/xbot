@@ -294,7 +294,7 @@ map is in [`wiring.md`](wiring.md)):
 | Link | PIO UART on the Pico to RPi GPIO14/GPIO15, 8N1, rate in `robot.toml` |
 | Frame | Frozen COBS frame in [`protocol.md`](protocol.md) |
 | Authority | May request mission arming and propose setpoints inside the validity window in `robot.toml`; the Pico applies the safety gate; never commands the motors |
-| Network | AP fallback and optional uplink through NetworkManager; web UI on port 8080 |
+| Network | AP fallback and optional uplink through NetworkManager; web UI over HTTPS on port 443 |
 | Perception | LDROBOT STL-27L on the USB OTG port through its CP2102 adapter (`10c4:ea60`, `/dev/xbot-lidar`); one-way UART at 921 600 8N1, see [`lidar.md`](lidar.md) |
 | Audio input | INMP441-class mono I2S microphone on GPIO18/19/20, card `xbotmic`; capture-only, bounded WAV clips plus the night noise log (local-time CSV, event clips, chart) through `arecord`; see [`voice.md`](voice.md) |
 | Deployment | [`deploy/mission/`](../deploy/mission/README.md): first-boot install, systemd units, provisioning |

@@ -21,9 +21,33 @@ moment the page or the link is lost.
 | `/var/lib/xbot/logs` | Rotating JSONL archive, created by `StateDirectory=xbot` |
 | `/var/lib/xbot/maps` | Saved occupancy maps for `[navigation]` |
 | `/var/lib/xbot/recordings` | Bounded microphone clips, plus the night noise CSV and event clips, created and pruned by the service |
+| `/var/lib/xbot/tls` | Local CA, HTTPS leaf certificate and private keys, created on first start |
 
-The service binds `0.0.0.0:8080` by default. It has no TLS because it runs on a
-local AP or a trusted bench LAN; do not expose the port to the internet.
+The service binds `0.0.0.0:443` and terminates TLS itself. It runs on a local
+AP or a trusted bench LAN; do not expose the port to the internet.
+
+On first start it generates a local ECDSA P-256 CA in `/var/lib/xbot/tls` and
+signs a leaf certificate for `tls_names` (default `xbot.local`, `localhost`,
+`192.168.11.1`, `127.0.0.1`). The leaf is valid for 396 days and is re-signed
+at startup once it is older than 300 days, so the CA stays stable. If the page
+is opened through an uplink LAN address, add that address to `tls_names` and
+restart the service.
+
+Browsers warn until they trust the local CA; the private key never leaves the
+Pi, and every client that installs the CA trusts only the robot's certificates.
+Copy `/var/lib/xbot/tls/ca.pem` from the Pi and install it as a trusted root:
+
+- macOS: `sudo security add-trusted-cert -d -r trustRoot -k /Library/Keychains/System.keychain ca.pem`
+- iOS/iPadOS: AirDrop or email `ca.pem` (rename to `ca.crt` if the import is
+  refused), install the profile, then enable it under Settings > General >
+  About > Certificate Trust Settings.
+- Android: Settings > Security > Encryption & credentials > Install a
+  certificate > CA certificate.
+- Linux/Windows: import it into the system trust store or the browser's
+  trusted roots.
+
+Renaming or regenerating the CA (for example after deleting `/var/lib/xbot/tls`)
+invalidates the trust installed on every client.
 
 ## Prerequisites
 
@@ -49,7 +73,10 @@ Produces `deploy/mission/bundle/` and
 `deploy/mission/dist/xbot-mission-<version>-aarch64.tar.gz`. The default target
 is `aarch64-unknown-linux-musl`, so the binary has no runtime library
 dependencies. The script uses `aarch64-linux-gnu-gcc` when present, otherwise
-Zig's C compiler through `zig-linker.sh`. Set `XBOT_LINKER` to override.
+Zig's C compiler through `zig-linker.sh`. Set `XBOT_LINKER` to override. When
+Zig is selected, `zig-cc.sh` and `zig-ar.sh` also provide the target C compiler
+and archiver that `ring` needs through the `cc` crate; with a GNU cross
+toolchain set `CC_aarch64_unknown_linux_musl` to that compiler.
 
 On an aarch64 Linux host the script builds natively and skips the cross linker.
 
@@ -286,14 +313,14 @@ configuration or after moving the robot to another router.
 ```sh
 systemctl status xbot-mission xbot-wifi xbot-wifi-watchdog
 journalctl -u xbot-mission -f
-curl -s http://127.0.0.1:8080/healthz
+curl -s --cacert /var/lib/xbot/tls/ca.pem https://127.0.0.1/healthz
 ```
 
 `xbot-mission.service` runs as root because `nmcli` needs to manage
 NetworkManager profiles, but it keeps `ProtectSystem=strict`,
-`NoNewPrivileges=yes`, `PrivateTmp=yes` and a single writable path for
-NetworkManager profiles. The serial device and `/etc/xbot/mission.toml` are
-read-only inputs.
+`NoNewPrivileges=yes`, `PrivateTmp=yes`, writable state under `/var/lib/xbot`
+and a writable path for NetworkManager profiles. The serial device and
+`/etc/xbot/mission.toml` are read-only inputs.
 
 The unit restarts on crash. Uptime, link counters, CRC errors, reconnects and
 the last error are visible in the web UI. `/healthz` is a small probe: it
