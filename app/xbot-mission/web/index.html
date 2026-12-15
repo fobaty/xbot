@@ -299,6 +299,15 @@
             level. A clip is cut when the room rises well above its baseline;
             the row names the clip.
           </p>
+          <div class="noise-chart">
+            <div class="noise-yaxis" aria-hidden="true">
+              <span>0</span><span>-30</span><span>-60</span><span>-90</span>
+            </div>
+            <div id="noise-chart-scroll" class="noise-chart-scroll">
+              <canvas id="noise-chart"></canvas>
+            </div>
+          </div>
+          <p id="noise-chart-note" class="muted small">No rows yet.</p>
           <div class="mb-rows">
             <div class="mb-row"><span>elapsed</span><b id="noise-elapsed">--</b></div>
             <div class="mb-row"><span>rows</span><b id="noise-rows">0</b></div>

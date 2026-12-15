@@ -173,6 +173,9 @@ const ui = {
   noiseToggle: el("noise-toggle"),
   noiseDownload: el("noise-download"),
   noiseEventLink: el("noise-event-link"),
+  noiseChart: el("noise-chart"),
+  noiseChartScroll: el("noise-chart-scroll"),
+  noiseChartNote: el("noise-chart-note"),
   noiseStatus: el("noise-status"),
   noiseError: el("noise-error"),
   settings: el("settings"),
@@ -216,6 +219,15 @@ let swdInFlight = false;
 let audioInFlight = false;
 let audioRecording = false;
 let noiseBusy = false;
+// The night chart redraws from a downsampled timeline. Fetch it only when the
+// row count moves, and keep the view pinned to the newest row unless the
+// operator scrolled back into the night.
+let noiseChartName = null;
+let noiseChartRows = -1;
+let noiseChartAt = 0;
+let noiseChartData = null;
+let noiseChartEvents = [];
+let noiseChartFollow = true;
 // Cap the duration select was last trimmed to, so the poll does not rewrite
 // the option list every 500 ms.
 let audioCapApplied = null;
@@ -2346,6 +2358,26 @@ function bindEvents() {
   ui.swdRefresh.addEventListener("click", refreshSwd);
   ui.audioRecord.addEventListener("click", recordClip);
   ui.noiseToggle.addEventListener("click", toggleNoise);
+  ui.noiseChartScroll.addEventListener("scroll", () => {
+    const scroll = ui.noiseChartScroll;
+    noiseChartFollow =
+      scroll.scrollLeft + scroll.clientWidth >= scroll.scrollWidth - 8;
+  });
+  ui.noiseChart.addEventListener("click", (event) => {
+    const hit = noiseChartEvents.find(
+      (entry) => Math.abs(entry.x - event.offsetX) <= 6,
+    );
+    if (hit) {
+      window.open(
+        `/api/audio/noise/${encodeURIComponent(hit.name)}`,
+        "_blank",
+        "noopener",
+      );
+    }
+  });
+  window.addEventListener("resize", () => {
+    if (noiseChartData) drawNoiseChart(noiseChartData);
+  });
   ui.profiles.addEventListener("click", handleProfileAction);
   ui.settings.addEventListener("click", () => {
     location.hash = settingsVisible() ? "" : "#settings";
@@ -2585,6 +2617,7 @@ async function recordClip() {
 // A night log stores levels only. The page shows the same summary the CSV
 // carries, so an overnight run can be checked without downloading anything.
 function renderNoise(noise, available = true) {
+  syncNoiseChart(noise);
   if (!noise) {
     ui.noiseSummary.textContent = available
       ? "No noise log session yet."
@@ -2607,12 +2640,24 @@ function renderNoise(noise, available = true) {
     return;
   }
   const active = Boolean(noise.active);
+  const since = noise.startedUnixMs
+    ? new Date(noise.startedUnixMs).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "--";
   ui.noiseToggle.dataset.active = active ? "1" : "0";
   ui.noiseToggle.textContent = active ? "Stop night log" : "Start night log";
   ui.noiseToggle.disabled = !loggedIn || noiseBusy || (!available && !active);
   ui.noiseHours.disabled = active || noiseBusy || !available;
+  // The select shows what the running session asked for, not the 8 h default,
+  // so the card never claims a shorter night than the one being written.
+  const targetHours = Math.round((Number(noise.targetSeconds) || 0) / 3600);
+  if (targetHours > 0 && String(targetHours) !== ui.noiseHours.value) {
+    ui.noiseHours.value = String(targetHours);
+  }
   ui.noiseSummary.textContent = noise.name
-    ? `${noise.name} · ${active ? "recording" : "stopped"} · target ${formatDuration(
+    ? `${noise.name} · ${active ? "recording" : "stopped"} since ${since} · target ${formatDuration(
         Math.round(Number(noise.targetSeconds) || 0),
       )}`
     : available
@@ -2689,6 +2734,176 @@ async function toggleNoise() {
     noiseBusy = false;
     ui.noiseToggle.disabled = !loggedIn;
   }
+}
+
+// ------------------------------------------------------------ noise chart
+
+const NOISE_CHART = { plot: 118, height: 150, pad: 10, pxPerHour: 240, floor: -90 };
+
+function syncNoiseChart(noise) {
+  const now = Date.now();
+  if (!noise || !noise.name) {
+    if (noiseChartName !== null) {
+      noiseChartName = null;
+      noiseChartRows = -1;
+      noiseChartAt = 0;
+      noiseChartFollow = true;
+      drawNoiseChart(null);
+    }
+    return;
+  }
+  const switched = noiseChartName !== noise.name;
+  if (switched) {
+    noiseChartName = noise.name;
+    noiseChartRows = -1;
+    noiseChartAt = 0;
+    noiseChartFollow = true;
+  }
+  const rows = Number(noise.rows) || 0;
+  // Parsing the whole night CSV costs the Pi a blocking read, so the chart
+  // asks at most every fifteen seconds, not once per polled row.
+  if (!switched && now - noiseChartAt < 15000) return;
+  if (!switched && noiseChartData && rows === noiseChartRows) return;
+  noiseChartAt = now;
+  noiseChartRows = rows;
+  api(`/api/audio/noise/${encodeURIComponent(noise.name)}/points`)
+    .then((data) => {
+      if (noiseChartName !== data.name) return;
+      drawNoiseChart(data);
+    })
+    .catch((error) => {
+      if (error.message !== "unauthorized") {
+        ui.noiseChartNote.textContent = error.message;
+      }
+    });
+}
+
+function drawNoiseChart(data) {
+  noiseChartData = data;
+  const canvas = ui.noiseChart;
+  const scroll = ui.noiseChartScroll;
+  const points = (data && data.points) || [];
+  const plot = NOISE_CHART.plot;
+  const pad = NOISE_CHART.pad;
+  const container = Math.max(scroll.clientWidth || 0, 240);
+  let width = container;
+  let span = 60_000;
+  if (points.length > 1) {
+    span = Math.max(points[points.length - 1].ms - points[0].ms, 60_000);
+    width = Math.max(container, (span / 3_600_000) * NOISE_CHART.pxPerHour);
+  }
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = `${Math.ceil(width)}px`;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(NOISE_CHART.height * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, NOISE_CHART.height);
+  noiseChartEvents = [];
+  ctx.font = "10px ui-sans-serif, system-ui, sans-serif";
+
+  const levelY = (db) => {
+    const clamped = Math.min(0, Math.max(NOISE_CHART.floor, db));
+    return plot * (1 - (clamped - NOISE_CHART.floor) / -NOISE_CHART.floor);
+  };
+  ctx.strokeStyle = "rgba(35,48,64,0.85)";
+  ctx.lineWidth = 1;
+  for (const db of [-30, -60, -80]) {
+    const y = Math.round(levelY(db)) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(width, y);
+    ctx.stroke();
+  }
+
+  if (!points.length) {
+    ctx.fillStyle = "#8b9bab";
+    ctx.fillText("No rows yet.", pad, plot / 2);
+    ui.noiseChartNote.textContent = "No rows yet.";
+    return;
+  }
+
+  const start = points[0].ms;
+  const end = points[points.length - 1].ms;
+  const plotWidth = Math.max(width - pad * 2, 1);
+  const x = (ms) => pad + ((ms - start) / span) * plotWidth;
+
+  const pxPerMs = plotWidth / span;
+  const steps = [
+    15_000,
+    30_000,
+    60_000,
+    2 * 60_000,
+    5 * 60_000,
+    10 * 60_000,
+    15 * 60_000,
+    30 * 60_000,
+    3_600_000,
+    2 * 3_600_000,
+    3 * 3_600_000,
+    6 * 3_600_000,
+  ];
+  const step = steps.find((candidate) => candidate * pxPerMs >= 64) || 12 * 3_600_000;
+  ctx.strokeStyle = "rgba(35,48,64,0.55)";
+  ctx.fillStyle = "#8b9bab";
+  for (let ms = Math.ceil(start / step) * step; ms <= end; ms += step) {
+    const tx = Math.round(x(ms)) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(tx, 0);
+    ctx.lineTo(tx, plot);
+    ctx.stroke();
+    const label = new Date(ms).toLocaleTimeString([], {
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+    const labelWidth = ctx.measureText(label).width;
+    // The last label would run past the canvas edge, so it moves inside.
+    const lx = tx + 3 + labelWidth > width - 3 ? tx - labelWidth - 3 : tx + 3;
+    ctx.fillText(label, lx, plot + 14);
+  }
+
+  // The band runs from the mean to the crest of each bucket, so a snore inside
+  // a quiet hour still shows even when twelve hours are squeezed into a screen.
+  ctx.beginPath();
+  points.forEach((point, index) => {
+    const px = x(point.ms);
+    const py = levelY(point.peak);
+    if (index === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  });
+  for (let index = points.length - 1; index >= 0; index -= 1) {
+    ctx.lineTo(x(points[index].ms), levelY(points[index].level));
+  }
+  ctx.closePath();
+  ctx.fillStyle = "rgba(63,182,255,0.16)";
+  ctx.fill();
+
+  ctx.beginPath();
+  points.forEach((point, index) => {
+    const px = x(point.ms);
+    const py = levelY(point.level);
+    if (index === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  });
+  ctx.strokeStyle = "#3fb6ff";
+  ctx.lineWidth = 1.4;
+  ctx.stroke();
+
+  for (const point of points) {
+    if (!point.event) continue;
+    const px = x(point.ms);
+    noiseChartEvents.push({ x: px, name: point.event });
+    ctx.fillStyle = "#ff4d5e";
+    ctx.fillRect(px - 1.5, plot - 9, 3, 9);
+  }
+
+  if (noiseChartFollow) scroll.scrollLeft = scroll.scrollWidth;
+  const bucket = Math.round(Number(data.bucketSeconds) || 0);
+  const clock = (ms) =>
+    new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  ui.noiseChartNote.textContent = `${points.length} points · ${formatDuration(
+    Math.max(bucket, 1),
+  )} each · ${clock(start)}–${clock(end)}`;
 }
 
 // ----------------------------------------------------------------- network

@@ -45,6 +45,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/audio/noise/start", post(noise_start))
         .route("/api/audio/noise/stop", post(noise_stop))
         .route("/api/audio/noise/:name", get(noise_file))
+        .route("/api/audio/noise/:name/points", get(noise_points))
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
         .route("/api/home/calibrate", post(calibrate_home))
@@ -511,6 +512,26 @@ async fn noise_file(
                     .headers_mut()
                     .insert(header::CONTENT_DISPOSITION, value);
             }
+            response
+        }
+        Err(error) => audio_failure(error),
+    }
+}
+
+async fn noise_points(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.read_noise_points(&name).await {
+        Ok(points) => {
+            let mut response = Json(points).into_response();
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
             response
         }
         Err(error) => audio_failure(error),

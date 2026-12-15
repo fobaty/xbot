@@ -33,7 +33,7 @@ The mission computer owns a capture-only I2S microphone:
 | Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms |
 | Meter | RMS in dBFS plus a VAD gate with hangover, published in `/api/audio` |
 | Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips/:name` downloads it |
-| Noise log | `POST /api/audio/noise/start` writes one CSV row per second and cuts event clips to `recordings/noise` |
+| Noise log | `POST /api/audio/noise/start` writes one CSV row per second and cuts event clips to `recordings/noise`; `GET /api/audio/noise/:name/points` serves the downsampled timeline the card charts against local time |
 | Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb`; noise files have their own quota |
 | UI | Settings page card with level, speech flag, counters, a record button and the night log controls |
 | Failure | A missing device or unwritable directory is shown and retried; the robot keeps balancing |
@@ -41,11 +41,23 @@ The mission computer owns a capture-only I2S microphone:
 ### 2.1 Night noise log
 
 The noise log exists to answer "when did the room get loud" and to keep the
-sound of that moment. It writes a CSV row per second with wall-clock time,
-elapsed time, RMS level, peak level, the VAD flag and the name of the event clip
-that started during that second, if any. The file lives under
-`recordings/noise`, is capped at 12 hours, and is pruned with the oldest logs
-when the directory holds more than 16 sessions or 64 MB.
+sound of that moment. It writes a CSV row per second with the UTC millisecond,
+the local timestamp, elapsed time, RMS level, peak level, the VAD flag and the
+name of the event clip that started during that second, if any. The file lives
+under `recordings/noise`, is capped at 12 hours, and is pruned with the oldest
+logs when the directory holds more than 16 sessions or 64 MB.
+
+```text
+unix_ms,time,elapsed_s,level_dbfs,peak_dbfs,speech,event
+1797308405946,2026-12-14T20:20:05-08:00,1.200,-73.8,-69.4,0,
+1797308425195,2026-12-14T20:20:25-08:00,20.449,-56.5,-44.9,1,event-1797308424195-0000.wav
+```
+
+The card draws the session as a timeline that scrolls in time: RMS within a
+band up to the crest of each bucket, the dBFS scale on the left, local clock
+labels under the hours, and a red tick for every event clip. Clicking a tick
+opens that clip. The page asks for a downsampled series, so a twelve-hour night
+stays one small request rather than a megabyte of CSV.
 
 An event clip is cut when the frame level stays 400 ms above the room baseline
 plus `noise_event_margin_db` and above `noise_event_floor_dbfs`, both from

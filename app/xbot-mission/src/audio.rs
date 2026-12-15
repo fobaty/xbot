@@ -43,12 +43,15 @@ const CLIP_SUFFIX: &str = ".wav";
 const NOISE_DIR: &str = "noise";
 const NOISE_PREFIX: &str = "noise-";
 const NOISE_SUFFIX: &str = ".csv";
-const NOISE_HEADER: &str = "unix_ms,elapsed_s,level_dbfs,peak_dbfs,speech,event\n";
+const NOISE_HEADER: &str = "unix_ms,time,elapsed_s,level_dbfs,peak_dbfs,speech,event\n";
 const NOISE_ROW_SECONDS: f32 = 1.0;
 const NOISE_MIN_HOURS: f32 = 1.0 / 60.0;
 const NOISE_MAX_HOURS: f32 = 12.0;
 const NOISE_MAX_FILES: usize = 16;
 const NOISE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// The chart does not need one point per second: a twelve-hour night becomes
+/// 900 buckets of 48 s, each keeping the crest of its own seconds.
+const NOISE_POINT_MAX: usize = 900;
 /// Event clips sit next to the CSV, named so the two quotas never touch each
 /// other's files.
 const EVENT_PREFIX: &str = "event-";
@@ -138,6 +141,28 @@ impl NoiseStatus {
             last_error: None,
         }
     }
+}
+
+/// Downsampled timeline for the page chart. A bucket keeps the crest of its
+/// seconds apart from the mean, so one short loud snore still shows above a
+/// quiet hour.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoisePoints {
+    pub name: String,
+    pub rows: u64,
+    pub bucket_seconds: f32,
+    pub points: Vec<NoisePoint>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoisePoint {
+    pub ms: u64,
+    pub level: f32,
+    pub peak: f32,
+    pub speech: bool,
+    pub event: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -570,6 +595,30 @@ impl Audio {
         }
     }
 
+    /// Reads the night CSV as a downsampled timeline for the chart. Rows are
+    /// located by header name, so a file from an older build without the local
+    /// timestamp still loads.
+    pub async fn read_noise_points(&self, name: &str) -> Result<NoisePoints, AudioError> {
+        if !valid_noise_name(name) {
+            return Err(AudioError::Invalid("invalid noise log name".to_owned()));
+        }
+        let bytes = self.read_noise(name).await?;
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || {
+            let text = String::from_utf8_lossy(&bytes);
+            let rows = parse_noise_rows(&text);
+            let (points, bucket_seconds) = downsample_noise(&rows);
+            NoisePoints {
+                name,
+                rows: rows.len() as u64,
+                bucket_seconds,
+                points,
+            }
+        })
+        .await
+        .map_err(|error| AudioError::Unavailable(format!("noise points task failed: {error}")))
+    }
+
     /// Reads a clip by the name the service generated. The name is validated
     /// before it touches the filesystem, so the endpoint cannot escape the
     /// recordings directory.
@@ -818,9 +867,11 @@ impl NoiseWriter {
         let peak = self.peak;
         let speech = self.speech_frames > 0;
         let event = self.row_event.take().unwrap_or_default();
+        let now = now_millis();
         let row = format!(
-            "{},{:.3},{:.1},{:.1},{},{}\n",
-            now_millis(),
+            "{},{},{:.3},{:.1},{:.1},{},{}\n",
+            now,
+            local_stamp(now),
             self.started.elapsed().as_secs_f32(),
             level,
             peak,
@@ -1434,6 +1485,114 @@ fn now_millis() -> u128 {
         .as_millis()
 }
 
+/// The CSV carries UTC milliseconds for machines and a local stamp for the
+/// person reading the file. The offset comes from the Pi's own timezone, so a
+/// row says when it was loud where the robot stands.
+fn local_stamp(now_millis: u128) -> String {
+    chrono::DateTime::from_timestamp_millis(now_millis as i64)
+        .map(|utc| {
+            utc.with_timezone(&chrono::Local)
+                .to_rfc3339_opts(chrono::SecondsFormat::Secs, false)
+        })
+        .unwrap_or_default()
+}
+
+struct ParsedRow {
+    ms: u64,
+    level: f32,
+    peak: f32,
+    speech: bool,
+    event: Option<String>,
+}
+
+/// Locates columns by header name. An unknown header yields no rows instead of
+/// nonsense, which keeps an old file from drawing the wrong column as level.
+fn parse_noise_rows(text: &str) -> Vec<ParsedRow> {
+    let mut lines = text.lines();
+    let Some(header) = lines.next() else {
+        return Vec::new();
+    };
+    let columns: Vec<&str> = header.split(',').collect();
+    let index_of = |name: &str| columns.iter().position(|column| *column == name);
+    let (Some(ms_at), Some(level_at), Some(peak_at)) = (
+        index_of("unix_ms"),
+        index_of("level_dbfs"),
+        index_of("peak_dbfs"),
+    ) else {
+        return Vec::new();
+    };
+    let speech_at = index_of("speech");
+    let event_at = index_of("event");
+    let mut rows = Vec::new();
+    for line in lines {
+        if line.trim().is_empty() {
+            continue;
+        }
+        let fields: Vec<&str> = line.split(',').collect();
+        let parse_index = |index: Option<usize>| index.and_then(|index| fields.get(index));
+        let Some(ms) = fields
+            .get(ms_at)
+            .and_then(|value| value.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        let Some(level) = fields
+            .get(level_at)
+            .and_then(|value| value.parse::<f32>().ok())
+        else {
+            continue;
+        };
+        let Some(peak) = fields
+            .get(peak_at)
+            .and_then(|value| value.parse::<f32>().ok())
+        else {
+            continue;
+        };
+        let speech = parse_index(speech_at).is_some_and(|value| *value == "1");
+        let event = parse_index(event_at)
+            .map(|value| value.trim())
+            .filter(|value| valid_event_name(value))
+            .map(str::to_owned);
+        rows.push(ParsedRow {
+            ms,
+            level,
+            peak,
+            speech,
+            event,
+        });
+    }
+    rows
+}
+
+fn downsample_noise(rows: &[ParsedRow]) -> (Vec<NoisePoint>, f32) {
+    if rows.is_empty() {
+        return (Vec::new(), 0.0);
+    }
+    let step = rows.len().div_ceil(NOISE_POINT_MAX).max(1);
+    let points: Vec<NoisePoint> = rows
+        .chunks(step)
+        .map(|chunk| {
+            let level = chunk.iter().map(|row| row.level as f64).sum::<f64>() / chunk.len() as f64;
+            let peak = chunk.iter().map(|row| row.peak).fold(MIN_DBFS, f32::max);
+            let event = chunk.iter().find_map(|row| row.event.clone());
+            NoisePoint {
+                ms: chunk[0].ms,
+                level: level as f32,
+                peak,
+                speech: chunk.iter().any(|row| row.speech),
+                event,
+            }
+        })
+        .collect();
+    let span_seconds = rows
+        .last()
+        .map(|row| row.ms.saturating_sub(rows[0].ms))
+        .unwrap_or(0) as f32
+        / 1_000.0;
+    let bucket_seconds = span_seconds / points.len() as f32;
+    (points, bucket_seconds)
+}
+
 fn truncate(message: String) -> String {
     if message.chars().count() <= ERROR_CHARS {
         return message;
@@ -1701,6 +1860,63 @@ mod tests {
         let _ = std::fs::remove_dir_all(directory);
     }
 
+    fn parsed(ms: u64, level: f32) -> ParsedRow {
+        ParsedRow {
+            ms,
+            level,
+            peak: level + 10.0,
+            speech: false,
+            event: None,
+        }
+    }
+
+    #[test]
+    fn the_points_parser_locates_columns_by_header() {
+        let text = "unix_ms,time,elapsed_s,level_dbfs,peak_dbfs,speech,event\n\
+1000,2026-12-14T20:00:01-08:00,1.000,-70.0,-50.0,0,\n\
+2250,2026-12-14T20:00:02-08:00,2.250,-40.0,-30.0,1,event-0000000000002-0001.wav\n";
+        let rows = parse_noise_rows(text);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0].ms, 1000);
+        assert!((rows[1].level + 40.0).abs() < 0.01);
+        assert!(rows[1].speech);
+        assert_eq!(
+            rows[1].event.as_deref(),
+            Some("event-0000000000002-0001.wav")
+        );
+        assert!(rows[0].event.is_none());
+    }
+
+    #[test]
+    fn an_old_file_without_the_local_stamp_still_parses() {
+        let text = "unix_ms,elapsed_s,level_dbfs,peak_dbfs,speech\n1000,1.0,-70.0,-50.0,0\n";
+        let rows = parse_noise_rows(text);
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].ms, 1000);
+        assert!(rows[0].event.is_none());
+        assert!(parse_noise_rows("not,a,log\n").is_empty());
+    }
+
+    #[test]
+    fn downsample_caps_the_points_and_keeps_the_span() {
+        let long: Vec<ParsedRow> = (0..1800)
+            .map(|index| parsed(1_000 + index as u64 * 1_000, -70.0))
+            .collect();
+        let (points, bucket) = downsample_noise(&long);
+        assert!(points.len() <= NOISE_POINT_MAX);
+        assert!((bucket - 2.0).abs() < 0.01, "{bucket}");
+        assert_eq!(points[0].ms, 1_000);
+        assert!((points[0].level + 70.0).abs() < 0.01);
+
+        let short: Vec<ParsedRow> = (0..10)
+            .map(|index| parsed(1_000 + index as u64 * 1_000, -60.0))
+            .collect();
+        let (points, _) = downsample_noise(&short);
+        assert_eq!(points.len(), 10);
+        assert!((points[0].peak + 50.0).abs() < 0.01);
+        assert!(downsample_noise(&[]).0.is_empty());
+    }
+
     #[tokio::test]
     async fn a_noise_writer_appends_one_row_and_updates_the_status() {
         let root = scratch("noise-writer");
@@ -1743,10 +1959,15 @@ mod tests {
         assert_eq!(rows.len(), 2, "header plus one row: {csv}");
         assert_eq!(rows[0], NOISE_HEADER.trim_end());
         let columns: Vec<&str> = rows[1].split(',').collect();
-        assert_eq!(columns.len(), 6);
-        assert_eq!(columns[4], "1");
-        assert_eq!(columns[5], "event-0000000000002-0001.wav");
-        let level: f64 = columns[2].parse().expect("level");
+        assert_eq!(columns.len(), 7);
+        assert!(
+            columns[1].contains('T') && columns[1].len() >= 19,
+            "local stamp: {}",
+            columns[1]
+        );
+        assert_eq!(columns[5], "1");
+        assert_eq!(columns[6], "event-0000000000002-0001.wav");
+        let level: f64 = columns[3].parse().expect("level");
         assert!(level > -44.0 && level < -42.0, "{level}");
 
         let status = {

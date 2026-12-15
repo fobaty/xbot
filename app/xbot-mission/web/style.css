@@ -552,7 +552,33 @@ input:focus, select:focus, button:focus-visible {
   font-size: 0.95rem;
   letter-spacing: 0.02em;
 }
+.noise-log { min-width: 0; }
 .noise-log #noise-status { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
+.noise-chart { display: flex; gap: 6px; margin: 10px 0 4px; }
+.noise-yaxis {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  height: 118px;
+  flex: 0 0 auto;
+  font-size: 10px;
+  line-height: 1;
+  color: var(--muted);
+  padding: 0;
+}
+.noise-chart-scroll {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  background: #0a1016;
+}
+.noise-chart-scroll canvas { display: block; height: 150px; }
+.noise-chart-scroll::-webkit-scrollbar { height: 8px; }
+.noise-chart-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+#noise-chart-note { margin: 0 0 8px; }
 .hint { margin: 0; line-height: 1.5; }
 
 .nav-map-box { display: grid; gap: 6px; }
