@@ -17,7 +17,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::sync::mpsc::{self, error::TrySendError};
@@ -25,8 +25,9 @@ use tokio::sync::oneshot;
 
 use crate::config::AudioConfig;
 use crate::state::{
-    AUDIO_MAX_CLIP_SECONDS, AUDIO_NOISE_EVENT_CLIP_SECONDS, AUDIO_NOISE_EVENT_FLOOR_DBFS,
-    AUDIO_NOISE_EVENT_MARGIN_DB, AUDIO_SAMPLE_RATE_HZ, AUDIO_VAD_DBFS, AUDIO_VAD_HANGOVER_MS,
+    AUDIO_GAIN_DB, AUDIO_MAX_CLIP_SECONDS, AUDIO_NOISE_EVENT_CLIP_SECONDS,
+    AUDIO_NOISE_EVENT_FLOOR_DBFS, AUDIO_NOISE_EVENT_MARGIN_DB, AUDIO_SAMPLE_RATE_HZ,
+    AUDIO_VAD_DBFS, AUDIO_VAD_HANGOVER_MS,
 };
 
 /// One frame is short enough for a 20 ms VAD decision and long enough that the
@@ -38,6 +39,19 @@ const MIN_DBFS: f32 = -120.0;
 const ERROR_CHARS: usize = 200;
 const CLIP_PREFIX: &str = "clip-";
 const CLIP_SUFFIX: &str = ".wav";
+/// Operator-assigned names live beside each WAV, so the clip quota can drop
+/// both files together and a service restart keeps every label.
+const CLIP_LABEL_SUFFIX: &str = ".label";
+const CLIP_LABEL_MAX_CHARS: usize = 80;
+/// Runtime gain and VAD overrides chosen in the web UI. The file sits beside
+/// the clips so the setting survives a service restart without rewriting the
+/// deployment config, and the quota ignores it because it is not a clip name.
+const TUNING_FILE: &str = ".audio-tuning.json";
+const TUNING_TEMP: &str = ".audio-tuning.tmp";
+const AUDIO_GAIN_MIN_DB: f32 = -24.0;
+const AUDIO_GAIN_MAX_DB: f32 = 36.0;
+const AUDIO_VAD_MIN_DBFS: f32 = -90.0;
+const AUDIO_VAD_MAX_DBFS: f32 = -10.0;
 /// Noise sessions live in their own subdirectory so the clip quota cannot drop
 /// a noise log and a CSV download cannot be confused with a WAV clip.
 const NOISE_DIR: &str = "noise";
@@ -86,6 +100,9 @@ pub struct AudioStatus {
     pub device: String,
     pub sample_rate_hz: u32,
     pub vad_dbfs: f32,
+    pub gain_db: f32,
+    pub default_vad_dbfs: f32,
+    pub default_gain_db: f32,
     pub max_clip_seconds: f32,
     pub level_dbfs: Option<f32>,
     pub peak_dbfs: Option<f32>,
@@ -185,6 +202,18 @@ pub struct ClipInfo {
     pub age_ms: u64,
 }
 
+/// One saved clip in the operator library. `name` is the generated file name
+/// used by the API; `label` is the optional human name stored in a sidecar.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClipSummary {
+    pub name: String,
+    pub label: Option<String>,
+    pub bytes: u64,
+    pub seconds: f32,
+    pub created_ms: u64,
+}
+
 #[derive(Debug)]
 pub enum AudioError {
     Disabled,
@@ -223,6 +252,8 @@ struct Status {
     enabled: bool,
     state: AudioState,
     device: String,
+    gain_db: f32,
+    vad_dbfs: f32,
     level_dbfs: Option<f32>,
     peak_dbfs: Option<f32>,
     speech: bool,
@@ -297,6 +328,68 @@ struct Record {
     reply: oneshot::Sender<Result<ClipInfo, AudioError>>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioTuning {
+    gain_db: f32,
+    vad_dbfs: f32,
+}
+
+impl AudioTuning {
+    fn defaults() -> Self {
+        Self {
+            gain_db: AUDIO_GAIN_DB,
+            vad_dbfs: AUDIO_VAD_DBFS,
+        }
+    }
+
+    fn valid(self) -> bool {
+        (AUDIO_GAIN_MIN_DB..=AUDIO_GAIN_MAX_DB).contains(&self.gain_db)
+            && (AUDIO_VAD_MIN_DBFS..=AUDIO_VAD_MAX_DBFS).contains(&self.vad_dbfs)
+    }
+}
+
+fn load_tuning(directory: Option<&Path>) -> AudioTuning {
+    let defaults = AudioTuning::defaults();
+    let Some(directory) = directory else {
+        return defaults;
+    };
+    let path = directory.join(TUNING_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return defaults,
+        Err(error) => {
+            log::warn!(
+                "cannot read {}: {error}; using audio defaults",
+                path.display()
+            );
+            return defaults;
+        }
+    };
+    match serde_json::from_slice::<AudioTuning>(&bytes) {
+        Ok(tuning) if tuning.valid() => tuning,
+        Ok(tuning) => {
+            log::warn!(
+                "ignoring out-of-range audio tuning (gain {} dB, VAD {} dBFS)",
+                tuning.gain_db,
+                tuning.vad_dbfs
+            );
+            defaults
+        }
+        Err(error) => {
+            log::warn!("ignoring invalid {}: {error}", path.display());
+            defaults
+        }
+    }
+}
+
+fn persist_tuning(directory: &Path, tuning: &AudioTuning) -> std::io::Result<()> {
+    let body = serde_json::to_vec(tuning).map_err(std::io::Error::other)?;
+    let temp = directory.join(TUNING_TEMP);
+    std::fs::write(&temp, body)?;
+    std::fs::rename(&temp, directory.join(TUNING_FILE))
+}
+
 impl Audio {
     /// Starts the supervisor and returns immediately. A missing device is not
     /// fatal: the supervisor retries with a capped backoff and the page shows
@@ -310,6 +403,7 @@ impl Audio {
                     config.directory.display()
                 ))
             });
+        let tuning = load_tuning(Some(&config.directory));
         let status = Status {
             enabled: true,
             state: if storage_error.is_some() {
@@ -318,6 +412,8 @@ impl Audio {
                 AudioState::Starting
             },
             device: config.device.clone(),
+            gain_db: tuning.gain_db,
+            vad_dbfs: tuning.vad_dbfs,
             level_dbfs: None,
             peak_dbfs: None,
             speech: false,
@@ -353,6 +449,8 @@ impl Audio {
                     enabled: false,
                     state: AudioState::Disabled,
                     device: String::new(),
+                    gain_db: AUDIO_GAIN_DB,
+                    vad_dbfs: AUDIO_VAD_DBFS,
                     level_dbfs: None,
                     peak_dbfs: None,
                     speech: false,
@@ -380,7 +478,10 @@ impl Audio {
             state: status.state,
             device: status.device.clone(),
             sample_rate_hz: AUDIO_SAMPLE_RATE_HZ,
-            vad_dbfs: AUDIO_VAD_DBFS,
+            vad_dbfs: status.vad_dbfs,
+            gain_db: status.gain_db,
+            default_vad_dbfs: AUDIO_VAD_DBFS,
+            default_gain_db: AUDIO_GAIN_DB,
             max_clip_seconds: AUDIO_MAX_CLIP_SECONDS,
             level_dbfs: status.level_dbfs,
             peak_dbfs: status.peak_dbfs,
@@ -401,6 +502,43 @@ impl Audio {
             }),
             noise: noise_status(status.noise.as_ref(), now),
         }
+    }
+
+    /// Changes the runtime input gain and/or VAD threshold. Both values are
+    /// stored next to the clips so a reboot keeps the operator's choice; the
+    /// compiled `robot.toml` numbers remain the defaults the UI can restore.
+    pub fn set_tuning(
+        &self,
+        gain_db: Option<f32>,
+        vad_dbfs: Option<f32>,
+    ) -> Result<AudioStatus, AudioError> {
+        let mut status = write_status(&self.inner.status);
+        if !status.enabled {
+            return Err(AudioError::Disabled);
+        }
+        let tuning = AudioTuning {
+            gain_db: gain_db.unwrap_or(status.gain_db),
+            vad_dbfs: vad_dbfs.unwrap_or(status.vad_dbfs),
+        };
+        if !(AUDIO_GAIN_MIN_DB..=AUDIO_GAIN_MAX_DB).contains(&tuning.gain_db) {
+            return Err(AudioError::Invalid(format!(
+                "gainDb must be in {AUDIO_GAIN_MIN_DB}..={AUDIO_GAIN_MAX_DB} dB"
+            )));
+        }
+        if !(AUDIO_VAD_MIN_DBFS..=AUDIO_VAD_MAX_DBFS).contains(&tuning.vad_dbfs) {
+            return Err(AudioError::Invalid(format!(
+                "vadDbfs must be in {AUDIO_VAD_MIN_DBFS}..={AUDIO_VAD_MAX_DBFS} dBFS"
+            )));
+        }
+        if let Some(directory) = &self.inner.directory {
+            persist_tuning(directory, &tuning).map_err(|error| {
+                AudioError::Unavailable(format!("cannot save audio tuning: {error}"))
+            })?;
+        }
+        status.gain_db = tuning.gain_db;
+        status.vad_dbfs = tuning.vad_dbfs;
+        drop(status);
+        Ok(self.status())
     }
 
     /// Records at most `robot.toml [audio] max_clip_seconds`. The request waits
@@ -637,6 +775,170 @@ impl Audio {
             ))),
         }
     }
+
+    /// Lists saved clips, newest first, with their optional operator labels.
+    pub async fn list_clips(&self) -> Result<Vec<ClipSummary>, AudioError> {
+        let Some(directory) = self.inner.directory.clone() else {
+            return Err(AudioError::Unavailable("microphone is disabled".to_owned()));
+        };
+        tokio::task::spawn_blocking(move || list_clips_in(&directory))
+            .await
+            .map_err(|error| AudioError::Unavailable(format!("clip list task failed: {error}")))?
+            .map_err(|error| AudioError::Unavailable(format!("cannot list clips: {error}")))
+    }
+
+    /// Sets or clears the human-readable label of an existing clip. The label
+    /// stays out of the generated WAV name, so the quota and download path keep
+    /// using the validated id and arbitrary UTF-8 names never touch a path.
+    pub async fn rename_clip(&self, name: &str, label: &str) -> Result<ClipSummary, AudioError> {
+        if !valid_clip_name(name) {
+            return Err(AudioError::Invalid("invalid clip name".to_owned()));
+        }
+        let label = normalize_clip_label(label).map_err(AudioError::Invalid)?;
+        let Some(directory) = &self.inner.directory else {
+            return Err(AudioError::Unavailable("microphone is disabled".to_owned()));
+        };
+        let path = directory.join(name);
+        let metadata = match tokio::fs::metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Err(AudioError::NotFound),
+            Err(error) => {
+                return Err(AudioError::Unavailable(format!(
+                    "cannot read {name}: {error}"
+                )));
+            }
+        };
+        let sidecar = clip_label_path(&path);
+        match &label {
+            Some(text) => {
+                tokio::fs::write(&sidecar, text.as_bytes())
+                    .await
+                    .map_err(|error| {
+                        AudioError::Unavailable(format!("cannot save clip name: {error}"))
+                    })?;
+            }
+            None => match tokio::fs::remove_file(&sidecar).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(AudioError::Unavailable(format!(
+                        "cannot clear clip name: {error}"
+                    )));
+                }
+            },
+        }
+        let bytes = metadata.len();
+        Ok(ClipSummary {
+            name: name.to_owned(),
+            label,
+            bytes,
+            seconds: clip_seconds(bytes),
+            created_ms: clip_created_ms(name).unwrap_or(0),
+        })
+    }
+
+    /// Deletes one saved clip and its label sidecar. The in-memory last clip
+    /// is cleared when it names the deleted file so the card cannot show a
+    /// stale playback link.
+    pub async fn delete_clip(&self, name: &str) -> Result<(), AudioError> {
+        if !valid_clip_name(name) {
+            return Err(AudioError::Invalid("invalid clip name".to_owned()));
+        }
+        let Some(directory) = &self.inner.directory else {
+            return Err(AudioError::Unavailable("microphone is disabled".to_owned()));
+        };
+        let path = directory.join(name);
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Err(AudioError::NotFound),
+            Err(error) => {
+                return Err(AudioError::Unavailable(format!(
+                    "cannot delete {name}: {error}"
+                )));
+            }
+        }
+        match tokio::fs::remove_file(clip_label_path(&path)).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => log::warn!("cannot remove clip name for {name}: {error}"),
+        }
+        let mut status = write_status(&self.inner.status);
+        if status
+            .last_clip
+            .as_ref()
+            .is_some_and(|clip| clip.name == name)
+        {
+            status.last_clip = None;
+        }
+        Ok(())
+    }
+}
+
+fn list_clips_in(directory: &Path) -> std::io::Result<Vec<ClipSummary>> {
+    let mut clips = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !valid_clip_name(name) {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        if !metadata.is_file() {
+            continue;
+        }
+        let bytes = metadata.len();
+        let label = read_clip_label(directory, name);
+        clips.push(ClipSummary {
+            name: name.to_owned(),
+            label,
+            bytes,
+            seconds: clip_seconds(bytes),
+            created_ms: clip_created_ms(name).unwrap_or(0),
+        });
+    }
+    // Generated names start with a zero-padded millisecond stamp, so lexical
+    // order is write order even when the filesystem has coarse mtimes.
+    clips.sort_by(|left, right| right.name.cmp(&left.name));
+    Ok(clips)
+}
+
+fn normalize_clip_label(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > CLIP_LABEL_MAX_CHARS {
+        return Err(format!(
+            "clip name must be at most {CLIP_LABEL_MAX_CHARS} characters"
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("clip name must not contain control characters".to_owned());
+    }
+    Ok(Some(trimmed.to_owned()))
+}
+
+fn clip_label_path(clip: &Path) -> PathBuf {
+    let mut name = clip.as_os_str().to_os_string();
+    name.push(CLIP_LABEL_SUFFIX);
+    PathBuf::from(name)
+}
+
+fn read_clip_label(directory: &Path, name: &str) -> Option<String> {
+    let text = std::fs::read_to_string(clip_label_path(&directory.join(name))).ok()?;
+    normalize_clip_label(&text).ok().flatten()
+}
+
+fn clip_seconds(bytes: u64) -> f32 {
+    bytes.saturating_sub(44) as f32 / (AUDIO_SAMPLE_RATE_HZ as f32 * 2.0)
+}
+
+fn clip_created_ms(name: &str) -> Option<u64> {
+    let rest = name.strip_prefix(CLIP_PREFIX)?.strip_suffix(CLIP_SUFFIX)?;
+    rest.split('-').next()?.parse().ok()
 }
 
 async fn supervise(
@@ -748,7 +1050,13 @@ async fn run_capture(
         }
 
         frames = frames.saturating_add(1);
+        let (gain_db, vad_dbfs) = {
+            let status = read_status(&inner.status);
+            (status.gain_db, status.vad_dbfs)
+        };
+        apply_gain(&mut frame, gain_db);
         let level = frame_dbfs(&frame);
+        vad.threshold_dbfs = vad_dbfs;
         let speech = vad.update(level);
         {
             let mut status = write_status(&inner.status);
@@ -1257,6 +1565,21 @@ fn frame_bytes() -> usize {
     (AUDIO_SAMPLE_RATE_HZ as usize * FRAME_MS as usize / 1_000) * 2
 }
 
+/// Scales one frame by gain in dB and saturates at the 16-bit limits. The
+/// INMP441 exposes no ALSA volume, so this is the only way to raise a quiet
+/// voice without changing hardware; it raises the noise floor equally.
+fn apply_gain(frame: &mut [u8], gain_db: f32) {
+    if gain_db == 0.0 || !gain_db.is_finite() {
+        return;
+    }
+    let factor = 10f32.powf(gain_db / 20.0);
+    for pair in frame.as_chunks_mut::<2>().0 {
+        let sample = i16::from_le_bytes(*pair) as f32 * factor;
+        let sample = sample.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        *pair = sample.to_le_bytes();
+    }
+}
+
 /// RMS of one S16_LE mono frame in dBFS. Silence is clamped to the floor so a
 /// digital zero never turns into negative infinity in JSON.
 fn frame_dbfs(frame: &[u8]) -> f32 {
@@ -1473,6 +1796,11 @@ fn enforce_quota(directory: &Path, max_files: u32, max_bytes: u64) -> std::io::R
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
         }
+        match std::fs::remove_file(clip_label_path(&path)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
         total = total.saturating_sub(size);
     }
     Ok(())
@@ -1622,6 +1950,35 @@ mod tests {
         path
     }
 
+    fn test_audio(root: PathBuf) -> Audio {
+        let (commands, _receiver) = mpsc::channel(1);
+        Audio {
+            inner: Arc::new(Inner {
+                status: RwLock::new(Status {
+                    enabled: true,
+                    state: AudioState::Listening,
+                    device: "test".to_owned(),
+                    gain_db: AUDIO_GAIN_DB,
+                    vad_dbfs: AUDIO_VAD_DBFS,
+                    level_dbfs: None,
+                    peak_dbfs: None,
+                    speech: false,
+                    frames: 0,
+                    restarts: 0,
+                    last_frame: None,
+                    last_error: None,
+                    storage_error: None,
+                    last_clip: None,
+                    noise: None,
+                }),
+                commands,
+                directory: Some(root),
+                max_files: 8,
+                max_total_bytes: 1024 * 1024,
+            }),
+        }
+    }
+
     #[test]
     fn silence_sits_on_the_floor_and_full_scale_is_zero() {
         assert_eq!(frame_dbfs(&[0u8; 640]), MIN_DBFS);
@@ -1629,6 +1986,67 @@ mod tests {
         assert!(frame_dbfs(&full).abs() < 0.01);
         let half: Vec<u8> = std::iter::repeat_n([0x00, 0x40], 320).flatten().collect();
         assert!((frame_dbfs(&half) + 6.02).abs() < 0.1);
+    }
+
+    #[test]
+    fn software_gain_scales_and_saturates_samples() {
+        let mut frame = [0u8; 8];
+        frame[0..2].copy_from_slice(&1000i16.to_le_bytes());
+        frame[2..4].copy_from_slice(&(-1000i16).to_le_bytes());
+        frame[4..6].copy_from_slice(&30_000i16.to_le_bytes());
+        frame[6..8].copy_from_slice(&(-30_000i16).to_le_bytes());
+        apply_gain(&mut frame, 6.0206);
+        let samples: Vec<i16> = frame
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i16::from_le_bytes(*pair))
+            .collect();
+        assert!(samples[0].abs_diff(2000) <= 1);
+        assert!(samples[1].abs_diff(-2000) <= 1);
+        assert_eq!(samples[2], i16::MAX);
+        assert_eq!(samples[3], i16::MIN);
+
+        let mut silent = [0u8; 4];
+        apply_gain(&mut silent, 24.0);
+        assert_eq!(silent, [0u8; 4]);
+        let mut unchanged = [1u8, 2, 3, 4];
+        apply_gain(&mut unchanged, 0.0);
+        assert_eq!(unchanged, [1u8, 2, 3, 4]);
+    }
+
+    #[test]
+    fn runtime_tuning_validates_and_survives_a_restart() {
+        let directory = scratch("tuning");
+        let audio = test_audio(directory.clone());
+        let updated = audio.set_tuning(Some(12.0), Some(-35.0)).expect("tuning");
+        assert_eq!(updated.gain_db, 12.0);
+        assert_eq!(updated.vad_dbfs, -35.0);
+        assert_eq!(
+            load_tuning(Some(&directory)),
+            AudioTuning {
+                gain_db: 12.0,
+                vad_dbfs: -35.0,
+            }
+        );
+        assert!(matches!(
+            audio.set_tuning(Some(100.0), None),
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio.set_tuning(None, Some(-5.0)),
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio.set_tuning(Some(f32::NAN), None),
+            Err(AudioError::Invalid(_))
+        ));
+        // The failed calls must not disturb the saved tuning.
+        assert_eq!(audio.status().gain_db, 12.0);
+        assert_eq!(audio.status().vad_dbfs, -35.0);
+        assert_eq!(AUDIO_GAIN_DB, AudioTuning::defaults().gain_db);
+        assert_eq!(AUDIO_VAD_DBFS, AudioTuning::defaults().vad_dbfs);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -1678,8 +2096,11 @@ mod tests {
         ] {
             std::fs::write(directory.join(name), vec![0u8; size]).expect("clip");
         }
+        std::fs::write(directory.join("clip-0000000000002-0001.wav.label"), "old")
+            .expect("clip name");
         enforce_quota(&directory, 2, 10_000).expect("quota");
         assert!(!directory.join("clip-0000000000002-0001.wav").exists());
+        assert!(!directory.join("clip-0000000000002-0001.wav.label").exists());
         assert!(directory.join("clip-0000000000004-0001.wav").exists());
 
         enforce_quota(&directory, 8, 150).expect("size quota");
@@ -1733,6 +2154,87 @@ mod tests {
             audio.read_clip("clip-0000000000001-0001.wav").await,
             Err(AudioError::Unavailable(_))
         ));
+        assert!(matches!(
+            audio.list_clips().await,
+            Err(AudioError::Unavailable(_))
+        ));
+        assert!(matches!(
+            audio
+                .rename_clip("clip-0000000000001-0001.wav", "bench")
+                .await,
+            Err(AudioError::Unavailable(_))
+        ));
+        assert!(matches!(
+            audio.delete_clip("clip-0000000000001-0001.wav").await,
+            Err(AudioError::Unavailable(_))
+        ));
+    }
+
+    #[tokio::test]
+    async fn clips_list_newest_first_and_keep_names_and_deletions() {
+        let directory = scratch("clip-library");
+        let older = "clip-0000000000002-0001.wav";
+        let newer = "clip-0000000000003-0001.wav";
+        std::fs::write(directory.join(older), vec![0u8; 44 + 32_000]).expect("older clip");
+        std::fs::write(directory.join(newer), vec![0u8; 44 + 16_000]).expect("newer clip");
+        let audio = test_audio(directory.clone());
+
+        let clips = audio.list_clips().await.expect("clips");
+        assert_eq!(clips.len(), 2);
+        assert_eq!(clips[0].name, newer);
+        assert_eq!(clips[0].created_ms, 3);
+        assert!((clips[0].seconds - 0.5).abs() < 0.01);
+        assert_eq!(clips[1].name, older);
+        assert!((clips[1].seconds - 1.0).abs() < 0.01);
+
+        let renamed = audio
+            .rename_clip(older, "  Kitchen - night  ")
+            .await
+            .expect("rename");
+        assert_eq!(renamed.label.as_deref(), Some("Kitchen - night"));
+        assert_eq!(
+            std::fs::read_to_string(directory.join(format!("{older}.label"))).expect("sidecar"),
+            "Kitchen - night"
+        );
+        let clips = audio.list_clips().await.expect("clips");
+        assert_eq!(clips[1].label.as_deref(), Some("Kitchen - night"));
+
+        let cleared = audio.rename_clip(older, "   ").await.expect("clear");
+        assert!(cleared.label.is_none());
+        assert!(!directory.join(format!("{older}.label")).exists());
+        assert!(matches!(
+            audio.rename_clip(older, "line\nbreak").await,
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio
+                .rename_clip(older, &"x".repeat(CLIP_LABEL_MAX_CHARS + 1))
+                .await,
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio
+                .rename_clip("../clip-0000000000002-0001.wav", "x")
+                .await,
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio.rename_clip("clip-0000000000009-0001.wav", "x").await,
+            Err(AudioError::NotFound)
+        ));
+
+        audio.rename_clip(older, "keep").await.expect("rename");
+        audio.delete_clip(older).await.expect("delete");
+        assert!(!directory.join(older).exists());
+        assert!(!directory.join(format!("{older}.label")).exists());
+        assert!(matches!(
+            audio.delete_clip(older).await,
+            Err(AudioError::NotFound)
+        ));
+        let clips = audio.list_clips().await.expect("clips");
+        assert_eq!(clips.len(), 1);
+        assert_eq!(clips[0].name, newer);
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[test]
@@ -1930,6 +2432,8 @@ mod tests {
                 enabled: true,
                 state: AudioState::Listening,
                 device: "test".to_owned(),
+                gain_db: AUDIO_GAIN_DB,
+                vad_dbfs: AUDIO_VAD_DBFS,
                 level_dbfs: None,
                 peak_dbfs: None,
                 speech: false,

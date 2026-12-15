@@ -267,6 +267,10 @@ scan_stale_ms = 300
 # link. 16 kHz mono is the speech-recognition rate; the INMP441 itself runs at
 # the Pi's I2S clock, not this number.
 sample_rate_hz = 16000
+# Software gain applied to the 16-bit PCM before the level meter, VAD, clips
+# and noise log. The INMP441 has no ALSA gain control, so this is the default
+# input sensitivity; the Settings card can adjust it at runtime.
+gain_db = 0.0
 # Frame energy above this counts as speech. The INMP441 is -26 dBFS at 94 dB
 # SPL, so a quiet room sits near -60 dBFS and normal speech peaks around
 # -25..-10 dBFS. Raise it if the fan or the buck converter keeps the gate open.

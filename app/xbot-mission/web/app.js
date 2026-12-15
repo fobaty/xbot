@@ -158,10 +158,19 @@ const ui = {
   audioFrames: el("audio-frames"),
   audioRestarts: el("audio-restarts"),
   audioLevel: el("audio-level"),
+  audioGain: el("audio-gain"),
+  audioGainValue: el("audio-gain-value"),
+  audioVad: el("audio-vad"),
+  audioVadValue: el("audio-vad-value"),
+  audioTuningSave: el("audio-tuning-save"),
+  audioTuningReset: el("audio-tuning-reset"),
+  audioTuningStatus: el("audio-tuning-status"),
   audioSeconds: el("audio-seconds"),
   audioRecord: el("audio-record"),
   audioStatus: el("audio-status"),
   audioClip: el("audio-clip"),
+  clipsStatus: el("clips-status"),
+  clipList: el("clip-list"),
   audioError: el("audio-error"),
   noiseSummary: el("noise-summary"),
   noiseElapsed: el("noise-elapsed"),
@@ -219,6 +228,18 @@ let swdInFlight = false;
 let audioInFlight = false;
 let audioRecording = false;
 let noiseBusy = false;
+// The saved-clip library is fetched on demand and after mutations; a fetch
+// already in flight queues one more pass so a rename never shows stale rows.
+let clipsRefreshInFlight = null;
+let clipsRefreshAgain = false;
+let activeClipName = null;
+let lastClipSeen = null;
+// Runtime audio tuning is edited with sliders; the poll must not overwrite a
+// value the operator has moved but not applied yet.
+let audioTuningDirty = false;
+let audioTuningBusy = false;
+let audioDeviceEnabled = false;
+const audioDefaults = { gainDb: 0, vadDbfs: -45 };
 // The noise chart redraws from a downsampled timeline. Fetch it only when the
 // row count moves, and keep the view pinned to the newest row unless the
 // operator scrolled back into the session.
@@ -344,6 +365,7 @@ function showView(view) {
     refreshInterfaces();
     refreshSwd();
     refreshAudio();
+    refreshClips();
   } else {
     redrawCanvases();
   }
@@ -2357,6 +2379,24 @@ function bindEvents() {
   ui.netConnect.addEventListener("click", connectNetwork);
   ui.swdRefresh.addEventListener("click", refreshSwd);
   ui.audioRecord.addEventListener("click", recordClip);
+  ui.audioGain.addEventListener("input", () => {
+    audioTuningDirty = true;
+    updateAudioTuningOutputs();
+  });
+  ui.audioVad.addEventListener("input", () => {
+    audioTuningDirty = true;
+    updateAudioTuningOutputs();
+  });
+  ui.audioTuningSave.addEventListener("click", () => saveAudioTuning(false));
+  ui.audioTuningReset.addEventListener("click", () => saveAudioTuning(true));
+  ui.clipList.addEventListener("click", handleClipAction);
+  ui.clipList.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !event.target.matches("input.clip-name")) return;
+    event.preventDefault();
+    const row = event.target.closest(".clip-row");
+    const button = row && row.querySelector('button[data-action="rename"]');
+    if (row && button) renameClip(row, button, row.dataset.name);
+  });
   ui.noiseToggle.addEventListener("click", toggleNoise);
   ui.noiseChartScroll.addEventListener("scroll", () => {
     const scroll = ui.noiseChartScroll;
@@ -2526,10 +2566,27 @@ function renderAudio(data) {
       : state === "error" || state === "disabled"
         ? " bad"
         : "");
+  audioDeviceEnabled = Boolean(data.enabled);
+  const gainDb = Number(data.gainDb) || 0;
+  const vadDbfs = Number(data.vadDbfs) || 0;
   ui.audioSummary.textContent = data.enabled
-    ? `${data.device} · ${data.sampleRateHz} Hz · VAD ${Number(data.vadDbfs).toFixed(0)} dBFS`
+    ? `${data.device} · ${data.sampleRateHz} Hz · VAD ${vadDbfs.toFixed(0)} dBFS · gain ${
+        gainDb >= 0 ? "+" : ""
+      }${gainDb.toFixed(0)} dB`
     : "disabled in mission.toml [audio]";
   ui.audioDevice.textContent = data.device || "--";
+  if (Number.isFinite(Number(data.defaultGainDb))) {
+    audioDefaults.gainDb = Number(data.defaultGainDb);
+  }
+  if (Number.isFinite(Number(data.defaultVadDbfs))) {
+    audioDefaults.vadDbfs = Number(data.defaultVadDbfs);
+  }
+  if (!audioTuningDirty && !audioTuningBusy) {
+    ui.audioGain.value = String(gainDb);
+    ui.audioVad.value = String(vadDbfs);
+    updateAudioTuningOutputs();
+  }
+  setAudioTuningDisabled(!data.enabled || audioTuningBusy);
 
   // The clip cap is compiled from robot.toml, so drop any option the service
   // would silently clamp and fall back to a length it accepts. Only touched
@@ -2572,8 +2629,63 @@ function renderAudio(data) {
     ).toFixed(1)} s · ${formatUptime(data.lastClip.ageMs)} ago`;
     ui.audioStatus.className = "muted small";
   }
+  if (data.lastClip && data.lastClip.name !== lastClipSeen) {
+    lastClipSeen = data.lastClip.name;
+    refreshClips();
+  }
 
   renderNoise(data.noise, data.enabled);
+}
+
+function updateAudioTuningOutputs() {
+  const gain = Number(ui.audioGain.value);
+  const vad = Number(ui.audioVad.value);
+  ui.audioGainValue.textContent = `${gain >= 0 ? "+" : ""}${gain.toFixed(0)} dB`;
+  ui.audioVadValue.textContent = `${vad.toFixed(0)} dBFS`;
+}
+
+function setAudioTuningDisabled(disabled) {
+  ui.audioGain.disabled = disabled;
+  ui.audioVad.disabled = disabled;
+  ui.audioTuningSave.disabled = disabled;
+  ui.audioTuningReset.disabled = disabled;
+}
+
+async function saveAudioTuning(reset) {
+  if (!loggedIn || audioTuningBusy) return;
+  const gainDb = reset ? audioDefaults.gainDb : Number(ui.audioGain.value);
+  const vadDbfs = reset ? audioDefaults.vadDbfs : Number(ui.audioVad.value);
+  if (!Number.isFinite(gainDb) || !Number.isFinite(vadDbfs)) return;
+  if (reset) {
+    ui.audioGain.value = String(gainDb);
+    ui.audioVad.value = String(vadDbfs);
+    updateAudioTuningOutputs();
+  }
+  audioTuningDirty = true;
+  audioTuningBusy = true;
+  setAudioTuningDisabled(true);
+  ui.audioTuningStatus.textContent = reset ? "resetting…" : "applying…";
+  ui.audioTuningStatus.className = "muted small warn-text";
+  try {
+    const data = await api("/api/audio/tuning", {
+      method: "POST",
+      body: JSON.stringify({ gainDb, vadDbfs }),
+    });
+    audioTuningDirty = false;
+    renderAudio(data);
+    ui.audioTuningStatus.textContent = reset
+      ? "defaults restored"
+      : `applied gain ${gainDb >= 0 ? "+" : ""}${gainDb.toFixed(0)} dB · VAD ${vadDbfs.toFixed(0)} dBFS`;
+    ui.audioTuningStatus.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.audioTuningStatus.textContent = error.message;
+      ui.audioTuningStatus.className = "muted small bad-text";
+    }
+  } finally {
+    audioTuningBusy = false;
+    setAudioTuningDisabled(!audioDeviceEnabled);
+  }
 }
 
 async function recordClip() {
@@ -2597,9 +2709,11 @@ async function recordClip() {
       clip.seconds,
     ).toFixed(1)} s · peak ${Number(clip.peakDbfs).toFixed(0)} dBFS`;
     ui.audioStatus.className = "muted small good-text";
+    activeClipName = clip.name;
     ui.audioClip.src = `/api/audio/clips/${encodeURIComponent(clip.name)}`;
     ui.audioClip.classList.remove("hidden");
     ui.audioClip.load();
+    refreshClips();
   } catch (error) {
     if (error.message !== "unauthorized") {
       const message =
@@ -2611,6 +2725,197 @@ async function recordClip() {
     clearTimeout(cutoff);
     audioRecording = false;
     ui.audioRecord.disabled = false;
+  }
+}
+
+async function refreshClips() {
+  if (!loggedIn) return;
+  if (clipsRefreshInFlight) {
+    clipsRefreshAgain = true;
+    return clipsRefreshInFlight;
+  }
+  clipsRefreshInFlight = (async () => {
+    try {
+      do {
+        clipsRefreshAgain = false;
+        renderClips(await api("/api/audio/clips"));
+      } while (clipsRefreshAgain);
+    } catch (error) {
+      if (error.message !== "unauthorized") {
+        ui.clipsStatus.textContent = error.message;
+        ui.clipsStatus.className = "muted small bad-text";
+      }
+    } finally {
+      clipsRefreshInFlight = null;
+    }
+  })();
+  return clipsRefreshInFlight;
+}
+
+function formatBytes(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function formatClipTime(ms) {
+  if (!ms) return "";
+  return new Date(ms).toLocaleString([], {
+    month: "short",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  });
+}
+
+function renderClips(clips) {
+  ui.clipsStatus.textContent = clips.length ? `${clips.length} saved` : "none saved";
+  ui.clipsStatus.className = "muted small";
+  const fragment = document.createDocumentFragment();
+  if (!clips.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted small";
+    empty.textContent = "No saved clips yet.";
+    fragment.append(empty);
+    ui.clipList.replaceChildren(fragment);
+    return;
+  }
+  for (const clip of clips) {
+    const row = document.createElement("div");
+    row.className = "clip-row" + (clip.name === activeClipName ? " active" : "");
+    row.dataset.name = clip.name;
+
+    const info = document.createElement("div");
+    info.className = "clip-info";
+    const time = formatClipTime(clip.createdMs);
+    const title = document.createElement("b");
+    title.className = "clip-title";
+    title.textContent = clip.label || (time ? `Clip ${time}` : clip.name);
+    const meta = document.createElement("span");
+    meta.className = "muted small clip-meta";
+    meta.textContent = [
+      `${Number(clip.seconds).toFixed(1)} s`,
+      formatBytes(Number(clip.bytes) || 0),
+      time && clip.label ? time : "",
+      clip.name,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    info.append(title, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "clip-actions";
+    const play = document.createElement("button");
+    play.type = "button";
+    play.className = "ghost small";
+    play.textContent = "Play";
+    play.dataset.action = "play";
+    const download = document.createElement("a");
+    download.href = `/api/audio/clips/${encodeURIComponent(clip.name)}`;
+    download.download = clip.label ? `${clip.label}.wav` : clip.name;
+    download.textContent = "Download";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "clip-name";
+    input.maxLength = 80;
+    input.placeholder = "clip name";
+    input.value = clip.label || "";
+    input.setAttribute("aria-label", `Name for ${clip.name}`);
+    const rename = document.createElement("button");
+    rename.type = "button";
+    rename.className = "ghost small";
+    rename.textContent = "Save name";
+    rename.dataset.action = "rename";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost small danger-text";
+    remove.textContent = "Delete";
+    remove.dataset.action = "delete";
+    actions.append(play, download, input, rename, remove);
+    row.append(info, actions);
+    fragment.append(row);
+  }
+  ui.clipList.replaceChildren(fragment);
+}
+
+function clearClipPlayer() {
+  ui.audioClip.pause();
+  ui.audioClip.removeAttribute("src");
+  ui.audioClip.load();
+  ui.audioClip.classList.add("hidden");
+  activeClipName = null;
+}
+
+function playClip(name) {
+  activeClipName = name;
+  ui.audioClip.src = `/api/audio/clips/${encodeURIComponent(name)}`;
+  ui.audioClip.classList.remove("hidden");
+  ui.audioClip.load();
+  ui.audioClip.play().catch(() => {});
+  for (const row of ui.clipList.querySelectorAll(".clip-row")) {
+    row.classList.toggle("active", row.dataset.name === name);
+  }
+}
+
+async function handleClipAction(event) {
+  const button = event.target.closest("button[data-action]");
+  if (!button || button.disabled) return;
+  const row = button.closest(".clip-row");
+  if (!row) return;
+  const { name } = row.dataset;
+  if (button.dataset.action === "play") {
+    playClip(name);
+  } else if (button.dataset.action === "rename") {
+    await renameClip(row, button, name);
+  } else if (button.dataset.action === "delete") {
+    await deleteClip(row, button, name);
+  }
+}
+
+async function renameClip(row, button, name) {
+  const input = row.querySelector("input.clip-name");
+  const label = input ? input.value.trim() : "";
+  button.disabled = true;
+  ui.clipsStatus.textContent = label ? "saving name…" : "clearing name…";
+  ui.clipsStatus.className = "muted small warn-text";
+  try {
+    await api(`/api/audio/clips/${encodeURIComponent(name)}/rename`, {
+      method: "POST",
+      body: JSON.stringify({ label }),
+    });
+    await refreshClips();
+    ui.clipsStatus.textContent = label ? `named ${label}` : "name cleared";
+    ui.clipsStatus.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.clipsStatus.textContent = error.message;
+      ui.clipsStatus.className = "muted small bad-text";
+    }
+    button.disabled = false;
+  }
+}
+
+async function deleteClip(row, button, name) {
+  const title = row.querySelector(".clip-title");
+  if (!window.confirm(`Delete ${title ? title.textContent : name}?`)) return;
+  button.disabled = true;
+  ui.clipsStatus.textContent = "deleting…";
+  ui.clipsStatus.className = "muted small warn-text";
+  try {
+    await api(`/api/audio/clips/${encodeURIComponent(name)}/delete`, {
+      method: "POST",
+    });
+    if (activeClipName === name) clearClipPlayer();
+    await refreshClips();
+    ui.clipsStatus.textContent = "deleted";
+    ui.clipsStatus.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.clipsStatus.textContent = error.message;
+      ui.clipsStatus.className = "muted small bad-text";
+    }
+    button.disabled = false;
   }
 }
 

@@ -119,7 +119,7 @@ fn default_audio_directory() -> PathBuf {
 }
 
 fn default_audio_max_files() -> u32 {
-    32
+    128
 }
 
 fn default_audio_max_total_mb() -> u64 {

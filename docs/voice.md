@@ -32,11 +32,17 @@ The mission computer owns a capture-only I2S microphone:
 | Device | INMP441-class mono I2S on GPIO18/19/20, ALSA card `xbotmic` |
 | Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms |
 | Meter | RMS in dBFS plus a VAD gate with hangover, published in `/api/audio` |
-| Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips/:name` downloads it |
+| Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips` lists the library, `POST /api/audio/clips/:name/rename` sets a label, `POST /api/audio/clips/:name/delete` removes one, `GET /api/audio/clips/:name` downloads it |
 | Noise log | `POST /api/audio/noise/start` writes one CSV row per second with a local timestamp and cuts event clips to `recordings/noise`; `GET /api/audio/noise/:name` downloads the CSV and `GET /api/audio/noise/:name/points` serves the downsampled timeline the card charts |
 | Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb`; noise files have their own quota |
-| UI | Settings page card with level, speech flag, counters, a record button and the noise log controls |
+| Tuning | Settings card sliders set input gain and VAD threshold; defaults come from `robot.toml [audio] gain_db` and `vad_dbfs`, runtime values persist in `recordings/.audio-tuning.json` |
+| UI | Settings page card with level, speech flag, counters, gain/VAD controls, a record button, a saved-clip library with names, playback, download and delete, and the noise log controls |
 | Failure | A missing device or unwritable directory is shown and retried; the robot keeps balancing |
+
+The INMP441 has no ALSA volume control, so gain is software scaling of the
+16-bit PCM with saturation, applied before the level meter, VAD, clips and
+noise log. Raising it raises the room noise floor by the same number of
+decibels; the VAD threshold is what decides which frames count as speech.
 
 ### 2.1 Noise log
 

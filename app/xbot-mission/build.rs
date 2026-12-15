@@ -141,6 +141,14 @@ fn main() {
     output.push_str(&format!(
         "pub const AUDIO_SAMPLE_RATE_HZ: u32 = {audio_rate}u32;\n"
     ));
+    let audio_gain = finite("audio", "gain_db");
+    assert!(
+        (-24.0..=36.0).contains(&audio_gain),
+        "robot.toml: [audio] gain_db is outside -24..=36"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_GAIN_DB: f32 = {audio_gain}f32;\n"
+    ));
     let audio_vad = finite("audio", "vad_dbfs");
     assert!(
         (-90.0..=-10.0).contains(&audio_vad),

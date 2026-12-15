@@ -43,7 +43,11 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/log", get(log_tail))
         .route("/api/audio", get(audio_status))
         .route("/api/audio/record", post(audio_record))
+        .route("/api/audio/tuning", post(audio_tuning))
+        .route("/api/audio/clips", get(audio_clips))
         .route("/api/audio/clips/:name", get(audio_clip))
+        .route("/api/audio/clips/:name/rename", post(audio_clip_rename))
+        .route("/api/audio/clips/:name/delete", post(audio_clip_delete))
         .route("/api/audio/noise", get(noise_status))
         .route("/api/audio/noise/start", post(noise_start))
         .route("/api/audio/noise/stop", post(noise_stop))
@@ -241,7 +245,40 @@ mod tests {
         .await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
 
+        let response = audio_tuning(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(AudioTuningRequest {
+                gain_db: Some(6.0),
+                vad_dbfs: Some(-40.0),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = audio_clips(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
         let response = audio_clip(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path("clip-0000000000001-0001.wav".to_owned()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = audio_clip_rename(
+            State(state.clone()),
+            HeaderMap::new(),
+            Path("clip-0000000000001-0001.wav".to_owned()),
+            Json(ClipRenameRequest {
+                label: "bench".to_owned(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        let response = audio_clip_delete(
             State(state),
             HeaderMap::new(),
             Path("clip-0000000000001-0001.wav".to_owned()),
@@ -308,12 +345,45 @@ mod tests {
         assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
 
         let response = audio_clip(
-            State(state),
+            State(state.clone()),
             session(),
             Path("../clip-0000000000001-0001.wav".to_owned()),
         )
         .await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
+        let response = audio_tuning(
+            State(state.clone()),
+            session(),
+            Json(AudioTuningRequest {
+                gain_db: Some(6.0),
+                vad_dbfs: Some(-40.0),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let response = audio_clips(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let response = audio_clip_rename(
+            State(state.clone()),
+            session(),
+            Path("clip-0000000000001-0001.wav".to_owned()),
+            Json(ClipRenameRequest {
+                label: "bench".to_owned(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        let response = audio_clip_delete(
+            State(state),
+            session(),
+            Path("clip-0000000000001-0001.wav".to_owned()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
 }
 
@@ -435,6 +505,39 @@ async fn audio_record(
     }
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AudioTuningRequest {
+    #[serde(default)]
+    gain_db: Option<f32>,
+    #[serde(default)]
+    vad_dbfs: Option<f32>,
+}
+
+async fn audio_tuning(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<AudioTuningRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.set_tuning(request.gain_db, request.vad_dbfs) {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => audio_failure(error),
+    }
+}
+
+async fn audio_clips(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.list_clips().await {
+        Ok(clips) => Json(clips).into_response(),
+        Err(error) => clip_failure(error),
+    }
+}
+
 async fn audio_clip(
     State(state): State<Arc<MissionState>>,
     headers: HeaderMap,
@@ -459,11 +562,55 @@ async fn audio_clip(
             }
             response
         }
-        Err(AudioError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
-        Err(AudioError::NotFound) => api_error(StatusCode::NOT_FOUND, "clip not found"),
-        Err(AudioError::Disabled) | Err(AudioError::Busy) | Err(AudioError::Unavailable(_)) => {
-            api_error(StatusCode::SERVICE_UNAVAILABLE, "microphone is unavailable")
-        }
+        Err(error) => clip_failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct ClipRenameRequest {
+    #[serde(default)]
+    label: String,
+}
+
+async fn audio_clip_rename(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(request): Json<ClipRenameRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.rename_clip(&name, &request.label).await {
+        Ok(clip) => Json(clip).into_response(),
+        Err(error) => clip_failure(error),
+    }
+}
+
+async fn audio_clip_delete(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.delete_clip(&name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => clip_failure(error),
+    }
+}
+
+fn clip_failure(error: AudioError) -> Response {
+    match error {
+        AudioError::Invalid(message) => api_error(StatusCode::BAD_REQUEST, &message),
+        AudioError::NotFound => api_error(StatusCode::NOT_FOUND, "clip not found"),
+        AudioError::Disabled => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "microphone is disabled in [audio]",
+        ),
+        AudioError::Busy => api_error(StatusCode::CONFLICT, "another recording is in progress"),
+        AudioError::Unavailable(message) => api_error(StatusCode::SERVICE_UNAVAILABLE, &message),
     }
 }
 

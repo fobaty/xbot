@@ -282,6 +282,23 @@
         <div class="audio-meter" aria-hidden="true">
           <div id="audio-level" class="audio-level"></div>
         </div>
+        <div class="audio-tuning">
+          <label class="tuning-row">
+            <span>Gain</span>
+            <input id="audio-gain" type="range" min="-24" max="36" step="1" value="0">
+            <output id="audio-gain-value">+0 dB</output>
+          </label>
+          <label class="tuning-row">
+            <span>VAD</span>
+            <input id="audio-vad" type="range" min="-90" max="-10" step="1" value="-45">
+            <output id="audio-vad-value">-45 dBFS</output>
+          </label>
+          <div class="home-controls">
+            <button id="audio-tuning-save" class="ghost" type="button">Apply</button>
+            <button id="audio-tuning-reset" class="ghost" type="button">Defaults</button>
+            <span id="audio-tuning-status" class="muted small">--</span>
+          </div>
+        </div>
         <div class="home-controls">
           <select id="audio-seconds">
             <option value="3">3 s</option>
@@ -291,7 +308,14 @@
           <button id="audio-record" class="ghost" type="button">Record clip</button>
           <span id="audio-status" class="muted small">--</span>
         </div>
-        <audio id="audio-clip" class="audio-clip hidden" controls preload="none"></audio>
+        <div class="clip-library">
+          <div class="sub-head">
+            <h3>Saved clips</h3>
+            <span id="clips-status" class="muted small">--</span>
+          </div>
+          <audio id="audio-clip" class="audio-clip hidden" controls preload="none"></audio>
+          <div id="clip-list" class="clip-list"></div>
+        </div>
         <div class="noise-log">
           <h3>Noise log</h3>
           <p id="noise-summary" class="muted small">
@@ -337,8 +361,10 @@
           or changes a setpoint. The service runs <code>arecord</code> against
           the ALSA device in <code>mission.toml [audio]</code>; the rate, VAD
           gate and clip cap are compiled from <code>robot.toml [audio]</code>.
-          Clips stay under the service data root and are pruned by the configured
-          file and size quota.
+          Gain scales the PCM before the meter, VAD, clips and noise log; Gain
+          and VAD changes are saved on the Pi and survive a restart. Clips stay
+          under the service data root and are pruned by the configured file and
+          size quota.
         </p>
       </section>
 

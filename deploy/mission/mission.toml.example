@@ -39,8 +39,10 @@ device = "plughw:CARD=xbotmic,DEV=0"
 # directory leaves capture running and reports the storage error on the page.
 # Noise logs go to directory/noise: one CSV row per second plus short WAV
 # clips for loud events. Both keep their own quota, separate from the clips.
+# Runtime gain and VAD tuning from the page is saved as .audio-tuning.json in
+# this directory; compiled robot.toml [audio] values remain the defaults.
 directory = "/var/lib/xbot/recordings"
-max_files = 32
+max_files = 128
 max_total_mb = 64
 
 [ui]
