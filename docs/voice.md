@@ -33,12 +33,43 @@ The mission computer owns a capture-only I2S microphone:
 | Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms |
 | Meter | RMS in dBFS plus a VAD gate with hangover, published in `/api/audio` |
 | Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips/:name` downloads it |
-| Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb` |
-| UI | Settings page card with level, speech flag, counters and a record button |
+| Noise log | `POST /api/audio/noise/start` writes one CSV row per second and cuts event clips to `recordings/noise` |
+| Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb`; noise files have their own quota |
+| UI | Settings page card with level, speech flag, counters, a record button and the night log controls |
 | Failure | A missing device or unwritable directory is shown and retried; the robot keeps balancing |
 
-The microphone is on the Pi's 3V3 rail, so it is available only while the
-mission computer is awake. That is the accepted limitation of this slice.
+### 2.1 Night noise log
+
+The noise log exists to answer "when did the room get loud" and to keep the
+sound of that moment. It writes a CSV row per second with wall-clock time,
+elapsed time, RMS level, peak level, the VAD flag and the name of the event clip
+that started during that second, if any. The file lives under
+`recordings/noise`, is capped at 12 hours, and is pruned with the oldest logs
+when the directory holds more than 16 sessions or 64 MB.
+
+An event clip is cut when the frame level stays 400 ms above the room baseline
+plus `noise_event_margin_db` and above `noise_event_floor_dbfs`, both from
+`robot.toml [audio]`. The baseline is a five-minute average, so the margin
+follows a quiet bedroom and does not assume a fixed microphone gain. A clip is
+10 s including 3 s from before the trigger, a 20 s cooldown turns one long
+snoring episode into one file, and a session stops cutting after 96 clips. The
+event files are pruned to the newest 128 files or 64 MB, separately from the
+CSV quota.
+
+It is deliberately not a snore detector. It locates the onset and shape of a
+noisy period and keeps the sound for a human to confirm; deciding whether that
+was snoring still needs a later classifier. Both the CSV and the clips live
+under `/var/lib/xbot/recordings/noise` and can be removed with `rm`; a delete
+action on the card is not implemented yet.
+
+A service restart ends the session: the CSV keeps every row written before the
+restart, but the page forgets the name because sessions live in memory. For an
+overnight run, start the log after the last deploy of the day.
+
+The microphone is on the Pi's 3V3 rail, so a night run needs the Pi awake for
+the whole session. Powering the robot from its pack overnight drains the pack;
+use a bench supply or a charger with the drive stage off, and remember that the
+microphone stops when the Pi stops.
 
 ## 3. What the requested assistant needs
 
@@ -114,6 +145,7 @@ Two consequences are worth stating now:
 |---|---|
 | Microphone absent or `arecord` missing | Card shows the error and retries; balance and mission control unaffected |
 | Recordings directory unwritable | Capture continues for the meter; record requests return the storage error |
+| Noise log unwritable or closed | The session stops with the error on the card; capture and control continue |
 | Cognition host unreachable | Local time/alarm still work; no motion proposal is created |
 | Low confidence or ambiguous speaker | Ask again; never guess a calendar write or a motion request |
 | Mic hears a false "stop" | Harmless: stop is fail-safe |
@@ -123,7 +155,7 @@ Two consequences are worth stating now:
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| V1 | Pi capture, VAD, bounded clips, page card | this build; bench check with `arecord` |
+| V1 | Pi capture, VAD, bounded clips, night noise log, page card | this build; bench check with `arecord` |
 | V2 | STT and intent on the cognition host, text answers on the page | no motor path |
 | V3 | Wake word and TTS playback | speaker and AEC measured |
 | V4 | Speaker enrolment and array | far-field accuracy recorded |

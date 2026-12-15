@@ -541,6 +541,18 @@ input:focus, select:focus, button:focus-visible {
 .home-controls select { flex: 1 1 170px; }
 .home-controls button { flex: 0 0 auto; }
 .home-controls #home-status { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
+
+.noise-log {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.noise-log h3 {
+  margin: 0 0 6px;
+  font-size: 0.95rem;
+  letter-spacing: 0.02em;
+}
+.noise-log #noise-status { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
 .hint { margin: 0; line-height: 1.5; }
 
 .nav-map-box { display: grid; gap: 6px; }

@@ -9,6 +9,7 @@
 //! setpoint or touch the Pico link; the only output is a status snapshot and a
 //! bounded WAV clip for the operator.
 
+use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -17,14 +18,15 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, Command};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::oneshot;
 
 use crate::config::AudioConfig;
 use crate::state::{
-    AUDIO_MAX_CLIP_SECONDS, AUDIO_SAMPLE_RATE_HZ, AUDIO_VAD_DBFS, AUDIO_VAD_HANGOVER_MS,
+    AUDIO_MAX_CLIP_SECONDS, AUDIO_NOISE_EVENT_CLIP_SECONDS, AUDIO_NOISE_EVENT_FLOOR_DBFS,
+    AUDIO_NOISE_EVENT_MARGIN_DB, AUDIO_SAMPLE_RATE_HZ, AUDIO_VAD_DBFS, AUDIO_VAD_HANGOVER_MS,
 };
 
 /// One frame is short enough for a 20 ms VAD decision and long enough that the
@@ -36,8 +38,41 @@ const MIN_DBFS: f32 = -120.0;
 const ERROR_CHARS: usize = 200;
 const CLIP_PREFIX: &str = "clip-";
 const CLIP_SUFFIX: &str = ".wav";
+/// Noise sessions live in their own subdirectory so the clip quota cannot drop
+/// a night log and a CSV download cannot be confused with a WAV clip.
+const NOISE_DIR: &str = "noise";
+const NOISE_PREFIX: &str = "noise-";
+const NOISE_SUFFIX: &str = ".csv";
+const NOISE_HEADER: &str = "unix_ms,elapsed_s,level_dbfs,peak_dbfs,speech,event\n";
+const NOISE_ROW_SECONDS: f32 = 1.0;
+const NOISE_MIN_HOURS: f32 = 1.0 / 60.0;
+const NOISE_MAX_HOURS: f32 = 12.0;
+const NOISE_MAX_FILES: usize = 16;
+const NOISE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Event clips sit next to the CSV, named so the two quotas never touch each
+/// other's files.
+const EVENT_PREFIX: &str = "event-";
+const EVENT_SUFFIX: &str = ".wav";
+const EVENT_MAX_FILES: usize = 128;
+const EVENT_MAX_BYTES: u64 = 64 * 1024 * 1024;
+/// Audio before the trigger, so a clip starts at the snore and not after it.
+const NOISE_EVENT_PREROLL_SECONDS: f32 = 3.0;
+/// After a clip closes, no new event can start; this turns one long snoring
+/// episode into one file instead of a file per threshold crossing.
+const NOISE_EVENT_COOLDOWN_SECONDS: f32 = 20.0;
+const NOISE_EVENT_MAX_PER_SESSION: u64 = 96;
+/// A 20 ms frame spikes on every door latch; 400 ms of sustained level is a
+/// sound with a body, which a snore has and a click does not.
+const NOISE_EVENT_CONFIRM_MS: u32 = 400;
+/// The room baseline needs a few seconds before it means anything.
+const NOISE_EVENT_SETTLE_SECONDS: f32 = 10.0;
+/// A baseline that moves over minutes follows the room, not the snore. A 10 s
+/// event moves it by well under a decibel.
+const NOISE_BASELINE_SECONDS: f32 = 300.0;
 
 static CLIP_COUNTER: AtomicU64 = AtomicU64::new(0);
+static NOISE_COUNTER: AtomicU64 = AtomicU64::new(0);
+static EVENT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Public state of the capture task, safe to serialise into the page.
 #[derive(Clone, Debug, Serialize)]
@@ -58,6 +93,51 @@ pub struct AudioStatus {
     pub last_error: Option<String>,
     pub storage_error: Option<String>,
     pub last_clip: Option<ClipInfo>,
+    pub noise: NoiseStatus,
+}
+
+/// A night noise log writes one CSV row per second: wall clock, elapsed time,
+/// RMS level, peak level and whether the VAD called it speech. A row also names
+/// the event clip that started during that second, if any. The clips hold the
+/// sound; the CSV holds the timeline.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoiseStatus {
+    pub active: bool,
+    pub name: Option<String>,
+    pub started_unix_ms: Option<u64>,
+    pub elapsed_seconds: f32,
+    pub target_seconds: f32,
+    pub rows: u64,
+    pub level_dbfs: Option<f32>,
+    pub min_dbfs: Option<f32>,
+    pub avg_dbfs: Option<f32>,
+    pub max_dbfs: Option<f32>,
+    pub speech_seconds: u64,
+    pub events: u64,
+    pub last_event: Option<String>,
+    pub last_error: Option<String>,
+}
+
+impl NoiseStatus {
+    fn inactive() -> Self {
+        Self {
+            active: false,
+            name: None,
+            started_unix_ms: None,
+            elapsed_seconds: 0.0,
+            target_seconds: 0.0,
+            rows: 0,
+            level_dbfs: None,
+            min_dbfs: None,
+            avg_dbfs: None,
+            max_dbfs: None,
+            speech_seconds: 0,
+            events: 0,
+            last_event: None,
+            last_error: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -127,6 +207,47 @@ struct Status {
     last_error: Option<String>,
     storage_error: Option<String>,
     last_clip: Option<RecordedClip>,
+    noise: Option<NoiseSession>,
+}
+
+struct NoiseSession {
+    name: String,
+    started: Instant,
+    started_unix_ms: u64,
+    target: Duration,
+    stopped: Option<Instant>,
+    active: bool,
+    rows: u64,
+    level_sum: f32,
+    min: f32,
+    max: f32,
+    speech_seconds: u64,
+    last_level: Option<f32>,
+    events: u64,
+    last_event: Option<String>,
+    last_error: Option<String>,
+}
+
+impl NoiseSession {
+    fn new(name: String, target: Duration) -> Self {
+        Self {
+            name,
+            started: Instant::now(),
+            started_unix_ms: now_millis() as u64,
+            target,
+            stopped: None,
+            active: true,
+            rows: 0,
+            level_sum: 0.0,
+            min: f32::INFINITY,
+            max: MIN_DBFS,
+            speech_seconds: 0,
+            last_level: None,
+            events: 0,
+            last_event: None,
+            last_error: None,
+        }
+    }
 }
 
 struct RecordedClip {
@@ -181,6 +302,7 @@ impl Audio {
             last_error: None,
             storage_error,
             last_clip: None,
+            noise: None,
         };
         let (commands, receiver) = mpsc::channel(4);
         let audio = Arc::new(Self {
@@ -215,6 +337,7 @@ impl Audio {
                     last_error: None,
                     storage_error: None,
                     last_clip: None,
+                    noise: None,
                 }),
                 commands,
                 directory: None,
@@ -251,6 +374,7 @@ impl Audio {
                 peak_dbfs: clip.peak_dbfs,
                 age_ms: now.saturating_duration_since(clip.at).as_millis() as u64,
             }),
+            noise: noise_status(status.noise.as_ref(), now),
         }
     }
 
@@ -307,6 +431,142 @@ impl Audio {
             Err(_) => Err(AudioError::Unavailable(
                 "audio capture did not answer".to_owned(),
             )),
+        }
+    }
+
+    /// Starts a CSV noise log. The file is created before the status flips to
+    /// active, so the capture loop never appends to a header-less file. The
+    /// capture task itself keeps running; this only adds a writer.
+    pub async fn start_noise(&self, hours: f32) -> Result<NoiseStatus, AudioError> {
+        if !hours.is_finite() || hours <= 0.0 {
+            return Err(AudioError::Invalid(
+                "log length must be a positive number of hours".to_owned(),
+            ));
+        }
+        let hours = hours.clamp(NOISE_MIN_HOURS, NOISE_MAX_HOURS);
+        let (state, last_error, storage_error) = {
+            let status = read_status(&self.inner.status);
+            (
+                status.state,
+                status.last_error.clone(),
+                status.storage_error.clone(),
+            )
+        };
+        if let Some(error) = storage_error {
+            return Err(AudioError::Unavailable(error));
+        }
+        match state {
+            AudioState::Disabled => return Err(AudioError::Disabled),
+            AudioState::Starting | AudioState::Error => {
+                return Err(AudioError::Unavailable(
+                    last_error.unwrap_or_else(|| "microphone is not ready".to_owned()),
+                ));
+            }
+            AudioState::Listening | AudioState::Recording => {}
+        }
+        let already_active = {
+            let status = read_status(&self.inner.status);
+            status.noise.as_ref().is_some_and(|session| session.active)
+        };
+        if already_active {
+            return Err(AudioError::Busy);
+        }
+        let Some(directory) = self
+            .inner
+            .directory
+            .as_ref()
+            .map(|root| root.join(NOISE_DIR))
+        else {
+            return Err(AudioError::Unavailable("microphone is disabled".to_owned()));
+        };
+        if let Err(error) = tokio::fs::create_dir_all(&directory).await {
+            return Err(AudioError::Unavailable(format!(
+                "cannot create {}: {error}",
+                directory.display()
+            )));
+        }
+        let quota_directory = directory.clone();
+        match tokio::task::spawn_blocking(move || {
+            enforce_noise_quota(&quota_directory)?;
+            enforce_event_quota(&quota_directory)
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
+                return Err(AudioError::Unavailable(format!(
+                    "cannot prune noise logs: {error}"
+                )));
+            }
+            Err(error) => {
+                return Err(AudioError::Unavailable(format!(
+                    "noise log pruning task failed: {error}"
+                )));
+            }
+        }
+
+        let name = noise_name(now_millis(), NOISE_COUNTER.fetch_add(1, Ordering::Relaxed));
+        let path = directory.join(&name);
+        if let Err(error) = tokio::fs::write(&path, NOISE_HEADER).await {
+            return Err(AudioError::Unavailable(format!(
+                "cannot write {name}: {error}"
+            )));
+        }
+        let target = Duration::from_secs_f32(hours * 3600.0);
+        let session = NoiseSession::new(name, target);
+        let status = {
+            let mut status = write_status(&self.inner.status);
+            if status.noise.as_ref().is_some_and(|session| session.active) {
+                None
+            } else {
+                status.noise = Some(session);
+                Some(noise_status(status.noise.as_ref(), Instant::now()))
+            }
+        };
+        match status {
+            Some(status) => Ok(status),
+            None => {
+                let _ = tokio::fs::remove_file(&path).await;
+                Err(AudioError::Busy)
+            }
+        }
+    }
+
+    /// Stops the active noise log. The capture loop notices the flag on its next
+    /// frame, flushes the partial second and closes the file; the response can
+    /// therefore miss at most the last sub-second row.
+    pub fn stop_noise(&self) -> Result<NoiseStatus, AudioError> {
+        let mut status = write_status(&self.inner.status);
+        if !status.enabled {
+            return Err(AudioError::Disabled);
+        }
+        let Some(session) = status.noise.as_mut() else {
+            return Err(AudioError::Invalid("noise log is not running".to_owned()));
+        };
+        if session.active {
+            session.active = false;
+            session.stopped = Some(Instant::now());
+        }
+        Ok(noise_status(status.noise.as_ref(), Instant::now()))
+    }
+
+    /// Reads a generated CSV log or event clip. Only names created by
+    /// `start_noise` and the event tap pass the validation, so the path cannot
+    /// escape the noise directory.
+    pub async fn read_noise(&self, name: &str) -> Result<Vec<u8>, AudioError> {
+        if !valid_noise_name(name) && !valid_event_name(name) {
+            return Err(AudioError::Invalid("invalid noise log name".to_owned()));
+        }
+        let Some(directory) = &self.inner.directory else {
+            return Err(AudioError::Unavailable("microphone is disabled".to_owned()));
+        };
+        let path = directory.join(NOISE_DIR).join(name);
+        match tokio::fs::read(&path).await {
+            Ok(bytes) => Ok(bytes),
+            Err(error) if error.kind() == ErrorKind::NotFound => Err(AudioError::NotFound),
+            Err(error) => Err(AudioError::Unavailable(format!(
+                "cannot read {name}: {error}"
+            ))),
         }
     }
 
@@ -387,6 +647,8 @@ async fn run_capture(
     let mut frame = vec![0u8; frame_bytes()];
     let mut vad = Vad::new(AUDIO_VAD_DBFS, AUDIO_VAD_HANGOVER_MS);
     let mut record: Option<Record> = None;
+    let mut noise = open_noise_writer(inner).await;
+    let mut events = EventTap::new(noise_events(inner));
     let mut frames = 0u64;
     let mut first_frame = true;
 
@@ -422,6 +684,14 @@ async fn run_capture(
             } else {
                 format!("{reason}: {tail}")
             };
+            if let Some(writer) = noise.as_mut() {
+                if let Err(error) = writer.flush(inner).await {
+                    stop_noise_with_error(inner, error.to_string());
+                }
+            }
+            if let Some(finished) = events.take_partial() {
+                write_event_clip(inner, finished).await;
+            }
             if let Some(task) = stderr_task {
                 task.abort();
             }
@@ -461,6 +731,368 @@ async fn run_capture(
                 write_status(&inner.status).state = AudioState::Listening;
             }
         }
+
+        if noise.is_none() && noise_active(inner) {
+            noise = open_noise_writer(inner).await;
+            events = EventTap::new(noise_events(inner));
+        }
+        if let Some(writer) = noise.as_mut() {
+            writer.add(level, speech);
+            if let Some(finished) = events.push(&frame, level) {
+                write_event_clip(inner, finished).await;
+            }
+            if let Some(name) = events.take_row_event() {
+                writer.note_event(name);
+            }
+            if writer.second_ready() {
+                if let Err(error) = writer.flush(inner).await {
+                    stop_noise_with_error(inner, error.to_string());
+                    noise = None;
+                }
+            }
+        }
+        if let Some(target_reached) = noise.as_ref().map(|writer| writer.target_reached()) {
+            if target_reached || !noise_active(inner) {
+                if let Some(finished) = events.take_partial() {
+                    write_event_clip(inner, finished).await;
+                }
+                if let Some(mut writer) = noise.take() {
+                    if let Err(error) = writer.flush(inner).await {
+                        stop_noise_with_error(inner, error.to_string());
+                    }
+                }
+                if target_reached {
+                    stop_noise_complete(inner);
+                }
+            }
+        }
+    }
+}
+
+struct NoiseWriter {
+    file: tokio::fs::File,
+    started: Instant,
+    target: Duration,
+    second_start: Instant,
+    energy: f64,
+    frames: u64,
+    peak: f32,
+    speech_frames: u64,
+    row_event: Option<String>,
+}
+
+impl NoiseWriter {
+    fn add(&mut self, level: f32, speech: bool) {
+        self.energy += 10f64.powf(level as f64 / 10.0);
+        self.frames = self.frames.saturating_add(1);
+        self.peak = self.peak.max(level);
+        if speech {
+            self.speech_frames = self.speech_frames.saturating_add(1);
+        }
+    }
+
+    /// Names the event clip that started during the second being accumulated.
+    /// One clip per second is the most the event tap can start.
+    fn note_event(&mut self, name: String) {
+        self.row_event = Some(name);
+    }
+
+    fn second_ready(&self) -> bool {
+        self.second_start.elapsed().as_secs_f32() >= NOISE_ROW_SECONDS
+    }
+
+    fn target_reached(&self) -> bool {
+        self.started.elapsed() >= self.target
+    }
+
+    /// Writes the accumulated second, if any. `rows` and the range cover full
+    /// seconds only, so a stopped session does not claim a misleading row from
+    /// two frames.
+    async fn flush(&mut self, inner: &Inner) -> Result<(), AudioError> {
+        if self.frames == 0 {
+            self.second_start = Instant::now();
+            return Ok(());
+        }
+        let average = 10.0 * (self.energy / self.frames as f64).log10();
+        let level = average as f32;
+        let peak = self.peak;
+        let speech = self.speech_frames > 0;
+        let event = self.row_event.take().unwrap_or_default();
+        let row = format!(
+            "{},{:.3},{:.1},{:.1},{},{}\n",
+            now_millis(),
+            self.started.elapsed().as_secs_f32(),
+            level,
+            peak,
+            if speech { 1 } else { 0 },
+            event
+        );
+        self.file
+            .write_all(row.as_bytes())
+            .await
+            .map_err(|error| AudioError::Unavailable(format!("cannot write noise log: {error}")))?;
+        self.file
+            .flush()
+            .await
+            .map_err(|error| AudioError::Unavailable(format!("cannot flush noise log: {error}")))?;
+        {
+            let mut status = write_status(&inner.status);
+            if let Some(session) = status.noise.as_mut() {
+                session.rows = session.rows.saturating_add(1);
+                session.level_sum += level;
+                session.min = session.min.min(level);
+                session.max = session.max.max(level);
+                session.last_level = Some(level);
+                if speech {
+                    session.speech_seconds = session.speech_seconds.saturating_add(1);
+                }
+            }
+        }
+        self.energy = 0.0;
+        self.frames = 0;
+        self.peak = MIN_DBFS;
+        self.speech_frames = 0;
+        self.second_start = Instant::now();
+        Ok(())
+    }
+}
+
+async fn open_noise_writer(inner: &Inner) -> Option<NoiseWriter> {
+    let (name, started, target) = {
+        let status = read_status(&inner.status);
+        let session = status.noise.as_ref()?;
+        if !session.active {
+            return None;
+        }
+        (session.name.clone(), session.started, session.target)
+    };
+    let Some(directory) = &inner.directory else {
+        stop_noise_with_error(inner, "microphone is disabled".to_owned());
+        return None;
+    };
+    let path = directory.join(NOISE_DIR).join(&name);
+    let existing = tokio::fs::metadata(&path)
+        .await
+        .map(|meta| meta.len())
+        .unwrap_or(0);
+    let mut file = match tokio::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&path)
+        .await
+    {
+        Ok(file) => file,
+        Err(error) => {
+            stop_noise_with_error(inner, format!("cannot open {name}: {error}"));
+            return None;
+        }
+    };
+    if existing == 0 {
+        if let Err(error) = file.write_all(NOISE_HEADER.as_bytes()).await {
+            stop_noise_with_error(inner, format!("cannot write {name}: {error}"));
+            return None;
+        }
+    }
+    Some(NoiseWriter {
+        file,
+        started,
+        target,
+        second_start: Instant::now(),
+        energy: 0.0,
+        frames: 0,
+        peak: MIN_DBFS,
+        speech_frames: 0,
+        row_event: None,
+    })
+}
+
+fn noise_active(inner: &Inner) -> bool {
+    read_status(&inner.status)
+        .noise
+        .as_ref()
+        .is_some_and(|session| session.active)
+}
+
+fn stop_noise_with_error(inner: &Inner, message: String) {
+    log::warn!("audio noise log: {message}");
+    let mut status = write_status(&inner.status);
+    if let Some(session) = status.noise.as_mut() {
+        session.active = false;
+        session.stopped = Some(Instant::now());
+        session.last_error = Some(truncate(message));
+    }
+}
+
+fn stop_noise_complete(inner: &Inner) {
+    let mut status = write_status(&inner.status);
+    if let Some(session) = status.noise.as_mut() {
+        session.active = false;
+        session.stopped = Some(Instant::now());
+    }
+}
+
+/// Cuts a clip when the room gets loud. The tap keeps the last seconds of audio
+/// in a ring, so the clip starts before the trigger instead of after it. A slow
+/// baseline follows the room over minutes, so the same margin works in a quiet
+/// bedroom and next to a fan.
+struct EventTap {
+    ring: VecDeque<Vec<u8>>,
+    ring_frames: usize,
+    baseline: Option<f32>,
+    settled_at: Option<Instant>,
+    above: u32,
+    capture: Option<EventCapture>,
+    cooldown_until: Option<Instant>,
+    count: u64,
+    row_event: Option<String>,
+}
+
+struct EventCapture {
+    name: String,
+    pcm: Vec<u8>,
+    target_bytes: usize,
+    trigger_bytes: usize,
+}
+
+struct FinishedEvent {
+    name: String,
+    pcm: Vec<u8>,
+}
+
+impl EventTap {
+    fn new(count: u64) -> Self {
+        let ring_frames = (NOISE_EVENT_PREROLL_SECONDS * 1_000.0 / FRAME_MS as f32).ceil() as usize;
+        Self {
+            ring: VecDeque::with_capacity(ring_frames),
+            ring_frames,
+            baseline: None,
+            settled_at: None,
+            above: 0,
+            capture: None,
+            cooldown_until: None,
+            count,
+            row_event: None,
+        }
+    }
+
+    /// Feeds one frame. Returns a clip when one closes, which the caller writes
+    /// to disk; a failed write costs the clip but never the CSV.
+    fn push(&mut self, frame: &[u8], level: f32) -> Option<FinishedEvent> {
+        let now = Instant::now();
+        let baseline = *self.baseline.get_or_insert(level);
+        let alpha = FRAME_MS as f32 / (NOISE_BASELINE_SECONDS * 1_000.0);
+        self.baseline = Some((baseline + alpha * (level - baseline)).clamp(MIN_DBFS, 0.0));
+        let settled_at = *self.settled_at.get_or_insert(now);
+
+        if let Some(capture) = self.capture.as_mut() {
+            capture.pcm.extend_from_slice(frame);
+            if capture.pcm.len() >= capture.target_bytes {
+                return self.close();
+            }
+            return None;
+        }
+
+        self.ring.push_back(frame.to_vec());
+        while self.ring.len() > self.ring_frames {
+            self.ring.pop_front();
+        }
+        if self.count >= NOISE_EVENT_MAX_PER_SESSION
+            || now.duration_since(settled_at).as_secs_f32() < NOISE_EVENT_SETTLE_SECONDS
+            || self.cooldown_until.is_some_and(|until| now < until)
+        {
+            self.above = 0;
+            return None;
+        }
+        let threshold = (baseline + AUDIO_NOISE_EVENT_MARGIN_DB).max(AUDIO_NOISE_EVENT_FLOOR_DBFS);
+        if level >= threshold {
+            self.above = self.above.saturating_add(1);
+        } else {
+            self.above = 0;
+        }
+        if self.above as f32 * FRAME_MS as f32 >= NOISE_EVENT_CONFIRM_MS as f32 {
+            self.start();
+        }
+        None
+    }
+
+    /// Ends the current clip on a stop request, but only if it has at least a
+    /// second of audio after the trigger; otherwise it is all pre-roll.
+    fn take_partial(&mut self) -> Option<FinishedEvent> {
+        let capture = self.capture.as_ref()?;
+        let after = capture.pcm.len().saturating_sub(capture.trigger_bytes);
+        if after < AUDIO_SAMPLE_RATE_HZ as usize * 2 {
+            return None;
+        }
+        self.close()
+    }
+
+    fn take_row_event(&mut self) -> Option<String> {
+        self.row_event.take()
+    }
+
+    fn start(&mut self) {
+        let mut pcm = Vec::with_capacity(self.ring_frames * frame_bytes());
+        for frame in &self.ring {
+            pcm.extend_from_slice(frame);
+        }
+        let name = format!(
+            "{EVENT_PREFIX}{:013}-{:04}{EVENT_SUFFIX}",
+            now_millis(),
+            EVENT_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let target_bytes =
+            (AUDIO_NOISE_EVENT_CLIP_SECONDS * AUDIO_SAMPLE_RATE_HZ as f32 * 2.0).round() as usize;
+        self.count = self.count.saturating_add(1);
+        self.row_event = Some(name.clone());
+        self.capture = Some(EventCapture {
+            name,
+            trigger_bytes: pcm.len(),
+            pcm,
+            target_bytes: target_bytes.max(frame_bytes()),
+        });
+        self.above = 0;
+    }
+
+    fn close(&mut self) -> Option<FinishedEvent> {
+        let capture = self.capture.take()?;
+        self.cooldown_until =
+            Some(Instant::now() + Duration::from_secs_f32(NOISE_EVENT_COOLDOWN_SECONDS));
+        Some(FinishedEvent {
+            name: capture.name,
+            pcm: capture.pcm,
+        })
+    }
+}
+
+fn noise_events(inner: &Inner) -> u64 {
+    read_status(&inner.status)
+        .noise
+        .as_ref()
+        .map(|session| session.events)
+        .unwrap_or(0)
+}
+
+async fn write_event_clip(inner: &Inner, event: FinishedEvent) {
+    let Some(directory) = &inner.directory else {
+        return;
+    };
+    let path = directory.join(NOISE_DIR).join(&event.name);
+    let bytes = wav_bytes(&event.pcm, AUDIO_SAMPLE_RATE_HZ);
+    match tokio::fs::write(&path, &bytes).await {
+        Ok(()) => {}
+        Err(error) => {
+            log::warn!("audio event clip {} not saved: {error}", event.name);
+            return;
+        }
+    }
+    let quota = directory.join(NOISE_DIR);
+    if let Err(error) = tokio::task::spawn_blocking(move || enforce_event_quota(&quota)).await {
+        log::warn!("audio event quota task failed: {error}");
+    }
+    let mut status = write_status(&inner.status);
+    if let Some(session) = status.noise.as_mut() {
+        session.events = session.events.saturating_add(1);
+        session.last_event = Some(event.name);
     }
 }
 
@@ -643,6 +1275,116 @@ fn wav_bytes(pcm: &[u8], sample_rate_hz: u32) -> Vec<u8> {
 
 fn clip_name(now_millis: u128, counter: u64) -> String {
     format!("{CLIP_PREFIX}{now_millis:013}-{counter:04}{CLIP_SUFFIX}")
+}
+
+fn noise_name(now_millis: u128, counter: u64) -> String {
+    format!("{NOISE_PREFIX}{now_millis:013}-{counter:04}{NOISE_SUFFIX}")
+}
+
+fn valid_noise_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(NOISE_PREFIX) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(NOISE_SUFFIX) else {
+        return false;
+    };
+    stamped_name(rest)
+}
+
+fn valid_event_name(name: &str) -> bool {
+    let Some(rest) = name.strip_prefix(EVENT_PREFIX) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_suffix(EVENT_SUFFIX) else {
+        return false;
+    };
+    stamped_name(rest)
+}
+
+/// Both generated prefixes use `<millis>-<counter>`, which is also the order the
+/// files are written in.
+fn stamped_name(rest: &str) -> bool {
+    let mut parts = rest.split('-');
+    let (Some(stamp), Some(counter), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    !stamp.is_empty()
+        && stamp.bytes().all(|byte| byte.is_ascii_digit())
+        && !counter.is_empty()
+        && counter.bytes().all(|byte| byte.is_ascii_digit())
+}
+
+fn noise_status(session: Option<&NoiseSession>, now: Instant) -> NoiseStatus {
+    let Some(session) = session else {
+        return NoiseStatus::inactive();
+    };
+    let end = session.stopped.unwrap_or(now);
+    NoiseStatus {
+        active: session.active,
+        name: Some(session.name.clone()),
+        started_unix_ms: Some(session.started_unix_ms),
+        elapsed_seconds: end.saturating_duration_since(session.started).as_secs_f32(),
+        target_seconds: session.target.as_secs_f32(),
+        rows: session.rows,
+        level_dbfs: session.last_level,
+        min_dbfs: (session.rows > 0).then_some(session.min),
+        avg_dbfs: (session.rows > 0).then_some(session.level_sum / session.rows as f32),
+        max_dbfs: (session.rows > 0).then_some(session.max),
+        speech_seconds: session.speech_seconds,
+        events: session.events,
+        last_event: session.last_event.clone(),
+        last_error: session.last_error.clone(),
+    }
+}
+
+fn enforce_noise_quota(directory: &Path) -> std::io::Result<()> {
+    enforce_stamped_quota(
+        directory,
+        valid_noise_name,
+        NOISE_MAX_FILES,
+        NOISE_MAX_BYTES,
+    )
+}
+
+fn enforce_event_quota(directory: &Path) -> std::io::Result<()> {
+    enforce_stamped_quota(
+        directory,
+        valid_event_name,
+        EVENT_MAX_FILES,
+        EVENT_MAX_BYTES,
+    )
+}
+
+fn enforce_stamped_quota(
+    directory: &Path,
+    valid: fn(&str) -> bool,
+    max_files: usize,
+    max_bytes: u64,
+) -> std::io::Result<()> {
+    let mut logs = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !valid(name) {
+            continue;
+        }
+        logs.push((entry.path(), entry.metadata()?.len()));
+    }
+    logs.sort_by(|left, right| left.0.file_name().cmp(&right.0.file_name()));
+    let mut total: u64 = logs.iter().map(|(_, size)| *size).sum();
+    while logs.len() > max_files || total > max_bytes {
+        let (path, size) = logs.remove(0);
+        match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        total = total.saturating_sub(size);
+    }
+    Ok(())
 }
 
 fn valid_clip_name(name: &str) -> bool {
@@ -830,6 +1572,203 @@ mod tests {
         assert!(matches!(audio.record(3.0).await, Err(AudioError::Disabled)));
         assert!(matches!(
             audio.read_clip("clip-0000000000001-0001.wav").await,
+            Err(AudioError::Unavailable(_))
+        ));
+    }
+
+    #[test]
+    fn noise_log_names_stay_inside_the_noise_directory() {
+        assert!(valid_noise_name("noise-0000000000001-0001.csv"));
+        assert!(!valid_noise_name("../noise-1-1.csv"));
+        assert!(!valid_noise_name("noise-..-1.csv"));
+        assert!(!valid_noise_name("noise-1-1.CSV"));
+        assert!(!valid_noise_name("noise-1-1-1.csv"));
+        assert!(!valid_noise_name("/etc/passwd"));
+        assert!(!valid_noise_name("noise-1-1.csv/extra"));
+        assert!(valid_event_name("event-0000000000001-0001.wav"));
+        assert!(!valid_event_name("event-0000000000001-0001.csv"));
+        assert!(!valid_noise_name("event-0000000000001-0001.wav"));
+        assert!(!valid_event_name("../event-1-1.wav"));
+    }
+
+    #[test]
+    fn an_event_clip_carries_the_pre_roll_and_locks_out_the_cooldown() {
+        let mut tap = EventTap::new(0);
+        // Pretend the baseline has settled so the settle window does not hide
+        // the trigger under test.
+        tap.settled_at = Some(Instant::now() - Duration::from_secs(60));
+        let frame = vec![0u8; frame_bytes()];
+        for _ in 0..(NOISE_EVENT_PREROLL_SECONDS * 1_000.0 / FRAME_MS as f32) as usize {
+            assert!(tap.push(&frame, -60.0).is_none());
+        }
+        let mut finished = None;
+        for _ in 0..400 {
+            if let Some(event) = tap.push(&frame, -30.0) {
+                finished = Some(event);
+                break;
+            }
+        }
+        let event = finished.expect("a loud frame must cut a clip");
+        assert!(valid_event_name(&event.name), "{}", event.name);
+        let preroll = frame_bytes() * tap.ring_frames;
+        assert!(
+            event.pcm.len() > preroll,
+            "clip must extend past the pre-roll"
+        );
+        assert_eq!(tap.take_row_event().as_deref(), Some(event.name.as_str()));
+
+        // The cooldown starts when the clip closes, so a second spike is ignored.
+        for _ in 0..100 {
+            assert!(tap.push(&frame, -30.0).is_none());
+        }
+        assert_eq!(tap.count, 1);
+    }
+
+    #[test]
+    fn a_quiet_room_never_crosses_the_absolute_floor() {
+        let mut tap = EventTap::new(0);
+        tap.settled_at = Some(Instant::now() - Duration::from_secs(60));
+        let frame = vec![0u8; frame_bytes()];
+        for _ in 0..100 {
+            assert!(tap.push(&frame, -70.0).is_none());
+        }
+        assert_eq!(tap.count, 0);
+    }
+
+    #[test]
+    fn a_stopped_noise_log_freezes_its_elapsed_time() {
+        let mut session = NoiseSession::new(
+            "noise-0000000000001-0001.csv".to_owned(),
+            Duration::from_secs(3600),
+        );
+        session.rows = 2;
+        session.level_sum = -100.0;
+        session.min = -60.0;
+        session.max = -40.0;
+        session.last_level = Some(-50.0);
+        session.speech_seconds = 1;
+        let started = session.started;
+
+        let running = noise_status(Some(&session), started + Duration::from_secs(10));
+        assert!(running.active);
+        assert!((running.elapsed_seconds - 10.0).abs() < 0.01);
+        assert_eq!(running.rows, 2);
+        assert!((running.avg_dbfs.unwrap() + 50.0).abs() < 0.01);
+        assert_eq!(running.min_dbfs, Some(-60.0));
+        assert_eq!(running.max_dbfs, Some(-40.0));
+        assert_eq!(running.speech_seconds, 1);
+
+        session.active = false;
+        session.stopped = Some(started + Duration::from_secs(5));
+        let stopped = noise_status(Some(&session), started + Duration::from_secs(100));
+        assert!(!stopped.active);
+        assert!((stopped.elapsed_seconds - 5.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn the_noise_quota_drops_the_oldest_logs() {
+        let directory = scratch("noise-quota");
+        for index in 1..=NOISE_MAX_FILES + 1 {
+            let name = format!("noise-{index:013}-0001.csv");
+            std::fs::write(directory.join(&name), b"unix_ms\n").expect("noise log");
+        }
+        std::fs::write(directory.join("clip-0000000000001-0001.wav"), b"wav")
+            .expect("clip must be ignored");
+        enforce_noise_quota(&directory).expect("quota");
+        assert!(!directory.join("noise-0000000000001-0001.csv").exists());
+        assert!(directory
+            .join(format!("noise-{:013}-0001.csv", NOISE_MAX_FILES + 1))
+            .exists());
+        assert!(directory.join("clip-0000000000001-0001.wav").exists());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn the_event_quota_keeps_the_newest_clips_and_ignores_the_csv() {
+        let directory = scratch("event-quota");
+        for index in 1..=EVENT_MAX_FILES + 1 {
+            let name = format!("event-{index:013}-0001.wav");
+            std::fs::write(directory.join(&name), b"wav").expect("event clip");
+        }
+        std::fs::write(directory.join("noise-0000000000001-0001.csv"), b"csv")
+            .expect("csv must be ignored");
+        enforce_event_quota(&directory).expect("quota");
+        assert!(!directory.join("event-0000000000001-0001.wav").exists());
+        assert!(directory
+            .join(format!("event-{:013}-0001.wav", EVENT_MAX_FILES + 1))
+            .exists());
+        assert!(directory.join("noise-0000000000001-0001.csv").exists());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn a_noise_writer_appends_one_row_and_updates_the_status() {
+        let root = scratch("noise-writer");
+        let directory = root.join(NOISE_DIR);
+        std::fs::create_dir_all(&directory).expect("noise directory");
+        let name = "noise-0000000000001-0001.csv".to_owned();
+        std::fs::write(directory.join(&name), NOISE_HEADER).expect("header");
+        let (commands, _receiver) = mpsc::channel(1);
+        let inner = Inner {
+            status: RwLock::new(Status {
+                enabled: true,
+                state: AudioState::Listening,
+                device: "test".to_owned(),
+                level_dbfs: None,
+                peak_dbfs: None,
+                speech: false,
+                frames: 0,
+                restarts: 0,
+                last_frame: None,
+                last_error: None,
+                storage_error: None,
+                last_clip: None,
+                noise: Some(NoiseSession::new(name.clone(), Duration::from_secs(60))),
+            }),
+            commands,
+            directory: Some(root.clone()),
+            max_files: 1,
+            max_total_bytes: 1,
+        };
+        let mut writer = open_noise_writer(&inner).await.expect("writer");
+        writer.add(-60.0, false);
+        writer.add(-40.0, true);
+        writer.note_event("event-0000000000002-0001.wav".to_owned());
+        writer.flush(&inner).await.expect("row");
+        writer.flush(&inner).await.expect("empty flush is a no-op");
+        drop(writer);
+
+        let csv = std::fs::read_to_string(directory.join(&name)).expect("csv");
+        let rows: Vec<&str> = csv.lines().collect();
+        assert_eq!(rows.len(), 2, "header plus one row: {csv}");
+        assert_eq!(rows[0], NOISE_HEADER.trim_end());
+        let columns: Vec<&str> = rows[1].split(',').collect();
+        assert_eq!(columns.len(), 6);
+        assert_eq!(columns[4], "1");
+        assert_eq!(columns[5], "event-0000000000002-0001.wav");
+        let level: f64 = columns[2].parse().expect("level");
+        assert!(level > -44.0 && level < -42.0, "{level}");
+
+        let status = {
+            let status = read_status(&inner.status);
+            noise_status(status.noise.as_ref(), Instant::now())
+        };
+        assert_eq!(status.rows, 1);
+        assert_eq!(status.speech_seconds, 1);
+        assert!(status.min_dbfs.is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_disabled_source_rejects_a_noise_log() {
+        let audio = Audio::disabled();
+        assert!(matches!(
+            audio.start_noise(1.0).await,
+            Err(AudioError::Disabled)
+        ));
+        assert!(matches!(audio.stop_noise(), Err(AudioError::Disabled)));
+        assert!(matches!(
+            audio.read_noise("noise-0000000000001-0001.csv").await,
             Err(AudioError::Unavailable(_))
         ));
     }

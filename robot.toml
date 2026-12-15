@@ -277,6 +277,16 @@ vad_hangover_ms = 400
 # Hard cap on one recorded clip. Long clips belong to the STT host, not to a
 # bounded request on the mission service.
 max_clip_seconds = 10.0
+# Night noise log: a clip is written when the frame level rises this far above
+# the room baseline and stays there for 400 ms. The baseline is a slow average
+# of the night, so the margin follows a quiet or a noisy room instead of a fixed
+# number. The floor is the quietest sound worth a clip: at -26 dBFS per 94 dB
+# SPL, a 45 dB SPL room sits near -75 dBFS and snoring at 1 m is usually above
+# -65 dBFS. Lower the margin or the floor if a night yields no clips.
+noise_event_margin_db = 10.0
+noise_event_floor_dbfs = -65.0
+# One event clip, including 3 s of audio from before the trigger.
+noise_event_clip_seconds = 10.0
 
 [navigation]
 # Pure-pursuit speed and lookahead. Unmeasured as of this writing: the bench

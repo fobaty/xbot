@@ -41,6 +41,10 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/audio", get(audio_status))
         .route("/api/audio/record", post(audio_record))
         .route("/api/audio/clips/:name", get(audio_clip))
+        .route("/api/audio/noise", get(noise_status))
+        .route("/api/audio/noise/start", post(noise_start))
+        .route("/api/audio/noise/stop", post(noise_stop))
+        .route("/api/audio/noise/:name", get(noise_file))
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
         .route("/api/home/calibrate", post(calibrate_home))
@@ -224,6 +228,47 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_noise_log_endpoints_need_a_session() {
+        let state = state();
+        let unauthorized = [
+            noise_status(State(state.clone()), HeaderMap::new()).await,
+            noise_start(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(NoiseStartRequest { hours: Some(1.0) }),
+            )
+            .await,
+            noise_stop(State(state.clone()), HeaderMap::new()).await,
+            noise_file(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path("noise-0000000000001-0001.csv".to_owned()),
+            )
+            .await,
+        ];
+        for response in unauthorized {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_disabled_microphone_refuses_a_noise_log() {
+        let state = state();
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = noise_start(
+            State(state),
+            session(),
+            Json(NoiseStartRequest { hours: Some(1.0) }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+
+    #[tokio::test]
     async fn a_disabled_microphone_refuses_recording() {
         let state = state();
         state
@@ -396,6 +441,95 @@ async fn audio_clip(
         Err(AudioError::Disabled) | Err(AudioError::Busy) | Err(AudioError::Unavailable(_)) => {
             api_error(StatusCode::SERVICE_UNAVAILABLE, "microphone is unavailable")
         }
+    }
+}
+
+#[derive(Deserialize)]
+struct NoiseStartRequest {
+    #[serde(default)]
+    hours: Option<f32>,
+}
+
+async fn noise_status(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.audio.status().noise).into_response()
+}
+
+async fn noise_start(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<NoiseStartRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    let hours = request.hours.unwrap_or(8.0);
+    match state.audio.start_noise(hours).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => audio_failure(error),
+    }
+}
+
+async fn noise_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.stop_noise() {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => audio_failure(error),
+    }
+}
+
+async fn noise_file(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.read_noise(&name).await {
+        Ok(bytes) => {
+            // The CSV carries the timeline and the event clips carry the sound,
+            // so one route serves both with the type the browser expects.
+            let content_type = if name.ends_with(".wav") {
+                "audio/wav"
+            } else {
+                "text/csv; charset=utf-8"
+            };
+            let mut response = bytes.into_response();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static(content_type));
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if let Ok(value) = HeaderValue::from_str(&format!("inline; filename=\"{name}\"")) {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, value);
+            }
+            response
+        }
+        Err(error) => audio_failure(error),
+    }
+}
+
+fn audio_failure(error: AudioError) -> Response {
+    match error {
+        AudioError::Disabled => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "microphone is disabled in [audio]",
+        ),
+        AudioError::Busy => api_error(
+            StatusCode::CONFLICT,
+            "another recording or noise log is in progress",
+        ),
+        AudioError::Invalid(message) => api_error(StatusCode::BAD_REQUEST, &message),
+        AudioError::NotFound => api_error(StatusCode::NOT_FOUND, "not found"),
+        AudioError::Unavailable(message) => api_error(StatusCode::SERVICE_UNAVAILABLE, &message),
     }
 }
 

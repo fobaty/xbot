@@ -292,6 +292,36 @@
           <span id="audio-status" class="muted small">--</span>
         </div>
         <audio id="audio-clip" class="audio-clip hidden" controls preload="none"></audio>
+        <div class="noise-log">
+          <h3>Night noise log</h3>
+          <p id="noise-summary" class="muted small">
+            One CSV row per second with wall clock, elapsed time, RMS and peak
+            level. A clip is cut when the room rises well above its baseline;
+            the row names the clip.
+          </p>
+          <div class="mb-rows">
+            <div class="mb-row"><span>elapsed</span><b id="noise-elapsed">--</b></div>
+            <div class="mb-row"><span>rows</span><b id="noise-rows">0</b></div>
+            <div class="mb-row"><span>min / avg / max</span><b id="noise-range">--</b></div>
+            <div class="mb-row"><span>speech</span><b id="noise-speech">0 s</b></div>
+            <div class="mb-row"><span>event clips</span><b id="noise-events">0</b></div>
+          </div>
+          <div class="home-controls">
+            <select id="noise-hours">
+              <option value="1">1 h</option>
+              <option value="2">2 h</option>
+              <option value="4">4 h</option>
+              <option value="8" selected>8 h</option>
+              <option value="10">10 h</option>
+              <option value="12">12 h</option>
+            </select>
+            <button id="noise-toggle" class="ghost" type="button">Start night log</button>
+            <a id="noise-download" class="hidden" href="#">Download CSV</a>
+            <a id="noise-event-link" class="hidden" href="#">Last clip</a>
+            <span id="noise-status" class="muted small">--</span>
+          </div>
+          <p id="noise-error" class="muted small bad-text"></p>
+        </div>
         <p id="audio-error" class="muted small bad-text"></p>
         <p class="muted small hint">
           Capture only: this card records a bounded WAV and never arms, disarms

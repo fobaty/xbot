@@ -163,6 +163,18 @@ const ui = {
   audioStatus: el("audio-status"),
   audioClip: el("audio-clip"),
   audioError: el("audio-error"),
+  noiseSummary: el("noise-summary"),
+  noiseElapsed: el("noise-elapsed"),
+  noiseRows: el("noise-rows"),
+  noiseRange: el("noise-range"),
+  noiseSpeech: el("noise-speech"),
+  noiseEvents: el("noise-events"),
+  noiseHours: el("noise-hours"),
+  noiseToggle: el("noise-toggle"),
+  noiseDownload: el("noise-download"),
+  noiseEventLink: el("noise-event-link"),
+  noiseStatus: el("noise-status"),
+  noiseError: el("noise-error"),
   settings: el("settings"),
   clock: el("clock"),
 };
@@ -203,6 +215,7 @@ let swdInFlight = false;
 // this flag so a second click cannot race the one-clip-at-a-time backend.
 let audioInFlight = false;
 let audioRecording = false;
+let noiseBusy = false;
 // Cap the duration select was last trimmed to, so the poll does not rewrite
 // the option list every 500 ms.
 let audioCapApplied = null;
@@ -2332,6 +2345,7 @@ function bindEvents() {
   ui.netConnect.addEventListener("click", connectNetwork);
   ui.swdRefresh.addEventListener("click", refreshSwd);
   ui.audioRecord.addEventListener("click", recordClip);
+  ui.noiseToggle.addEventListener("click", toggleNoise);
   ui.profiles.addEventListener("click", handleProfileAction);
   ui.settings.addEventListener("click", () => {
     location.hash = settingsVisible() ? "" : "#settings";
@@ -2526,6 +2540,8 @@ function renderAudio(data) {
     ).toFixed(1)} s · ${formatUptime(data.lastClip.ageMs)} ago`;
     ui.audioStatus.className = "muted small";
   }
+
+  renderNoise(data.noise, data.enabled);
 }
 
 async function recordClip() {
@@ -2563,6 +2579,115 @@ async function recordClip() {
     clearTimeout(cutoff);
     audioRecording = false;
     ui.audioRecord.disabled = false;
+  }
+}
+
+// A night log stores levels only. The page shows the same summary the CSV
+// carries, so an overnight run can be checked without downloading anything.
+function renderNoise(noise, available = true) {
+  if (!noise) {
+    ui.noiseSummary.textContent = available
+      ? "No noise log session yet."
+      : "Microphone is disabled in mission.toml [audio].";
+    ui.noiseElapsed.textContent = "--";
+    ui.noiseRows.textContent = "0";
+    ui.noiseRange.textContent = "--";
+    ui.noiseSpeech.textContent = "0 s";
+    ui.noiseEvents.textContent = "0";
+    ui.noiseToggle.textContent = "Start night log";
+    ui.noiseToggle.dataset.active = "0";
+    ui.noiseToggle.disabled = !loggedIn || noiseBusy || !available;
+    ui.noiseHours.disabled = !available;
+    ui.noiseDownload.classList.add("hidden");
+    ui.noiseEventLink.classList.add("hidden");
+    ui.noiseStatus.textContent = "--";
+    ui.noiseStatus.className = "muted small";
+    ui.noiseError.textContent = "";
+    ui.noiseError.className = "muted small";
+    return;
+  }
+  const active = Boolean(noise.active);
+  ui.noiseToggle.dataset.active = active ? "1" : "0";
+  ui.noiseToggle.textContent = active ? "Stop night log" : "Start night log";
+  ui.noiseToggle.disabled = !loggedIn || noiseBusy || (!available && !active);
+  ui.noiseHours.disabled = active || noiseBusy || !available;
+  ui.noiseSummary.textContent = noise.name
+    ? `${noise.name} · ${active ? "recording" : "stopped"} · target ${formatDuration(
+        Math.round(Number(noise.targetSeconds) || 0),
+      )}`
+    : available
+      ? "No noise log session yet."
+      : "Microphone is disabled in mission.toml [audio].";
+  ui.noiseElapsed.textContent = noise.name
+    ? formatDuration(Math.round(Number(noise.elapsedSeconds) || 0))
+    : "--";
+  ui.noiseRows.textContent = String(noise.rows || 0);
+  const min = noise.minDbfs;
+  const avg = noise.avgDbfs;
+  const max = noise.maxDbfs;
+  ui.noiseRange.textContent =
+    min == null || avg == null || max == null
+      ? "--"
+      : `${Number(min).toFixed(0)} / ${Number(avg).toFixed(0)} / ${Number(max).toFixed(0)} dBFS`;
+  ui.noiseSpeech.textContent = `${noise.speechSeconds || 0} s`;
+  ui.noiseEvents.textContent = String(noise.events || 0);
+  ui.noiseStatus.textContent = noise.lastError
+    ? "error"
+    : active
+      ? "running"
+      : noise.rows
+        ? "stopped"
+        : "--";
+  ui.noiseStatus.className =
+    "muted small" +
+    (noise.lastError ? " bad-text" : active ? " good-text" : "");
+  ui.noiseError.textContent = noise.lastError || "";
+  ui.noiseError.className = "muted small" + (noise.lastError ? " bad-text" : "");
+  if (noise.name) {
+    ui.noiseDownload.href = `/api/audio/noise/${encodeURIComponent(noise.name)}`;
+    ui.noiseDownload.classList.remove("hidden");
+  } else {
+    ui.noiseDownload.classList.add("hidden");
+  }
+  if (noise.lastEvent) {
+    ui.noiseEventLink.href = `/api/audio/noise/${encodeURIComponent(noise.lastEvent)}`;
+    ui.noiseEventLink.textContent = `Last clip (${noise.lastEvent})`;
+    ui.noiseEventLink.classList.remove("hidden");
+  } else {
+    ui.noiseEventLink.classList.add("hidden");
+  }
+}
+
+async function toggleNoise() {
+  if (!loggedIn || noiseBusy) return;
+  const active = ui.noiseToggle.dataset.active === "1";
+  const hours = Number(ui.noiseHours.value) || 8;
+  noiseBusy = true;
+  ui.noiseToggle.disabled = true;
+  ui.noiseStatus.textContent = active ? "stopping…" : "starting…";
+  ui.noiseStatus.className = "muted small warn-text";
+  try {
+    const data = await api(
+      active ? "/api/audio/noise/stop" : "/api/audio/noise/start",
+      active
+        ? { method: "POST" }
+        : { method: "POST", body: JSON.stringify({ hours }) },
+    );
+    renderNoise(data);
+    ui.noiseStatus.textContent = active
+      ? "stopped"
+      : `started for ${formatDuration(Math.round(Number(data.targetSeconds) || 0))}`;
+    ui.noiseStatus.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.noiseError.textContent = error.message;
+      ui.noiseError.className = "muted small bad-text";
+      ui.noiseStatus.textContent = "error";
+      ui.noiseStatus.className = "muted small bad-text";
+    }
+  } finally {
+    noiseBusy = false;
+    ui.noiseToggle.disabled = !loggedIn;
   }
 }
 

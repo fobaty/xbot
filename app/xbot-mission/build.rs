@@ -165,6 +165,30 @@ fn main() {
     output.push_str(&format!(
         "pub const AUDIO_MAX_CLIP_SECONDS: f32 = {audio_clip}f32;\n"
     ));
+    let noise_margin = finite("audio", "noise_event_margin_db");
+    assert!(
+        (3.0..=30.0).contains(&noise_margin),
+        "robot.toml: [audio] noise_event_margin_db is outside 3..=30"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_NOISE_EVENT_MARGIN_DB: f32 = {noise_margin}f32;\n"
+    ));
+    let noise_floor = finite("audio", "noise_event_floor_dbfs");
+    assert!(
+        (-80.0..=-20.0).contains(&noise_floor),
+        "robot.toml: [audio] noise_event_floor_dbfs is outside -80..=-20"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_NOISE_EVENT_FLOOR_DBFS: f32 = {noise_floor}f32;\n"
+    ));
+    let noise_clip = finite("audio", "noise_event_clip_seconds");
+    assert!(
+        (5.0..=30.0).contains(&noise_clip),
+        "robot.toml: [audio] noise_event_clip_seconds is outside 5..=30"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_NOISE_EVENT_CLIP_SECONDS: f32 = {noise_clip}f32;\n"
+    ));
 
     let authority_window = finite("time", "mission_authority_window_ms");
     let command_timeout = finite("time", "command_timeout_ms");
