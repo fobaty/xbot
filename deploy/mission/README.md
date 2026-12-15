@@ -194,9 +194,11 @@ device = "plughw:CARD=xbotmic,DEV=0"
 Without it the service reports `disabled` on the Settings card and never starts
 `arecord`. The rate, VAD gate and clip cap come from `robot.toml [audio]` and
 need a rebuild to change. Night noise logs use the same capture task and are
-written to `/var/lib/xbot/recordings/noise`: one CSV row per second plus short
-WAV clips for loud events, capped at 12 hours. The event threshold comes from
-`robot.toml [audio] noise_event_*` and also needs a rebuild.
+written to `/var/lib/xbot/recordings/noise`: one CSV row per second, stamped
+with the Pi's local time, plus short WAV clips for loud events, capped at 12
+hours. The event threshold comes from `robot.toml [audio] noise_event_*` and
+also needs a rebuild. A service restart ends the running session, because the
+session name lives in memory; start the log after the last deploy of the day.
 
 ## Network behaviour
 
@@ -420,6 +422,8 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Service restart | Page reconnects; robot is not armed automatically |
 | Microphone absent with `[audio] enabled = true` | Card shows `error` with the `arecord` reason and retries; balance and mission control unaffected |
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |
+| Night log running | One CSV row per second with the Pi's local time; a loud event adds a clip under `recordings/noise`, pruned separately from the request clips |
+| Service restart while logging | Earlier rows stay in the CSV, but the page loses the session name; start a new log |
 
 ## Limitations
 

@@ -33,7 +33,7 @@ The mission computer owns a capture-only I2S microphone:
 | Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms |
 | Meter | RMS in dBFS plus a VAD gate with hangover, published in `/api/audio` |
 | Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips/:name` downloads it |
-| Noise log | `POST /api/audio/noise/start` writes one CSV row per second and cuts event clips to `recordings/noise`; `GET /api/audio/noise/:name/points` serves the downsampled timeline the card charts against local time |
+| Noise log | `POST /api/audio/noise/start` writes one CSV row per second with a local timestamp and cuts event clips to `recordings/noise`; `GET /api/audio/noise/:name` downloads the CSV and `GET /api/audio/noise/:name/points` serves the downsampled timeline the card charts |
 | Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb`; noise files have their own quota |
 | UI | Settings page card with level, speech flag, counters, a record button and the night log controls |
 | Failure | A missing device or unwritable directory is shown and retried; the robot keeps balancing |
@@ -43,15 +43,19 @@ The mission computer owns a capture-only I2S microphone:
 The noise log exists to answer "when did the room get loud" and to keep the
 sound of that moment. It writes a CSV row per second with the UTC millisecond,
 the local timestamp, elapsed time, RMS level, peak level, the VAD flag and the
-name of the event clip that started during that second, if any. The file lives
-under `recordings/noise`, is capped at 12 hours, and is pruned with the oldest
-logs when the directory holds more than 16 sessions or 64 MB.
+name of the event clip that started during that second, if any. The card
+starts a session for 1-12 hours, downloads the CSV and opens the newest clip.
+The file lives under `recordings/noise`, is capped at 12 hours, and is pruned
+with the oldest logs when the directory holds more than 16 sessions or 64 MB.
 
 ```text
 unix_ms,time,elapsed_s,level_dbfs,peak_dbfs,speech,event
 1797308405946,2026-12-14T20:20:05-08:00,1.200,-73.8,-69.4,0,
 1797308425195,2026-12-14T20:20:25-08:00,20.449,-56.5,-44.9,1,event-1797308424195-0000.wav
 ```
+
+Columns are located by header, so a log written before the local stamp still
+loads and charts without it.
 
 The card draws the session as a timeline that scrolls in time: RMS within a
 band up to the crest of each bucket, the dBFS scale on the left, local clock
@@ -80,8 +84,8 @@ overnight run, start the log after the last deploy of the day.
 
 The microphone is on the Pi's 3V3 rail, so a night run needs the Pi awake for
 the whole session. Powering the robot from its pack overnight drains the pack;
-use a bench supply or a charger with the drive stage off, and remember that the
-microphone stops when the Pi stops.
+use a bench supply or a mains PSU with the drive stage off, and remember that
+the microphone stops when the Pi stops.
 
 ## 3. What the requested assistant needs
 
@@ -167,7 +171,7 @@ Two consequences are worth stating now:
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| V1 | Pi capture, VAD, bounded clips, night noise log, page card | this build; bench check with `arecord` |
+| V1 | Pi capture, VAD, bounded clips, night noise log, page card | this build; INMP441 and card `xbotmic` verified on the Pi 2026-12-14 |
 | V2 | STT and intent on the cognition host, text answers on the page | no motor path |
 | V3 | Wake word and TTS playback | speaker and AEC measured |
 | V4 | Speaker enrolment and array | far-field accuracy recorded |

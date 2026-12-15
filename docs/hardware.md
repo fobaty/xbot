@@ -41,7 +41,7 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
 | ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O, I²C `0x29`, `VIN` from the fused LM2596HVS 5.0 V branch | Forward obstacle assist |
-| Microphone (**added**) | 1 | INMP441-class mono MEMS, I2S slave, 24-bit, 3.3 V, ~1.4 mA, `L/R` tied low | Voice capture on the mission computer; perception only, never control |
+| Microphone (**added**) | 1 | INMP441-class mono MEMS, I2S slave, 24-bit, 3.3 V, ~1.4 mA, `L/R` tied low | Voice capture and night noise log on the mission computer; perception only, never control |
 | Indicator (**added**) | 1 | WS2812B-compatible smart LED, currently a single pixel, `VDD` from the fused 5.0 V branch through a silicon diode, GP6 data direct | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, orange fault pulse, amber low-pack tick, violet link-loss pulse; display-only |
 | DC-DC (**added**) | 1 | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module |
 
@@ -296,7 +296,7 @@ map is in [`wiring.md`](wiring.md)):
 | Authority | May request mission arming and propose setpoints inside the validity window in `robot.toml`; the Pico applies the safety gate; never commands the motors |
 | Network | AP fallback and optional uplink through NetworkManager; web UI on port 8080 |
 | Perception | LDROBOT STL-27L on the USB OTG port through its CP2102 adapter (`10c4:ea60`, `/dev/xbot-lidar`); one-way UART at 921 600 8N1, see [`lidar.md`](lidar.md) |
-| Audio input | INMP441-class mono I2S microphone on GPIO18/19/20, card `xbotmic`; capture-only, bounded WAV clips through `arecord`; see [`voice.md`](voice.md) |
+| Audio input | INMP441-class mono I2S microphone on GPIO18/19/20, card `xbotmic`; capture-only, bounded WAV clips plus the night noise log (local-time CSV, event clips, chart) through `arecord`; see [`voice.md`](voice.md) |
 | Deployment | [`deploy/mission/`](../deploy/mission/README.md): first-boot install, systemd units, provisioning |
 
 ## 9. Host debug console
@@ -360,7 +360,13 @@ the strip at a full 5.0 V with GP6 data direct.
 - [x] With no mainboard connected, `LED BLUE`, `LED RED` and `LED OFF` light and clear the pixel from the USB console, and `LED AUTO` returns it to the status policy. Bench run on VBUS through the 1N4007 only.
 - [x] Boot sweeps red, green and blue at full brightness, 120 ms each, then follows the status policy; disarmed afterwards is steady dim green. Confirmed on the diode bench setup.
 
-### 10.5 Open powered-run tests
+### 10.5 Audio input bring-up
+
+- [x] `arecord -l` lists the `xbotmic` card and a short capture at `plughw:CARD=xbotmic,DEV=0` writes audible samples; the Settings card shows a live level.
+- [x] The Settings card records a bounded WAV, and a night log writes one row per second with the Pi's local timestamp.
+- [x] A loud event links a clip that plays from the timeline, and the chart scrolls back through earlier hours.
+
+### 10.6 Open powered-run tests
 
 - [ ] Measure continuous and peak torque per wheel and MOSFET temperature under load.
 - [ ] Verify pack cutoff and BMS behaviour under regeneration.

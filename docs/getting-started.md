@@ -6,7 +6,7 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (updated 2026-12-12).** The robot balances and drives on the
+**Current state (updated 2026-12-14).** The robot balances and drives on the
 bench. The STM32F103 tree builds, is flashed and read-back-verified, and runs the
 patched `SPD_MODE` build with tank steering; its serial link, wheel feedback and
 non-blocking enable cue all work on the bench. The Pico `core/` and `fw/codec/`
@@ -35,10 +35,14 @@ and offline mapping tool are code-complete and host-tested without the sensor;
 the 30-minute LiDAR soak, the `[geometry]` bench measurements and a room run are
 still pending, and nothing in that path can arm the robot or enter the balance
 loop. The mission service also captures a capture-only I2S microphone
-(`[audio]`, [`voice.md`](voice.md)): level, a VAD gate and bounded WAV clips
-through `arecord`, under the same rule that audio never arms and never sets a
-setpoint. Its bench check with the real INMP441 is pending. The radio is bound,
-its `[radio]` map and arm interlock are calibrated,
+(`[audio]`, [`voice.md`](voice.md)): level, a VAD gate, bounded WAV clips and a
+night noise log through `arecord`, under the same rule that audio never arms and
+never sets a setpoint. The INMP441 and ALSA card `xbotmic` are verified on the
+Pi as of 2026-12-14, including a night session that writes the local-time CSV,
+event clips and scrollable chart; deciding whether a loud event was snoring
+still needs a later classifier. The Settings card starts the night log for 1-12
+hours, charts the session against local time and opens each event clip. The
+radio is bound, its `[radio]` map and arm interlock are calibrated,
 its handset telemetry (`RxBt`, `FM`) is verified, reverse is available on the
 same stick, and the remaining radio work is range and fault clearing. The STM32 Rust port in
 `firmware/stm32f103/r-foc/` builds and is host-tested, but it is not validated
@@ -453,7 +457,7 @@ The reference `MAX_ANGLE_CONTROL` was 10°; this robot uses
 Only after steps 1–9, and only with explicit approval: wheels lifted, pack
 disconnect within reach, no USB ground loop, and a clear record of what
 changed. Close the remaining items in
-[`docs/hardware.md` §10.5](hardware.md#105-open-powered-run-tests).
+[`docs/hardware.md` §10.6](hardware.md#106-open-powered-run-tests).
 The optional forward ToF has its own bring-up in
 [§10.3](hardware.md#103-forward-tof-bring-up); finish the throttle-sign check in
 §9 before trusting its gate in a powered run.
@@ -482,5 +486,6 @@ heartbeat lapse.
 | Bytes on every wire | `docs/protocol.md` |
 | Pins, cables, pads, voltages | `docs/wiring.md` |
 | State machine, watchdog chain, fault rules | `docs/safety.md` |
+| Audio rate, VAD gate, clip cap, noise thresholds | `robot.toml [audio]`; the ALSA device is `mission.toml [audio]` |
 | Hardware identity and inventory | `docs/hardware.md`, `docs/bom.md` |
 | Fork branch, snapshot hashes and refresh | `firmware/stm32f103/SOURCES.md` |
