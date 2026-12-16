@@ -50,7 +50,7 @@ pub async fn led_task(mut led: PioWs2812<'static, PIO0, 2, 1, Grb>, config: Robo
 
     loop {
         Timer::after(Duration::from_millis(POLL_MS)).await;
-        let (input, bench) = {
+        let (input, bench, sleeping) = {
             let runtime = RUNTIME.lock().await;
             let frame = runtime.last_feedback;
             let stale = runtime.mainboard_age_ms() > stale_ms;
@@ -65,10 +65,10 @@ pub async fn led_task(mut led: PioWs2812<'static, PIO0, 2, 1, Grb>, config: Robo
                 battery_low: fresh
                     .is_some_and(|frame| f32::from(frame.battery_centi_v) / 100.0 <= warn_v),
             };
-            (input, runtime.led_override)
+            (input, runtime.led_override, runtime.sleeping)
         };
 
-        let color = if indicator.enabled {
+        let color = if indicator.enabled && !sleeping {
             // The bench override is a steady colour: a blinking pixel is harder
             // to confirm by eye than a held one.
             match bench {
@@ -79,6 +79,9 @@ pub async fn led_task(mut led: PioWs2812<'static, PIO0, 2, 1, Grb>, config: Robo
             }
             .scaled(indicator.brightness)
         } else {
+            // Sleep wins over every status code, including fault and link-lost:
+            // the point of the mode is that the strip is completely dark at
+            // night while the Pico and Raspberry Pi keep running.
             IndicatorColor::DARK
         };
 

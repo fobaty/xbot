@@ -47,6 +47,12 @@ const DISARM_BURST_FRAMES: u8 = 5;
 const DISARM_RETRY_FRAMES: u16 = 50;
 /// Home commands repeat over three control periods; the Pico acts once.
 const HOME_COMMAND_REPEAT: u8 = 3;
+/// Sleep commands repeat like a home command: one lost frame must not leave
+/// the page and the Pico disagreeing about whether the robot is awake.
+const SLEEP_COMMAND_REPEAT: u8 = 3;
+/// A sleep request that is not confirmed within this window is treated as
+/// failed, so a Pico reboot cannot leave the page waiting forever.
+const SLEEP_CONFIRM_GRACE: Duration = Duration::from_secs(2);
 /// Per-frame faults (CRC retries, short IMU or mainboard gaps) only bump the
 /// Pico counters and are too frequent to log one line per frame. The archive
 /// keeps the running total in telemetry, so the event log only speaks when the
@@ -73,6 +79,10 @@ pub enum ControlError {
     NavigationOff,
     /// No goal is engaged, so a navigation setpoint has nothing to serve.
     NavigationIdle,
+    /// Sleep mode holds the Pico dark and disarmed; wake it first.
+    Sleeping,
+    /// Sleep was requested while the chassis still balances or holds authority.
+    NotStill,
 }
 
 impl ControlError {
@@ -87,6 +97,8 @@ impl ControlError {
             Self::NavigationActive => "navigation owns the wheels; press NAV STOP first",
             Self::NavigationOff => "navigation is disabled in [navigation]",
             Self::NavigationIdle => "no navigation goal is engaged",
+            Self::Sleeping => "robot is asleep; wake it before arming",
+            Self::NotStill => "sleep requires a disarmed, still robot",
         }
     }
 }
@@ -142,6 +154,9 @@ struct ControlState {
     /// UART frame cannot swallow an operator action.
     home_request: Option<HomeMode>,
     home_repeat: u8,
+    /// Sleep state requested by the page, repeated like a home command.
+    sleep_request: Option<bool>,
+    sleep_repeat: u8,
     /// Accepted ticks and the widest gap between them since this ARM. The
     /// browser cannot report a gap it never saw because the request aborted
     /// before reaching the Pi, so the server keeps its own copy for the page.
@@ -193,6 +208,8 @@ impl ControlState {
             disarm_retry: 0,
             home_request: None,
             home_repeat: 0,
+            sleep_request: None,
+            sleep_repeat: 0,
             ticks: 0,
             tick_gap_max_ms: 0,
         }
@@ -256,6 +273,26 @@ impl ControlState {
     fn clear_home_request(&mut self) {
         self.home_request = None;
         self.home_repeat = 0;
+    }
+
+    fn request_sleep(&mut self, sleeping: bool) {
+        self.sleep_request = Some(sleeping);
+        self.sleep_repeat = SLEEP_COMMAND_REPEAT;
+    }
+
+    fn next_sleep_command(&mut self) -> Option<bool> {
+        let sleeping = self.sleep_request?;
+        if self.sleep_repeat == 0 {
+            self.sleep_request = None;
+            return None;
+        }
+        self.sleep_repeat -= 1;
+        Some(sleeping)
+    }
+
+    fn clear_sleep_request(&mut self) {
+        self.sleep_request = None;
+        self.sleep_repeat = 0;
     }
 }
 
@@ -348,6 +385,11 @@ struct Inner {
     navigation: NavigationReport,
     navigation_enabled: bool,
     navigation_map: String,
+    /// Sleep mode as requested by the page and the time of that request.
+    /// `None` once confirmed or abandoned; the Pico confirms it in SLEEP.
+    sleep_requested_at: Option<Instant>,
+    /// Confirmed Pico sleep state and the time of the frame that reported it.
+    sleep_confirmed: Option<(bool, Instant)>,
     stop_latched: bool,
     mission_was_armed: bool,
     events: VecDeque<EventEntry>,
@@ -408,6 +450,8 @@ impl Inner {
             navigation: NavigationReport::default(),
             navigation_enabled: navigation.enabled,
             navigation_map: navigation.map.clone(),
+            sleep_requested_at: None,
+            sleep_confirmed: None,
             stop_latched: false,
             mission_was_armed: false,
             events: VecDeque::new(),
@@ -454,6 +498,17 @@ impl Inner {
             .is_some_and(|age| age <= Duration::from_millis(MISSION_TELEMETRY_TIMEOUT_MS))
     }
 
+    /// Confirmed sleep, not the last request: a lost link must not let the
+    /// page claim the robot is dark, and a stale confirmation expires with the
+    /// telemetry it arrived on.
+    fn sleep_active(&self, now: Instant) -> bool {
+        self.sleep_confirmed.is_some_and(|(sleeping, at)| {
+            sleeping
+                && now.saturating_duration_since(at)
+                    <= Duration::from_millis(MISSION_TELEMETRY_TIMEOUT_MS)
+        })
+    }
+
     fn release_arm(&mut self, now: Instant, reason: &str) {
         if self.control.arm_requested || self.control.lease_until.is_some() {
             self.control.arm_requested = false;
@@ -468,6 +523,9 @@ impl Inner {
     fn arm(&mut self, now: Instant) -> Result<(), ControlError> {
         if !self.link.open {
             return Err(ControlError::LinkDown);
+        }
+        if self.sleep_active(now) {
+            return Err(ControlError::Sleeping);
         }
         if !self.telemetry_fresh(now) {
             return Err(ControlError::TelemetryStale);
@@ -519,6 +577,81 @@ impl Inner {
 
     fn take_home_command(&mut self) -> Option<HomeMode> {
         self.control.next_home_command()
+    }
+
+    /// Queues a sleep or wake request. Sleep releases every authority first, so
+    /// the Pico never sees a setpoint and a sleep command in the same tick. A
+    /// balancing chassis is refused here as well as on the Pico: the page must
+    /// not show a mode the robot will reject.
+    fn request_sleep(&mut self, now: Instant, sleeping: bool) -> Result<(), ControlError> {
+        if !self.link.open {
+            return Err(ControlError::LinkDown);
+        }
+        if !self.telemetry_fresh(now) {
+            return Err(ControlError::TelemetryStale);
+        }
+        if sleeping {
+            let moving = self.telemetry.is_some_and(|telemetry| {
+                telemetry.authority != 0
+                    || matches!(
+                        State::from_tag(telemetry.state),
+                        Some(State::Balance | State::Damping)
+                    )
+            });
+            if moving || self.control.arm_requested {
+                return Err(ControlError::NotStill);
+            }
+            if !self.sleep_active(now) {
+                self.disarm(now);
+                self.control.request_sleep(true);
+                self.sleep_requested_at = Some(now);
+            }
+            self.record_event(
+                now,
+                "warn",
+                "SLEEP requested: LED dark, arm authority released",
+            );
+        } else {
+            if self.sleep_active(now) || self.sleep_requested_at.is_some() {
+                self.control.request_sleep(false);
+            }
+            self.sleep_requested_at = None;
+            self.record_event(now, "info", "WAKE requested");
+        }
+        Ok(())
+    }
+
+    fn take_sleep_command(&mut self) -> Option<bool> {
+        self.control.next_sleep_command()
+    }
+
+    fn update_sleep(&mut self, now: Instant, sleeping: bool) {
+        let previous = self.sleep_confirmed.map(|(sleeping, _)| sleeping);
+        self.sleep_confirmed = Some((sleeping, now));
+        if sleeping {
+            // Confirmed entry satisfies the page's request; the wake frame is
+            // still on the wire and must not be repeated.
+            self.sleep_requested_at = None;
+            if previous != Some(true) {
+                self.release_arm(now, "Pico entered sleep: web arm released");
+            }
+        } else {
+            // An awake frame may already be in flight while the entry request
+            // travels the other way. Keep the queued command until the request
+            // either confirms or ages out, so a Pico reboot does not leave the
+            // page waiting on a frame that will never be answered.
+            if self
+                .sleep_requested_at
+                .is_some_and(|at| now.saturating_duration_since(at) >= SLEEP_CONFIRM_GRACE)
+            {
+                self.sleep_requested_at = None;
+                self.control.clear_sleep_request();
+            }
+            if previous == Some(true) {
+                self.control.clear_sleep_request();
+                self.record_event(now, "info", "Pico is awake");
+            }
+        }
     }
 
     fn disarm(&mut self, now: Instant) {
@@ -596,6 +729,9 @@ impl Inner {
         throttle: f32,
         steer: f32,
     ) -> Result<(), ControlError> {
+        if self.sleep_active(now) {
+            return Err(ControlError::Sleeping);
+        }
         if self.nav.goal.is_none() || !self.nav.authorized {
             return Err(ControlError::NavigationIdle);
         }
@@ -630,6 +766,9 @@ impl Inner {
         steer: f32,
         nav: bool,
     ) -> Result<(), ControlError> {
+        if self.sleep_active(now) {
+            return Err(ControlError::Sleeping);
+        }
         if self.stop_latched {
             return Err(ControlError::Stopped);
         }
@@ -690,6 +829,9 @@ impl Inner {
             self.control.clear_disarm();
         }
         let disarm = self.control.next_disarm_flag();
+        if self.sleep_active(now) {
+            return (0.0, 0.0, false, disarm);
+        }
         if self.stop_latched || !self.control.arm_requested {
             return (0.0, 0.0, false, disarm);
         }
@@ -1205,6 +1347,13 @@ impl Inner {
             },
             recording: self.runs.info(),
             home,
+            sleep: SleepInfo {
+                requested: self.sleep_requested_at.is_some(),
+                active: self.sleep_active(now),
+                confirmed_age_ms: self
+                    .sleep_confirmed
+                    .map(|(_, at)| now.saturating_duration_since(at).as_millis() as u64),
+            },
             detail_age_ms: self
                 .detail_at
                 .map(|at| now.saturating_duration_since(at).as_millis() as u64)
@@ -1411,6 +1560,18 @@ impl MissionState {
 
     pub async fn take_home_command(&self) -> Option<HomeMode> {
         self.inner.write().await.take_home_command()
+    }
+
+    pub async fn request_sleep(&self, now: Instant, sleeping: bool) -> Result<(), ControlError> {
+        self.inner.write().await.request_sleep(now, sleeping)
+    }
+
+    pub async fn take_sleep_command(&self) -> Option<bool> {
+        self.inner.write().await.take_sleep_command()
+    }
+
+    pub async fn update_sleep(&self, now: Instant, sleeping: bool) {
+        self.inner.write().await.update_sleep(now, sleeping);
     }
 
     pub async fn disarm(&self, now: Instant) {
@@ -1679,6 +1840,8 @@ pub struct Snapshot {
     pub navigation: NavigationInfo,
     pub recording: RunInfo,
     pub home: Option<HomeInfo>,
+    /// Sleep mode: the page's intent and the Pico's confirmed state.
+    pub sleep: SleepInfo,
     pub detail_age_ms: u64,
     pub control: ControlInfo,
     pub limits: LimitInfo,
@@ -1746,6 +1909,16 @@ pub struct TofInfo {
     pub zones: [TofZone; xbot_core::tof::ZONES_4X4],
     /// Frame age reported by the Pico plus the time since this service saw it.
     pub age_ms: u64,
+}
+
+/// Sleep mode shown by the page. `active` is the Pico's confirmation, never
+/// the last request: a link that dies while asleep must stop claiming it.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SleepInfo {
+    pub requested: bool,
+    pub active: bool,
+    pub confirmed_age_ms: Option<u64>,
 }
 
 /// Health of the 360-degree LiDAR. The scan itself is not shipped to the page:

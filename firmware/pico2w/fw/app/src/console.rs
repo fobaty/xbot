@@ -645,5 +645,6 @@ fn arm_rejection(rejection: ArmRejection) -> &'static str {
         ArmRejection::ImuStale => "imu data stale",
         ArmRejection::MainboardStale => "mainboard data stale",
         ArmRejection::TiltLimit => "tilt outside arm limit",
+        ArmRejection::Sleeping => "sleep mode is active",
     }
 }

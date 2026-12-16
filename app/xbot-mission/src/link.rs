@@ -14,12 +14,13 @@ use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
     decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_RADIO, TYPE_RADIO_CHANNELS,
-    TYPE_TELEMETRY, TYPE_TOF,
+    TYPE_SLEEP, TYPE_TELEMETRY, TYPE_TOF,
 };
 
 use crate::protocol::{
     decode_detail, decode_home, decode_home_base, decode_radio, decode_radio_channels,
-    decode_telemetry, decode_tof, encode_home_command, encode_setpoint,
+    decode_sleep, decode_telemetry, decode_tof, encode_home_command, encode_setpoint,
+    encode_sleep_command,
 };
 use crate::state::{MissionState, MISSION_BAUD, MISSION_CONTROL_PERIOD_MS};
 
@@ -199,6 +200,13 @@ async fn process_frame(frame: &[u8], state: &MissionState) {
                 state.crc_error().await;
             }
         },
+        Ok(decoded) if decoded.header.kind == TYPE_SLEEP => match decode_sleep(decoded.payload) {
+            Ok(sleeping) => {
+                let now = Instant::now();
+                state.update_sleep(now, sleeping).await;
+            }
+            Err(_) => state.crc_error().await,
+        },
         Ok(decoded) if decoded.header.kind == TYPE_HOME => match decode_home(decoded.payload) {
             Ok(home) => {
                 let now = Instant::now();
@@ -252,6 +260,7 @@ where
     let started = Instant::now();
     let mut sequence = 0u16;
     let mut home_sequence = 0u16;
+    let mut sleep_sequence = 0u16;
     loop {
         ticker.tick().await;
         let now = Instant::now();
@@ -286,6 +295,17 @@ where
                 Err(error) => log::error!("cannot encode home command: {error}"),
             }
         }
+        // Sleep is repeated for the same reason, and it travels after the
+        // setpoint so the frame that releases authority is always sent first.
+        if let Some(sleeping) = state.take_sleep_command().await {
+            match encode_sleep_command(sleep_sequence, timestamp_us, sleeping, &mut encoded) {
+                Ok(length) => {
+                    writer.write_all(&encoded[..length]).await?;
+                    sleep_sequence = sleep_sequence.wrapping_add(1);
+                }
+                Err(error) => log::error!("cannot encode sleep command: {error}"),
+            }
+        }
         writer.flush().await?;
     }
 }
@@ -300,7 +320,8 @@ mod tests {
     };
     use xbot_core::protocol::TYPE_HOME_CMD;
     use xbot_core::protocol::{
-        encode_mission, MissionHeader, MISSION_VERSION, TYPE_HOME_BASE, TYPE_SETPOINT,
+        encode_mission, MissionHeader, MISSION_VERSION, TYPE_HOME_BASE, TYPE_SETPOINT, TYPE_SLEEP,
+        TYPE_SLEEP_CMD,
     };
 
     fn detail_payload() -> [u8; DETAIL_PAYLOAD_LEN] {
@@ -426,6 +447,39 @@ mod tests {
                 .all(|(kind, flags)| *kind != TYPE_SETPOINT || flags & 0x02 == 0),
             "DISARM stayed asserted after IDLE: {tail:?}"
         );
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn sleep_is_confirmed_by_the_pico_and_refuses_arming() {
+        let state = state();
+        state.link_opened(Instant::now()).await;
+        feed_telemetry(&state, 2, 0).await;
+        state.request_sleep(Instant::now(), true).await.unwrap();
+
+        let (mut reader, writer) = tokio::io::duplex(64 * 1024);
+        let writer_state = state.clone();
+        let handle = tokio::spawn(async move { write_loop(writer, writer_state).await });
+        let frames = collect(&mut reader, 200).await;
+        assert!(
+            frames.iter().any(|(kind, _)| *kind == TYPE_SLEEP_CMD),
+            "the request must reach the wire: {frames:?}"
+        );
+
+        // The request alone must not read as asleep: only the Pico confirms it.
+        let pending = state.snapshot(Instant::now()).await;
+        assert!(!pending.sleep.active);
+        assert!(pending.sleep.requested);
+        process_frame(&block(TYPE_SLEEP, &[1]), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.sleep.active);
+        assert!(!snapshot.sleep.requested);
+        assert!(!snapshot.control.arm_requested);
+        assert!(state.arm(Instant::now()).await.is_err());
+
+        process_frame(&block(TYPE_SLEEP, &[0]), &state).await;
+        assert!(!state.snapshot(Instant::now()).await.sleep.active);
+        state.arm(Instant::now()).await.unwrap();
         handle.abort();
     }
 

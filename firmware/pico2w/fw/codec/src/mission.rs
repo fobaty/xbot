@@ -17,6 +17,8 @@ pub const RADIO_PAYLOAD_LEN: usize = 10;
 /// receiver-side UART diagnostics. 53 bytes fills the frozen payload ceiling.
 pub const RADIO_CHANNELS_PAYLOAD_LEN: usize = 53;
 pub const HOME_CMD_PAYLOAD_LEN: usize = 1;
+pub const SLEEP_CMD_PAYLOAD_LEN: usize = 1;
+pub const SLEEP_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
 /// TOF: flags, the gate distance, age and 16 zones of (distance, status).
@@ -50,6 +52,8 @@ pub const HOME_TRIM_PRESENT: u8 = 0x01;
 pub const HOME_BASE_TRIM_PRESENT: u8 = 0x01;
 /// HOME_CMD mode code that restores the compiled baseline instead of capturing.
 pub const HOME_CMD_RESTORE: u8 = 2;
+/// SLEEP flag bit 0: the Pico is holding sleep mode.
+pub const SLEEP_STATE_ACTIVE: u8 = 0x01;
 
 /// TELEMETRY authority bits. The mission service reports each source
 /// independently so the page can show which heartbeat keeps the robot armed.
@@ -90,6 +94,25 @@ pub fn decode_home_command(payload: &[u8]) -> Result<HomeCommand, CoreError> {
     HomeMode::from_code(payload[0])
         .map(HomeCommand::Capture)
         .ok_or(CoreError::OutOfRange)
+}
+
+/// SLEEP_CMD payload: `0` leaves sleep mode, `1` enters it, any other value is
+/// rejected so a corrupt frame cannot toggle the state by accident.
+pub fn decode_sleep_command(payload: &[u8]) -> Result<bool, CoreError> {
+    if payload.len() != SLEEP_CMD_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    match payload[0] {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(CoreError::OutOfRange),
+    }
+}
+
+/// SLEEP payload: bit 0 is the confirmed sleep state; reserved bits must be
+/// zero. The host treats an unknown or stale frame as "sleep state unknown".
+pub fn encode_sleep_payload(sleeping: bool, output: &mut [u8; SLEEP_PAYLOAD_LEN]) {
+    output[0] = if sleeping { SLEEP_STATE_ACTIVE } else { 0 };
 }
 
 fn to_centidegrees(value: f32) -> Result<i16, CoreError> {
@@ -465,6 +488,23 @@ mod tests {
             decode_setpoint_payload(&[0u8; 3]),
             Err(CoreError::InvalidLength)
         );
+    }
+
+    #[test]
+    fn sleep_command_accepts_only_the_two_defined_modes() {
+        assert_eq!(decode_sleep_command(&[0]), Ok(false));
+        assert_eq!(decode_sleep_command(&[1]), Ok(true));
+        assert_eq!(decode_sleep_command(&[2]), Err(CoreError::OutOfRange));
+        assert_eq!(decode_sleep_command(&[]), Err(CoreError::InvalidLength));
+    }
+
+    #[test]
+    fn sleep_status_uses_bit_zero() {
+        let mut output = [0xFFu8; SLEEP_PAYLOAD_LEN];
+        encode_sleep_payload(true, &mut output);
+        assert_eq!(output, [SLEEP_STATE_ACTIVE]);
+        encode_sleep_payload(false, &mut output);
+        assert_eq!(output, [0]);
     }
 
     #[test]

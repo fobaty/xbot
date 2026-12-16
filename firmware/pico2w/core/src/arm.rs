@@ -30,6 +30,8 @@ pub enum ArmRejection {
     MainboardStale,
     /// The chassis is leaning beyond the tilt limit.
     TiltLimit,
+    /// Sleep mode holds every authority off until the operator wakes the robot.
+    Sleeping,
 }
 
 impl ArmRejection {
@@ -47,6 +49,7 @@ impl ArmRejection {
             Self::TiltLimit => 8,
             Self::MissionArmed => 9,
             Self::ConsoleArmed => 10,
+            Self::Sleeping => 11,
         }
     }
 
@@ -63,6 +66,7 @@ impl ArmRejection {
             Self::ImuStale => "IMU data is stale",
             Self::MainboardStale => "mainboard data is stale",
             Self::TiltLimit => "tilt limit exceeded",
+            Self::Sleeping => "sleep mode is active",
         }
     }
 }
@@ -250,6 +254,7 @@ mod tests {
             (ArmRejection::TiltLimit, 8),
             (ArmRejection::MissionArmed, 9),
             (ArmRejection::ConsoleArmed, 10),
+            (ArmRejection::Sleeping, 11),
         ];
         for (rejection, code) in cases {
             assert_eq!(rejection.code(), code);

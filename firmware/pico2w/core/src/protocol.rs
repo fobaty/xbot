@@ -27,6 +27,11 @@ pub const TYPE_HOME_BASE: u8 = 0x08;
 pub const TYPE_TOF: u8 = 0x09;
 /// Raw CRSF channel monitor and the compiled `[radio]` map.
 pub const TYPE_RADIO_CHANNELS: u8 = 0x0A;
+/// Host request to enter or leave sleep, payload `0` (awake) or `1` (sleep).
+pub const TYPE_SLEEP_CMD: u8 = 0x0B;
+/// Pico sleep state, sent beside telemetry so the page shows the confirmed
+/// state rather than the last request.
+pub const TYPE_SLEEP: u8 = 0x0C;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.

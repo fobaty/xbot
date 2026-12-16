@@ -35,6 +35,8 @@ const ui = {
   radioChip: el("radio-chip"),
   webChip: el("web-chip"),
   armChip: el("arm-chip"),
+  sleepChip: el("sleep-chip"),
+  sleep: el("sleep"),
   recChip: el("rec-chip"),
   stop: el("stop"),
   logout: el("logout"),
@@ -505,6 +507,28 @@ async function stop() {
   }
 }
 
+// Sleep is a Pico-side mode, not a browser preference: the request is sent and
+// the chip only turns solid once a SLEEP frame confirms it.
+async function toggleSleep() {
+  const sleep = (snapshot && snapshot.sleep) || { active: false, requested: false };
+  const engaged = sleep.active || sleep.requested;
+  controlActive = false;
+  resetStick();
+  try {
+    setSnapshot(
+      await api("/api/sleep", {
+        method: "POST",
+        body: JSON.stringify({ sleeping: !engaged }),
+      }),
+    );
+    setRejection("");
+    render();
+  } catch (error) {
+    if (error.message !== "unauthorized") setRejection(error.message);
+    await poll();
+  }
+}
+
 async function sendGoal() {
   const x = Number(ui.navX.value);
   const y = Number(ui.navY.value);
@@ -628,6 +652,17 @@ function render() {
         : "DISARMED";
   ui.armChip.className =
     "chip " + (armed || otherAuthority ? "warn" : control.armRequested ? "warn" : "");
+
+  const sleep = snapshot.sleep || { requested: false, active: false, confirmedAgeMs: null };
+  const sleepAge =
+    sleep.confirmedAgeMs == null ? null : sleep.confirmedAgeMs + snapshotDrift();
+  ui.sleepChip.hidden = !sleep.active && !sleep.requested;
+  ui.sleepChip.textContent = sleep.active ? "SLEEP" : sleep.requested ? "SLEEP…" : "";
+  ui.sleepChip.className = "chip " + (sleep.active || sleep.requested ? "warn" : "");
+  ui.sleepChip.title = sleep.active
+    ? `Pico confirmed sleep ${sleepAge == null ? "?" : sleepAge} ms ago: LED dark, arm authority released`
+    : "Waiting for the Pico to confirm sleep";
+  ui.sleep.textContent = sleep.active ? "Wake" : "Sleep";
 
   if (telemetry) {
     ui.battery.textContent = telemetry.batteryV.toFixed(2) + " V";
@@ -2289,6 +2324,7 @@ function bindEvents() {
 
   ui.arm.addEventListener("click", arm);
   ui.disarm.addEventListener("click", disarm);
+  ui.sleep.addEventListener("click", toggleSleep);
   ui.stop.addEventListener("click", stop);
   ui.navGo.addEventListener("click", sendGoal);
   ui.navStop.addEventListener("click", stopNavigation);

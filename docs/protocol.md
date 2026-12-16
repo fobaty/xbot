@@ -210,6 +210,8 @@ Message types:
 | `0x08` | HOME_BASE | compiled `[control] pitch_trim_deg` baseline, sent at 10 Hz |
 | `0x09` | TOF | forward 4×4 distances, the gate decision and the frame age (53 bytes), sent at 10 Hz |
 | `0x0A` | RADIO_CHANNELS | raw CRSF channels, decoded axes, the compiled `[radio]` map and receiver UART diagnostics (53 bytes), sent at 5 Hz |
+| `0x0B` | SLEEP_CMD | sleep mode requested by the host (1 byte: 0 awake, 1 sleep), repeated over three control periods |
+| `0x0C` | SLEEP | confirmed Pico sleep state (1 byte flags, bit 0 asleep), sent beside every TELEMETRY frame |
 
 SETPOINT flags:
 
@@ -359,6 +361,35 @@ HOME_BASE payload:
 The host compares the effective trim in HOME with this baseline to show how far
 a RAM capture departed from `robot.toml`, and offers a restore when they differ.
 
+SLEEP_CMD payload:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | mode: 0 awake, 1 sleep; other values are rejected |
+
+The Pico refuses to enter sleep while the chassis is `BALANCE` or `DAMPING`, or
+while any authority (console, radio, mission) is armed. A refused request leaves
+the state unchanged and the next SLEEP frame still reports awake; the host must
+show the confirmed state rather than the last request. Entering sleep drops the
+mission and console arm heartbeats, clears every setpoint, holds the indicator
+strip dark regardless of motion, faults or link loss, and refuses every later
+arm request with rejection code 11. Sleep is RAM only: a Pico reboot wakes the
+robot disarmed. The Raspberry Pi and the Pico stay online and keep exchanging
+TELEMETRY and SLEEP, so the page can wake the robot again.
+
+SLEEP payload:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | flags: bit 0 means asleep; other bits are reserved and must be zero |
+
+Sleep does not power off the STM32 mainboard. There is no Pico wire to the
+mainboard power latch, and the stock firmware only releases the latch after its
+own inactivity timeout; stopping the Pico command frames would power the
+mainboard down but leave the physical power button as the only way back. Sleep
+therefore keeps sending disabled command frames, so the motors stay off and the
+board stays ready for an immediate web wake.
+
 TOF payload, offsets relative to the payload start. `flags` is the only field a
 host may use before checking the grid; the gate distance is the closest valid
 masked zone, so it never reports the floor row:
@@ -384,7 +415,7 @@ A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 ```
 
-A host that does not know type `0x05` through `0x0A` ignores it, so the frames
+A host that does not know type `0x05` through `0x0C` ignores it, so the frames
 are additive to the existing version 2 mission link.
 
 Losing authority is not a stop. When the last authority (console heartbeat,
@@ -408,6 +439,7 @@ Mission arm rejection codes:
 | 8 | tilt limit exceeded |
 | 9 | mission computer already armed |
 | 10 | console already armed |
+| 11 | sleep mode is active |
 
 Validation order is mandatory and must not be reordered: length → version →
 CRC → sequence → flags → age → range. Age is the receiver's own clock since

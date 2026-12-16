@@ -119,7 +119,11 @@ other authority still holds the robot. The mainboard zeroes its target on its
 own after a command timeout even if the Pico watchdog fails. Rates, frame
 formats and limits are owned by [`robot.toml`](robot.toml) and
 [`docs/protocol.md`](docs/protocol.md); the state machine and watchdog chain are
-in [`docs/safety.md`](docs/safety.md).
+in [`docs/safety.md`](docs/safety.md). Sleep from the web UI is the night mode:
+the Pico holds the indicator strip dark and refuses every arm request, while the
+Raspberry Pi, the Pico and the mission link stay awake so one click wakes the
+robot again. It does not cut power to the STM32; the mainboard stays powered
+with its bridge drivers disabled.
 
 A forward ToF assist adds a third local input. While a fresh frame shows a masked
 zone at or below `[tof] stop_mm`, the Pico clamps the forward component of the

@@ -10,18 +10,19 @@ use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{
     decode_mission_block, encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM,
     MISSION_FLAG_DISARM, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_RADIO,
-    TYPE_RADIO_CHANNELS, TYPE_SETPOINT, TYPE_TELEMETRY, TYPE_TOF,
+    TYPE_RADIO_CHANNELS, TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF,
 };
 use xbot_core::state::FaultCode;
 use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_4X4};
 use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
-    decode_home_command, decode_setpoint_payload, encode_detail_payload, encode_home_base_payload,
-    encode_home_payload, encode_radio_channels_payload, encode_radio_payload,
-    encode_telemetry_payload, encode_tof_payload, DetailSnapshot, HomeBaseSnapshot, HomeCommand,
-    HomeSnapshot, RadioChannelsSnapshot, RadioSnapshot, TelemetrySnapshot, TofSnapshot,
-    DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
-    RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
+    decode_home_command, decode_setpoint_payload, decode_sleep_command, encode_detail_payload,
+    encode_home_base_payload, encode_home_payload, encode_radio_channels_payload,
+    encode_radio_payload, encode_sleep_payload, encode_telemetry_payload, encode_tof_payload,
+    DetailSnapshot, HomeBaseSnapshot, HomeCommand, HomeSnapshot, RadioChannelsSnapshot,
+    RadioSnapshot, TelemetrySnapshot, TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN,
+    HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
+    SLEEP_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
 };
 
 use crate::shared::{HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
@@ -98,6 +99,22 @@ pub async fn mission_rx(
                             }
                         }
                     }
+                    Ok(frame) if frame.header.kind == TYPE_SLEEP_CMD => {
+                        match decode_sleep_command(frame.payload) {
+                            Ok(true) => {
+                                let mut runtime = RUNTIME.lock().await;
+                                if !runtime.enter_sleep() {
+                                    runtime.record_counter(FaultCode::CrcFailure);
+                                }
+                            }
+                            Ok(false) => {
+                                RUNTIME.lock().await.exit_sleep();
+                            }
+                            Err(_) => {
+                                RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                            }
+                        }
+                    }
                     Ok(_) => {}
                     Err(_) => {
                         RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
@@ -135,12 +152,13 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
     let mut home_sequence = 0u16;
     let mut home_base_sequence = 0u16;
     let mut tof_sequence = 0u16;
+    let mut sleep_sequence = 0u16;
     let mut tick = 0u32;
     loop {
         Timer::after(period).await;
         // Telemetry is independent of setpoint freshness: the web page must be
         // able to show state and arm rejection before it sends its first frame.
-        let (snapshot, detail, radio, radio_channels, home, tof) = {
+        let (snapshot, detail, radio, radio_channels, home, tof, sleeping) = {
             let runtime = RUNTIME.lock().await;
             let imu = runtime.last_imu;
             let feedback = runtime.last_feedback;
@@ -258,7 +276,15 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                     }; ZONES_4X4],
                 ),
             };
-            (snapshot, detail, radio, radio_channels, home, tof)
+            (
+                snapshot,
+                detail,
+                radio,
+                radio_channels,
+                home,
+                tof,
+                runtime.sleeping,
+            )
         };
         let mut payload = [0u8; TELEMETRY_PAYLOAD_LEN];
         if encode_telemetry_payload(&snapshot, &mut payload).is_err() {
@@ -275,6 +301,24 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
         if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
             let _ = TELEMETRY_TX.try_send((encoded, length));
             sequence = sequence.wrapping_add(1);
+        }
+
+        // Sleep is a single bit but it changes the LED and the arm gate, so it
+        // repeats at the telemetry rate. The page must show the confirmed Pico
+        // state, never the last request it happened to send.
+        let mut sleep_payload = [0u8; SLEEP_PAYLOAD_LEN];
+        encode_sleep_payload(sleeping, &mut sleep_payload);
+        let sleep_header = MissionHeader {
+            version: xbot_core::protocol::MISSION_VERSION,
+            kind: TYPE_SLEEP,
+            flags: 0,
+            seq: sleep_sequence,
+            timestamp_us: Instant::now().as_micros() as u32,
+        };
+        let mut sleep_encoded = [0u8; ENCODED_CAPACITY];
+        if let Ok(length) = encode_mission(&sleep_header, &sleep_payload, &mut sleep_encoded) {
+            let _ = TELEMETRY_TX.try_send((sleep_encoded, length));
+            sleep_sequence = sleep_sequence.wrapping_add(1);
         }
 
         // The compass and the mainboard detail do not need the full 50 Hz of

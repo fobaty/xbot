@@ -37,6 +37,7 @@
         <span id="radio-chip" class="chip" title="Radio transmitter ↔ XR1 receiver, via CRSF">RADIO</span>
         <span id="web-chip" class="chip" title="Raspberry Pi ↔ this browser">WEB</span>
         <span id="arm-chip" class="chip">DISARMED</span>
+        <span id="sleep-chip" class="chip" hidden>SLEEP</span>
       </div>
       <div class="top-actions">
         <button id="settings" class="ghost" type="button">Settings</button>
@@ -58,6 +59,7 @@
           <div class="arm-row">
             <button id="arm" class="primary" type="button">ARM</button>
             <button id="disarm" class="ghost" type="button">DISARM</button>
+            <button id="sleep" class="ghost" type="button" title="Sleep holds the LED strip dark and refuses every arm request. The robot must be disarmed and still; the Pico, Raspberry Pi and link stay awake, and the STM32 stays powered with its motors disabled.">Sleep</button>
           </div>
         </div>
         <div id="rejection" class="rejection hidden"></div>

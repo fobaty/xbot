@@ -82,6 +82,15 @@ into positive feedback. Do those checks before the first armed run.
   leaves `BALANCE` for `IDLE`. The service repeats the stop bit as a short burst
   until telemetry confirms `IDLE`, so it stops a balancing robot without
   cancelling a console or radio session on every later frame.
+- **Sleep (web)** — the night mode from the same page. It is accepted only while
+  the chassis is disarmed and outside `BALANCE`/`DAMPING`; entry releases the
+  mission lease and holds the indicator strip dark through every status code,
+  including fault and link loss. While sleep is confirmed, the Pico refuses
+  console, radio and mission arm requests with rejection code 11 and drops every
+  setpoint. Raspberry Pi, Pico and the mission link stay awake, so the page can
+  wake the robot; after a wake it is still disarmed and needs an explicit ARM.
+  Sleep is RAM only (a Pico reboot wakes it) and never powers off the STM32
+  mainboard, which keeps receiving disabled commands.
 
 Automation and the application catalog are not an arming authority. A version 1
 task may only log, wait and publish mission events; a definition that names a

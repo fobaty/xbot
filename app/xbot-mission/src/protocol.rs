@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
     encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM, MISSION_FLAG_DISARM,
-    MISSION_VERSION, TYPE_HOME_CMD, TYPE_SETPOINT,
+    MISSION_VERSION, TYPE_HOME_CMD, TYPE_SETPOINT, TYPE_SLEEP_CMD,
 };
 use xbot_core::state::State;
 use xbot_core::tof::{MAX_RANGE_MM, ZONES_4X4};
@@ -16,6 +16,7 @@ pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const DETAIL_PAYLOAD_LEN: usize = 47;
 pub const RADIO_PAYLOAD_LEN: usize = 10;
 pub const RADIO_CHANNELS_PAYLOAD_LEN: usize = 53;
+pub const SLEEP_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
 pub const TOF_PAYLOAD_LEN: usize = 53;
@@ -41,6 +42,8 @@ const TOF_ZONE_LEN: usize = 3;
 const HOME_TRIM_PRESENT: u8 = 0x01;
 /// HOME_BASE flag bit 0: `robot.toml` carries a compiled baseline trim.
 const HOME_BASE_TRIM_PRESENT: u8 = 0x01;
+/// SLEEP flag bit 0: the Pico is holding sleep mode.
+const SLEEP_STATE_ACTIVE: u8 = 0x01;
 pub const COMMAND_SCALE: f32 = 1000.0;
 /// `u16::MAX` in the age fields means "no sample", not "49 days old".
 const AGE_NONE: u16 = u16::MAX;
@@ -277,6 +280,36 @@ pub fn encode_home_command(
         timestamp_us,
     };
     encode_mission(&header, &[mode.code()], output)
+}
+
+/// Encodes a sleep request. The Pico refuses entry while armed or balancing;
+/// this only carries the requested mode.
+pub fn encode_sleep_command(
+    sequence: u16,
+    timestamp_us: u32,
+    sleeping: bool,
+    output: &mut [u8],
+) -> Result<usize, CoreError> {
+    let header = MissionHeader {
+        version: MISSION_VERSION,
+        kind: TYPE_SLEEP_CMD,
+        flags: 0,
+        seq: sequence,
+        timestamp_us,
+    };
+    encode_mission(&header, &[u8::from(sleeping)], output)
+}
+
+/// Decodes the confirmed Pico sleep state. Reserved bits are rejected so a
+/// future flag cannot silently mean "asleep" on this host.
+pub fn decode_sleep(payload: &[u8]) -> Result<bool, CoreError> {
+    if payload.len() != SLEEP_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    if payload[0] & !SLEEP_STATE_ACTIVE != 0 {
+        return Err(CoreError::OutOfRange);
+    }
+    Ok(payload[0] & SLEEP_STATE_ACTIVE != 0)
 }
 
 /// Decodes a HOME payload. Unknown phase, reject or mode codes are rejected
@@ -726,6 +759,7 @@ pub fn rejection_label(code: u8) -> Option<&'static str> {
         8 => Some("tilt limit exceeded"),
         9 => Some("mission computer already armed"),
         10 => Some("console already armed"),
+        11 => Some("sleep mode is active"),
         _ => None,
     }
 }
@@ -1284,5 +1318,25 @@ mod tests {
         payload[TOF_ZONE_OFFSET..TOF_ZONE_OFFSET + 2]
             .copy_from_slice(&(MAX_RANGE_MM + 1).to_le_bytes());
         assert_eq!(decode_tof(&payload), Err(CoreError::OutOfRange));
+    }
+
+    #[test]
+    fn sleep_command_carries_one_mode_byte() {
+        let mut output = [0u8; 128];
+        let length = encode_sleep_command(7, 9, true, &mut output).unwrap();
+        let encoded = &output[..length];
+        let mut scratch = [0u8; 64];
+        let decoded = xbot_core::protocol::decode_mission(encoded, &mut scratch).unwrap();
+        assert_eq!(decoded.header.kind, TYPE_SLEEP_CMD);
+        assert_eq!(decoded.header.seq, 7);
+        assert_eq!(decoded.payload, &[1]);
+    }
+
+    #[test]
+    fn sleep_status_is_one_flag_bit() {
+        assert_eq!(decode_sleep(&[0]), Ok(false));
+        assert_eq!(decode_sleep(&[SLEEP_STATE_ACTIVE]), Ok(true));
+        assert_eq!(decode_sleep(&[0x80]), Err(CoreError::OutOfRange));
+        assert_eq!(decode_sleep(&[]), Err(CoreError::InvalidLength));
     }
 }

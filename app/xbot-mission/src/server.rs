@@ -55,6 +55,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/audio/noise/:name/points", get(noise_points))
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
+        .route("/api/sleep", post(sleep))
         .route("/api/home/calibrate", post(calibrate_home))
         .route("/api/home/restore", post(restore_home))
         .route("/api/stop", post(stop))
@@ -799,6 +800,25 @@ async fn disarm(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> R
 }
 
 #[derive(Deserialize)]
+struct SleepRequest {
+    sleeping: bool,
+}
+
+async fn sleep(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<SleepRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.request_sleep(Instant::now(), request.sleeping).await {
+        Ok(()) => Json(state.snapshot(Instant::now()).await).into_response(),
+        Err(error) => api_error(status_for(error), error.message()),
+    }
+}
+
+#[derive(Deserialize)]
 struct HomeRequest {
     mode: HomeMode,
 }
@@ -1016,7 +1036,9 @@ fn status_for(error: ControlError) -> StatusCode {
         | ControlError::Stopped
         | ControlError::LeaseExpired
         | ControlError::NavigationActive
-        | ControlError::NavigationIdle => StatusCode::CONFLICT,
+        | ControlError::NavigationIdle
+        | ControlError::Sleeping
+        | ControlError::NotStill => StatusCode::CONFLICT,
         ControlError::OutOfRange => StatusCode::BAD_REQUEST,
         ControlError::NavigationOff => StatusCode::NOT_IMPLEMENTED,
     }

@@ -240,6 +240,9 @@ pub struct RuntimeState {
     /// Bench colour forced by the console `LED` command. The indicator task
     /// reads it instead of the measured motion while it is set.
     pub led_override: Option<LedOverride>,
+    /// Web sleep mode holds the strip dark and every authority disarmed while
+    /// the Pi and Pico stay online. RAM only: a reboot always wakes.
+    pub sleeping: bool,
     /// Open-loop bench demand, never used outside `IDLE`.
     pub motor_demand: Option<MotorDemand>,
     /// Latest samples retained for deferred console telemetry.
@@ -329,6 +332,7 @@ impl RuntimeState {
             debug_setpoint: None,
             last_setpoint_ms: 0,
             led_override: None,
+            sleeping: false,
             motor_demand: None,
             last_imu: None,
             last_feedback: None,
@@ -390,6 +394,28 @@ impl RuntimeState {
     /// Rejected frames are counted without emitting a log entry per frame.
     pub fn record_counter(&mut self, code: FaultCode) {
         self.faults.counters.record(code);
+    }
+
+    /// Enters sleep mode. The robot must already be disarmed and still: a
+    /// balancing or damping chassis is refused so a web request can never cut
+    /// the bridges mid-correction. The Pico keeps sending disabled commands so
+    /// the mainboard stays in its safe state and can be woken from the page.
+    pub fn enter_sleep(&mut self) -> bool {
+        if self.armed() || matches!(self.state, State::Balance | State::Damping) {
+            return false;
+        }
+        self.sleeping = true;
+        self.motor_demand = None;
+        self.mission_setpoint = None;
+        self.radio_setpoint = None;
+        self.debug_setpoint = None;
+        true
+    }
+
+    /// Leaves sleep mode. The operator must still arm explicitly; waking never
+    /// restores the previous session.
+    pub fn exit_sleep(&mut self) {
+        self.sleeping = false;
     }
 
     /// Installs a bench gain override; it takes effect at the next arm.
@@ -584,6 +610,9 @@ impl RuntimeState {
         config: &RobotConfig,
         gains_present: bool,
     ) -> Result<(), ArmRejection> {
+        if self.sleeping {
+            return Err(ArmRejection::Sleeping);
+        }
         if self.console_armed {
             self.console_arm_ms = now_ms();
             return Ok(());
@@ -675,6 +704,9 @@ impl RuntimeState {
         config: &RobotConfig,
         gains_present: bool,
     ) -> Result<(), ArmRejection> {
+        if self.sleeping {
+            return Err(ArmRejection::Sleeping);
+        }
         if self.mission_armed {
             self.mission_arm_ms = now_ms();
             return Ok(());
@@ -887,7 +919,9 @@ impl RuntimeState {
         let now = now_ms();
         self.radio_setpoint = Some((input.throttle, input.steer));
         self.radio_ms = now;
-        self.radio_armed = arm_request;
+        // Sleep outranks the transmitter: moving the arm stick must not wake a
+        // robot the operator put to bed from the web page.
+        self.radio_armed = arm_request && !self.sleeping;
         self.radio_input = Some(input);
         self.radio_input_ms = now;
         if input.steer != 0.0 || input.throttle != 0.0 {
@@ -937,6 +971,14 @@ impl RuntimeState {
         }
         self.mission_seq = Some(sequence);
         self.mission_ms = now;
+        if self.sleeping {
+            // The heartbeat is still consumed so the sequence keeps advancing,
+            // but no setpoint survives sleep and ARM is reported as refused.
+            self.mission_setpoint = None;
+            self.release_mission_arm();
+            self.mission_arm_rejection = (arm == MissionArm::Arm).then_some(ArmRejection::Sleeping);
+            return true;
+        }
         if arm == MissionArm::Stop {
             self.mission_setpoint = None;
             self.mission_arm_rejection = None;
@@ -960,6 +1002,9 @@ impl RuntimeState {
 
     /// Applies the documented precedence order to all available sources.
     pub fn select_setpoint(&self, config: &RobotConfig) -> Option<(f32, f32)> {
+        if self.sleeping {
+            return None;
+        }
         let now = now_ms();
         let timeout = config.timing.command_timeout_ms as u32;
         let window = config.timing.mission_authority_window_ms as u32;
