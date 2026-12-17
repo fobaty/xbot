@@ -462,6 +462,8 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Pico refuses ARM | Page names the rejection (gains, home, tilt, stale sensor, other authority) |
 | Service restart | Page reconnects; robot is not armed automatically |
 | Microphone absent with `[audio] enabled = true` | Card shows `error` with the `arecord` reason and retries; balance and mission control unaffected |
+| Battery gauge absent or disabled | Settings gauge card shows `error` with the device/address and I2C reason; balance and mission control unaffected |
+| Battery gauge present | Settings gauge card shows voltage, current, average current, SOC, remaining/full capacity, temperature and decoded flags, refreshed every 2 s while Settings is open |
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |
 | Noise log running | One CSV row per second with the Pi's local time; a loud event adds a clip under `recordings/noise`, pruned separately from the request clips |
 | Service restart while logging | Earlier rows stay in the CSV, but the page loses the session name; start a new log |
@@ -488,6 +490,9 @@ Run with the wheels lifted and the pack disconnect within reach.
 - The LiDAR adapter gets `/dev/xbot-lidar` from a udev rule installed by
   `install.sh`; the service opens it when `[lidar] enabled = true` and retries
   with backoff. An absent sensor only affects the LiDAR tile.
+- The BQ34Z100-G1 gauge is read only for the Settings card; the control loop
+  and the CRSF telemetry still use the Pico/mainboard battery path until the
+  shunt is fitted and gauge integration is designed.
 - `[recording] enabled = true` writes one JSONL run per service start under
   `/var/lib/xbot/runs` (about 200 MB per hour with the LiDAR spinning). It is off
   by default: enable it for a mapping run and copy the file off the Pi with

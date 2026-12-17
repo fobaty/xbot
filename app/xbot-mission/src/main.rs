@@ -7,6 +7,7 @@
 mod audio;
 mod config;
 mod control;
+mod gauge;
 mod lidar;
 mod link;
 mod mapview;
@@ -93,6 +94,7 @@ fn main() -> ExitCode {
             navigation: config.navigation.clone(),
             logging: config.logging.clone(),
             swd: config.swd.clone(),
+            gauge: config.gauge.clone(),
             recording: config.recording.clone(),
         });
         if config.audio.enabled {

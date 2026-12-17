@@ -160,11 +160,13 @@ The Pico rounds the mainboard's centivolt and centiamp values to these 0.1
 steps; EdgeTX shows the voltage as `RxBt` with one decimal, so a 36.58 V pack
 reads 36.6 V. Both frames are sent every `[radio] telemetry_period_ms`. The
 battery frame is omitted while mainboard feedback is stale, so a frozen pack
-voltage never looks live on the transmitter. Remaining charge is the linear estimate between
-`[voltage] full_v` and `stop_v`; the pack has no coulomb counter, so the value
-sags under load and decides nothing. Consumed capacity accumulates from the two
-motor currents and resets on reboot. Link quality is not repeated here: the
-receiver already emits its own `0x14` frame.
+voltage never looks live on the transmitter. Remaining charge is still the
+linear estimate between `[voltage] full_v` and `stop_v`: a BQ34Z100-G1 coulomb
+counter is read by the mission service for the Settings page
+([`bq34z100.md`](bq34z100.md)), but it is not integrated into this telemetry
+path yet, so the value sags under load and decides nothing. Consumed capacity
+accumulates from the two motor currents and resets on reboot. Link quality is
+not repeated here: the receiver already emits its own `0x14` frame.
 
 A CRC failure or a `command_timeout_ms` (`robot.toml`) gap zeroes setpoints and
 keeps balancing. The gap is measured from the last decodable RC frame, so

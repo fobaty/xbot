@@ -515,11 +515,13 @@ input:focus, select:focus, button:focus-visible {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   grid-template-areas:
     "network network"
+    "gauge   gauge"
     "radio   mb"
     "swd     home";
   gap: 10px;
 }
 .network-card { grid-area: network; }
+.gauge-card { grid-area: gauge; }
 .radio-card { grid-area: radio; }
 .mb-card { grid-area: mb; }
 .swd-card { grid-area: swd; }
@@ -530,11 +532,23 @@ input:focus, select:focus, button:focus-visible {
     grid-template-columns: 1fr;
     grid-template-areas:
       "network"
+      "gauge"
       "radio"
       "mb"
       "swd"
       "home";
   }
+}
+.gauge-rows {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 5px;
+}
+@media (max-width: 1199px) {
+  .gauge-rows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 599px) {
+  .gauge-rows { grid-template-columns: 1fr; }
 }
 .home-summary { margin: 0; font-variant-numeric: tabular-nums; }
 .home-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }

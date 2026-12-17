@@ -29,6 +29,8 @@ pub struct Config {
     #[serde(default)]
     pub swd: SwdConfig,
     #[serde(default)]
+    pub gauge: GaugeConfig,
+    #[serde(default)]
     pub recording: RecordingConfig,
     #[serde(default)]
     pub navigation: NavigationConfig,
@@ -267,6 +269,40 @@ impl Default for SwdConfig {
     }
 }
 
+/// BQ34Z100-G1 pack gauge on the Raspberry Pi I2C bus. The device and address
+/// are deployment facts; the gauge is read only for the Settings card.
+#[derive(Clone, Debug, Deserialize)]
+pub struct GaugeConfig {
+    #[serde(default = "default_gauge_enabled")]
+    pub enabled: bool,
+    #[serde(default = "default_gauge_device")]
+    pub device: String,
+    #[serde(default = "default_gauge_address")]
+    pub address: u8,
+}
+
+fn default_gauge_enabled() -> bool {
+    true
+}
+
+fn default_gauge_device() -> String {
+    "/dev/i2c-1".to_owned()
+}
+
+fn default_gauge_address() -> u8 {
+    0x55
+}
+
+impl Default for GaugeConfig {
+    fn default() -> Self {
+        Self {
+            enabled: default_gauge_enabled(),
+            device: default_gauge_device(),
+            address: default_gauge_address(),
+        }
+    }
+}
+
 fn default_name() -> String {
     "XBOT".to_owned()
 }
@@ -357,6 +393,12 @@ impl Config {
         }
         if !(1..=24_000).contains(&self.swd.speed_khz) {
             return Err("[swd] speed_khz must be in 1..=24000".to_owned());
+        }
+        if self.gauge.enabled && self.gauge.device.trim().is_empty() {
+            return Err("[gauge] device must not be empty while enabled".to_owned());
+        }
+        if !(0x08..=0x77).contains(&self.gauge.address) {
+            return Err("[gauge] address must be a valid 7-bit I2C address".to_owned());
         }
         if self.logging.max_file_mb == 0 {
             return Err("[logging] max_file_mb must be at least 1".to_owned());
@@ -544,6 +586,24 @@ name = "XBOT bench"
         assert!(Config::parse(&zero).is_err());
         let fast = format!("{}\n[swd]\nspeed_khz = 50000\n", sample());
         assert!(Config::parse(&fast).is_err());
+    }
+
+    #[test]
+    fn an_absent_gauge_section_uses_the_installed_i2c_bus() {
+        let config = Config::parse(sample()).unwrap();
+        assert!(config.gauge.enabled);
+        assert_eq!(config.gauge.device, "/dev/i2c-1");
+        assert_eq!(config.gauge.address, 0x55);
+    }
+
+    #[test]
+    fn gauge_settings_are_validated() {
+        let empty = format!("{}\n[gauge]\nenabled = true\ndevice = \" \"\n", sample());
+        assert!(Config::parse(&empty).is_err());
+        let bad_address = format!("{}\n[gauge]\naddress = 7\n", sample());
+        assert!(Config::parse(&bad_address).is_err());
+        let disabled = format!("{}\n[gauge]\nenabled = false\ndevice = \"\"\n", sample());
+        assert!(Config::parse(&disabled).is_ok());
     }
 
     #[test]

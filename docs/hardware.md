@@ -34,6 +34,7 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Mainboard (**donor**) | 1 | STM32F103RCT6, Cortex-M3 72 MHz, 256 KB flash, 48 KB RAM, 12 MOSFETs in two 3-phase bridges | FOC, current limits, power latch, telemetry |
 | Hub motor (**donor**) | 2 | Direct drive, about 350 W each, 3 hall sensors each, 6.5 in wheel | Drive and speed feedback |
 | Battery (**donor**) | 1 | 10s2p Li-ion, 36 V nominal, 42.0 V full, about 30 V cutoff, 4.4 A·h, ~158 W·h, integrated BMS | Energy |
+| Battery gauge (**added**) | 1 | TI BQ34Z100-G1, I²C `0x55` on the mission computer, external 1 MΩ / 22 kΩ divider, 5 mΩ low-side shunt planned | Coulomb counter and state-of-charge monitor for the 10s2p pack; monitor only, the BMS still protects and the Pico keeps voltage thresholds |
 | Power button (**donor**) | 1 | Momentary input, firmware-held latch on PA5 | Power on/off, not an emergency stop |
 | Charge port (**donor**) | 1 | BMS charge input plus charge-detect line on PA12 | Charging and interlock |
 | Pico 2 W (**added**) | 1 | RP2350, dual Cortex-M33 150 MHz with FPU, 520 KB SRAM, 4 MB flash, 2 UART + PIO, CYW43439 | Balance, arbitration, IMU, radio, links |
@@ -209,6 +210,7 @@ chosen path must prevent driving away with the cable attached.
 | Item | Requirement | Reason |
 |---|---|---|
 | DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF, WS2812B strip and the LiDAR adapter; everything except the mainboard |
+| Battery gauge supply | 3.3 V from the Raspberry Pi 3V3 rail on the bench; dedicated 3.3 V LDO from the fused 5.0 V branch planned | BQ34Z100-G1 `REGIN`/`CE`; temporary bench wiring, not final |
 
 The buck is the only supply for added electronics. The STM32F103 mainboard stays
 on the pack directly, as in the donor. Because the Pico and the mission computer
@@ -220,6 +222,23 @@ headroom and inrush. The power button is not an emergency stop: the firmware
 holds the latch on PA5. No main fuse and no kill switch are fitted on the
 current build, so a firmware hang has no hardware cutoff; disconnect the pack to
 remove power.
+
+### 5.5 Battery gauge (BQ34Z100-G1)
+
+The stock pack has no coulomb counter, so a TI BQ34Z100-G1 gauge is added as
+a monitor of pack voltage, current and state of charge. It does not replace the
+BMS protection or the Pico voltage thresholds in `robot.toml`.
+
+Pin assignment, resistor values and capacitor values are in
+[`wiring.md`](wiring.md#raspberry-pi-i2c--bq34z100-g1). Data Flash values,
+register access and calibration are in [`bq34z100.md`](bq34z100.md).
+
+Bench status: the gauge is wired to the Raspberry Pi I²C1 bus at `0x55`, its
+Data Flash is configured for 10s2p and sealed, and voltage is calibrated against
+a lab supply (10.00 V and 30.00 V). The mission service reads it for the
+Settings page card (`GET /api/gauge`). The 5 mΩ low-side shunt is not fitted
+yet, so current and state of charge are not calibrated, and Pico firmware does
+not consume the gauge.
 
 ## 6. Radio link
 
@@ -371,3 +390,15 @@ the strip at a full 5.0 V with GP6 data direct.
 - [ ] Measure continuous and peak torque per wheel and MOSFET temperature under load.
 - [ ] Verify pack cutoff and BMS behaviour under regeneration.
 - [ ] Measure actuator delay and jitter on a spare GPIO with a logic analyser, to interpret the gains rather than guess them.
+
+### 10.7 Battery gauge bring-up
+
+Detailed configuration and calibration: [`bq34z100.md`](bq34z100.md).
+
+- [x] I²C bus 1 is enabled and the BQ34Z100-G1 answers at `0x55` (`i2cdetect -y 1`).
+- [x] Data Flash is configured for 10s2p (4400 mAh, 158 W·h, Qmax 4400 mAh, 5 mΩ CC Gain/Delta) and sealed.
+- [x] External divider 1 MΩ / 22 kΩ is installed and voltage is calibrated: 10.00 V reads 10.00 V and 30.00 V reads 30.00 V (`Voltage Divider = 48256`).
+- [ ] Fit the 5 mΩ low-side shunt, verify the BMS charge-path topology and calibrate CC Gain/CC Delta under a known load.
+- [ ] Connect the divider to the pack `P+`/`B+` and confirm `Voltage()` tracks a multimeter at full charge.
+- [x] Show live gauge registers in the mission service Settings page (`GET /api/gauge`).
+- [ ] Integrate gauge readings into Pico telemetry and the drive/safety path.

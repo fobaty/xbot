@@ -20,6 +20,7 @@ use axum_server::Handle;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioError;
+use crate::gauge;
 use crate::network;
 use crate::protocol::HomeMode;
 use crate::state::{ControlError, MissionState};
@@ -65,6 +66,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/nav/map", get(nav_map))
         .route("/api/network", get(network_snapshot))
         .route("/api/swd", get(swd_snapshot))
+        .route("/api/gauge", get(gauge_snapshot))
         .route("/api/client-link", get(client_link))
         .route("/api/network/scan", post(network_scan))
         .route("/api/network/connect", post(network_connect))
@@ -230,6 +232,13 @@ mod tests {
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             "application/json"
         );
+    }
+
+    #[tokio::test]
+    async fn the_gauge_endpoint_needs_a_session() {
+        let state = state();
+        let response = gauge_snapshot(State(state), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 
     #[tokio::test]
@@ -945,6 +954,16 @@ async fn swd_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderMap
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
     Json(swd::snapshot(&state.swd).await).into_response()
+}
+
+/// Read-only BQ34Z100-G1 readings for the Settings page. The response always
+/// carries the device and address, with `available` false and an error string
+/// when the bus or gauge does not answer.
+async fn gauge_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(gauge::snapshot(&state.gauge).await).into_response()
 }
 
 async fn client_link(

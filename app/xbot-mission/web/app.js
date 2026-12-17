@@ -152,6 +152,17 @@ const ui = {
   radioChannels: el("radio-channels"),
   swdStatus: el("swd-status"),
   swdRefresh: el("swd-refresh"),
+  gaugeState: el("gauge-state"),
+  gaugeSummary: el("gauge-summary"),
+  gaugeVoltage: el("gauge-voltage"),
+  gaugeCurrent: el("gauge-current"),
+  gaugeAverageCurrent: el("gauge-average-current"),
+  gaugeSoc: el("gauge-soc"),
+  gaugeRemaining: el("gauge-remaining"),
+  gaugeFullCapacity: el("gauge-full-capacity"),
+  gaugeTemperature: el("gauge-temperature"),
+  gaugeFlags: el("gauge-flags"),
+  gaugeError: el("gauge-error"),
   audioState: el("audio-state"),
   audioSummary: el("audio-summary"),
   audioDevice: el("audio-device"),
@@ -210,6 +221,7 @@ let pollTimer = null;
 let tickTimer = null;
 let clockTimer = null;
 let networkTimer = null;
+let gaugeTimer = null;
 let audioTimer = null;
 let logTimer = null;
 let lastTelemetryAt = null;
@@ -225,6 +237,9 @@ let tickAborts = 0;
 let lastAbortAt = null;
 // One debug-port attach at a time; the endpoint itself is slow.
 let swdInFlight = false;
+// The gauge snapshot is polled while Settings is open; a slow I2C read must
+// not stack requests.
+let gaugeInFlight = false;
 // The capture status is polled while Settings is open; a record request holds
 // this flag so a second click cannot race the one-clip-at-a-time backend.
 let audioInFlight = false;
@@ -333,6 +348,10 @@ function enterApp() {
   networkTimer = setInterval(() => {
     if (document.visibilityState === "visible" && settingsVisible()) refreshInterfaces();
   }, 20000);
+  clearInterval(gaugeTimer);
+  gaugeTimer = setInterval(() => {
+    if (document.visibilityState === "visible" && settingsVisible()) refreshGauge();
+  }, 2000);
   clearInterval(audioTimer);
   audioTimer = setInterval(() => {
     if (document.visibilityState === "visible" && settingsVisible()) refreshAudio();
@@ -366,6 +385,7 @@ function showView(view) {
     resetStick();
     refreshInterfaces();
     refreshSwd();
+    refreshGauge();
     refreshAudio();
     refreshClips();
   } else {
@@ -380,6 +400,7 @@ function showLogin(message) {
   clearInterval(pollTimer);
   clearInterval(tickTimer);
   clearInterval(networkTimer);
+  clearInterval(gaugeTimer);
   clearInterval(clientLinkTimer);
   clientLinkTimer = null;
   clientSignal = null;
@@ -2569,6 +2590,76 @@ function formatUptime(ms) {
 function setSwdBadge(state) {
   ui.swdState.textContent = state === "ok" ? "ok" : state === "error" ? "error" : "--";
   ui.swdState.className =
+    "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
+}
+
+// ------------------------------------------------------------------ gauge
+
+async function refreshGauge() {
+  if (!loggedIn || gaugeInFlight) return;
+  gaugeInFlight = true;
+  try {
+    renderGauge(await api("/api/gauge"));
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      setGaugeBadge("error");
+      ui.gaugeSummary.textContent = "battery gauge unavailable";
+      clearGaugeReadings();
+      ui.gaugeError.textContent = error.message;
+      ui.gaugeError.className = "muted small bad-text";
+    }
+  } finally {
+    gaugeInFlight = false;
+  }
+}
+
+function renderGauge(data) {
+  const address = `0x${Number(data.address).toString(16).padStart(2, "0")}`;
+  ui.gaugeSummary.textContent = [data.device, address].filter(Boolean).join(" · ");
+  if (!data.available || !data.readings) {
+    setGaugeBadge("error");
+    clearGaugeReadings();
+    ui.gaugeError.textContent = data.error || "no gauge response";
+    ui.gaugeError.className = "muted small bad-text";
+    return;
+  }
+
+  setGaugeBadge("ok");
+  const readings = data.readings;
+  const signed = (value) => `${value > 0 ? "+" : ""}${value} mA`;
+  ui.gaugeVoltage.textContent = `${(readings.voltageMv / 1000).toFixed(2)} V (${readings.voltageMv} mV)`;
+  ui.gaugeCurrent.textContent = signed(readings.currentMa);
+  ui.gaugeAverageCurrent.textContent = signed(readings.averageCurrentMa);
+  ui.gaugeSoc.textContent = `${readings.stateOfChargePercent} %`;
+  ui.gaugeRemaining.textContent = `${readings.remainingCapacityMah} mAh`;
+  ui.gaugeFullCapacity.textContent = `${readings.fullChargeCapacityMah} mAh`;
+  ui.gaugeTemperature.textContent = `${Number(readings.temperatureC).toFixed(1)} °C`;
+  const flags = `0x${Number(readings.flags).toString(16).padStart(4, "0")}`;
+  ui.gaugeFlags.textContent = readings.flagsSet && readings.flagsSet.length
+    ? `${flags} · ${readings.flagsSet.join(", ")}`
+    : flags;
+  ui.gaugeError.textContent = "";
+  ui.gaugeError.className = "muted small";
+}
+
+function clearGaugeReadings() {
+  for (const element of [
+    ui.gaugeVoltage,
+    ui.gaugeCurrent,
+    ui.gaugeAverageCurrent,
+    ui.gaugeSoc,
+    ui.gaugeRemaining,
+    ui.gaugeFullCapacity,
+    ui.gaugeTemperature,
+    ui.gaugeFlags,
+  ]) {
+    element.textContent = "--";
+  }
+}
+
+function setGaugeBadge(state) {
+  ui.gaugeState.textContent = state === "ok" ? "ok" : state === "error" ? "error" : "--";
+  ui.gaugeState.className =
     "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
 }
 

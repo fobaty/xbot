@@ -22,7 +22,8 @@ use crate::mapview::MapView;
 
 use crate::audio::Audio;
 use crate::config::{
-    AudioConfig, LidarConfig, LoggingConfig, NavigationConfig, RecordingConfig, SwdConfig,
+    AudioConfig, GaugeConfig, LidarConfig, LoggingConfig, NavigationConfig, RecordingConfig,
+    SwdConfig,
 };
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::odometry::{OdomStatus, OdometryInfo};
@@ -1427,6 +1428,8 @@ pub struct MissionState {
     nav_view: RwLock<Option<MapView>>,
     /// Read-only diagnostics for the Pico link on SPI0.
     pub swd: SwdConfig,
+    /// Read-only BQ34Z100-G1 pack gauge on the Pi I2C bus.
+    pub gauge: GaugeConfig,
     /// Capture-only microphone. Independent of the control path: the request
     /// path can save a clip, never a setpoint.
     pub audio: Arc<Audio>,
@@ -1448,6 +1451,7 @@ pub struct ServiceOptions {
     pub navigation: NavigationConfig,
     pub logging: LoggingConfig,
     pub swd: SwdConfig,
+    pub gauge: GaugeConfig,
     pub recording: RecordingConfig,
 }
 
@@ -1464,6 +1468,7 @@ impl ServiceOptions {
             navigation: NavigationConfig::default(),
             logging: LoggingConfig::default(),
             swd: SwdConfig::default(),
+            gauge: GaugeConfig::default(),
             recording: RecordingConfig::default(),
         }
     }
@@ -1480,6 +1485,7 @@ impl MissionState {
             navigation,
             logging,
             swd,
+            gauge,
             recording,
         } = options;
         // Logging is diagnostic, never a reason to keep the robot offline. A
@@ -1511,6 +1517,7 @@ impl MissionState {
             logs: logger,
             runs,
             swd,
+            gauge,
             audio,
             password,
             name,

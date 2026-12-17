@@ -56,6 +56,14 @@ name = "XBOT"
 device = "/dev/spidev0.0"
 speed_khz = 1000
 
+[gauge]
+# Read-only BQ34Z100-G1 pack gauge on the Pi I2C1 bus; the Settings page shows
+# voltage, current, state of charge, temperature and flags. Monitor only: no
+# control or safety limit reads it. Disable when no gauge is fitted.
+enabled = true
+device = "/dev/i2c-1"
+address = 0x55
+
 [recording]
 # Offline SLAM recording: scans, odometry and health into one JSONL file per
 # service start. Off by default; a mapping run turns it on. The file is written

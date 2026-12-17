@@ -227,6 +227,11 @@ device = "plughw:CARD=xbotmic,DEV=0"
 
 [ui]
 name = "XBOT"
+
+[gauge]
+enabled = true
+device = "/dev/i2c-1"
+address = 0x55
 EOF
   chmod 0600 "${CONFIG_DIR}/mission.toml"
   log "created ${CONFIG_DIR}/mission.toml with a generated web password"

@@ -24,5 +24,11 @@ Ownership: part specifications live in `docs/hardware.md`; pins and cables in
 | 17 | LDROBOT STL-27L (D800) 360° LiDAR with CP2102/ESP8266 adapter | 1 | Owned | Pi USB OTG, `/dev/xbot-lidar`; 5 V through adapter VBUS; [`lidar.md`](lidar.md) |
 | 18 | Silicon diode (1N4007) | 1 | Owned | Drops the WS2812B `VDD` rail so 3.3 V GP6 data meets the pixel input threshold |
 | 19 | INMP441-class I2S MEMS microphone | 1 | Owned | Mono, 3.3 V, Pi GPIO18/19/20, card `xbotmic`; capture-only, noise log |
+| 20 | TI BQ34Z100-G1 battery gauge | 1 | Owned | I²C `0x55` on Raspberry Pi I2C1; 10s2p configuration; bench bring-up, [`bq34z100.md`](bq34z100.md) |
+| 21 | Gauge divider and decoupling set | 1 | Owned | 1 MΩ top, 22 kΩ bottom, 0.1 µF `BAT`–`VSS`; 0.1 µF `REGIN`–`VSS`, 1 µF `REG25`–`VSS` |
+
+Pending for the gauge installation: 5 mΩ ±1 %, ≥5 W low-side sense shunt
+(4-terminal Kelvin preferred), 2 × 100 Ω filter resistors and a differential
+0.1 µF capacitor; not yet fitted.
 
 Excluded: both donor sideboards, deck and plastic covers.

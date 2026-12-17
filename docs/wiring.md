@@ -45,6 +45,7 @@ load:
 | Forward ToF (VL53L5CX) | 5.0 V buck rail (`VIN`, module LDO) |
 | Smart LED strip (WS2812B) | 5.0 V buck rail (`VDD`) through a silicon diode; data direct from GP6 |
 | LiDAR STL-27L | 5.0 V buck rail through the Pi USB port (adapter VBUS) |
+| BQ34Z100-G1 battery gauge | Raspberry Pi 3V3 rail on the bench (temporary); 3.3 V LDO from the fused 5.0 V branch planned |
 
 The buck branch is fused at 2 A. The 12/15 V conductor in each 4-pin hoverboard
 cable stays insulated and is never used as a module or logic supply. The Pico
@@ -238,9 +239,9 @@ the console can attach, so it is not in the ring.
 ## Raspberry Pi pin map
 
 Board: Raspberry Pi Zero 2 W, 40-pin header. On the robot the mission-link pins
-below, the I2S microphone group and the SWD link in the next section are
-assigned; every other header pin stays free. Header numbering and GPIO names
-follow the reference diagram in [`hardware.md`](hardware.md).
+below, the battery-gauge I2C group, the I2S microphone group and the SWD link
+are assigned; every other header pin stays free. Header numbering and GPIO
+names follow the reference diagram in [`hardware.md`](hardware.md).
 
 | Header pin | GPIO | Function | Peer | Notes |
 |---|---|---|---|---|
@@ -251,6 +252,59 @@ follow the reference diagram in [`hardware.md`](hardware.md).
 Signal conductors are 3.3 V logic. The Pi UART is enabled with the serial
 console removed, as [`deploy/mission/install.sh`](../deploy/mission/install.sh)
 configures; the link rate lives in `robot.toml`.
+
+### Raspberry Pi I2C — BQ34Z100-G1
+
+The pack battery gauge is a TI BQ34Z100-G1 on I2C1 at address `0x55`.
+`dtparam=i2c_arm=on` is enabled in `/boot/firmware/config.txt` and the bus is
+`/dev/i2c-1`; the Pi's onboard 1.8 kOhm pull-ups are sufficient. The mission
+service reads it for the Settings page (`GET /api/gauge`); it is still outside
+the Pico telemetry and control path.
+
+| RPi header pin | GPIO | Function | Gauge pin | Notes |
+|---|---|---|---|---|
+| 3 | GPIO2 | I2C1 SDA | P3/SDA (14) | 3.3 V logic |
+| 5 | GPIO3 | I2C1 SCL | P4/SCL (13) | 3.3 V logic |
+| 6 | GND | Ground | VSS (8) | Battery star point after the shunt |
+| Pi 3V3 | — | 3.3 V supply | REGIN (6), CE (5) | Temporary bench branch from the Pi 3V3 rail; final 3.3 V LDO from the 5.0 V branch planned |
+
+Gauge support connections:
+
+| Gauge pin | Signal | Connection | Component | Note |
+|---|---|---|---|---|
+| 2 | VEN | VSS | — | Voltage-translation enable unused |
+| 7 | REG25 | VSS | 1 µF | Internal 2.5 V LDO decoupling; do not load |
+| 6 | REGIN | 3.3 V | 0.1 µF to VSS | Supply input decoupling |
+| 11 | TS | VSS | — | External thermistor not fitted; `TEMPS=0` selects internal sensor |
+| 12 | HDQ | — | — | Unused; leave open |
+| 1, 3 | P2, P1 | VSS | — | LED outputs unused; tie to VSS per datasheet |
+
+Voltage divider on `BAT` (pin 4):
+
+| Part | Value | Connection | Notes |
+|---|---|---|---|
+| R_top | 1 MΩ | `P+`/`B+` → `BAT` (pin 4) | 0805/1206 or axial; 0.1 % / 25 ppm preferred; ~1.7 mW at 42 V |
+| R_bot | 22 kΩ | `BAT` (pin 4) → `VSS` | Within the 15–25 kΩ bottom-leg range; 0.1 % / 25 ppm preferred |
+| C_BAT | 0.1 µF | `BAT` (pin 4) → `VSS` | Place at the IC |
+
+`BAT` absolute maximum is 5.5 V and the ADC input range is 0.05–1 V; never
+connect the pack directly to `BAT`. With 1 MΩ / 22 kΩ the voltage at `BAT` is
+about 0.744 V at 42 V because the ADC input loads the bottom leg with 100 kΩ
+during conversion; divider current is about 41 µA. Calibrated
+`Voltage Divider = 48256`.
+
+Current shunt (planned, not fitted):
+
+| Part | Value | Connection | Notes |
+|---|---|---|---|
+| R_shunt | 5 mΩ ±1 %, ≥5 W | BMS `P−` → system star point | Low-side, 4-terminal Kelvin preferred |
+| R_SRP | 100 Ω | BMS side of shunt → `SRP` (pin 9) | Symmetrical twisted pair |
+| R_SRN | 100 Ω | Star side of shunt → `SRN` (pin 10) | Symmetrical twisted pair |
+| C_SR | 0.1 µF | `SRP` (pin 9) ↔ `SRN` (pin 10) | Differential, at the IC |
+
+The shunt must be the only path between BMS `P−` and the system star point;
+`VSS` connects at the star side. Verify whether the BMS has a separate charge
+port: if charge current does not pass `P−`, it bypasses the shunt.
 
 ### Raspberry Pi USB — LiDAR
 
@@ -340,6 +394,15 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
 - XR1 TX/RX pads are assigned as documented; receiver label order is not used
   as evidence.
 - The BNO055 is at 0x28 or 0x29; the firmware probes both at boot.
+- The BQ34Z100-G1 battery gauge is at `0x55` on Raspberry Pi I2C1
+  (`/dev/i2c-1`), enabled by `dtparam=i2c_arm=on`, with SDA on header pin 3
+  (GPIO2) and SCL on header pin 5 (GPIO3).
+- The gauge voltage divider is 1 MΩ from `P+`/`B+` to `BAT` (pin 4), 22 kΩ from
+  `BAT` to `VSS`, and 0.1 µF from `BAT` to `VSS`; calibrated
+  `Voltage Divider = 48256` at 10.00 V and 30.00 V.
+- The gauge is bench-powered from the Pi 3V3 rail (final 3.3 V LDO from the
+  5.0 V branch pending); the 5 mΩ low-side shunt, 2 × 100 Ω and differential
+  0.1 µF are not fitted yet.
 - The ToF is fixed at 0x29 and never shares I2C1 with the BNO055.
 - The ToF module input is `VIN` from the fused 5.0 V LM2596HVS branch, not the
   Pico 3V3 rail; its 5-pin LDO output and the idle SDA/SCL levels must read

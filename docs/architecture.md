@@ -10,6 +10,7 @@ USB ──CDC-ACM────────────────┼──> Pico
 RPi ──PIO UART───────────────┘         │
   ├── web UI / AP+STA                  └──> telemetry / blackbox / defmt
   └── LiDAR (USB) · maps · navigation · I2S mic (capture, noise log)
+  └── BQ34Z100-G1 pack gauge (I2C1, 0x55; Settings card only)
 ```
 
 The Pico is the only real-time bridge and safety authority. It runs the
@@ -27,6 +28,12 @@ on the Pico after arbitration and before the controller, so it can withhold
 forward motion under console, radio or mission authority alike. It is an
 assist, not a safety-rated interlock: it may only remove forward motion, never
 arm, raise a limit or disable balancing, and a missing or stale frame opens it.
+
+A TI BQ34Z100-G1 coulomb counter is on the mission computer's I2C1 bus at
+`0x55`; the Settings card shows its live voltage, current, state of charge,
+temperature and flags through `GET /api/gauge`. It is a monitor only: it does
+not replace the BMS or the Pico voltage limits, and its readings are not yet in
+Pico telemetry or control ([`bq34z100.md`](bq34z100.md)).
 
 One WS2812B pixel on GP6 (PIO0 state machine 2, one DMA channel) carries motion
 and status. It is the only output besides the motor command and it is strictly

@@ -268,6 +268,32 @@
         </div>
       </section>
 
+      <section class="card settings-card gauge-card">
+        <div class="card-head">
+          <h2>Battery gauge (BQ34Z100-G1)</h2>
+          <span id="gauge-state" class="badge">--</span>
+        </div>
+        <p id="gauge-summary" class="muted small">Not checked yet.</p>
+        <div class="gauge-rows">
+          <div class="mb-row"><span>voltage</span><b id="gauge-voltage">--</b></div>
+          <div class="mb-row"><span>current</span><b id="gauge-current">--</b></div>
+          <div class="mb-row"><span>avg current</span><b id="gauge-average-current">--</b></div>
+          <div class="mb-row"><span>state of charge</span><b id="gauge-soc">--</b></div>
+          <div class="mb-row"><span>remaining</span><b id="gauge-remaining">--</b></div>
+          <div class="mb-row"><span>full capacity</span><b id="gauge-full-capacity">--</b></div>
+          <div class="mb-row"><span>temperature</span><b id="gauge-temperature">--</b></div>
+          <div class="mb-row"><span>flags</span><b id="gauge-flags">--</b></div>
+        </div>
+        <p id="gauge-error" class="muted small"></p>
+        <p class="muted small hint">
+          Live registers from the BQ34Z100-G1 on the Pi I2C1 bus, refreshed while
+          this page is open. Monitor only: the BMS still protects the pack and
+          the Pico keeps the robot.toml voltage limits. Current and state of
+          charge need the 5 mΩ shunt and current calibration before they are
+          meaningful.
+        </p>
+      </section>
+
       <section class="card settings-card audio-card">
         <div class="card-head">
           <h2>Audio (I2S)</h2>
