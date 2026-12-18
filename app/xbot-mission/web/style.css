@@ -191,7 +191,7 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 .card-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; }
 .card-head:not(.drive-head) > .card-toggle + * { margin-right: auto; }
 .card.collapsed { gap: 0; padding-top: 8px; padding-bottom: 8px; }
-.card.collapsed > :not(.card-head) { display: none; }
+.card.collapsed > :not(.card-head) { display: none !important; }
 .card h2 { margin: 0; font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 
 button {
