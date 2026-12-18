@@ -26,6 +26,7 @@ use crate::config::{
     SwdConfig,
 };
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
+use crate::gauge;
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
     Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioChannels, RadioLink, Telemetry, TofFrame,
@@ -1428,8 +1429,8 @@ pub struct MissionState {
     nav_view: RwLock<Option<MapView>>,
     /// Read-only diagnostics for the Pico link on SPI0.
     pub swd: SwdConfig,
-    /// Read-only BQ34Z100-G1 pack gauge on the Pi I2C bus.
-    pub gauge: GaugeConfig,
+    /// Read-only BQ34Z100-G1 pack gauge on the Pi I2C bus, with its history.
+    pub gauge: Arc<gauge::Monitor>,
     /// Capture-only microphone. Independent of the control path: the request
     /// path can save a clip, never a setpoint.
     pub audio: Arc<Audio>,
@@ -1501,6 +1502,7 @@ impl MissionState {
         } else {
             Audio::disabled()
         };
+        let gauge = gauge::Monitor::new(gauge);
         let started = Instant::now();
         Arc::new(Self {
             inner: RwLock::new(Inner::new(

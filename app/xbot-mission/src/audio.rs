@@ -78,6 +78,11 @@ const NOISE_EVENT_PREROLL_SECONDS: f32 = 3.0;
 /// episode into one file instead of a file per threshold crossing.
 const NOISE_EVENT_COOLDOWN_SECONDS: f32 = 20.0;
 const NOISE_EVENT_MAX_PER_SESSION: u64 = 96;
+/// A constant stream is how a missing or dead I2S microphone looks: the bus
+/// clocks frames with no data, so every sample repeats. A working microphone
+/// always carries a varying noise floor, even in a silent room.
+const NO_SIGNAL_HOLD_MS: u32 = 1_000;
+const NO_SIGNAL_REASON: &str = "no microphone signal";
 /// A 20 ms frame spikes on every door latch; 400 ms of sustained level is a
 /// sound with a body, which a snore has and a click does not.
 const NOISE_EVENT_CONFIRM_MS: u32 = 400;
@@ -189,6 +194,7 @@ pub enum AudioState {
     Starting,
     Listening,
     Recording,
+    NoSignal,
     Error,
 }
 
@@ -212,6 +218,18 @@ pub struct ClipSummary {
     pub bytes: u64,
     pub seconds: f32,
     pub created_ms: u64,
+}
+
+/// One saved noise log. Labels use the same sidecar convention as clips, so a
+/// renamed log keeps its generated CSV name for the API and quota.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NoiseSummary {
+    pub name: String,
+    pub label: Option<String>,
+    pub bytes: u64,
+    pub created_ms: u64,
+    pub active: bool,
 }
 
 #[derive(Debug)]
@@ -569,6 +587,9 @@ impl Audio {
                     last_error.unwrap_or_else(|| "microphone is not ready".to_owned()),
                 ));
             }
+            AudioState::NoSignal => {
+                return Err(AudioError::Unavailable(NO_SIGNAL_REASON.to_owned()));
+            }
             AudioState::Listening | AudioState::Recording => {}
         }
         let (reply, answer) = oneshot::channel();
@@ -624,6 +645,9 @@ impl Audio {
                 return Err(AudioError::Unavailable(
                     last_error.unwrap_or_else(|| "microphone is not ready".to_owned()),
                 ));
+            }
+            AudioState::NoSignal => {
+                return Err(AudioError::Unavailable(NO_SIGNAL_REASON.to_owned()));
             }
             AudioState::Listening | AudioState::Recording => {}
         }
@@ -872,6 +896,126 @@ impl Audio {
         }
         Ok(())
     }
+
+    /// Lists saved noise logs, newest first, with their optional operator
+    /// labels and whether the log is still recording.
+    pub async fn list_noise(&self) -> Result<Vec<NoiseSummary>, AudioError> {
+        let Some(directory) = self.inner.directory.clone() else {
+            return Err(AudioError::Unavailable("microphone is disabled".to_owned()));
+        };
+        let active = read_status(&self.inner.status)
+            .noise
+            .as_ref()
+            .filter(|session| session.active)
+            .map(|session| session.name.clone());
+        tokio::task::spawn_blocking(move || {
+            list_noise_in(&directory.join(NOISE_DIR), active.as_deref())
+        })
+        .await
+        .map_err(|error| AudioError::Unavailable(format!("noise list task failed: {error}")))?
+        .map_err(|error| AudioError::Unavailable(format!("cannot list noise logs: {error}")))
+    }
+
+    /// Sets or clears the human-readable label of an existing noise log. The
+    /// label lives in a sidecar so the CSV name and quota stay untouched.
+    pub async fn rename_noise(&self, name: &str, label: &str) -> Result<NoiseSummary, AudioError> {
+        if !valid_noise_name(name) {
+            return Err(AudioError::Invalid("invalid noise log name".to_owned()));
+        }
+        let label = normalize_noise_label(label).map_err(AudioError::Invalid)?;
+        let Some(root) = &self.inner.directory else {
+            return Err(AudioError::Unavailable("microphone is disabled".to_owned()));
+        };
+        let directory = root.join(NOISE_DIR);
+        let path = directory.join(name);
+        let metadata = match tokio::fs::metadata(&path).await {
+            Ok(metadata) => metadata,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Err(AudioError::NotFound),
+            Err(error) => {
+                return Err(AudioError::Unavailable(format!(
+                    "cannot read {name}: {error}"
+                )));
+            }
+        };
+        let sidecar = clip_label_path(&path);
+        match &label {
+            Some(text) => {
+                tokio::fs::write(&sidecar, text.as_bytes())
+                    .await
+                    .map_err(|error| {
+                        AudioError::Unavailable(format!("cannot save noise log name: {error}"))
+                    })?;
+            }
+            None => match tokio::fs::remove_file(&sidecar).await {
+                Ok(()) => {}
+                Err(error) if error.kind() == ErrorKind::NotFound => {}
+                Err(error) => {
+                    return Err(AudioError::Unavailable(format!(
+                        "cannot clear noise log name: {error}"
+                    )));
+                }
+            },
+        }
+        let active = read_status(&self.inner.status)
+            .noise
+            .as_ref()
+            .is_some_and(|session| session.active && session.name == name);
+        Ok(NoiseSummary {
+            name: name.to_owned(),
+            label,
+            bytes: metadata.len(),
+            created_ms: noise_created_ms(name).unwrap_or(0),
+            active,
+        })
+    }
+
+    /// Deletes one saved noise log and its label sidecar. A log that is still
+    /// recording cannot be removed; stop it first so the writer never races a
+    /// missing file.
+    pub async fn delete_noise(&self, name: &str) -> Result<(), AudioError> {
+        if !valid_noise_name(name) {
+            return Err(AudioError::Invalid("invalid noise log name".to_owned()));
+        }
+        {
+            let status = read_status(&self.inner.status);
+            if status
+                .noise
+                .as_ref()
+                .is_some_and(|session| session.active && session.name == name)
+            {
+                return Err(AudioError::Invalid(
+                    "stop the noise log before deleting it".to_owned(),
+                ));
+            }
+        }
+        let Some(root) = &self.inner.directory else {
+            return Err(AudioError::Unavailable("microphone is disabled".to_owned()));
+        };
+        let path = root.join(NOISE_DIR).join(name);
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => return Err(AudioError::NotFound),
+            Err(error) => {
+                return Err(AudioError::Unavailable(format!(
+                    "cannot delete {name}: {error}"
+                )));
+            }
+        }
+        match tokio::fs::remove_file(clip_label_path(&path)).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => log::warn!("cannot remove noise log name for {name}: {error}"),
+        }
+        let mut status = write_status(&self.inner.status);
+        if status
+            .noise
+            .as_ref()
+            .is_some_and(|session| !session.active && session.name == name)
+        {
+            status.noise = None;
+        }
+        Ok(())
+    }
 }
 
 fn list_clips_in(directory: &Path) -> std::io::Result<Vec<ClipSummary>> {
@@ -903,6 +1047,56 @@ fn list_clips_in(directory: &Path) -> std::io::Result<Vec<ClipSummary>> {
     // order is write order even when the filesystem has coarse mtimes.
     clips.sort_by(|left, right| right.name.cmp(&left.name));
     Ok(clips)
+}
+
+fn list_noise_in(directory: &Path, active: Option<&str>) -> std::io::Result<Vec<NoiseSummary>> {
+    let mut logs = Vec::new();
+    for entry in std::fs::read_dir(directory)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if !valid_noise_name(name) {
+            continue;
+        }
+        let metadata = entry.metadata()?;
+        if !metadata.is_file() {
+            continue;
+        }
+        logs.push(NoiseSummary {
+            name: name.to_owned(),
+            label: read_clip_label(directory, name),
+            bytes: metadata.len(),
+            created_ms: noise_created_ms(name).unwrap_or(0),
+            active: active == Some(name),
+        });
+    }
+    logs.sort_by(|left, right| right.name.cmp(&left.name));
+    Ok(logs)
+}
+
+fn noise_created_ms(name: &str) -> Option<u64> {
+    let rest = name
+        .strip_prefix(NOISE_PREFIX)?
+        .strip_suffix(NOISE_SUFFIX)?;
+    rest.split('-').next()?.parse().ok()
+}
+
+fn normalize_noise_label(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > CLIP_LABEL_MAX_CHARS {
+        return Err(format!(
+            "noise log name must be at most {CLIP_LABEL_MAX_CHARS} characters"
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("noise log name must not contain control characters".to_owned());
+    }
+    Ok(Some(trimmed.to_owned()))
 }
 
 fn normalize_clip_label(raw: &str) -> Result<Option<String>, String> {
@@ -1001,7 +1195,8 @@ async fn run_capture(
     let mut noise = open_noise_writer(inner).await;
     let mut events = EventTap::new(noise_events(inner));
     let mut frames = 0u64;
-    let mut first_frame = true;
+    let mut constant_frames = 0u32;
+    let no_signal_frames = (NO_SIGNAL_HOLD_MS / FRAME_MS).max(1);
 
     loop {
         while let Ok(command) = commands.try_recv() {
@@ -1050,6 +1245,13 @@ async fn run_capture(
         }
 
         frames = frames.saturating_add(1);
+        let constant = frame_is_constant(&frame);
+        constant_frames = if constant {
+            constant_frames.saturating_add(1)
+        } else {
+            0
+        };
+        let no_signal = constant_frames >= no_signal_frames;
         let (gain_db, vad_dbfs) = {
             let status = read_status(&inner.status);
             (status.gain_db, status.vad_dbfs)
@@ -1068,10 +1270,30 @@ async fn run_capture(
             });
             status.speech = speech;
             status.last_frame = Some(Instant::now());
-            if first_frame {
-                status.state = AudioState::Listening;
-                status.last_error = None;
-                first_frame = false;
+            let next_state = if no_signal {
+                AudioState::NoSignal
+            } else if record.is_some() {
+                AudioState::Recording
+            } else if constant_frames == 0
+                && matches!(
+                    status.state,
+                    AudioState::Starting
+                        | AudioState::Error
+                        | AudioState::NoSignal
+                        | AudioState::Listening
+                )
+            {
+                AudioState::Listening
+            } else {
+                status.state
+            };
+            if status.state != next_state {
+                status.state = next_state;
+                if next_state == AudioState::Listening {
+                    status.last_error = None;
+                } else if next_state == AudioState::NoSignal {
+                    status.last_error = Some(NO_SIGNAL_REASON.to_owned());
+                }
             }
         }
 
@@ -1085,7 +1307,11 @@ async fn run_capture(
         {
             if let Some(pending) = record.take() {
                 finish_clip(inner, pending).await;
-                write_status(&inner.status).state = AudioState::Listening;
+                write_status(&inner.status).state = if no_signal {
+                    AudioState::NoSignal
+                } else {
+                    AudioState::Listening
+                };
             }
         }
 
@@ -1580,6 +1806,20 @@ fn apply_gain(frame: &mut [u8], gain_db: f32) {
     }
 }
 
+/// A working microphone always carries a varying noise floor. A constant
+/// 16-bit sample stream means the I2S data line is idle or stuck, so the card
+/// must not call that a live microphone.
+fn frame_is_constant(frame: &[u8]) -> bool {
+    let (samples, remainder) = frame.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return false;
+    }
+    let Some(first) = samples.first() else {
+        return true;
+    };
+    samples.iter().all(|sample| sample == first)
+}
+
 /// RMS of one S16_LE mono frame in dBFS. Silence is clamped to the floor so a
 /// digital zero never turns into negative infinity in JSON.
 fn frame_dbfs(frame: &[u8]) -> f32 {
@@ -1752,6 +1992,11 @@ fn enforce_stamped_quota(
     while logs.len() > max_files || total > max_bytes {
         let (path, size) = logs.remove(0);
         match std::fs::remove_file(&path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        match std::fs::remove_file(clip_label_path(&path)) {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
             Err(error) => return Err(error),
@@ -2146,6 +2391,40 @@ mod tests {
         );
     }
 
+    #[test]
+    fn an_unplugged_microphone_sends_a_constant_sample_stream() {
+        let zeros = vec![0u8; frame_bytes()];
+        assert!(frame_is_constant(&zeros));
+        let mut dc = vec![0u8; frame_bytes()];
+        for pair in dc.as_chunks_mut::<2>().0 {
+            *pair = 1_234i16.to_le_bytes();
+        }
+        assert!(frame_is_constant(&dc));
+        let mut varying = zeros;
+        varying[2] = 1;
+        assert!(!frame_is_constant(&varying));
+        assert!(!frame_is_constant(&[0u8; 1]));
+        assert!(frame_is_constant(&[]));
+    }
+
+    #[tokio::test]
+    async fn a_no_signal_microphone_rejects_capture_requests() {
+        let audio = test_audio(scratch("no-signal"));
+        write_status(&audio.inner.status).state = AudioState::NoSignal;
+        assert!(matches!(
+            audio.record(1.0).await,
+            Err(AudioError::Unavailable(reason)) if reason == NO_SIGNAL_REASON
+        ));
+        assert!(matches!(
+            audio.start_noise(1.0).await,
+            Err(AudioError::Unavailable(reason)) if reason == NO_SIGNAL_REASON
+        ));
+        assert_eq!(
+            serde_json::to_value(AudioState::NoSignal).expect("serialize"),
+            "no_signal"
+        );
+    }
+
     #[tokio::test]
     async fn a_disabled_source_rejects_a_record_request() {
         let audio = Audio::disabled();
@@ -2496,5 +2775,94 @@ mod tests {
             audio.read_noise("noise-0000000000001-0001.csv").await,
             Err(AudioError::Unavailable(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn saved_noise_logs_list_rename_and_delete_with_labels() {
+        let root = scratch("noise-library");
+        let directory = root.join(NOISE_DIR);
+        std::fs::create_dir_all(&directory).expect("noise directory");
+        let older = "noise-0000000000002-0001.csv";
+        let newer = "noise-0000000000003-0001.csv";
+        std::fs::write(directory.join(older), b"csv-old").expect("older log");
+        std::fs::write(directory.join(newer), b"csv-newer").expect("newer log");
+        let audio = test_audio(root.clone());
+
+        let logs = audio.list_noise().await.expect("logs");
+        assert_eq!(logs.len(), 2);
+        assert_eq!(logs[0].name, newer);
+        assert_eq!(logs[0].created_ms, 3);
+        assert_eq!(logs[0].bytes, 9);
+        assert!(!logs[0].active);
+        assert_eq!(logs[1].name, older);
+        assert_eq!(logs[1].created_ms, 2);
+
+        let renamed = audio
+            .rename_noise(older, "  Sleep study  ")
+            .await
+            .expect("rename");
+        assert_eq!(renamed.label.as_deref(), Some("Sleep study"));
+        assert_eq!(
+            std::fs::read_to_string(directory.join(format!("{older}.label"))).expect("sidecar"),
+            "Sleep study"
+        );
+        assert!(matches!(
+            audio.rename_noise(older, "line\nbreak").await,
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio
+                .rename_noise(older, &"x".repeat(CLIP_LABEL_MAX_CHARS + 1))
+                .await,
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio.rename_noise("../noise-2-1.csv", "x").await,
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio
+                .rename_noise("noise-0000000000009-0001.csv", "x")
+                .await,
+            Err(AudioError::NotFound)
+        ));
+
+        {
+            let mut status = write_status(&audio.inner.status);
+            status.noise = Some(NoiseSession::new(
+                older.to_owned(),
+                Duration::from_secs(3600),
+            ));
+        }
+        let logs = audio.list_noise().await.expect("logs");
+        let active = logs.iter().find(|log| log.name == older).expect("older");
+        assert!(active.active);
+        assert_eq!(active.label.as_deref(), Some("Sleep study"));
+        assert!(matches!(
+            audio.delete_noise(older).await,
+            Err(AudioError::Invalid(_))
+        ));
+
+        audio.stop_noise().expect("stop noise log");
+        audio.delete_noise(older).await.expect("delete");
+        assert!(!directory.join(older).exists());
+        assert!(!directory.join(format!("{older}.label")).exists());
+        assert!(read_status(&audio.inner.status).noise.is_none());
+        assert!(matches!(
+            audio.delete_noise(older).await,
+            Err(AudioError::NotFound)
+        ));
+        assert!(matches!(
+            audio.delete_noise("../noise-2-1.csv").await,
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio.delete_noise("noise-0000000000009-0001.csv").await,
+            Err(AudioError::NotFound)
+        ));
+        let logs = audio.list_noise().await.expect("logs");
+        assert_eq!(logs.len(), 1);
+        assert_eq!(logs[0].name, newer);
+        let _ = std::fs::remove_dir_all(root);
     }
 }

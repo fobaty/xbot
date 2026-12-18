@@ -30,14 +30,14 @@ The mission computer owns a capture-only I2S microphone:
 | Layer | Behaviour |
 |---|---|
 | Device | INMP441-class mono I2S on GPIO18/19/20, ALSA card `xbotmic` |
-| Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms |
+| Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms; a constant sample stream for 1 s marks the state `no_signal` (unplugged or dead I2S microphone) and rejects capture and noise-log requests until the stream varies again |
 | Meter | RMS in dBFS plus a VAD gate with hangover, published in `/api/audio` |
 | Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips` lists the library, `POST /api/audio/clips/:name/rename` sets a label, `POST /api/audio/clips/:name/delete` removes one, `GET /api/audio/clips/:name` downloads it |
-| Noise log | `POST /api/audio/noise/start` writes one CSV row per second with a local timestamp and cuts event clips to `recordings/noise`; `GET /api/audio/noise/:name` downloads the CSV and `GET /api/audio/noise/:name/points` serves the downsampled timeline the card charts |
+| Noise log | `POST /api/audio/noise/start` writes one CSV row per second with a local timestamp and cuts event clips to `recordings/noise`; `GET /api/audio/noise` returns the live status, `GET /api/audio/noise/:name` downloads the CSV, `GET /api/audio/noise/:name/points` serves the downsampled timeline, `GET /api/audio/noise/list` lists saved logs, `POST /api/audio/noise/:name/rename` sets a label and `POST /api/audio/noise/:name/delete` removes a stopped log |
 | Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb`; noise files have their own quota |
 | Tuning | Settings card sliders set input gain and VAD threshold; defaults come from `robot.toml [audio] gain_db` and `vad_dbfs`, runtime values persist in `recordings/.audio-tuning.json` |
-| UI | Settings page card with level, speech flag, counters, gain/VAD controls, a record button, a saved-clip library with names, playback, download and delete, and the noise log controls |
-| Failure | A missing device or unwritable directory is shown and retried; the robot keeps balancing |
+| UI | Settings page card with level, speech flag, counters, gain/VAD controls, a record button, a saved-clip library with names, playback, download and delete, and the noise log controls with a saved-noise-log library for chart view, names, download and delete |
+| Failure | A missing device, unwritable directory or unplugged microphone is shown and retried; the robot keeps balancing |
 
 The INMP441 has no ALSA volume control, so gain is software scaling of the
 16-bit PCM with saturation, applied before the level meter, VAD, clips and
@@ -81,8 +81,15 @@ CSV quota.
 It is deliberately not a snore detector. It locates the onset and shape of a
 noisy period and keeps the sound for a human to confirm; deciding whether that
 was snoring still needs a later classifier. Both the CSV and the clips live
-under `/var/lib/xbot/recordings/noise` and can be removed with `rm`; a delete
-action on the card is not implemented yet.
+under `/var/lib/xbot/recordings/noise` and can be removed with `rm`.
+
+The card also lists saved noise logs newest first. Each row shows the optional
+operator label, creation time, size and generated CSV name; the label is stored
+in a `.label` sidecar beside the CSV, like clip names. View pins the chart to
+that saved log (Live chart returns to the current session), Download fetches
+the CSV, Save name sets or clears the label, and Delete removes a stopped log
+and its sidecar. A log that is still recording must be stopped before it can
+be deleted.
 
 A service restart ends the session: the CSV keeps every row written before the
 restart, but the page forgets the name because sessions live in memory. For a

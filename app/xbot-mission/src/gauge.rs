@@ -4,12 +4,16 @@
 //! in the control or safety path consumes these values, and the BMS plus the
 //! Pico voltage thresholds remain authoritative.
 
+use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
 use std::os::raw::{c_int, c_ulong, c_void};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
+use tokio::sync::Notify;
 
 use crate::config::GaugeConfig;
 
@@ -24,6 +28,14 @@ const REG_AVERAGE_CURRENT: u8 = 0x0a;
 const REG_TEMPERATURE: u8 = 0x0c;
 const REG_FLAGS: u8 = 0x0e;
 const REG_CURRENT: u8 = 0x10;
+
+/// The background sampler covers the time the Settings page is closed; the
+/// page's own 2 s polls add denser points while it is open. Both share one
+/// bounded ring, so a long browsing session cannot grow memory.
+const HISTORY_INTERVAL: Duration = Duration::from_secs(5);
+const HISTORY_MIN_SPACING_MS: u64 = 1_000;
+const HISTORY_WINDOW_MS: u64 = 12 * 60 * 60 * 1_000;
+const HISTORY_POINT_MAX: usize = 900;
 
 const FLAG_NAMES: [(u16, &str); 13] = [
     (1 << 0, "DSG"),
@@ -65,6 +77,148 @@ pub struct Readings {
     pub temperature_c: f32,
     pub flags: u16,
     pub flags_set: Vec<&'static str>,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPoint {
+    pub ms: u64,
+    pub voltage_mv: u16,
+    pub current_ma: i16,
+}
+
+/// Downsampled voltage/current timeline for the Settings chart. `samples` is
+/// the number of stored readings before bucketing, so the page can say how
+/// many points the chart represents.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct History {
+    pub samples: usize,
+    pub bucket_seconds: f32,
+    pub points: Vec<HistoryPoint>,
+}
+
+/// Owns the gauge's background history. Reads remain on-demand; the sampler
+/// only records what a live I2C read returned, so a missing gauge leaves gaps
+/// rather than inventing values.
+pub struct Monitor {
+    config: GaugeConfig,
+    samples: Mutex<VecDeque<HistoryPoint>>,
+}
+
+impl Monitor {
+    pub fn new(config: GaugeConfig) -> Arc<Self> {
+        Arc::new(Self {
+            config,
+            samples: Mutex::new(VecDeque::new()),
+        })
+    }
+
+    pub fn enabled(&self) -> bool {
+        self.config.enabled
+    }
+
+    /// Reads the gauge once and records a history point when the read worked.
+    pub async fn snapshot(&self) -> Snapshot {
+        let snapshot = snapshot(&self.config).await;
+        if let Some(readings) = &snapshot.readings {
+            self.record(now_millis(), readings);
+        }
+        snapshot
+    }
+
+    pub async fn sample(&self) {
+        let _ = self.snapshot().await;
+    }
+
+    pub fn record(&self, ms: u64, readings: &Readings) {
+        let mut samples = self
+            .samples
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if let Some(last) = samples.back() {
+            if ms.saturating_sub(last.ms) < HISTORY_MIN_SPACING_MS {
+                return;
+            }
+        }
+        let cutoff = ms.saturating_sub(HISTORY_WINDOW_MS);
+        while samples.front().is_some_and(|sample| sample.ms < cutoff) {
+            samples.pop_front();
+        }
+        samples.push_back(HistoryPoint {
+            ms,
+            voltage_mv: readings.voltage_mv,
+            current_ma: readings.current_ma,
+        });
+    }
+
+    pub fn history(&self) -> History {
+        let samples = self
+            .samples
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        history_from(&samples)
+    }
+}
+
+/// Records one point every `HISTORY_INTERVAL` until shutdown. I2C transfers
+/// still run on the blocking pool inside `snapshot`.
+pub async fn run(monitor: Arc<Monitor>, shutdown: Arc<Notify>) {
+    loop {
+        monitor.sample().await;
+        tokio::select! {
+            _ = tokio::time::sleep(HISTORY_INTERVAL) => {}
+            _ = shutdown.notified() => break,
+        }
+    }
+}
+
+fn history_from(samples: &VecDeque<HistoryPoint>) -> History {
+    if samples.is_empty() {
+        return History {
+            samples: 0,
+            bucket_seconds: 0.0,
+            points: Vec::new(),
+        };
+    }
+    let step = samples.len().div_ceil(HISTORY_POINT_MAX).max(1);
+    let points: Vec<HistoryPoint> = samples
+        .iter()
+        .collect::<Vec<_>>()
+        .chunks(step)
+        .map(|chunk| {
+            let voltage = chunk
+                .iter()
+                .map(|sample| sample.voltage_mv as f64)
+                .sum::<f64>()
+                / chunk.len() as f64;
+            let current = chunk
+                .iter()
+                .map(|sample| sample.current_ma as f64)
+                .sum::<f64>()
+                / chunk.len() as f64;
+            HistoryPoint {
+                ms: chunk[0].ms,
+                voltage_mv: voltage.round().clamp(0.0, u16::MAX as f64) as u16,
+                current_ma: current.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16,
+            }
+        })
+        .collect();
+    let first = samples.front().map(|sample| sample.ms).unwrap_or(0);
+    let last = samples.back().map(|sample| sample.ms).unwrap_or(first);
+    let span_seconds = last.saturating_sub(first) as f32 / 1_000.0;
+    History {
+        samples: samples.len(),
+        bucket_seconds: span_seconds / points.len() as f32,
+        points,
+    }
+}
+
+fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 #[repr(C)]
@@ -307,5 +461,67 @@ mod tests {
             Some("battery gauge disabled in [gauge]")
         );
         assert!(snapshot.readings.is_none());
+    }
+
+    fn readings(voltage_mv: u16, current_ma: i16) -> Readings {
+        Readings {
+            voltage_mv,
+            current_ma,
+            average_current_ma: current_ma,
+            state_of_charge_percent: 50,
+            remaining_capacity_mah: 2_200,
+            full_charge_capacity_mah: 4_400,
+            temperature_c: 25.0,
+            flags: 0,
+            flags_set: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn gauge_history_spaces_points_and_prunes_the_window() {
+        let monitor = Monitor::new(GaugeConfig::default());
+        assert!(monitor.enabled());
+        assert!(monitor.history().points.is_empty());
+
+        let mut reading = readings(40_000, -1_000);
+        monitor.record(1_000, &reading);
+        monitor.record(1_500, &reading);
+        assert_eq!(monitor.history().samples, 1, "sub-second polls are ignored");
+        reading.voltage_mv = 40_100;
+        reading.current_ma = -1_500;
+        monitor.record(2_000, &reading);
+        let history = monitor.history();
+        assert_eq!(history.samples, 2);
+        assert_eq!(history.points.len(), 2);
+        assert_eq!(history.points[0].ms, 1_000);
+        assert_eq!(history.points[0].voltage_mv, 40_000);
+        assert_eq!(history.points[1].current_ma, -1_500);
+        assert!((history.bucket_seconds - 0.5).abs() < 0.01);
+
+        let old = 2_000;
+        let fresh = old + HISTORY_WINDOW_MS + 1;
+        monitor.record(fresh, &reading);
+        let history = monitor.history();
+        assert_eq!(history.samples, 1, "points older than 12 h are dropped");
+        assert_eq!(history.points[0].ms, fresh);
+    }
+
+    #[test]
+    fn gauge_history_downsamples_to_the_chart_cap() {
+        let monitor = Monitor::new(GaugeConfig::default());
+        let reading = readings(39_000, 500);
+        for index in 0..2_000u64 {
+            monitor.record(1_000 + index * 2_000, &reading);
+        }
+        let history = monitor.history();
+        assert_eq!(history.samples, 2_000);
+        assert!(history.points.len() <= HISTORY_POINT_MAX);
+        assert_eq!(history.points.first().unwrap().ms, 1_000);
+        assert_eq!(history.points.last().unwrap().ms, 1_000 + 1_998 * 2_000);
+        assert!(history
+            .points
+            .iter()
+            .all(|point| { point.voltage_mv == 39_000 && point.current_ma == 500 }));
+        assert!(history.bucket_seconds > 5.0 && history.bucket_seconds < 7.0);
     }
 }

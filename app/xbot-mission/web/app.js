@@ -11,6 +11,7 @@ const TREND_SECONDS = 60;
 // the radio link, not just one frame, is gone.
 const RADIO_STALE_MS = 3000;
 const CLIENT_LINK_POLL_MS = 5000;
+const COLLAPSED_CARDS_KEY = "xbot.mission.collapsedCards";
 // Falls back to the desktop console's value until the first snapshot arrives.
 const DEFAULT_DEADBAND = 0.06;
 // The Pico faults outside the configured tilt limit (about 12 degrees), so a
@@ -163,6 +164,10 @@ const ui = {
   gaugeTemperature: el("gauge-temperature"),
   gaugeFlags: el("gauge-flags"),
   gaugeError: el("gauge-error"),
+  gaugeChart: el("gauge-chart"),
+  gaugeChartScroll: el("gauge-chart-scroll"),
+  gaugeHistoryStatus: el("gauge-history-status"),
+  gaugeHistoryNote: el("gauge-history-note"),
   audioState: el("audio-state"),
   audioSummary: el("audio-summary"),
   audioDevice: el("audio-device"),
@@ -200,6 +205,9 @@ const ui = {
   noiseChartNote: el("noise-chart-note"),
   noiseStatus: el("noise-status"),
   noiseError: el("noise-error"),
+  noiseList: el("noise-list"),
+  noiseListStatus: el("noise-list-status"),
+  noiseLive: el("noise-live"),
   settings: el("settings"),
   clock: el("clock"),
 };
@@ -238,8 +246,13 @@ let lastAbortAt = null;
 // One debug-port attach at a time; the endpoint itself is slow.
 let swdInFlight = false;
 // The gauge snapshot is polled while Settings is open; a slow I2C read must
-// not stack requests.
+// not stack requests. The history chart is fetched less often than the live
+// registers because the background sampler only adds a point every few seconds.
 let gaugeInFlight = false;
+let gaugeHistoryInFlight = false;
+let gaugeHistoryAt = 0;
+let gaugeHistoryData = null;
+let gaugeChartFollow = true;
 // The capture status is polled while Settings is open; a record request holds
 // this flag so a second click cannot race the one-clip-at-a-time backend.
 let audioInFlight = false;
@@ -266,6 +279,13 @@ let noiseChartAt = 0;
 let noiseChartData = null;
 let noiseChartEvents = [];
 let noiseChartFollow = true;
+// A saved noise log chosen with View is pinned; null follows the current or
+// last live session, so a new recording starts charting itself.
+let noisePinnedName = null;
+let latestNoise = null;
+let lastNoiseSessionKey = null;
+let noiseListRefreshInFlight = null;
+let noiseListRefreshAgain = false;
 // Cap the duration select was last trimmed to, so the poll does not rewrite
 // the option list every 500 ms.
 let audioCapApplied = null;
@@ -315,6 +335,7 @@ async function api(path, options = {}) {
 }
 
 async function boot() {
+  setupCollapsibleCards();
   bindEvents();
   updateClock();
   clearInterval(clockTimer);
@@ -388,6 +409,7 @@ function showView(view) {
     refreshGauge();
     refreshAudio();
     refreshClips();
+    refreshNoiseList();
   } else {
     redrawCanvases();
   }
@@ -1509,26 +1531,45 @@ function renderMainboard(detail, telemetry, limits, fresh, odometry) {
   }
 
   const label = detail.mainboardStatus;
+  const age = detail.mainboardAgeMs;
+  const linked = age != null && age <= limits.commandTimeoutMs;
   const sentence =
     detail.statusCode === 0
       ? "No fault reported by the mainboard."
       : `Mainboard reports ${label || `code ${detail.statusCode}`}: ` +
         `${label ? MAINBOARD_HINTS[label] : "unrecognised status code"}.`;
-  if (detail.statusCode === 0) {
-    ui.mbState.textContent = fresh ? "OK" : "STALE";
-    ui.mbState.className = "badge" + (fresh ? " on" : "");
-    ui.mbStatus.textContent = fresh
-      ? sentence
-      : "No fresh DETAIL frame; showing the last one received.";
-    ui.mbStatus.className = "small" + (fresh ? " muted" : " warn-text");
-  } else {
+  if (detail.statusCode !== 0) {
     ui.mbState.textContent = label ? label.toUpperCase() : `CODE ${detail.statusCode}`;
     ui.mbState.className = "badge bad";
     ui.mbStatus.textContent = fresh ? sentence : `${sentence} DETAIL is stale.`;
     ui.mbStatus.className = "small bad-text";
+  } else if (!fresh) {
+    ui.mbState.textContent = "STALE";
+    ui.mbState.className = "badge";
+    ui.mbStatus.textContent = "No fresh DETAIL frame; showing the last one received.";
+    ui.mbStatus.className = "small warn-text";
+  } else if (age == null) {
+    // A Pico detail frame with the age sentinel means the Pico has never seen
+    // STM32 feedback since boot. Status code zero in that frame is not a
+    // healthy motor board; it is a disconnected one.
+    ui.mbState.textContent = "NO LINK";
+    ui.mbState.className = "badge bad";
+    ui.mbStatus.textContent =
+      "No mainboard feedback frame: the STM32 is not connected or not responding.";
+    ui.mbStatus.className = "small bad-text";
+  } else if (!linked) {
+    ui.mbState.textContent = "LATE";
+    ui.mbState.className = "badge bad";
+    ui.mbStatus.textContent =
+      `Last mainboard feedback is ${age} ms old; limit ${limits.commandTimeoutMs} ms.`;
+    ui.mbStatus.className = "small bad-text";
+  } else {
+    ui.mbState.textContent = "OK";
+    ui.mbState.className = "badge on";
+    ui.mbStatus.textContent = sentence;
+    ui.mbStatus.className = "small muted";
   }
 
-  const age = detail.mainboardAgeMs;
   const lost = detail.mainboardLinkLostCount;
   ui.mbFeedback.textContent =
     `${age == null ? "no frame" : `${age} ms`} · limit ${limits.commandTimeoutMs} ms · ${lost} lost`;
@@ -2314,6 +2355,88 @@ function keyboardAxes() {
   stick.y = roundAxis(y);
 }
 
+// ------------------------------------------------------------- collapsible cards
+
+function loadCollapsedCards() {
+  try {
+    const stored = JSON.parse(localStorage.getItem(COLLAPSED_CARDS_KEY) || "[]");
+    return new Set(
+      Array.isArray(stored)
+        ? stored.filter((key) => typeof key === "string")
+        : [],
+    );
+  } catch (_) {
+    return new Set();
+  }
+}
+
+function storeCollapsedCards(collapsed) {
+  try {
+    localStorage.setItem(COLLAPSED_CARDS_KEY, JSON.stringify([...collapsed]));
+  } catch (_) {
+    // Storage can be unavailable in private mode; the toggles keep working
+    // for this page session.
+  }
+}
+
+// A collapsed card hides its canvases, so expanded canvases are redrawn from
+// cached data to pick up their real size.
+function redrawExpandedCard() {
+  if (!snapshot) return;
+  redrawCanvases();
+  renderTof(snapshot.tof);
+  renderNavigation(snapshot.navigation);
+  if (gaugeHistoryData) drawGaugeChart(gaugeHistoryData);
+  if (noiseChartData) drawNoiseChart(noiseChartData);
+}
+
+function setupCollapsibleCards() {
+  const collapsed = loadCollapsedCards();
+  for (const card of document.querySelectorAll(".card[data-collapse]")) {
+    const key = card.dataset.collapse;
+    const head = card.querySelector(":scope > .card-head");
+    if (!key || !head) continue;
+    const title = head.querySelector("h2");
+    const name = title ? title.textContent.trim() : key;
+
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "card-toggle";
+    head.prepend(button);
+
+    const renderState = (next) => {
+      card.classList.toggle("collapsed", next);
+      button.setAttribute("aria-expanded", String(!next));
+      const label = `${next ? "Expand" : "Collapse"} ${name}`;
+      button.setAttribute("aria-label", label);
+      button.title = label;
+    };
+    const setCollapsed = (next) => {
+      renderState(next);
+      if (next) collapsed.add(key);
+      else collapsed.delete(key);
+      storeCollapsedCards(collapsed);
+      if (!next) redrawExpandedCard();
+    };
+    button.addEventListener("click", () => {
+      setCollapsed(!card.classList.contains("collapsed"));
+    });
+    // Headers carry live badges and controls; clicks on the title or badge
+    // fold the card, while embedded controls keep their own behavior.
+    head.addEventListener("click", (event) => {
+      if (
+        event.target.closest(
+          "button, input, select, label, a, .arm-row, .log-tools",
+        )
+      ) {
+        return;
+      }
+      setCollapsed(!card.classList.contains("collapsed"));
+    });
+    renderState(collapsed.has(key));
+  }
+}
+
 // ------------------------------------------------------------------ events
 
 function bindEvents() {
@@ -2455,6 +2578,15 @@ function bindEvents() {
     if (row && button) renameClip(row, button, row.dataset.name);
   });
   ui.noiseToggle.addEventListener("click", toggleNoise);
+  ui.noiseLive.addEventListener("click", unpinNoiseLog);
+  ui.noiseList.addEventListener("click", handleNoiseLogAction);
+  ui.noiseList.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter" || !event.target.matches("input.clip-name")) return;
+    event.preventDefault();
+    const row = event.target.closest(".clip-row");
+    const button = row && row.querySelector('button[data-action="rename"]');
+    if (row && button) renameNoiseLog(row, button, row.dataset.name);
+  });
   ui.noiseChartScroll.addEventListener("scroll", () => {
     const scroll = ui.noiseChartScroll;
     noiseChartFollow =
@@ -2472,8 +2604,14 @@ function bindEvents() {
       );
     }
   });
+  ui.gaugeChartScroll.addEventListener("scroll", () => {
+    const scroll = ui.gaugeChartScroll;
+    gaugeChartFollow =
+      scroll.scrollLeft + scroll.clientWidth >= scroll.scrollWidth - 8;
+  });
   window.addEventListener("resize", () => {
     if (noiseChartData) drawNoiseChart(noiseChartData);
+    if (gaugeHistoryData) drawGaugeChart(gaugeHistoryData);
   });
   ui.profiles.addEventListener("click", handleProfileAction);
   ui.settings.addEventListener("click", () => {
@@ -2611,6 +2749,7 @@ async function refreshGauge() {
   } finally {
     gaugeInFlight = false;
   }
+  if (loggedIn && Date.now() - gaugeHistoryAt >= 5000) refreshGaugeHistory();
 }
 
 function renderGauge(data) {
@@ -2663,13 +2802,182 @@ function setGaugeBadge(state) {
     "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
 }
 
+const GAUGE_CHART = { height: 156, top: 8, plot: 118, left: 50, right: 50, pxPerHour: 180 };
+
+async function refreshGaugeHistory() {
+  if (!loggedIn || gaugeHistoryInFlight) return;
+  gaugeHistoryInFlight = true;
+  gaugeHistoryAt = Date.now();
+  try {
+    const data = await api("/api/gauge/history");
+    gaugeHistoryData = data;
+    drawGaugeChart(data);
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.gaugeHistoryStatus.textContent = "error";
+      ui.gaugeHistoryStatus.className = "muted small bad-text";
+      ui.gaugeHistoryNote.textContent = error.message;
+    }
+  } finally {
+    gaugeHistoryInFlight = false;
+  }
+}
+
+function drawGaugeChart(data) {
+  const canvas = ui.gaugeChart;
+  const scroll = ui.gaugeChartScroll;
+  const points = (data && data.points) || [];
+  const { height, top, plot, left, right } = GAUGE_CHART;
+  const container = Math.max(scroll.clientWidth || 0, 240);
+  let width = container;
+  let span = 60_000;
+  if (points.length > 1) {
+    span = Math.max(points[points.length - 1].ms - points[0].ms, 60_000);
+    width = Math.max(container, (span / 3_600_000) * GAUGE_CHART.pxPerHour + left + right);
+  }
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = `${Math.ceil(width)}px`;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  ctx.font = "10px ui-monospace, monospace";
+
+  const plotWidth = Math.max(width - left - right, 1);
+  const start = points.length ? points[0].ms : 0;
+  const end = points.length ? points[points.length - 1].ms : start;
+  const x = (ms) => left + ((ms - start) / span) * plotWidth;
+  const clock = (ms) =>
+    new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  if (!points.length) {
+    ctx.strokeStyle = "rgba(35,48,64,0.55)";
+    ctx.lineWidth = 1;
+    for (const fraction of [0, 0.5, 1]) {
+      const y = Math.round(top + plot * fraction) + 0.5;
+      ctx.beginPath();
+      ctx.moveTo(left, y);
+      ctx.lineTo(width - right, y);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "#8b9bab";
+    ctx.fillText("No history yet.", left + 6, top + plot / 2);
+    ui.gaugeHistoryStatus.textContent = "0 samples";
+    ui.gaugeHistoryStatus.className = "muted small";
+    ui.gaugeHistoryNote.textContent = "No history yet.";
+    return;
+  }
+
+  const voltages = points.map((point) => Number(point.voltageMv) || 0);
+  const currents = points.map((point) => Number(point.currentMa) || 0);
+  const vMin = Math.min(...voltages);
+  const vMax = Math.max(...voltages);
+  const vPad = Math.max(200, (vMax - vMin) * 0.1);
+  const vLo = vMin - vPad;
+  const vHi = vMax + vPad;
+  const cMin = Math.min(...currents);
+  const cMax = Math.max(...currents);
+  const cPad = Math.max(100, (cMax - cMin) * 0.1);
+  const cLo = cMin - cPad;
+  const cHi = cMax + cPad;
+  const y = (value, lo, hi) => top + plot * (1 - (value - lo) / (hi - lo));
+
+  ctx.strokeStyle = "rgba(35,48,64,0.65)";
+  ctx.lineWidth = 1;
+  ctx.fillStyle = "#8b9bab";
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  for (const fraction of [0, 0.5, 1]) {
+    const py = Math.round(top + plot * fraction) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(left, py);
+    ctx.lineTo(width - right, py);
+    ctx.stroke();
+    const v = vHi - (vHi - vLo) * fraction;
+    ctx.fillText(`${(v / 1000).toFixed(2)}V`, 4, py);
+    const c = cHi - (cHi - cLo) * fraction;
+    ctx.textAlign = "right";
+    ctx.fillText(`${c >= 0 ? "+" : ""}${(c / 1000).toFixed(1)}A`, width - 4, py);
+    ctx.textAlign = "left";
+  }
+
+  const steps = [
+    15_000,
+    30_000,
+    60_000,
+    2 * 60_000,
+    5 * 60_000,
+    10 * 60_000,
+    15 * 60_000,
+    30 * 60_000,
+    3_600_000,
+    2 * 3_600_000,
+    6 * 3_600_000,
+    12 * 3_600_000,
+  ];
+  const pxPerMs = plotWidth / span;
+  const step = steps.find((candidate) => candidate * pxPerMs >= 64) || 12 * 3_600_000;
+  ctx.strokeStyle = "rgba(35,48,64,0.45)";
+  for (let ms = Math.ceil(start / step) * step; ms <= end; ms += step) {
+    const tx = Math.round(x(ms)) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(tx, top);
+    ctx.lineTo(tx, top + plot);
+    ctx.stroke();
+    const label = clock(ms);
+    const labelWidth = ctx.measureText(label).width;
+    const lx = tx + 3 + labelWidth > width - 3 ? tx - labelWidth - 3 : tx + 3;
+    ctx.fillStyle = "#8b9bab";
+    ctx.fillText(label, lx, top + plot + 14);
+  }
+
+  const drawSeries = (values, lo, hi, color) => {
+    ctx.beginPath();
+    values.forEach((value, index) => {
+      const px = x(points[index].ms);
+      const py = y(value, lo, hi);
+      if (index === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.8;
+    ctx.stroke();
+    if (values.length === 1) {
+      ctx.fillStyle = color;
+      ctx.beginPath();
+      ctx.arc(x(points[0].ms), y(values[0], lo, hi), 2.5, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  };
+  drawSeries(voltages, vLo, vHi, "#35d07f");
+  drawSeries(currents, cLo, cHi, "#ffb020");
+
+  if (gaugeChartFollow) scroll.scrollLeft = scroll.scrollWidth;
+  const bucket = Math.max(1, Math.round(Number(data.bucketSeconds) || 0));
+  const samples = Number(data.samples) || points.length;
+  ui.gaugeHistoryStatus.textContent = `${samples} sample${samples === 1 ? "" : "s"}`;
+  ui.gaugeHistoryStatus.className = "muted small";
+  ui.gaugeHistoryNote.textContent =
+    `${points.length} point${points.length === 1 ? "" : "s"} · ${formatDuration(bucket)} each · ` +
+    `${clock(start)}–${clock(end)} · voltage / current`;
+}
+
 // ------------------------------------------------------------------ audio
 
 async function refreshAudio() {
   if (!loggedIn || audioInFlight || audioRecording) return;
   audioInFlight = true;
   try {
-    renderAudio(await api("/api/audio"));
+    const data = await api("/api/audio");
+    renderAudio(data);
+    const sessionKey = `${data.noise && data.noise.name ? data.noise.name : ""}:${
+      data.noise && data.noise.active ? "1" : "0"
+    }`;
+    if (sessionKey !== lastNoiseSessionKey) {
+      lastNoiseSessionKey = sessionKey;
+      refreshNoiseList();
+    }
   } catch (error) {
     if (error.message !== "unauthorized") {
       ui.audioState.textContent = "error";
@@ -2685,15 +2993,15 @@ async function refreshAudio() {
 
 function renderAudio(data) {
   const state = data.state || "unknown";
-  ui.audioState.textContent = state;
+  ui.audioState.textContent = state === "no_signal" ? "no mic" : state;
   ui.audioState.className =
     "badge" +
     (state === "listening"
       ? " on"
-      : state === "error" || state === "disabled"
+      : state === "error" || state === "disabled" || state === "no_signal"
         ? " bad"
         : "");
-  audioDeviceEnabled = Boolean(data.enabled);
+  audioDeviceEnabled = Boolean(data.enabled) && state !== "no_signal";
   const gainDb = Number(data.gainDb) || 0;
   const vadDbfs = Number(data.vadDbfs) || 0;
   ui.audioSummary.textContent = data.enabled
@@ -2713,7 +3021,8 @@ function renderAudio(data) {
     ui.audioVad.value = String(vadDbfs);
     updateAudioTuningOutputs();
   }
-  setAudioTuningDisabled(!data.enabled || audioTuningBusy);
+  setAudioTuningDisabled(!audioDeviceEnabled || audioTuningBusy);
+  ui.audioRecord.disabled = !audioDeviceEnabled;
 
   // The clip cap is compiled from robot.toml, so drop any option the service
   // would silently clamp and fall back to a length it accepts. Only touched
@@ -2761,7 +3070,7 @@ function renderAudio(data) {
     refreshClips();
   }
 
-  renderNoise(data.noise, data.enabled);
+  renderNoise(data.noise, data.enabled && state !== "no_signal");
 }
 
 function updateAudioTuningOutputs() {
@@ -3046,9 +3355,218 @@ async function deleteClip(row, button, name) {
   }
 }
 
+async function refreshNoiseList() {
+  if (!loggedIn) return;
+  if (noiseListRefreshInFlight) {
+    noiseListRefreshAgain = true;
+    return noiseListRefreshInFlight;
+  }
+  noiseListRefreshInFlight = (async () => {
+    try {
+      do {
+        noiseListRefreshAgain = false;
+        renderNoiseList(await api("/api/audio/noise/list"));
+      } while (noiseListRefreshAgain);
+    } catch (error) {
+      if (error.message !== "unauthorized") {
+        ui.noiseListStatus.textContent = error.message;
+        ui.noiseListStatus.className = "muted small bad-text";
+      }
+    } finally {
+      noiseListRefreshInFlight = null;
+    }
+  })();
+  return noiseListRefreshInFlight;
+}
+
+function renderNoiseList(logs) {
+  ui.noiseListStatus.textContent = logs.length
+    ? `${logs.length} saved`
+    : "none saved";
+  ui.noiseListStatus.className = "muted small";
+  const fragment = document.createDocumentFragment();
+  if (!logs.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted small";
+    empty.textContent = "No saved noise logs yet.";
+    fragment.append(empty);
+    ui.noiseList.replaceChildren(fragment);
+    return;
+  }
+  for (const log of logs) {
+    const row = document.createElement("div");
+    row.className =
+      "clip-row" +
+      (log.name === noisePinnedName || log.active ? " active" : "");
+    row.dataset.name = log.name;
+
+    const info = document.createElement("div");
+    info.className = "clip-info";
+    const time = formatClipTime(log.createdMs);
+    const title = document.createElement("b");
+    title.className = "clip-title";
+    title.textContent = log.label || (time ? `Noise ${time}` : log.name);
+    const meta = document.createElement("span");
+    meta.className = "muted small clip-meta";
+    meta.textContent = [
+      log.active ? "recording" : "",
+      formatBytes(Number(log.bytes) || 0),
+      time && log.label ? time : "",
+      log.name,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    info.append(title, meta);
+
+    const actions = document.createElement("div");
+    actions.className = "clip-actions";
+    const view = document.createElement("button");
+    view.type = "button";
+    view.className = "ghost small";
+    view.textContent = "View";
+    view.dataset.action = "view";
+    const download = document.createElement("a");
+    download.href = `/api/audio/noise/${encodeURIComponent(log.name)}`;
+    download.download = log.label ? `${log.label}.csv` : log.name;
+    download.textContent = "Download";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.className = "clip-name";
+    input.maxLength = 80;
+    input.placeholder = "log name";
+    input.value = log.label || "";
+    input.setAttribute("aria-label", `Name for ${log.name}`);
+    const rename = document.createElement("button");
+    rename.type = "button";
+    rename.className = "ghost small";
+    rename.textContent = "Save name";
+    rename.dataset.action = "rename";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost small danger-text";
+    remove.textContent = "Delete";
+    remove.dataset.action = "delete";
+    remove.disabled = Boolean(log.active);
+    if (log.active) remove.title = "Stop the noise log before deleting it";
+    actions.append(view, download, input, rename, remove);
+    row.append(info, actions);
+    fragment.append(row);
+  }
+  ui.noiseList.replaceChildren(fragment);
+}
+
+async function handleNoiseLogAction(event) {
+  const button = event.target.closest("button[data-action]");
+  if (!button || button.disabled) return;
+  const row = button.closest(".clip-row");
+  if (!row) return;
+  const { name } = row.dataset;
+  if (button.dataset.action === "view") {
+    viewNoiseLog(name);
+  } else if (button.dataset.action === "rename") {
+    await renameNoiseLog(row, button, name);
+  } else if (button.dataset.action === "delete") {
+    await deleteNoiseLog(row, button, name);
+  }
+}
+
+function viewNoiseLog(name) {
+  noisePinnedName = name;
+  noiseChartName = null;
+  noiseChartRows = -1;
+  noiseChartAt = Date.now();
+  noiseChartData = null;
+  noiseChartFollow = true;
+  ui.noiseLive.classList.remove("hidden");
+  loadNoisePoints(name);
+  for (const row of ui.noiseList.querySelectorAll(".clip-row")) {
+    row.classList.toggle("active", row.dataset.name === name);
+  }
+}
+
+function unpinNoiseLog() {
+  noisePinnedName = null;
+  noiseChartName = null;
+  noiseChartRows = -1;
+  noiseChartAt = 0;
+  noiseChartData = null;
+  noiseChartFollow = true;
+  ui.noiseLive.classList.add("hidden");
+  if (latestNoise) syncNoiseChart(latestNoise);
+  refreshNoiseList();
+}
+
+function loadNoisePoints(name) {
+  api(`/api/audio/noise/${encodeURIComponent(name)}/points`)
+    .then((data) => {
+      if ((noisePinnedName || noiseChartName) !== name) return;
+      drawNoiseChart(data);
+    })
+    .catch((error) => {
+      if (error.message !== "unauthorized") {
+        ui.noiseChartNote.textContent = error.message;
+      }
+    });
+}
+
+async function renameNoiseLog(row, button, name) {
+  const input = row.querySelector("input.clip-name");
+  const label = input ? input.value.trim() : "";
+  button.disabled = true;
+  ui.noiseListStatus.textContent = label ? "saving name…" : "clearing name…";
+  ui.noiseListStatus.className = "muted small warn-text";
+  try {
+    await api(`/api/audio/noise/${encodeURIComponent(name)}/rename`, {
+      method: "POST",
+      body: JSON.stringify({ label }),
+    });
+    await refreshNoiseList();
+    ui.noiseListStatus.textContent = label ? `named ${label}` : "name cleared";
+    ui.noiseListStatus.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.noiseListStatus.textContent = error.message;
+      ui.noiseListStatus.className = "muted small bad-text";
+    }
+    button.disabled = false;
+  }
+}
+
+async function deleteNoiseLog(row, button, name) {
+  const title = row.querySelector(".clip-title");
+  if (!window.confirm(`Delete ${title ? title.textContent : name}?`)) return;
+  button.disabled = true;
+  ui.noiseListStatus.textContent = "deleting…";
+  ui.noiseListStatus.className = "muted small warn-text";
+  try {
+    await api(`/api/audio/noise/${encodeURIComponent(name)}/delete`, {
+      method: "POST",
+    });
+    if (noisePinnedName === name) {
+      noisePinnedName = null;
+      ui.noiseLive.classList.add("hidden");
+      noiseChartName = null;
+      noiseChartRows = -1;
+      noiseChartAt = 0;
+      noiseChartData = null;
+      if (latestNoise) syncNoiseChart(latestNoise);
+    }
+    await refreshNoiseList();
+    ui.noiseListStatus.textContent = "deleted";
+    ui.noiseListStatus.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.noiseListStatus.textContent = error.message;
+      ui.noiseListStatus.className = "muted small bad-text";
+    }
+    button.disabled = false;
+  }
+}
+
 // A noise log stores levels only. The page shows the same summary the CSV
 // carries, so a long session can be checked without downloading anything.
 function renderNoise(noise, available = true) {
+  latestNoise = noise || null;
   syncNoiseChart(noise);
   if (!noise) {
     ui.noiseSummary.textContent = available
@@ -3173,6 +3691,15 @@ async function toggleNoise() {
 const NOISE_CHART = { plot: 118, height: 150, pad: 10, pxPerHour: 240, floor: -90 };
 
 function syncNoiseChart(noise) {
+  if (noisePinnedName) {
+    if (noiseChartName !== noisePinnedName || !noiseChartData) {
+      noiseChartName = noisePinnedName;
+      noiseChartRows = -1;
+      noiseChartAt = Date.now();
+      loadNoisePoints(noisePinnedName);
+    }
+    return;
+  }
   const now = Date.now();
   if (!noise || !noise.name) {
     if (noiseChartName !== null) {
@@ -3198,16 +3725,7 @@ function syncNoiseChart(noise) {
   if (!switched && noiseChartData && rows === noiseChartRows) return;
   noiseChartAt = now;
   noiseChartRows = rows;
-  api(`/api/audio/noise/${encodeURIComponent(noise.name)}/points`)
-    .then((data) => {
-      if (noiseChartName !== data.name) return;
-      drawNoiseChart(data);
-    })
-    .catch((error) => {
-      if (error.message !== "unauthorized") {
-        ui.noiseChartNote.textContent = error.message;
-      }
-    });
+  loadNoisePoints(noise.name);
 }
 
 function drawNoiseChart(data) {

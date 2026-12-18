@@ -31,7 +31,9 @@ arm, raise a limit or disable balancing, and a missing or stale frame opens it.
 
 A TI BQ34Z100-G1 coulomb counter is on the mission computer's I2C1 bus at
 `0x55`; the Settings card shows its live voltage, current, state of charge,
-temperature and flags through `GET /api/gauge`. It is a monitor only: it does
+temperature and flags through `GET /api/gauge`, plus a 12-hour voltage/current
+history at `GET /api/gauge/history` recorded by a 5 s background sampler. It is
+a monitor only: it does
 not replace the BMS or the Pico voltage limits, and its readings are not yet in
 Pico telemetry or control ([`bq34z100.md`](bq34z100.md)).
 

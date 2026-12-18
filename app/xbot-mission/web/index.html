@@ -52,7 +52,7 @@
     </div>
 
     <main id="drive-view" class="grid">
-      <section class="card control-card">
+      <section class="card control-card" data-collapse="drive">
         <div class="card-head drive-head">
           <h2>Drive</h2>
           <span id="lease" class="muted small">no lease</span>
@@ -132,7 +132,7 @@
         </p>
       </section>
 
-      <section class="card tof-card">
+      <section class="card tof-card" data-collapse="tof">
         <div class="card-head">
           <h2>Forward ToF</h2>
           <span id="tof-state" class="badge">--</span>
@@ -153,7 +153,7 @@
         </p>
       </section>
 
-      <section class="card lidar-card">
+      <section class="card lidar-card" data-collapse="lidar">
         <div class="card-head">
           <h2>360&deg; LiDAR</h2>
           <span id="lidar-state" class="badge">--</span>
@@ -171,7 +171,7 @@
         <p id="lidar-note" class="muted small">--</p>
       </section>
 
-      <section class="card nav-card">
+      <section class="card nav-card" data-collapse="navigation">
         <div class="card-head">
           <h2>Navigation</h2>
           <span id="nav-state" class="badge">--</span>
@@ -205,7 +205,7 @@
         <p id="nav-note" class="muted small">--</p>
       </section>
 
-      <section class="card trends-card">
+      <section class="card trends-card" data-collapse="trends">
         <div class="card-head"><h2>Trends</h2><span class="muted">60 s</span></div>
         <canvas id="trend" width="440" height="200" aria-label="Telemetry trends"></canvas>
         <div class="legend">
@@ -215,7 +215,7 @@
         </div>
       </section>
 
-      <section class="card log-card">
+      <section class="card log-card" data-collapse="log">
         <div class="card-head">
           <h2>Live log</h2>
           <div class="log-tools">
@@ -230,7 +230,7 @@
     </main>
 
     <main id="settings-view" class="settings-view hidden">
-      <section class="card settings-card network-card">
+      <section class="card settings-card network-card" data-collapse="network">
         <div class="card-head"><h2>Network</h2><span class="muted small">Wi-Fi and uplink</span></div>
         <p id="net-summary" class="net-summary muted small"></p>
         <div class="net-body">
@@ -268,7 +268,7 @@
         </div>
       </section>
 
-      <section class="card settings-card gauge-card">
+      <section class="card settings-card gauge-card" data-collapse="gauge">
         <div class="card-head">
           <h2>Battery gauge (BQ34Z100-G1)</h2>
           <span id="gauge-state" class="badge">--</span>
@@ -284,6 +284,18 @@
           <div class="mb-row"><span>temperature</span><b id="gauge-temperature">--</b></div>
           <div class="mb-row"><span>flags</span><b id="gauge-flags">--</b></div>
         </div>
+        <div class="gauge-history">
+          <div class="sub-head">
+            <h3>Voltage &amp; current history</h3>
+            <span id="gauge-history-status" class="muted small">--</span>
+          </div>
+          <div class="gauge-chart">
+            <div id="gauge-chart-scroll" class="gauge-chart-scroll">
+              <canvas id="gauge-chart" aria-label="Battery voltage and current history"></canvas>
+            </div>
+          </div>
+          <p id="gauge-history-note" class="muted small">No history yet.</p>
+        </div>
         <p id="gauge-error" class="muted small"></p>
         <p class="muted small hint">
           Live registers from the BQ34Z100-G1 on the Pi I2C1 bus, refreshed while
@@ -294,7 +306,7 @@
         </p>
       </section>
 
-      <section class="card settings-card audio-card">
+      <section class="card settings-card audio-card" data-collapse="audio">
         <div class="card-head">
           <h2>Audio (I2S)</h2>
           <span id="audio-state" class="badge">--</span>
@@ -382,6 +394,16 @@
             <span id="noise-status" class="muted small">--</span>
           </div>
           <p id="noise-error" class="muted small bad-text"></p>
+          <div class="noise-library">
+            <div class="sub-head">
+              <h3>Saved noise logs</h3>
+              <span class="noise-list-tools">
+                <button id="noise-live" class="ghost small hidden" type="button">Live chart</button>
+                <span id="noise-list-status" class="muted small">--</span>
+              </span>
+            </div>
+            <div id="noise-list" class="clip-list"></div>
+          </div>
         </div>
         <p id="audio-error" class="muted small bad-text"></p>
         <p class="muted small hint">
@@ -396,7 +418,7 @@
         </p>
       </section>
 
-      <section class="card settings-card radio-card">
+      <section class="card settings-card radio-card" data-collapse="radio">
         <div class="card-head">
           <h2>Radio (CRSF)</h2>
           <span id="radio-state" class="badge">--</span>
@@ -426,7 +448,7 @@
         </p>
       </section>
 
-      <section class="card settings-card mb-card">
+      <section class="card settings-card mb-card" data-collapse="motor">
         <div class="card-head">
           <h2>Motor (STM32)</h2>
           <span id="mb-state" class="badge">--</span>
@@ -449,7 +471,7 @@
         </p>
       </section>
 
-      <section class="card settings-card swd-card">
+      <section class="card settings-card swd-card" data-collapse="swd">
         <div class="card-head">
           <h2>Hub SWD (Pico2w)</h2>
           <span id="swd-state" class="badge">--</span>
@@ -469,7 +491,7 @@
         </p>
       </section>
 
-      <section class="card settings-card home-card">
+      <section class="card settings-card home-card" data-collapse="home">
         <div class="card-head">
           <h2>Home calibration</h2>
           <span id="home-phase" class="badge">--</span>
@@ -478,8 +500,8 @@
         <div class="home-controls">
           <label class="muted small" for="home-mode">Mode</label>
           <select id="home-mode">
+            <option value="auto" selected>Auto · while balancing</option>
             <option value="manual">Manual · motors off</option>
-            <option value="auto">Auto · while balancing</option>
           </select>
           <button id="home-calibrate" class="ghost" type="button">Calibrate home</button>
         </div>

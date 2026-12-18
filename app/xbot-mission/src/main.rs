@@ -128,6 +128,16 @@ fn main() -> ExitCode {
             log::info!("LiDAR disabled in [lidar]");
             None
         };
+        let gauge_monitor = if state.gauge.enabled() {
+            log::info!("battery gauge history sampling on every 5 s");
+            Some(tokio::spawn(gauge::run(
+                state.gauge.clone(),
+                shutdown.clone(),
+            )))
+        } else {
+            log::info!("battery gauge disabled in [gauge]");
+            None
+        };
         log::info!("mission service {} starting", env!("CARGO_PKG_VERSION"));
         let navigation = if config.navigation.enabled {
             log::info!("navigation enabled against {}", config.navigation.map);
@@ -151,6 +161,9 @@ fn main() -> ExitCode {
         }
         if let Some(navigation) = navigation {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), navigation).await;
+        }
+        if let Some(gauge) = gauge_monitor {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), gauge).await;
         }
         state.runs.close().await;
         match served {

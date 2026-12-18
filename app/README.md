@@ -170,6 +170,12 @@ touches the mission link.
   archive under `[logging] directory` and mirrored to the **Live log** panel;
   telemetry and detail rows can be hidden there. DETAIL is archived every tenth
   frame (1 Hz at the 10 Hz link rate); the page still shows every frame.
+- Every card on the drive and Settings pages folds to its header with the
+  chevron button or a click on its title. The header keeps its badge and
+  embedded controls visible (for example ARM/DISARM/SLEEP and the log filters),
+  while the card body is hidden; expanding redraws its canvases from the
+  current snapshot. The collapsed set is stored in the browser's
+  `localStorage` under `xbot.mission.collapsedCards`.
 - The Network card leads the Settings page and spans the full width. It lists
   interfaces, scans and connects through `nmcli`. For `wlan0` and `uap0` it
   shows the role (`station` or `access point`), the SSID it is attached to or

@@ -20,7 +20,6 @@ use axum_server::Handle;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioError;
-use crate::gauge;
 use crate::network;
 use crate::protocol::HomeMode;
 use crate::state::{ControlError, MissionState};
@@ -52,8 +51,11 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/audio/noise", get(noise_status))
         .route("/api/audio/noise/start", post(noise_start))
         .route("/api/audio/noise/stop", post(noise_stop))
+        .route("/api/audio/noise/list", get(noise_list))
         .route("/api/audio/noise/:name", get(noise_file))
         .route("/api/audio/noise/:name/points", get(noise_points))
+        .route("/api/audio/noise/:name/rename", post(noise_rename))
+        .route("/api/audio/noise/:name/delete", post(noise_delete))
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
         .route("/api/sleep", post(sleep))
@@ -67,6 +69,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/network", get(network_snapshot))
         .route("/api/swd", get(swd_snapshot))
         .route("/api/gauge", get(gauge_snapshot))
+        .route("/api/gauge/history", get(gauge_history))
         .route("/api/client-link", get(client_link))
         .route("/api/network/scan", post(network_scan))
         .route("/api/network/connect", post(network_connect))
@@ -315,6 +318,23 @@ mod tests {
                 Path("noise-0000000000001-0001.csv".to_owned()),
             )
             .await,
+            noise_list(State(state.clone()), HeaderMap::new()).await,
+            noise_rename(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path("noise-0000000000001-0001.csv".to_owned()),
+                Json(ClipRenameRequest {
+                    label: "night".to_owned(),
+                }),
+            )
+            .await,
+            noise_delete(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path("noise-0000000000001-0001.csv".to_owned()),
+            )
+            .await,
+            gauge_history(State(state.clone()), HeaderMap::new()).await,
         ];
         for response in unauthorized {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
@@ -717,6 +737,45 @@ async fn noise_points(
     }
 }
 
+async fn noise_list(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.list_noise().await {
+        Ok(logs) => Json(logs).into_response(),
+        Err(error) => audio_failure(error),
+    }
+}
+
+async fn noise_rename(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+    Json(request): Json<ClipRenameRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.rename_noise(&name, &request.label).await {
+        Ok(log) => Json(log).into_response(),
+        Err(error) => audio_failure(error),
+    }
+}
+
+async fn noise_delete(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.delete_noise(&name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => audio_failure(error),
+    }
+}
+
 fn audio_failure(error: AudioError) -> Response {
     match error {
         AudioError::Disabled => api_error(
@@ -963,7 +1022,15 @@ async fn gauge_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderM
     if !authenticated(&state, &headers).await {
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
-    Json(gauge::snapshot(&state.gauge).await).into_response()
+    Json(state.gauge.snapshot().await).into_response()
+}
+
+/// Downsampled voltage/current history recorded by the background sampler.
+async fn gauge_history(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.gauge.history()).into_response()
 }
 
 async fn client_link(
