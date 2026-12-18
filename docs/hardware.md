@@ -236,11 +236,13 @@ register access and calibration are in [`bq34z100.md`](bq34z100.md).
 Bench status: the gauge is wired to the Raspberry Pi I²C1 bus at `0x55`. The
 original gauge's `BAT` input was damaged during bench work; a replacement
 BQ34Z100-G1 is fitted, its Data Flash is configured for 10s2p and sealed, and
-its voltage is calibrated against a lab supply (12.01 V and 42.00 V at no load,
-`Voltage Divider = 47700`). The mission service reads it for the Settings page
+its voltage is calibrated against a lab supply after re-soldering the divider
+resistors (12.02 V and 42.05 V at no load, `Voltage Divider = 46581`). The
+mission service reads it for the Settings page
 card (`GET /api/gauge`). The salvaged 5 mΩ `R005` low-side shunt and its filter
-are fitted (target ≤20 A, ±25 A gauge range); current is calibrated and
-verified at 1.003 A (`Current() = -1003` to `-1004 mA`), while full-range
+are fitted (target ≤20 A, ±25 A gauge range); current was calibrated at
+1.002 A (`Current() = -1001 mA` at 41.94 V) after the shunt and filter were
+re-soldered with the same values, and zero-load `Current()` is `0 mA`, while full-range
 current and state-of-charge accuracy remain unverified. Pico firmware does not
 consume the gauge yet.
 
@@ -400,9 +402,9 @@ the strip at a full 5.0 V with GP6 data direct.
 Detailed configuration and calibration: [`bq34z100.md`](bq34z100.md).
 
 - [x] I²C bus 1 is enabled and the BQ34Z100-G1 answers at `0x55` (`i2cdetect -y 1`).
-- [x] Data Flash is configured for 10s2p (4400 mAh, 158 W·h, Qmax 4400 mAh, `CC Gain = 0.900622` Xemics `80 66 8f 2d`, `CC Delta = 1072406.25` Xemics `95 02 e8 b2`, `Voltage Divider = 47700`, `Flash Update OK Cell Volt = 2935`) and sealed.
-- [x] External divider 1 MΩ / 22 kΩ is installed and voltage is calibrated on the replacement gauge: 12.01 V reads 12.01 V and 42.00 V reads 42.000 V at no load (`Voltage Divider = 47700`).
-- [x] Fit the salvaged 5 mΩ `R005` low-side shunt and calibrate current at 1.003 A (`Current() = -1003` to `-1004 mA`).
+- [x] Data Flash is configured for 10s2p (4400 mAh, 158 W·h, Qmax 4400 mAh, `CC Gain = 0.858593` Xemics `80 5b cc c2`, `CC Delta = 1022360.625` Xemics `94 79 99 8a`, `Voltage Divider = 46581`, `Flash Update OK Cell Volt = 2935`) and sealed.
+- [x] External divider 1 MΩ / 22 kΩ is installed and voltage is calibrated after re-soldering the divider resistors: 12.02 V reads 12.020 V and 42.05 V reads 42.134 V at no load (`Voltage Divider = 46581`).
+- [x] Fit the salvaged 5 mΩ `R005` low-side shunt; calibrated at 1.003 A, then re-soldered with the same values and recalibrated at 1.002 A (`Current() = -1001 mA`, zero-load `0 mA`).
 - [ ] Verify the BMS charge-path topology and check full-range current calibration and shunt temperature rise at higher load (target ≤20 A).
 - [ ] Connect the divider to the pack `P+`/`B+` and confirm `Voltage()` tracks a multimeter at full charge.
 - [x] Show live gauge registers in the mission service Settings page (`GET /api/gauge`).

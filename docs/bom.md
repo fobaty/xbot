@@ -29,7 +29,7 @@ Ownership: part specifications live in `docs/hardware.md`; pins and cables in
 | 22 | Salvaged vacuum-cleaner battery board with `R005` 5 mΩ shunt | 1 | Salvaged | Low-side gauge shunt fitted; verify resistance, full-range current calibration and thermal margin at ≤20 A |
 
 Gauge installation uses the salvaged 5 mΩ `R005` shunt with 2 × 100 Ω filter
-resistors and a differential 0.1 µF capacitor; current sensing is calibrated at
-1.003 A, while full-range and thermal checks are pending.
+resistors and a differential 0.1 µF capacitor; current sensing is calibrated
+at 1.002 A, while full-range and thermal checks are pending.
 
 Excluded: both donor sideboards, deck and plastic covers.

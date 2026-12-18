@@ -291,9 +291,9 @@ Voltage divider on `BAT` (pin 4):
 connect the pack directly to `BAT`. With 1 MΩ / 22 kΩ the voltage at `BAT` is
 about 0.744 V at 42 V because the ADC input loads the bottom leg with 100 kΩ
 during conversion; divider current is about 41 µA. Calibrated on the
-replacement gauge: `Voltage Divider = 47700` (12.01 V reads 12.01 V and 42.00 V
-reads 42.000 V at no load; at 1 A the divider sits about 0.12 V below the lab
-supply terminals).
+replacement gauge: `Voltage Divider = 46581` (12.02 V reads 12.020 V and 42.05 V reads
+42.134 V at no load after the divider resistors were re-soldered; at 1 A the
+divider sits about 0.12 V below the lab supply terminals).
 
 Current shunt (fitted):
 
@@ -407,12 +407,13 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
   (GPIO2) and SCL on header pin 5 (GPIO3).
 - The gauge voltage divider is 1 MΩ from `P+`/`B+` to `BAT` (pin 4), 22 kΩ from
   `BAT` to `VSS`, and 0.1 µF from `BAT` to `VSS`; the replacement gauge is
-  calibrated to `Voltage Divider = 47700` (12.01 V and 42.00 V checked).
+  calibrated to `Voltage Divider = 46581` (12.02 V and 42.05 V checked).
 - The gauge is bench-powered from the Pi 3V3 rail (final 3.3 V LDO from the
   5.0 V branch pending); the salvaged 5 mΩ `R005` low-side shunt, 2 × 100 Ω and
-  differential 0.1 µF are fitted. Current is calibrated on a 1.003 A load
-  (`Current() = -1003` to `-1004 mA`); full-range and thermal checks are still
-  pending.
+  differential 0.1 µF are fitted. Current was calibrated at 1.002 A
+  (`Current() = -1001 mA` at 41.94 V) after the shunt and filter were
+  re-soldered with the same values, and zero-load `Current()` reads `0 mA`;
+  full-range and thermal checks are still pending.
 - The ToF is fixed at 0x29 and never shares I2C1 with the BNO055.
 - The ToF module input is `VIN` from the fused 5.0 V LM2596HVS branch, not the
   Pico 3V3 rail; its 5-pin LDO output and the idle SDA/SCL levels must read
