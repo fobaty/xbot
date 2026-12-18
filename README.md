@@ -213,7 +213,7 @@ xbot/
     ├── hardware.md
     ├── bom.md
     ├── lidar.md            # sensor facts, wire format, driver and bench plan
-    ├── bq34z100.md         # battery gauge wiring, Data Flash configuration and calibration
+    ├── bq34z100.md         # battery gauge wiring, register/API parsing, Data Flash, calibration and sealing
     ├── voice.md            # audio boundary, capture and noise log, wake and skills plan
     ├── navigation.md       # pose, odometry, mapping, records
     ├── protocol.md
@@ -260,7 +260,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/bom.md`](docs/bom.md) | Part counts and owned parts |
 | [`docs/protocol.md`](docs/protocol.md) | Every byte on every link |
 | [`docs/lidar.md`](docs/lidar.md) | Spinning LiDAR: sensor facts, wire format, mounting, driver |
-| [`docs/bq34z100.md`](docs/bq34z100.md) | BQ34Z100-G1 pack gauge: connections, Data Flash, register reads and calibration |
+| [`docs/bq34z100.md`](docs/bq34z100.md) | BQ34Z100-G1 pack gauge: connections, register/API parsing, Data Flash, calibration, verification and sealing |
 | [`docs/voice.md`](docs/voice.md) | Audio boundary, capture and noise log, wake and skills plan |
 | [`docs/navigation.md`](docs/navigation.md) | Pose, odometry, scan-matching, mapping, planning, calibration and recording conventions |
 | [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |

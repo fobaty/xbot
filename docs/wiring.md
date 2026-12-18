@@ -290,21 +290,29 @@ Voltage divider on `BAT` (pin 4):
 `BAT` absolute maximum is 5.5 V and the ADC input range is 0.05–1 V; never
 connect the pack directly to `BAT`. With 1 MΩ / 22 kΩ the voltage at `BAT` is
 about 0.744 V at 42 V because the ADC input loads the bottom leg with 100 kΩ
-during conversion; divider current is about 41 µA. Calibrated
-`Voltage Divider = 48256`.
+during conversion; divider current is about 41 µA. Calibrated on the
+replacement gauge: `Voltage Divider = 47700` (12.01 V reads 12.01 V and 42.00 V
+reads 42.000 V at no load; at 1 A the divider sits about 0.12 V below the lab
+supply terminals).
 
-Current shunt (planned, not fitted):
+Current shunt (fitted):
 
 | Part | Value | Connection | Notes |
 |---|---|---|---|
-| R_shunt | 5 mΩ ±1 %, ≥5 W | BMS `P−` → system star point | Low-side, 4-terminal Kelvin preferred |
+| R_shunt | 5 mΩ (salvaged `R005`) | BMS `P−` → system star point | Low-side; 2-terminal SMD, tap sense at the pads; ±25 A ADC limit, target ≤20 A (about 2 W) |
 | R_SRP | 100 Ω | BMS side of shunt → `SRP` (pin 9) | Symmetrical twisted pair |
 | R_SRN | 100 Ω | Star side of shunt → `SRN` (pin 10) | Symmetrical twisted pair |
 | C_SR | 0.1 µF | `SRP` (pin 9) ↔ `SRN` (pin 10) | Differential, at the IC |
 
 The shunt must be the only path between BMS `P−` and the system star point;
-`VSS` connects at the star side. Verify whether the BMS has a separate charge
-port: if charge current does not pass `P−`, it bypasses the shunt.
+`VSS` and the Pi ground stay on the star side after the shunt. Connect `SRP` to
+the BMS `P−` side and `SRN` to the star side; in TI convention discharge reads
+negative in `Current()`. Verify whether the BMS has a separate charge port: if
+charge current does not pass `P−`, it bypasses the shunt. At 20 A the 5 mΩ
+shunt drops 100 mV and dissipates about 2 W (about 2.1 W at the calibrated
+effective resistance), so check its package rating and temperature rise; if a
+replacement is bought later for 50 A headroom, use a 1.5 mΩ FL-2 50A/75mV or a
+2 mΩ 4-terminal shunt and enable `SCALED` ×2.
 
 ### Raspberry Pi USB — LiDAR
 
@@ -398,11 +406,13 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
   (`/dev/i2c-1`), enabled by `dtparam=i2c_arm=on`, with SDA on header pin 3
   (GPIO2) and SCL on header pin 5 (GPIO3).
 - The gauge voltage divider is 1 MΩ from `P+`/`B+` to `BAT` (pin 4), 22 kΩ from
-  `BAT` to `VSS`, and 0.1 µF from `BAT` to `VSS`; calibrated
-  `Voltage Divider = 48256` at 10.00 V and 30.00 V.
+  `BAT` to `VSS`, and 0.1 µF from `BAT` to `VSS`; the replacement gauge is
+  calibrated to `Voltage Divider = 47700` (12.01 V and 42.00 V checked).
 - The gauge is bench-powered from the Pi 3V3 rail (final 3.3 V LDO from the
-  5.0 V branch pending); the 5 mΩ low-side shunt, 2 × 100 Ω and differential
-  0.1 µF are not fitted yet.
+  5.0 V branch pending); the salvaged 5 mΩ `R005` low-side shunt, 2 × 100 Ω and
+  differential 0.1 µF are fitted. Current is calibrated on a 1.003 A load
+  (`Current() = -1003` to `-1004 mA`); full-range and thermal checks are still
+  pending.
 - The ToF is fixed at 0x29 and never shares I2C1 with the BNO055.
 - The ToF module input is `VIN` from the fused 5.0 V LM2596HVS branch, not the
   Pico 3V3 rail; its 5-pin LDO output and the idle SDA/SCL levels must read

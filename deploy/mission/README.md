@@ -491,8 +491,9 @@ Run with the wheels lifted and the pack disconnect within reach.
   `install.sh`; the service opens it when `[lidar] enabled = true` and retries
   with backoff. An absent sensor only affects the LiDAR tile.
 - The BQ34Z100-G1 gauge is read only for the Settings card; the control loop
-  and the CRSF telemetry still use the Pico/mainboard battery path until the
-  shunt is fitted and gauge integration is designed.
+  and the CRSF telemetry still use the Pico/mainboard battery path. The 5 mΩ
+  shunt is fitted and current is calibrated at 1.003 A, but full-range
+  current/SOC validation and gauge integration are still pending.
 - `[recording] enabled = true` writes one JSONL run per service start under
   `/var/lib/xbot/runs` (about 200 MB per hour with the LiDAR spinning). It is off
   by default: enable it for a mapping run and copy the file off the Pi with

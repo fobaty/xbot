@@ -34,7 +34,7 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Mainboard (**donor**) | 1 | STM32F103RCT6, Cortex-M3 72 MHz, 256 KB flash, 48 KB RAM, 12 MOSFETs in two 3-phase bridges | FOC, current limits, power latch, telemetry |
 | Hub motor (**donor**) | 2 | Direct drive, about 350 W each, 3 hall sensors each, 6.5 in wheel | Drive and speed feedback |
 | Battery (**donor**) | 1 | 10s2p Li-ion, 36 V nominal, 42.0 V full, about 30 V cutoff, 4.4 A·h, ~158 W·h, integrated BMS | Energy |
-| Battery gauge (**added**) | 1 | TI BQ34Z100-G1, I²C `0x55` on the mission computer, external 1 MΩ / 22 kΩ divider, 5 mΩ low-side shunt planned | Coulomb counter and state-of-charge monitor for the 10s2p pack; monitor only, the BMS still protects and the Pico keeps voltage thresholds |
+| Battery gauge (**added**) | 1 | TI BQ34Z100-G1, I²C `0x55` on the mission computer, external 1 MΩ / 22 kΩ divider, salvaged 5 mΩ `R005` low-side shunt fitted | Coulomb counter and state-of-charge monitor for the 10s2p pack; monitor only, the BMS still protects and the Pico keeps voltage thresholds |
 | Power button (**donor**) | 1 | Momentary input, firmware-held latch on PA5 | Power on/off, not an emergency stop |
 | Charge port (**donor**) | 1 | BMS charge input plus charge-detect line on PA12 | Charging and interlock |
 | Pico 2 W (**added**) | 1 | RP2350, dual Cortex-M33 150 MHz with FPU, 520 KB SRAM, 4 MB flash, 2 UART + PIO, CYW43439 | Balance, arbitration, IMU, radio, links |
@@ -233,12 +233,16 @@ Pin assignment, resistor values and capacitor values are in
 [`wiring.md`](wiring.md#raspberry-pi-i2c--bq34z100-g1). Data Flash values,
 register access and calibration are in [`bq34z100.md`](bq34z100.md).
 
-Bench status: the gauge is wired to the Raspberry Pi I²C1 bus at `0x55`, its
-Data Flash is configured for 10s2p and sealed, and voltage is calibrated against
-a lab supply (10.00 V and 30.00 V). The mission service reads it for the
-Settings page card (`GET /api/gauge`). The 5 mΩ low-side shunt is not fitted
-yet, so current and state of charge are not calibrated, and Pico firmware does
-not consume the gauge.
+Bench status: the gauge is wired to the Raspberry Pi I²C1 bus at `0x55`. The
+original gauge's `BAT` input was damaged during bench work; a replacement
+BQ34Z100-G1 is fitted, its Data Flash is configured for 10s2p and sealed, and
+its voltage is calibrated against a lab supply (12.01 V and 42.00 V at no load,
+`Voltage Divider = 47700`). The mission service reads it for the Settings page
+card (`GET /api/gauge`). The salvaged 5 mΩ `R005` low-side shunt and its filter
+are fitted (target ≤20 A, ±25 A gauge range); current is calibrated and
+verified at 1.003 A (`Current() = -1003` to `-1004 mA`), while full-range
+current and state-of-charge accuracy remain unverified. Pico firmware does not
+consume the gauge yet.
 
 ## 6. Radio link
 
@@ -396,9 +400,10 @@ the strip at a full 5.0 V with GP6 data direct.
 Detailed configuration and calibration: [`bq34z100.md`](bq34z100.md).
 
 - [x] I²C bus 1 is enabled and the BQ34Z100-G1 answers at `0x55` (`i2cdetect -y 1`).
-- [x] Data Flash is configured for 10s2p (4400 mAh, 158 W·h, Qmax 4400 mAh, 5 mΩ CC Gain/Delta) and sealed.
-- [x] External divider 1 MΩ / 22 kΩ is installed and voltage is calibrated: 10.00 V reads 10.00 V and 30.00 V reads 30.00 V (`Voltage Divider = 48256`).
-- [ ] Fit the 5 mΩ low-side shunt, verify the BMS charge-path topology and calibrate CC Gain/CC Delta under a known load.
+- [x] Data Flash is configured for 10s2p (4400 mAh, 158 W·h, Qmax 4400 mAh, `CC Gain = 0.900622` Xemics `80 66 8f 2d`, `CC Delta = 1072406.25` Xemics `95 02 e8 b2`, `Voltage Divider = 47700`, `Flash Update OK Cell Volt = 2935`) and sealed.
+- [x] External divider 1 MΩ / 22 kΩ is installed and voltage is calibrated on the replacement gauge: 12.01 V reads 12.01 V and 42.00 V reads 42.000 V at no load (`Voltage Divider = 47700`).
+- [x] Fit the salvaged 5 mΩ `R005` low-side shunt and calibrate current at 1.003 A (`Current() = -1003` to `-1004 mA`).
+- [ ] Verify the BMS charge-path topology and check full-range current calibration and shunt temperature rise at higher load (target ≤20 A).
 - [ ] Connect the divider to the pack `P+`/`B+` and confirm `Voltage()` tracks a multimeter at full charge.
 - [x] Show live gauge registers in the mission service Settings page (`GET /api/gauge`).
 - [ ] Integrate gauge readings into Pico telemetry and the drive/safety path.
