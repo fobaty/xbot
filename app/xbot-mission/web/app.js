@@ -41,6 +41,7 @@ const ui = {
   recChip: el("rec-chip"),
   packVoltage: el("pack-voltage"),
   packCurrent: el("pack-current"),
+  packCurrentUnit: el("pack-current-unit"),
   stop: el("stop"),
   logout: el("logout"),
   arm: el("arm"),
@@ -3424,18 +3425,31 @@ async function refreshGauge() {
 
 // The header readout mirrors the gauge snapshot on every view; the Settings
 // controls keep their own formatting and the chart is still fetched only there.
+const HIGH_CURRENT_MA = 10000;
+
+function formatPackCurrent(ma) {
+  if (Math.abs(ma) >= HIGH_CURRENT_MA) {
+    const amps = ma / 1000;
+    return [`${amps > 0 ? "+" : ""}${amps.toFixed(1)}`, "A"];
+  }
+  const milliamps = Math.round(ma);
+  return [`${milliamps > 0 ? "+" : ""}${milliamps}`, "mA"];
+}
+
 function renderPackReadout(readings) {
   const voltage = readings.voltageMv / 1000;
-  const current = readings.currentMa / 1000;
-  ui.packVoltage.textContent = `${voltage.toFixed(2)} V`;
+  const [currentText, currentUnit] = formatPackCurrent(readings.currentMa);
+  ui.packVoltage.textContent = voltage.toFixed(2);
   ui.packVoltage.className = snapshot ? batteryClass(voltage, snapshot.limits) : "";
-  ui.packCurrent.textContent = `${current > 0 ? "+" : ""}${current.toFixed(2)} A`;
+  ui.packCurrent.textContent = currentText;
+  ui.packCurrentUnit.textContent = currentUnit;
 }
 
 function clearPackReadout() {
   ui.packVoltage.textContent = "--";
   ui.packVoltage.className = "";
   ui.packCurrent.textContent = "--";
+  ui.packCurrentUnit.textContent = "mA";
 }
 
 function renderGauge(data) {
@@ -3552,7 +3566,7 @@ async function refreshGaugeHistory() {
 // plot made a 12 V line and a near-zero amp line overlap. Both panels live in
 // the same horizontal scroller so their time axes stay aligned.
 const GAUGE_CHART = {
-  left: 50,
+  left: 58,
   right: 12,
   pxPerHour: 180,
   voltage: { height: 100, top: 20, plot: 70 },
@@ -3740,9 +3754,9 @@ function drawGaugeChart(data) {
     GAUGE_CHART.current,
     {
       ...shared,
-      title: "current",
+      title: "current (mA)",
       color: "#ffb020",
-      format: (ma) => `${ma >= 0 ? "+" : ""}${(ma / 1000).toFixed(2)}A`,
+      format: (ma) => `${ma >= 0 ? "+" : ""}${Math.round(ma)} mA`,
       showTime: true,
     },
   );

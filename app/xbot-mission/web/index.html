@@ -37,9 +37,13 @@
         <span id="sleep-chip" class="chip" hidden>SLEEP</span>
       </div>
       <span class="pack" title="Pack voltage and current from the BQ34Z100-G1 gauge; the voltage warn and stop limits come from robot.toml">
-        <span class="muted">PACK</span>
-        <b id="pack-voltage">--</b>
-        <b id="pack-current">--</b>
+        <span class="pack-label">PACK</span>
+        <span class="pack-cell" title="Pack voltage">
+          <b id="pack-voltage">--</b><span class="pack-unit">V</span>
+        </span>
+        <span class="pack-cell" title="Pack current; positive is charging">
+          <b id="pack-current">--</b><span id="pack-current-unit" class="pack-unit">mA</span>
+        </span>
       </span>
       <div class="top-actions">
         <button id="settings" class="ghost" type="button">Settings</button>
