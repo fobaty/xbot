@@ -241,9 +241,9 @@ resistors (12.02 V and 42.05 V at no load, `Voltage Divider = 46581`). The
 divider is now connected to the pack `P+`/`B+` and measures the real battery.
 The gauge itself is still supplied from the Pi 3V3 rail; its own 3.3 V LDO
 directly from the battery is planned. The mission service reads it for the
-Settings page card (`GET /api/gauge`). The salvaged 5 mΩ `R005` low-side shunt
-and its filter
-are fitted (target ≤20 A, ±25 A gauge range); current was calibrated at
+header and Settings card (`GET /api/gauge`), keeps a 12-hour history and embeds
+a fresh reading in the journal. The salvaged 5 mΩ `R005` low-side shunt and its
+filter are fitted (target ≤20 A, ±25 A gauge range); current was calibrated at
 1.002 A (`Current() = -1001 mA` at 41.94 V) after the shunt and filter were
 re-soldered with the same values, and zero-load `Current()` is `0 mA`, while full-range
 current and state-of-charge accuracy remain unverified. Pico firmware does not
@@ -411,5 +411,5 @@ Detailed configuration and calibration: [`bq34z100.md`](bq34z100.md).
 - [ ] Verify the BMS charge-path topology and check full-range current calibration and shunt temperature rise at higher load (target ≤20 A).
 - [x] Connect the divider to the pack `P+`/`B+` and read the real pack voltage (`Voltage()` follows the battery, not a bench supply).
 - [ ] Confirm `Voltage()` tracks a multimeter at full charge.
-- [x] Show live gauge registers in the mission service Settings page (`GET /api/gauge`).
-- [ ] Integrate gauge readings into Pico telemetry and the drive/safety path.
+- [x] Show live gauge registers in the header and Settings page (`GET /api/gauge`), a 12-hour voltage/current history (`GET /api/gauge/history`) and a fresh reading in the 1 Hz mission journal.
+- [ ] Decide whether gauge SOC enters Pico telemetry as a monitor value; it must stay outside the drive and safety path.

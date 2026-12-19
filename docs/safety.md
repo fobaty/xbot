@@ -155,6 +155,16 @@ Because the codes are learned patterns rather than measurements, their timings
 `xbot-core::indicator` and documented in `wiring.md`. Only the motion threshold,
 blink period and brightness come from `[indicator]` in `robot.toml`.
 
+## Pack gauge
+
+The BQ34Z100-G1 on the mission computer's I2C1 bus is a monitor, not a safety
+device. Its voltage, current, state of charge and flags never gate an arm
+request or a setpoint, never raise or lower a limit, and never replace the BMS
+or the Pico voltage thresholds in `robot.toml`. A missing, stale or failed gauge
+leaves balance and mission control unaffected; only the header readout, Settings
+card, history chart and journal energy totals lose their source. The gauge
+details are in [`bq34z100.md`](bq34z100.md).
+
 ## Faults
 
 Every fault carries a severity, a fault code and a monotonic timestamp.

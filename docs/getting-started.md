@@ -6,7 +6,7 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (updated 2026-12-14).** The robot balances and drives on the
+**Current state (updated 2026-12-19).** The robot balances and drives on the
 bench. The STM32F103 tree builds, is flashed and read-back-verified, and runs the
 patched `SPD_MODE` build with tank steering; its serial link, wheel feedback and
 non-blocking enable cue all work on the bench. The Pico `core/` and `fw/codec/`
@@ -22,7 +22,12 @@ The angle loop is a PI with `tilt_kd = 0.001`; the outer speed loop is
 proportional with a standstill-only trim integrator (`speed_kp = 0.008`,
 `speed_ki = 0.001`) and a bounded drive-load integrator that builds extra lean
 while the stick is off-centre (`drive_ki = 0.005`, `drive_integral_limit = 0.6`);
-§9 records why. Every powered step still requires explicit approval.
+§9 records why. A TI BQ34Z100-G1 pack gauge on Pi I2C1 (`0x55`) is configured
+for 10s2p and sealed; its divider and shunt are calibrated, and the mission
+service shows live voltage, current, SOC, temperature and flags in the header
+and Settings card, with a 12-hour history and journal energy totals. It is a
+monitor only: it does not arm, gate a setpoint or replace the BMS and Pico
+voltage limits. Every powered step still requires explicit approval.
 
 The current frozen pair is `v0.03`; `v0.01` remains the first working pair for
 rollback and reproduction. Images, hashes and the exact flash procedure are in
@@ -517,5 +522,6 @@ heartbeat lapse.
 | Pins, cables, pads, voltages | `docs/wiring.md` |
 | State machine, watchdog chain, fault rules | `docs/safety.md` |
 | Audio rate, VAD gate, clip cap, noise thresholds | `robot.toml [audio]`; the ALSA device is `mission.toml [audio]` |
+| Gauge I2C device and address | `mission.toml [gauge]`; register, Data Flash and calibration facts in `docs/bq34z100.md` |
 | Hardware identity and inventory | `docs/hardware.md`, `docs/bom.md` |
 | Fork branch, snapshot hashes and refresh | `firmware/stm32f103/SOURCES.md` |

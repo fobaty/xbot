@@ -487,8 +487,8 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Pico refuses ARM | Page names the rejection (gains, home, tilt, stale sensor, other authority) |
 | Service restart | Page reconnects; robot is not armed automatically |
 | Microphone absent with `[audio] enabled = true` | Card shows `error` with the `arecord` reason and retries; balance and mission control unaffected |
-| Battery gauge absent or disabled | Settings gauge card shows `error` with the device/address and I2C reason; balance and mission control unaffected |
-| Battery gauge present | Settings gauge card shows voltage, current, average current, SOC, remaining/full capacity, temperature and decoded flags, refreshed every 2 s while Settings is open |
+| Battery gauge absent or disabled | Header and Settings gauge card show `error` with the device/address and I2C reason; balance and mission control unaffected |
+| Battery gauge present | Header and Settings gauge card show voltage, current, average current, SOC, remaining/full capacity, temperature and decoded flags, refreshed every 2 s while the page is visible |
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |
 | Noise log running | One CSV row per second with the Pi's local time; a loud event adds a clip under `recordings/noise`, pruned separately from the request clips |
 | Service restart while logging | Earlier rows stay in the CSV, but the page loses the session name; start a new log |
@@ -509,16 +509,18 @@ Run with the wheels lifted and the pack disconnect within reach.
   once at boot. `xbot-wifi-watchdog.service` only fails over from station to
   hotspot, never back: restart `xbot-wifi` after moving the robot to another
   network.
-- The page is served over plain HTTP on a local network. Anyone with the
-  password can drive while the robot is mission-armed; keep the AP password and
-  web password secret and disconnect the pack for emergencies.
+- The page is served over HTTPS with a local CA on port 443. Anyone with the
+  password on a client that trusts the CA can drive while the robot is
+  mission-armed; keep the AP password, web password and CA key secret and
+  disconnect the pack for emergencies.
 - The LiDAR adapter gets `/dev/xbot-lidar` from a udev rule installed by
   `install.sh`; the service opens it when `[lidar] enabled = true` and retries
   with backoff. An absent sensor only affects the LiDAR tile.
-- The BQ34Z100-G1 gauge is read only for the Settings card; the control loop
-  and the CRSF telemetry still use the Pico/mainboard battery path. The 5 mΩ
-  shunt is fitted and current is calibrated at 1.002 A, but full-range
-  current/SOC validation and gauge integration are still pending.
+- The BQ34Z100-G1 gauge is a monitor read for the header and Settings card, the
+  12-hour history and the journal's energy totals; the control loop and the CRSF
+  telemetry still use the Pico/mainboard battery path. The 5 mΩ shunt is fitted
+  and current is calibrated at 1.002 A, but full-range current/SOC validation
+  and Pico gauge integration are still pending.
 - `[recording] enabled = true` writes one JSONL run per service start under
   `/var/lib/xbot/runs` (about 200 MB per hour with the LiDAR spinning). It is off
   by default: enable it for a mapping run and copy the file off the Pi with

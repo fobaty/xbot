@@ -60,10 +60,13 @@ rejects the old 31-byte one; `v0.1.8` clears that rejection once frames decode
 again instead of keeping the prompt on screen.
 
 `main` is ahead of that frozen pair. It adds the SWD and mainboard diagnostics in
-the mission service (now 0.1.12), the forward ToF assist described in section T,
+the mission service (now 0.1.34), the forward ToF assist described in section T,
 the motion indicator in section L, a bounded I2C access in the BNO055 task so a
-stuck bus re-probes instead of freezing the gyro, and the Rust FOC port beside
-the C tree. None of that is in a frozen release yet.
+stuck bus re-probes instead of freezing the gyro, the read-only BQ34Z100-G1 pack
+gauge in section B, the unified mission journal with gauge history, the
+capture-only audio and noise log in [`voice.md`](voice.md), HTTPS with a local
+CA, and the Rust FOC port beside the C tree. None of that is in a frozen release
+yet.
 
 ## Milestones
 
@@ -78,6 +81,7 @@ the C tree. None of that is in a frozen release yet.
 | G5 | LiDAR mapping and waypoint navigation with manual takeover | N1–N7 |
 | G6 | Mission sleep/wake and power-cut resilience | W4–W6 |
 | G7 | Compute upgrade decision if Zero 2 W is saturated | N4, N7 |
+| G8 | Pack gauge monitor in the header and Settings, 12-hour history and journal energy totals | B1–B4 |
 
 ## R — Radio control
 
@@ -162,6 +166,32 @@ firewall owns the policy; the AP subnet is `192.168.11.0/24`. `install.sh`
 prepares NetworkManager, writes `/etc/xbot/network.conf`, enables both units and
 starts them. The implementation is independent and no sibling project is a build
 dependency.
+
+## B — Battery gauge (BQ34Z100-G1)
+
+Goal: a TI BQ34Z100-G1 coulomb counter reports pack voltage, current, state of
+charge, temperature and flags from the mission computer, without entering the
+control or safety path. The BMS still protects the pack and the Pico still owns
+the voltage thresholds in `robot.toml`. Facts are owned by
+[`bq34z100.md`](bq34z100.md), pins by [`wiring.md`](wiring.md), and inventory by
+[`hardware.md`](hardware.md) and [`bom.md`](bom.md).
+
+The gauge is monitor-only: no reading may arm the robot, gate a setpoint or
+raise/lower a limit. A missing or failed gauge leaves balance and mission
+control unaffected.
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| B1 | Wire the gauge to Pi I2C1 `0x55` with the 1 MΩ / 22 kΩ divider and the salvaged 5 mΩ low-side shunt and filter | done | `i2cdetect -y 1` answers `0x55`; pin, divider, shunt and decoupling rows are recorded in `wiring.md` and `bom.md` |
+| B2 | Configure Data Flash for 10s2p (4400 mAh, 158 W·h, Qmax, voltage divider, CC gain/delta), calibrate voltage and current, and seal | done: voltage and current calibrated after the divider and shunt re-solder; full-range and SOC validation pending | Readback matches Section 5.1 of `bq34z100.md`; `Control(0x0000)` reports sealed; voltage tracks a multimeter at two no-load points and current tracks a known load |
+| B3 | Read the gauge in the mission service and show it in the header and Settings card through `GET /api/gauge` | done | Voltage, current, average current, SOC, remaining/full capacity, temperature and decoded flags appear; a missing gauge reports an error without affecting control |
+| B4 | Keep a 12-hour voltage/current history and embed a fresh gauge reading in the unified 1 Hz mission journal | done | `GET /api/gauge/history` downsamples the ring to 900 points; `GET /api/log/history` reports per-mode energy and charge only while the reading is fresh |
+| B5 | Validate full-charge voltage, the BMS charge path, full-range current, shunt temperature and SOC/capacity accuracy | planned | A 42 V full-charge reading matches a multimeter; charge current flows through the shunt or the bypass is documented; a ≤20 A load is within tolerance and the shunt stays inside its thermal rating |
+| B6 | Power the gauge from its own 3.3 V LDO directly from the battery instead of the Pi 3V3 rail | planned | Gauge supply is independent of the Pi rail; `wiring.md` and `hardware.md` drop the temporary wording |
+| B7 | Decide whether gauge SOC enters Pico telemetry as a monitor value | backlog | The decision is recorded in `protocol.md` and `safety.md`; any such value stays display-only and never gates an arm request or setpoint |
+
+B1–B4 are implemented and host-tested; B5 is the remaining bench evidence. B7
+is not a control-path task and must not create a second battery authority.
 
 ## A — Mission automation and application catalog
 

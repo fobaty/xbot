@@ -10,7 +10,7 @@ USB ──CDC-ACM────────────────┼──> Pico
 RPi ──PIO UART───────────────┘         │
   ├── web UI / AP+STA                  └──> telemetry / blackbox / defmt
   └── LiDAR (USB) · maps · navigation · I2S mic (capture, noise log)
-  └── BQ34Z100-G1 pack gauge (I2C1, 0x55; Settings card only)
+  └── BQ34Z100-G1 pack gauge (I2C1, 0x55; monitor only)
 ```
 
 The Pico is the only real-time bridge and safety authority. It runs the
@@ -30,15 +30,15 @@ assist, not a safety-rated interlock: it may only remove forward motion, never
 arm, raise a limit or disable balancing, and a missing or stale frame opens it.
 
 A TI BQ34Z100-G1 coulomb counter is on the mission computer's I2C1 bus at
-`0x55`; the Settings card shows its live voltage, current, state of charge,
-temperature and flags through `GET /api/gauge`, plus a 12-hour voltage/current
-history at `GET /api/gauge/history` recorded by a 5 s background sampler. It is
-a monitor only: it does
-not replace the BMS or the Pico voltage limits, and its readings are not yet in
-Pico telemetry or control ([`bq34z100.md`](bq34z100.md)). The durable mission
-log under `[logging] directory` embeds a fresh gauge reading in its 1 Hz
-unified sample and integrates discharge energy into per-mode totals for
-analysis (`GET /api/log/history`).
+`0x55`; the header readout and Settings card show its live voltage, current,
+state of charge, temperature and flags through `GET /api/gauge`, plus a
+12-hour voltage/current history at `GET /api/gauge/history` recorded by a 5 s
+background sampler. It is a monitor only: it does not replace the BMS or the
+Pico voltage limits, and its readings are not yet in Pico telemetry or control
+([`bq34z100.md`](bq34z100.md)). The durable mission log under
+`[logging] directory` embeds a fresh gauge reading in its 1 Hz unified sample
+and integrates discharge energy into per-mode totals for analysis
+(`GET /api/log/history`).
 
 One WS2812B pixel on GP6 (PIO0 state machine 2, one DMA channel) carries motion
 and status. It is the only output besides the motor command and it is strictly
@@ -54,7 +54,7 @@ setpoint, a limit or the arm decision.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested; owns the ToF gate |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
-| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL mission journal, LiDAR USB task, in-process navigation pump, capture-only audio and noise log |
+| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI over TLS, UART transport, mission deadman, JSONL mission journal, read-only BQ34Z100-G1 gauge, LiDAR USB task, in-process navigation pump, capture-only audio and noise log |
 | `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
 | `xbot-lidar` | `app/xbot-lidar/` | I/O-free STL-27L frame parser and revolution builder; no dependencies, `forbid(unsafe_code)` |
 | `xbot-nav-core` | `app/xbot-nav-core/` | I/O-free odometry, scan matching, occupancy map, localisation, planning and following; no dependencies, `forbid(unsafe_code)` |
@@ -127,6 +127,9 @@ authority boundary a compile-time property rather than a convention.
   explicit overflow policy.
 - Assistive sensors may only remove motion. The forward ToF gate clamps speed
   after arbitration; it never adds motion, arms the robot or widens a limit.
+- The pack gauge is monitor-only. No gauge reading may gate an arm request, a
+  setpoint or a safety limit; the BMS and the Pico voltage thresholds remain
+  authoritative.
 - Validate before applying: length → version → CRC → sequence → age → range.
 - No blocking I/O, logging or flash writes in the balance path (period in
   `robot.toml`). Use deferred

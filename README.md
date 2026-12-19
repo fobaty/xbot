@@ -54,6 +54,7 @@ Added to the robot:
 | 360° LiDAR | LDROBOT STL-27L (D800) with CP2102 adapter, 921 600 8N1 | Scan source for mapping and waypoint navigation on the mission computer; perception only, never in the balance path |
 | DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module, indicator strip and LiDAR adapter; everything except the mainboard |
 | Mission computer | Raspberry Pi Zero 2 W | Wi-Fi access point or router client, web UI, mission link, LiDAR ingest, offline mapping and navigation, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
+| Battery gauge | TI BQ34Z100-G1, I²C `0x55` on the Pi I2C1 bus, 1 MΩ / 22 kΩ divider and salvaged 5 mΩ low-side shunt | Pack voltage, current, state of charge, temperature and flags in the header and Settings card, plus a 12-hour history and journal energy totals; monitor only, never in the control or safety path |
 
 The transmitter and receiver must be bound on the same ExpressLRS major version.
 The radio is a command and arming input, not a safety path. Full specifications
@@ -75,6 +76,7 @@ flowchart TB
     OP["Operator<br/>phone, tablet or PC"]
     LIDAR["STL-27L LiDAR<br/>Pi USB OTG"]
     PC["Raspberry Pi Zero 2 W<br/>mission computer · web UI<br/>LiDAR ingest, mapping, navigation"]
+    GAUGE["BQ34Z100-G1<br/>pack gauge · I2C1 0x55"]
 
     OP -->|"Wi-Fi · browser"| PC
     TX -->|"2.4 GHz · RC"| RX
@@ -82,6 +84,7 @@ flowchart TB
     IMU -->|"I2C1"| PICO
     TOF -->|"I2C0 · 4×4"| PICO
     LIDAR -->|"USB · 921 600 8N1 scans"| PC
+    GAUGE -.->|"I2C1 · monitor only"| PC
     PC -->|"PIO UART · setpoints, arm heartbeat, stop"| PICO
     PICO -->|"UART0 · commands"| MCU
     MCU -->|"hall feedback"| PICO
@@ -101,9 +104,11 @@ stick. The LiDAR is perception only: a missing sensor, stale scan, refused match
 or lost link yields zero setpoints, and neither the sensor nor the navigator can
 arm the robot or enter the balance loop. Recordings become maps offline with
 `xbot-map`; there is no live mapping mode. A TI BQ34Z100-G1 pack gauge on the
-Pi I2C bus reports live voltage, current, state of charge, temperature and
-flags in the Settings page; it is a monitor only and does not feed the control
-or safety path yet.
+Pi I2C1 bus (dashed in the diagram) reports live voltage, current, state of
+charge, temperature and flags in the header and Settings card, keeps a 12-hour
+history and feeds the mission journal's energy totals. It is a monitor only:
+its readings never arm the robot, gate a setpoint or replace the BMS and Pico
+voltage limits.
 
 ![XBOT mission console in a browser](docs/images/xbot-mission.png)
 
@@ -154,6 +159,7 @@ outside the control path; the code table is in
 | Every tunable number, limit and period | `robot.toml` |
 | Every byte on a wire | `docs/protocol.md` |
 | LiDAR sensor, protocol and driver | `docs/lidar.md` |
+| Battery gauge registers, Data Flash and calibration | `docs/bq34z100.md` |
 | Inventory identity and specs | `docs/hardware.md` |
 | Safety state machine and watchdog chain | `docs/safety.md` |
 

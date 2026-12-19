@@ -162,7 +162,7 @@ reads 36.6 V. Both frames are sent every `[radio] telemetry_period_ms`. The
 battery frame is omitted while mainboard feedback is stale, so a frozen pack
 voltage never looks live on the transmitter. Remaining charge is still the
 linear estimate between `[voltage] full_v` and `stop_v`: a BQ34Z100-G1 coulomb
-counter is read by the mission service for the Settings page
+counter is read by the mission service for the header and Settings card
 ([`bq34z100.md`](bq34z100.md)), but it is not integrated into this telemetry
 path yet, so the value sags under load and decides nothing. Consumed capacity
 accumulates from the two motor currents and resets on reboot. Link quality is
