@@ -210,7 +210,7 @@ chosen path must prevent driving away with the cable attached.
 | Item | Requirement | Reason |
 |---|---|---|
 | DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF, WS2812B strip and the LiDAR adapter; everything except the mainboard |
-| Battery gauge supply | 3.3 V from the Raspberry Pi 3V3 rail on the bench; dedicated 3.3 V LDO from the fused 5.0 V branch planned | BQ34Z100-G1 `REGIN`/`CE`; temporary bench wiring, not final |
+| Battery gauge supply | 3.3 V from the Raspberry Pi 3V3 rail for now; dedicated 3.3 V LDO directly from the battery planned | BQ34Z100-G1 `REGIN`/`CE`; temporary wiring, not final |
 
 The buck is the only supply for added electronics. The STM32F103 mainboard stays
 on the pack directly, as in the donor. Because the Pico and the mission computer
@@ -238,8 +238,11 @@ original gauge's `BAT` input was damaged during bench work; a replacement
 BQ34Z100-G1 is fitted, its Data Flash is configured for 10s2p and sealed, and
 its voltage is calibrated against a lab supply after re-soldering the divider
 resistors (12.02 V and 42.05 V at no load, `Voltage Divider = 46581`). The
-mission service reads it for the Settings page
-card (`GET /api/gauge`). The salvaged 5 mΩ `R005` low-side shunt and its filter
+divider is now connected to the pack `P+`/`B+` and measures the real battery.
+The gauge itself is still supplied from the Pi 3V3 rail; its own 3.3 V LDO
+directly from the battery is planned. The mission service reads it for the
+Settings page card (`GET /api/gauge`). The salvaged 5 mΩ `R005` low-side shunt
+and its filter
 are fitted (target ≤20 A, ±25 A gauge range); current was calibrated at
 1.002 A (`Current() = -1001 mA` at 41.94 V) after the shunt and filter were
 re-soldered with the same values, and zero-load `Current()` is `0 mA`, while full-range
@@ -406,6 +409,7 @@ Detailed configuration and calibration: [`bq34z100.md`](bq34z100.md).
 - [x] External divider 1 MΩ / 22 kΩ is installed and voltage is calibrated after re-soldering the divider resistors: 12.02 V reads 12.020 V and 42.05 V reads 42.134 V at no load (`Voltage Divider = 46581`).
 - [x] Fit the salvaged 5 mΩ `R005` low-side shunt; calibrated at 1.003 A, then re-soldered with the same values and recalibrated at 1.002 A (`Current() = -1001 mA`, zero-load `0 mA`).
 - [ ] Verify the BMS charge-path topology and check full-range current calibration and shunt temperature rise at higher load (target ≤20 A).
-- [ ] Connect the divider to the pack `P+`/`B+` and confirm `Voltage()` tracks a multimeter at full charge.
+- [x] Connect the divider to the pack `P+`/`B+` and read the real pack voltage (`Voltage()` follows the battery, not a bench supply).
+- [ ] Confirm `Voltage()` tracks a multimeter at full charge.
 - [x] Show live gauge registers in the mission service Settings page (`GET /api/gauge`).
 - [ ] Integrate gauge readings into Pico telemetry and the drive/safety path.

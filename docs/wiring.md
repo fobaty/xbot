@@ -45,7 +45,7 @@ load:
 | Forward ToF (VL53L5CX) | 5.0 V buck rail (`VIN`, module LDO) |
 | Smart LED strip (WS2812B) | 5.0 V buck rail (`VDD`) through a silicon diode; data direct from GP6 |
 | LiDAR STL-27L | 5.0 V buck rail through the Pi USB port (adapter VBUS) |
-| BQ34Z100-G1 battery gauge | Raspberry Pi 3V3 rail on the bench (temporary); 3.3 V LDO from the fused 5.0 V branch planned |
+| BQ34Z100-G1 battery gauge | Raspberry Pi 3V3 rail (temporary); 3.3 V LDO directly from the battery planned |
 
 The buck branch is fused at 2 A. The 12/15 V conductor in each 4-pin hoverboard
 cable stays insulated and is never used as a module or logic supply. The Pico
@@ -266,7 +266,7 @@ the Pico telemetry and control path.
 | 3 | GPIO2 | I2C1 SDA | P3/SDA (14) | 3.3 V logic |
 | 5 | GPIO3 | I2C1 SCL | P4/SCL (13) | 3.3 V logic |
 | 6 | GND | Ground | VSS (8) | Battery star point after the shunt |
-| Pi 3V3 | — | 3.3 V supply | REGIN (6), CE (5) | Temporary bench branch from the Pi 3V3 rail; final 3.3 V LDO from the 5.0 V branch planned |
+| Pi 3V3 | — | 3.3 V supply | REGIN (6), CE (5) | Temporary branch from the Pi 3V3 rail; final 3.3 V LDO directly from the battery planned |
 
 Gauge support connections:
 
@@ -408,9 +408,9 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
 - The gauge voltage divider is 1 MΩ from `P+`/`B+` to `BAT` (pin 4), 22 kΩ from
   `BAT` to `VSS`, and 0.1 µF from `BAT` to `VSS`; the replacement gauge is
   calibrated to `Voltage Divider = 46581` (12.02 V and 42.05 V checked).
-- The gauge is bench-powered from the Pi 3V3 rail (final 3.3 V LDO from the
-  5.0 V branch pending); the salvaged 5 mΩ `R005` low-side shunt, 2 × 100 Ω and
-  differential 0.1 µF are fitted. Current was calibrated at 1.002 A
+- The gauge is temporarily powered from the Pi 3V3 rail (final 3.3 V LDO
+  directly from the battery pending); the salvaged 5 mΩ `R005` low-side shunt,
+  2 × 100 Ω and differential 0.1 µF are fitted. Current was calibrated at 1.002 A
   (`Current() = -1001 mA` at 41.94 V) after the shunt and filter were
   re-soldered with the same values, and zero-load `Current()` reads `0 mA`;
   full-range and thermal checks are still pending.
