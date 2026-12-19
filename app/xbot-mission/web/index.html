@@ -345,13 +345,6 @@
               <option value="5">Last 5 min</option>
               <option value="custom">Custom…</option>
             </select>
-            <label for="gauge-detail">Detail</label>
-            <select id="gauge-detail">
-              <option value="60">Compact</option>
-              <option value="180" selected>Normal</option>
-              <option value="360">High</option>
-              <option value="720">Very high</option>
-            </select>
             <div id="gauge-range-custom" class="gauge-range-custom hidden">
               <input id="gauge-range-from" type="datetime-local" aria-label="Period start">
               <span class="muted">–</span>
@@ -363,11 +356,6 @@
             <div id="gauge-chart-scroll" class="gauge-chart-scroll">
               <canvas id="gauge-voltage-chart" aria-label="Battery voltage history"></canvas>
               <canvas id="gauge-current-chart" aria-label="Battery current history"></canvas>
-            </div>
-            <div class="gauge-scroll-row">
-              <button id="gauge-latest" class="ghost small" type="button">Latest</button>
-              <input id="gauge-chart-slider" type="range" min="0" max="0" value="0" step="1" aria-label="Scroll voltage and current history through time">
-              <span id="gauge-window" class="muted small">--</span>
             </div>
           </div>
           <p id="gauge-history-note" class="muted small">No history yet.</p>

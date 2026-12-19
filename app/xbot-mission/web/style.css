@@ -592,7 +592,7 @@ input:focus, select:focus, button:focus-visible {
   gap: 10px;
 }
 .network-card { grid-area: network; }
-.gauge-card { grid-area: gauge; }
+.gauge-card { grid-area: gauge; grid-template-columns: minmax(0, 1fr); }
 .radio-card { grid-area: radio; }
 .mb-card { grid-area: mb; }
 .swd-card { grid-area: swd; }
@@ -666,7 +666,7 @@ input:focus, select:focus, button:focus-visible {
 #noise-chart-note { margin: 0 0 8px; }
 .noise-library { display: grid; gap: 6px; min-width: 0; margin-top: 12px; }
 .noise-list-tools { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.gauge-history { display: grid; gap: 5px; min-width: 0; margin-top: 12px; }
+.gauge-history { display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px; min-width: 0; margin-top: 12px; }
 .gauge-history .sub-head { margin-top: 0; padding-top: 8px; }
 .gauge-range {
   display: flex;
@@ -691,11 +691,14 @@ input:focus, select:focus, button:focus-visible {
   min-width: 0;
   max-width: 100%;
 }
-.gauge-chart { min-width: 0; }
+.gauge-chart { min-width: 0; max-width: 100%; }
 .gauge-chart-scroll,
 .log-chart-scroll {
   overflow-x: auto;
   overflow-y: hidden;
+  width: 100%;
+  max-width: 100%;
+  min-width: 0;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: #0a1016;
@@ -711,30 +714,6 @@ input:focus, select:focus, button:focus-visible {
 .gauge-chart-scroll::-webkit-scrollbar { height: 10px; }
 .gauge-chart-scroll::-webkit-scrollbar-track { background: #0a1016; }
 .gauge-chart-scroll::-webkit-scrollbar-thumb { background: #33465c; border-radius: 5px; }
-.gauge-scroll-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  margin-top: 6px;
-}
-.gauge-scroll-row input[type="range"] {
-  flex: 1 1 auto;
-  min-width: 0;
-  min-height: 24px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  accent-color: var(--accent);
-  cursor: ew-resize;
-}
-.gauge-scroll-row button { flex: 0 0 auto; }
-#gauge-window {
-  flex: 0 0 auto;
-  font-family: ui-monospace, monospace;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
 #gauge-history-note { margin: 0; }
 .log-history { display: grid; gap: 6px; min-width: 0; }
 .log-range { margin-top: 2px; }

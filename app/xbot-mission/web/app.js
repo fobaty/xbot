@@ -187,11 +187,7 @@ const ui = {
   gaugeVoltageChart: el("gauge-voltage-chart"),
   gaugeCurrentChart: el("gauge-current-chart"),
   gaugeChartScroll: el("gauge-chart-scroll"),
-  gaugeChartSlider: el("gauge-chart-slider"),
-  gaugeLatest: el("gauge-latest"),
-  gaugeWindow: el("gauge-window"),
   gaugeRange: el("gauge-range"),
-  gaugeDetail: el("gauge-detail"),
   gaugeRangeCustom: el("gauge-range-custom"),
   gaugeRangeFrom: el("gauge-range-from"),
   gaugeRangeTo: el("gauge-range-to"),
@@ -287,7 +283,6 @@ let gaugeHistoryData = null;
 let gaugeHistoryFromMs = null;
 let gaugeHistoryToMs = null;
 let gaugeChartFollow = true;
-let gaugeChartMeta = null;
 // The capture status is polled while Settings is open; a record request holds
 // this flag so a second click cannot race the one-clip-at-a-time backend.
 let audioInFlight = false;
@@ -3278,20 +3273,6 @@ function bindEvents() {
     const scroll = ui.gaugeChartScroll;
     gaugeChartFollow =
       scroll.scrollLeft + scroll.clientWidth >= scroll.scrollWidth - 8;
-    syncGaugeSlider();
-  });
-  ui.gaugeChartSlider.addEventListener("input", () => {
-    const scroll = ui.gaugeChartScroll;
-    scroll.scrollLeft = Number(ui.gaugeChartSlider.value);
-    gaugeChartFollow =
-      scroll.scrollLeft + scroll.clientWidth >= scroll.scrollWidth - 8;
-    updateGaugeWindow();
-  });
-  ui.gaugeLatest.addEventListener("click", () => {
-    const scroll = ui.gaugeChartScroll;
-    gaugeChartFollow = true;
-    scroll.scrollLeft = scroll.scrollWidth;
-    syncGaugeSlider();
   });
   ui.gaugeRange.addEventListener("change", () => {
     if (ui.gaugeRange.value === "custom") {
@@ -3302,10 +3283,6 @@ function bindEvents() {
     gaugeHistoryFromMs = null;
     gaugeHistoryToMs = null;
     gaugeChartFollow = true;
-    refreshGaugeHistory();
-  });
-  ui.gaugeDetail.addEventListener("change", () => {
-    if (gaugeHistoryData) drawGaugeChart(gaugeHistoryData);
     refreshGaugeHistory();
   });
   ui.gaugeRangeApply.addEventListener("click", () => {
@@ -3594,51 +3571,16 @@ function localDateTimeValue(ms) {
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
 
-function gaugePxPerHour() {
-  return Number(ui.gaugeDetail.value) || GAUGE_CHART.defaultPxPerHour;
-}
-
-function gaugeHistorySpanMs() {
-  const mode = ui.gaugeRange.value;
-  if (mode === "custom") {
-    if (gaugeHistoryFromMs == null || gaugeHistoryToMs == null) return 0;
-    return Math.max(gaugeHistoryToMs - gaugeHistoryFromMs, 0);
-  }
-  if (mode === "all") return 12 * 3_600_000;
-  const minutes = Number(mode);
-  return Number.isFinite(minutes) && minutes > 0 ? minutes * 60_000 : 12 * 3_600_000;
-}
-
-// Ask for about one sample per three CSS pixels of the widest chart the
-// chosen period and detail can produce; the server clamps the cap.
-function gaugeMaxPoints() {
-  const span = gaugeHistorySpanMs();
-  if (span <= 0) return GAUGE_CHART.defaultMaxPoints;
-  const container = Math.max(ui.gaugeChartScroll.clientWidth || 0, 240);
-  const plotWidth = Math.max(
-    Math.max(container, (span / 3_600_000) * gaugePxPerHour() + GAUGE_CHART.left + GAUGE_CHART.right) -
-      GAUGE_CHART.left -
-      GAUGE_CHART.right,
-    1,
-  );
-  return Math.max(1, Math.min(GAUGE_CHART.maxPoints, Math.ceil(plotWidth / 3)));
-}
-
 function gaugeHistoryQuery() {
   const mode = ui.gaugeRange.value;
-  const params = new URLSearchParams();
   if (mode === "custom") {
     if (gaugeHistoryFromMs == null || gaugeHistoryToMs == null) return null;
-    params.set("from", String(gaugeHistoryFromMs));
-    params.set("to", String(gaugeHistoryToMs));
-  } else if (mode !== "all") {
-    const minutes = Number(mode);
-    if (Number.isFinite(minutes) && minutes > 0) {
-      params.set("from", String(Date.now() - Math.round(minutes * 60_000)));
-    }
+    return `?from=${gaugeHistoryFromMs}&to=${gaugeHistoryToMs}`;
   }
-  params.set("max_points", String(gaugeMaxPoints()));
-  return `?${params.toString()}`;
+  if (mode === "all") return "";
+  const minutes = Number(mode);
+  if (!Number.isFinite(minutes) || minutes <= 0) return "";
+  return `?from=${Date.now() - Math.round(minutes * 60_000)}`;
 }
 
 function openGaugeCustomRange() {
@@ -3683,13 +3625,12 @@ async function refreshGaugeHistory() {
 
 // Voltage and current keep separate scales and separate panels: one shared
 // plot made a 12 V line and a near-zero amp line overlap. Both panels live in
-// the same horizontal scroller so their time axes stay aligned.
+// the same horizontal scroller so their time axes stay aligned, using the
+// same fixed scale and follow-latest behavior as the noise log chart.
 const GAUGE_CHART = {
   left: 58,
   right: 12,
-  defaultPxPerHour: 180,
-  defaultMaxPoints: 900,
-  maxPoints: 8_640,
+  pxPerHour: 240,
   voltage: { height: 100, top: 20, plot: 70 },
   current: { height: 122, top: 20, plot: 74 },
 };
@@ -3796,65 +3737,18 @@ function drawGaugePanel(canvas, points, values, range, layout, options) {
   }
 }
 
-function gaugeScrollMax() {
-  const scroll = ui.gaugeChartScroll;
-  return Math.max(0, scroll.scrollWidth - scroll.clientWidth);
-}
-
-function updateGaugeWindow() {
-  const meta = gaugeChartMeta;
-  if (!meta || !gaugeHistoryData) {
-    ui.gaugeWindow.textContent = "--";
-    return;
-  }
-  const clock = (ms) =>
-    new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
-  const scroll = ui.gaugeChartScroll;
-  const timeAt = (px) => {
-    const fraction = Math.max(
-      0,
-      Math.min(1, (px - GAUGE_CHART.left) / Math.max(meta.plotWidth, 1)),
-    );
-    return meta.start + fraction * meta.span;
-  };
-  const from = timeAt(scroll.scrollLeft);
-  const to = timeAt(scroll.scrollLeft + (scroll.clientWidth || 0));
-  ui.gaugeWindow.textContent = `${clock(from)}–${clock(to)}`;
-}
-
-function syncGaugeSlider() {
-  const scroll = ui.gaugeChartScroll;
-  const max = gaugeScrollMax();
-  const slider = ui.gaugeChartSlider;
-  slider.max = String(Math.round(max));
-  slider.value = String(
-    Math.round(Math.min(Math.max(scroll.scrollLeft, 0), max)),
-  );
-  slider.disabled = max <= 0;
-  ui.gaugeLatest.disabled = max <= 0;
-  updateGaugeWindow();
-}
-
 function drawGaugeChart(data) {
   const scroll = ui.gaugeChartScroll;
   const points = (data && data.points) || [];
   const { left, right } = GAUGE_CHART;
   const container = Math.max(scroll.clientWidth || 0, 240);
-  // Preserve the time under the left edge when the scale, the detail level
-  // or the rolling window changes while the user is scrolled back.
-  const previous = gaugeChartMeta;
-  let anchorMs = null;
-  if (!gaugeChartFollow && previous && previous.span > 0) {
-    const fraction = (scroll.scrollLeft - left) / Math.max(previous.plotWidth, 1);
-    anchorMs = previous.start + Math.max(0, Math.min(1, fraction)) * previous.span;
-  }
   let width = container;
   let span = 60_000;
   if (points.length > 1) {
     span = Math.max(points[points.length - 1].ms - points[0].ms, 60_000);
     width = Math.max(
       container,
-      (span / 3_600_000) * gaugePxPerHour() + left + right,
+      (span / 3_600_000) * GAUGE_CHART.pxPerHour + left + right,
     );
   }
   const plotWidth = Math.max(width - left - right, 1);
@@ -3894,13 +3788,10 @@ function drawGaugeChart(data) {
     ui.gaugeHistoryStatus.className = "muted small";
     ui.gaugeHistoryNote.textContent = emptyNote;
     ui.gaugeHistoryNote.className = "muted small";
-    gaugeChartMeta = null;
     scroll.scrollLeft = 0;
-    syncGaugeSlider();
     return;
   }
 
-  gaugeChartMeta = { start, end, span, plotWidth };
   const voltages = points.map((point) => Number(point.voltageMv) || 0);
   const currents = points.map((point) => Number(point.currentMa) || 0);
   const shared = { width, span, start, end, plotWidth, clock };
@@ -3933,25 +3824,14 @@ function drawGaugeChart(data) {
     },
   );
 
-  if (gaugeChartFollow) {
-    scroll.scrollLeft = scroll.scrollWidth;
-  } else if (anchorMs != null) {
-    const fraction = Math.max(0, Math.min(1, (anchorMs - start) / span));
-    scroll.scrollLeft = Math.max(0, left + fraction * plotWidth);
-  }
-  syncGaugeSlider();
+  if (gaugeChartFollow) scroll.scrollLeft = scroll.scrollWidth;
   const bucket = Math.max(1, Math.round(Number(data.bucketSeconds) || 0));
   const samples = Number(data.samples) || points.length;
   ui.gaugeHistoryStatus.textContent = `${samples} sample${samples === 1 ? "" : "s"}`;
   ui.gaugeHistoryStatus.className = "muted small";
-  const scrollWidthPx = Math.round(scroll.scrollWidth);
-  const viewportPx = Math.round(scroll.clientWidth);
   ui.gaugeHistoryNote.textContent =
     `${points.length} point${points.length === 1 ? "" : "s"} · ${formatDuration(bucket)} each · ` +
-    `${clock(start)}–${clock(end)} · ` +
-    (scrollWidthPx > viewportPx + 1
-      ? `chart ${scrollWidthPx} px wide, scroll or drag the slider`
-      : "chart fits the width");
+    `${clock(start)}–${clock(end)} · separate voltage and current panels`;
   ui.gaugeHistoryNote.className = "muted small";
 }
 

@@ -37,9 +37,6 @@ const HISTORY_INTERVAL: Duration = Duration::from_secs(5);
 const HISTORY_MIN_SPACING_MS: u64 = 1_000;
 const HISTORY_WINDOW_MS: u64 = 12 * 60 * 60 * 1_000;
 const HISTORY_POINT_MAX: usize = 900;
-/// Detailed chart views may request finer buckets, up to the raw 5 s sampler
-/// density over the whole 12-hour ring.
-const HISTORY_POINT_MAX_LIMIT: usize = 8_640;
 const HISTORY_HEADER: &str = "ms,voltage_mv,current_ma";
 /// Rewrite the append-only file after this many appends so points outside the
 /// 12-hour window leave the disk as well as the ring. At the 5 s sampler rate
@@ -313,30 +310,13 @@ impl Monitor {
     }
 
     /// Returns the stored samples between `from_ms` and `to_ms` (inclusive,
-    /// either side optional) before downsampling to the default chart cap.
-    #[cfg(test)]
+    /// either side optional) before downsampling to the chart cap.
     pub fn history_between(&self, from_ms: Option<u64>, to_ms: Option<u64>) -> History {
-        self.history_between_limit(from_ms, to_ms, None)
-    }
-
-    /// Same as `history_between`, but lets a detailed chart ask for more
-    /// points. `None` keeps `HISTORY_POINT_MAX`; explicit values clamp to
-    /// `HISTORY_POINT_MAX_LIMIT` so a query cannot inflate a response without
-    /// bound.
-    pub fn history_between_limit(
-        &self,
-        from_ms: Option<u64>,
-        to_ms: Option<u64>,
-        max_points: Option<usize>,
-    ) -> History {
         let samples = self
             .samples
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let max_points = max_points
-            .unwrap_or(HISTORY_POINT_MAX)
-            .clamp(1, HISTORY_POINT_MAX_LIMIT);
-        history_from(&samples, from_ms, to_ms, max_points)
+        history_from(&samples, from_ms, to_ms)
     }
 }
 
@@ -356,7 +336,6 @@ fn history_from(
     samples: &VecDeque<HistoryPoint>,
     from_ms: Option<u64>,
     to_ms: Option<u64>,
-    max_points: usize,
 ) -> History {
     let selected: Vec<&HistoryPoint> = samples
         .iter()
@@ -371,7 +350,7 @@ fn history_from(
             points: Vec::new(),
         };
     }
-    let step = selected.len().div_ceil(max_points).max(1);
+    let step = selected.len().div_ceil(HISTORY_POINT_MAX).max(1);
     let points: Vec<HistoryPoint> = selected
         .chunks(step)
         .map(|chunk| {
@@ -838,25 +817,6 @@ mod tests {
             .iter()
             .all(|point| { point.voltage_mv == 39_000 && point.current_ma == 500 }));
         assert!(history.bucket_seconds > 5.0 && history.bucket_seconds < 7.0);
-    }
-
-    #[test]
-    fn gauge_history_clamps_the_requested_point_limit() {
-        let monitor = Monitor::new(GaugeConfig::default());
-        let reading = readings(39_000, 500);
-        for index in 0..2_000u64 {
-            monitor.record(1_000 + index * 2_000, &reading);
-        }
-        let detailed = monitor.history_between_limit(None, None, Some(1_500));
-        assert_eq!(detailed.samples, 2_000);
-        assert!(detailed.points.len() > HISTORY_POINT_MAX);
-        assert!(detailed.points.len() <= 1_500);
-        assert!(detailed.bucket_seconds < 5.0);
-
-        let smallest = monitor.history_between_limit(None, None, Some(0));
-        assert_eq!(smallest.points.len(), 1);
-        let bounded = monitor.history_between_limit(None, None, Some(usize::MAX));
-        assert_eq!(bounded.points.len(), 2_000);
     }
 
     #[test]
