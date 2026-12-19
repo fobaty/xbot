@@ -160,6 +160,18 @@ tilt_kd = 0.001
 # per rpm for phase margin at the 60 rpm cruise.
 speed_kp = 0.008
 speed_ki = 0.001
+# Drive-load integral while the stick is off-centre, as lean fraction per
+# rpm-second. On soft carpet the P-only reference saturates at 4.8 degrees,
+# below the sustained lean needed to break rolling resistance, so the chassis
+# barely moves while an in-place turn still works. This term ramps the extra
+# lean against the persistent speed error without raising `speed_kp`, which is
+# what hunted at cruise speed. It is cleared whenever the stick centres or
+# reverses, so a held tether cannot store a lean for the release.
+drive_ki = 0.005
+# Bound on the drive-load integral in lean-fraction units. The total lean
+# reference is clamped to +/-1 of `drive_tilt_limit_deg`, so this limit can
+# request the full 10 degrees when the proportional term alone is too weak.
+drive_integral_limit = 0.6
 speed_kd = 0.0
 # Wheel speed requested at full throttle. 60 rpm is about 0.52 m/s at the
 # wheel. The cap sets how hard the stick can push: a full-stick error turns

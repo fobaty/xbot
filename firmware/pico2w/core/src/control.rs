@@ -258,12 +258,23 @@ pub struct SpeedBalanceConfig {
     /// the standstill trimming band, so it cancels a residual pitch-zero bias
     /// instead of winding up against a tether or a held stick.
     pub speed_ki: f32,
+    /// Tilt-reference fraction per rpm-second while the throttle is off-centre.
+    ///
+    /// The proportional speed loop has a fixed full-stick lean authority, so a
+    /// high-drag surface such as soft carpet can leave the chassis below the
+    /// lean needed to break away. This term builds that lean against a
+    /// sustained speed error without raising the small-signal proportional gain
+    /// that made the outer loop hunt at cruise speed. It is cleared whenever
+    /// the stick centres or reverses, so a tether cannot store a lean.
+    pub drive_ki: f32,
     /// Tilt-reference fraction per rpm per second of speed change.
     pub speed_kd: f32,
     /// Differential command per unit of steering stick.
     pub steering_gain: f32,
     /// Bound on each PID integral term, in command units.
     pub integral_limit: f32,
+    /// Bound on the speed loop's drive-load integral, as a lean fraction.
+    pub drive_integral_limit: f32,
     /// Maximum tilt reference at full speed error, in degrees.
     pub drive_tilt_limit_deg: f32,
     /// Wheel speed requested at full throttle, in rpm.
@@ -290,6 +301,10 @@ pub struct SpeedBalanceController {
     steering_gain: f32,
     drive_tilt_limit_deg: f32,
     drive_speed_limit_rpm: f32,
+    drive_ki: f32,
+    drive_integral_limit: f32,
+    drive_trim: f32,
+    previous_throttle: f32,
 }
 
 impl SpeedBalanceController {
@@ -297,6 +312,11 @@ impl SpeedBalanceController {
     pub fn new(config: SpeedBalanceConfig) -> Result<Self, CoreError> {
         let drive_speed_limit_rpm = checked(config.drive_speed_limit_rpm)?;
         if drive_speed_limit_rpm <= 0.0 {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        let drive_ki = checked(config.drive_ki)?;
+        let drive_integral_limit = checked(config.drive_integral_limit)?;
+        if drive_ki < 0.0 || drive_integral_limit < 0.0 {
             return Err(CoreError::InvalidConfiguration);
         }
         Ok(Self {
@@ -320,6 +340,10 @@ impl SpeedBalanceController {
             steering_gain: checked(config.steering_gain)?,
             drive_tilt_limit_deg: checked(config.drive_tilt_limit_deg)?,
             drive_speed_limit_rpm,
+            drive_ki,
+            drive_integral_limit,
+            drive_trim: 0.0,
+            previous_throttle: 0.0,
         })
     }
 
@@ -408,7 +432,21 @@ impl SpeedBalanceController {
         // produces at full speed_kp authority.
         let trim_now = throttle == 0.0 && measured_speed.abs() <= self.drive_speed_limit_rpm * 0.25;
         let lean_fraction = self.speed_pid.update_gated(speed_error, dt, trim_now)?;
-        let reference_deg = self.drive_tilt_limit_deg * lean_fraction;
+        // Build drive lean against a sustained speed error, but drop it as soon
+        // as the stick centres or reverses: a held tether must never leave a
+        // stored lean for the release.
+        if throttle == 0.0 || throttle * self.previous_throttle < 0.0 {
+            self.drive_trim = 0.0;
+        } else {
+            self.drive_trim = clamp(
+                self.drive_trim + self.drive_ki * speed_error * dt,
+                -self.drive_integral_limit,
+                self.drive_integral_limit,
+            )?;
+        }
+        self.previous_throttle = throttle;
+        let total_lean = clamp(lean_fraction + self.drive_trim, -1.0, 1.0)?;
+        let reference_deg = self.drive_tilt_limit_deg * total_lean;
         let tilt_deg = tilt_angle.to_degrees();
         let rate_deg_s = tilt_rate.to_degrees();
         let error_deg = tilt_deg - reference_deg;
@@ -426,6 +464,8 @@ impl SpeedBalanceController {
         self.angle_pid.reset();
         self.speed_pid.reset();
         self.previous_tilt_rad = None;
+        self.drive_trim = 0.0;
+        self.previous_throttle = 0.0;
     }
 }
 
@@ -453,9 +493,11 @@ mod tests {
             tilt_kd: 0.014,
             speed_kp: 0.00586,
             speed_ki: 0.00128,
+            drive_ki: 0.0,
             speed_kd: 0.00007,
             steering_gain: 0.3,
             integral_limit: 0.5,
+            drive_integral_limit: 0.5,
             drive_tilt_limit_deg: 6.0,
             drive_speed_limit_rpm: 60.0,
         }
@@ -688,8 +730,9 @@ mod tests {
 
     #[test]
     fn speed_loop_full_stick_lean_stays_bounded_without_windup() {
-        // A sustained full-stick error must not wind the trim integral up and
-        // store a lean: with the stick off-centre the integral stays frozen.
+        // A sustained full-stick error must not wind the standstill trim
+        // integral up and store a lean: with the stick off-centre the trim
+        // stays frozen, and this configuration disables the drive integral.
         let mut config = speed_config();
         config.tilt_kp = 0.1;
         config.tilt_ki = 0.0;
@@ -707,6 +750,78 @@ mod tests {
             let held = controller.update(0.0, 0.0, 1.0, 0.0, 0.01, 1.0).unwrap();
             assert!((held.left - expected).abs() < 1e-4, "{}", held.left);
         }
+    }
+
+    #[test]
+    fn speed_loop_drive_integral_builds_bounded_lean_against_drag() {
+        // A sustained full-stick speed error must add lean beyond the P-only
+        // reference, reach the drive integral limit, and never exceed the full
+        // drive tilt reference.
+        let mut config = speed_config();
+        config.tilt_kp = 0.1;
+        config.tilt_ki = 0.0;
+        config.tilt_kd = 0.0;
+        config.speed_kp = 0.008;
+        config.speed_ki = 0.001;
+        config.drive_ki = 0.01;
+        config.speed_kd = 0.0;
+        config.drive_tilt_limit_deg = 10.0;
+        config.drive_integral_limit = 0.6;
+        config.drive_speed_limit_rpm = 60.0;
+        let mut controller = SpeedBalanceController::new(config).unwrap();
+
+        let first = controller.update(0.0, 0.0, 1.0, 0.0, 0.1, 1.0).unwrap();
+        let mut last = first;
+        for _ in 0..200 {
+            last = controller.update(0.0, 0.0, 1.0, 0.0, 0.1, 1.0).unwrap();
+        }
+        assert!(
+            last.left < first.left - 0.4,
+            "first {} last {}",
+            first.left,
+            last.left
+        );
+        assert!(last.left >= -1.0, "{}", last.left);
+        let held = controller.update(0.0, 0.0, 1.0, 0.0, 0.1, 1.0).unwrap();
+        assert!(
+            (held.left - last.left).abs() < 1e-5,
+            "{} {}",
+            held.left,
+            last.left
+        );
+    }
+
+    #[test]
+    fn drive_integral_clears_when_the_stick_centres_or_reverses() {
+        let mut config = speed_config();
+        config.tilt_kp = 0.1;
+        config.tilt_ki = 0.0;
+        config.tilt_kd = 0.0;
+        config.speed_kp = 0.008;
+        config.speed_ki = 0.001;
+        config.drive_ki = 0.01;
+        config.speed_kd = 0.0;
+        config.drive_tilt_limit_deg = 10.0;
+        config.drive_integral_limit = 0.6;
+        config.drive_speed_limit_rpm = 60.0;
+        let mut controller = SpeedBalanceController::new(config).unwrap();
+        for _ in 0..200 {
+            let _ = controller.update(0.0, 0.0, 1.0, 0.0, 0.1, 1.0).unwrap();
+        }
+        let released = controller.update(0.0, 0.0, 0.0, 0.0, 0.1, 1.0).unwrap();
+        assert!(released.left.abs() < 1e-5, "{}", released.left);
+
+        for _ in 0..200 {
+            let _ = controller.update(0.0, 0.0, 1.0, 0.0, 0.1, 1.0).unwrap();
+        }
+        let reversed = controller.update(0.0, 0.0, -1.0, 0.0, 0.1, 1.0).unwrap();
+        let expected = 0.1 * (0.008 * 60.0 * 10.0);
+        assert!(
+            (reversed.left - expected).abs() < 1e-4,
+            "expected {} got {}",
+            expected,
+            reversed.left
+        );
     }
 
     #[test]
@@ -793,6 +908,25 @@ mod tests {
             }),
             Err(CoreError::InvalidConfiguration)
         ));
+    }
+
+    #[test]
+    fn negative_drive_integral_configuration_is_rejected() {
+        for config in [
+            SpeedBalanceConfig {
+                drive_ki: -0.001,
+                ..speed_config()
+            },
+            SpeedBalanceConfig {
+                drive_integral_limit: -0.1,
+                ..speed_config()
+            },
+        ] {
+            assert!(matches!(
+                SpeedBalanceController::new(config),
+                Err(CoreError::InvalidConfiguration)
+            ));
+        }
     }
 
     #[test]
