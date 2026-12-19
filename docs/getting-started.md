@@ -19,7 +19,7 @@ command; the console joystick drives it forward, backward and in both turn
 directions without a fall. The radio is bound and drives the robot on the bench
 with the transmitter as the arming source; the transmitter failsafe is verified.
 The angle loop is a PI with `tilt_kd = 0.001` and the
-outer speed loop is proportional (`speed_kp = 0.01`, `speed_ki = 0`); §9 records
+outer speed loop is proportional (`speed_kp = 0.012`, `speed_ki = 0`); §9 records
 why. Every powered step still requires explicit approval.
 
 The current frozen pair is `v0.03`; `v0.01` remains the first working pair for
@@ -405,7 +405,7 @@ step 5 records why the integral is zero.
    0.014 (and the later 0.004) limit-cycled the chassis at ~6 Hz, while 0.001
    damps the ~1.6 Hz sway the loop delay leaves behind: a settled 30 s hold
    holds 1.3 degrees rms and averages 19/1000 command, against 4.0 degrees and
-   44/1000 before. The outer loop uses `speed_kp = 0.01` with `speed_ki = 0`
+   44/1000 before. The outer loop uses `speed_kp = 0.012` with `speed_ki = 0`
    and `speed_kd = 0`: the reference measures forward speed as
    `(speedR - speedL)/20` and then normalises by 100, i.e. `v_rpm/1000`, so the
    reference constants divide by 1000. The loop is P-only on purpose: on the
@@ -445,9 +445,9 @@ step 5 records why the integral is zero.
 It is recovery authority, not travel speed: the cap has to exceed what catching
 a lean needs, but it is also what bounds the loop's own excitation, so a run that
 pins the command should lower it rather than raise it. `[control]
-drive_speed_limit_rpm = 40.0` caps the requested speed at full stick (about
-0.34 m/s). The cap is also the drive gain: a full-stick error becomes
-`speed_kp × 40 = 0.4` of the lean range, i.e. 4°, so a smaller cap leaves the
+drive_speed_limit_rpm = 60.0` caps the requested speed at full stick (about
+0.52 m/s). The cap is also the drive gain: a full-stick error becomes
+`speed_kp × 60 = 0.72` of the lean range, i.e. 7.2°, so a smaller cap leaves the
 demand under the residual sway and the stick appears dead.
 The reference `MAX_ANGLE_CONTROL` was 10°; this robot uses
 `drive_tilt_limit_deg = 10.0`.

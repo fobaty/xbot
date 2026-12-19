@@ -147,18 +147,20 @@ tilt_kd = 0.001
 # forward instead of stopping. The mainboard speed estimate is also quantised to
 # whole rpm, so the integral was chasing steps. Without it the lean reference is
 # bounded by kp * drive_speed_limit_rpm, cannot build up over time, and the
-# release immediately commands the braking lean. 0.01 gives a 4 degree
-# reference at full stick: 1.5 s moved the chassis 21 cm with the wheel peaking
-# at 48 rpm, and the release braked it back to walking pace without a fall.
-speed_kp = 0.01
+# release immediately commands the braking lean. At the earlier 40 rpm cap,
+# 0.01 gave a 4 degree reference at full stick: 1.5 s moved the chassis 21 cm
+# with the wheel peaking at 48 rpm, and the release braked it back to walking
+# pace without a fall. 0.012 adds low-speed push for thresholds and carpet
+# without raising the 60 rpm cruise target.
+speed_kp = 0.012
 speed_ki = 0.0
 speed_kd = 0.0
-# Wheel speed requested at full throttle. 40 rpm is about 0.34 m/s at the
+# Wheel speed requested at full throttle. 60 rpm is about 0.52 m/s at the
 # wheel. The cap sets how hard the stick can push: a full-stick error turns
-# into speed_kp * 40 = 0.4 of the lean range, i.e. 4 degrees. At the earlier
+# into speed_kp * 60 = 0.72 of the lean range, i.e. 7.2 degrees. At the earlier
 # 20 rpm with speed_kp = 0.0015 that was 0.3 degrees, below the residual sway,
 # so a full stick barely moved the chassis.
-drive_speed_limit_rpm = 40.0
+drive_speed_limit_rpm = 60.0
 # Caps the normalised wheel-speed command, independent of the speed loop. This
 # is recovery authority, not travel speed: the speed loop sets travel from
 # `drive_speed_limit_rpm`, but catching a lean needs several times that at the
