@@ -1111,11 +1111,14 @@ async fn gauge_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderM
 struct GaugeHistoryQuery {
     from: Option<u64>,
     to: Option<u64>,
+    max_points: Option<usize>,
 }
 
 /// Downsampled voltage/current history recorded by the background sampler.
 /// Optional `from`/`to` epoch milliseconds filter the stored ring before
-/// downsampling, so a shorter window keeps its denser samples.
+/// downsampling, so a shorter window keeps its denser samples. Optional
+/// `max_points` trades response size against detail for the chart; it is
+/// clamped by the gauge monitor.
 async fn gauge_history(
     State(state): State<Arc<MissionState>>,
     Query(query): Query<GaugeHistoryQuery>,
@@ -1129,7 +1132,12 @@ async fn gauge_history(
             return api_error(StatusCode::BAD_REQUEST, "from must not be after to");
         }
     }
-    Json(state.gauge.history_between(query.from, query.to)).into_response()
+    Json(
+        state
+            .gauge
+            .history_between_limit(query.from, query.to, query.max_points),
+    )
+    .into_response()
 }
 
 async fn client_link(
