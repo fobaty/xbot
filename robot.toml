@@ -141,24 +141,25 @@ tilt_kd = 0.001
 # v_rpm, so the reference 5.86 / 1.28 / 0.07 divide by 1000 here: tilt-reference
 # fraction per rpm, per rpm-second and per rpm/second.
 #
-# P-only on purpose. The bench runs on the tether showed the integral winding up
-# while the cable held the robot back: the error stayed positive, the stored
-# lean grew, and the moment the operator centred the stick the robot surged
-# forward instead of stopping. The mainboard speed estimate is also quantised to
-# whole rpm, so the integral was chasing steps. Without it the lean reference is
-# bounded by kp * drive_speed_limit_rpm, cannot build up over time, and the
-# release immediately commands the braking lean. At the earlier 40 rpm cap,
-# 0.01 gave a 4 degree reference at full stick: 1.5 s moved the chassis 21 cm
-# with the wheel peaking at 48 rpm, and the release braked it back to walking
-# pace without a fall. Raising the gain to 0.015 while keeping the 60 rpm cap
-# asked for 9 degrees at full stick, which made the outer loop hunt around the
-# cruise speed: the inner angle loop is still settling the lean when the speed
-# error reverses, so the command surges forward and back instead of holding a
-# steady speed. 0.008 keeps the full-stick demand at 4.8 degrees, just above
-# the proven 4 degree authority, and lowers the small-signal gain to 0.08
-# degrees per rpm for phase margin at the 60 rpm cruise.
+# The outer loop uses a small integral only while the throttle is centred and
+# the measured speed is inside a quarter of the drive cap. That trims a
+# residual pitch-zero bias: a P-only speed loop settles at v = bias /
+# (speed_kp * drive_tilt_limit_deg) = 12.5 * bias rpm (1 degree of bias is
+# about 11 cm/s of creep), while the integral drives that creep to zero. It is
+# frozen as soon as the stick asks for motion, so the tether windup that made
+# an always-on integral surge on release cannot happen. The mainboard speed
+# estimate is quantised to whole rpm, which is why the gain is small and the
+# integral is bounded by `integral_limit`.
+#
+# Bench history: raising speed_kp to 0.015 while keeping the 60 rpm cap asked
+# for 9 degrees at full stick, which made the outer loop hunt around the cruise
+# speed: the inner angle loop is still settling the lean when the speed error
+# reverses, so the command surges forward and back instead of holding a steady
+# speed. 0.008 keeps the full-stick demand at 4.8 degrees, just above the
+# proven 4 degree authority, and lowers the small-signal gain to 0.08 degrees
+# per rpm for phase margin at the 60 rpm cruise.
 speed_kp = 0.008
-speed_ki = 0.0
+speed_ki = 0.001
 speed_kd = 0.0
 # Wheel speed requested at full throttle. 60 rpm is about 0.52 m/s at the
 # wheel. The cap sets how hard the stick can push: a full-stick error turns
