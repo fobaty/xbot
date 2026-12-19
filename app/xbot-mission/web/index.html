@@ -357,6 +357,11 @@
               <canvas id="gauge-voltage-chart" aria-label="Battery voltage history"></canvas>
               <canvas id="gauge-current-chart" aria-label="Battery current history"></canvas>
             </div>
+            <div class="gauge-scroll-row">
+              <button id="gauge-latest" class="ghost small" type="button">Latest</button>
+              <input id="gauge-chart-slider" type="range" min="0" max="0" value="0" step="1" aria-label="Scroll voltage and current history through time">
+              <span id="gauge-window" class="muted small">--</span>
+            </div>
           </div>
           <p id="gauge-history-note" class="muted small">No history yet.</p>
         </div>

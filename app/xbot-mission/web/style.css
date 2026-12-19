@@ -707,6 +707,34 @@ input:focus, select:focus, button:focus-visible {
 .log-chart-scroll::-webkit-scrollbar { height: 8px; }
 .gauge-chart-scroll::-webkit-scrollbar-thumb,
 .log-chart-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+.gauge-chart-scroll { scrollbar-color: #33465c #0a1016; scrollbar-width: thin; }
+.gauge-chart-scroll::-webkit-scrollbar { height: 10px; }
+.gauge-chart-scroll::-webkit-scrollbar-track { background: #0a1016; }
+.gauge-chart-scroll::-webkit-scrollbar-thumb { background: #33465c; border-radius: 5px; }
+.gauge-scroll-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  margin-top: 6px;
+}
+.gauge-scroll-row input[type="range"] {
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 24px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  accent-color: var(--accent);
+  cursor: ew-resize;
+}
+.gauge-scroll-row button { flex: 0 0 auto; }
+#gauge-window {
+  flex: 0 0 auto;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
 #gauge-history-note { margin: 0; }
 .log-history { display: grid; gap: 6px; min-width: 0; }
 .log-range { margin-top: 2px; }

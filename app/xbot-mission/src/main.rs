@@ -109,6 +109,13 @@ fn main() -> ExitCode {
         if let Some(directory) = state.logs.directory() {
             log::info!("logging to {}", directory.display());
         }
+        if state.gauge.enabled() {
+            state.gauge.open_history(&config.gauge.history_file);
+            log::info!(
+                "battery gauge history persists to {}",
+                config.gauge.history_file.display()
+            );
+        }
         let link = tokio::spawn(link::run(state.clone(), config.link.device.clone()));
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let lidar = if config.lidar.enabled {

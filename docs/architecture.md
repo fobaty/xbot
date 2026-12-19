@@ -33,7 +33,8 @@ A TI BQ34Z100-G1 coulomb counter is on the mission computer's I2C1 bus at
 `0x55`; the header readout and Settings card show its live voltage, current,
 state of charge, temperature and flags through `GET /api/gauge`, plus a
 12-hour voltage/current history at `GET /api/gauge/history` recorded by a 5 s
-background sampler. It is a monitor only: it does not replace the BMS or the
+background sampler and persisted under `[gauge] history_file` across restarts.
+It is a monitor only: it does not replace the BMS or the
 Pico voltage limits, and its readings are not yet in Pico telemetry or control
 ([`bq34z100.md`](bq34z100.md)). The durable mission log under
 `[logging] directory` embeds a fresh gauge reading in its 1 Hz unified sample

@@ -279,6 +279,10 @@ pub struct GaugeConfig {
     pub device: String,
     #[serde(default = "default_gauge_address")]
     pub address: u8,
+    /// Append-only history survives a service restart; the sampler prunes the
+    /// file back to the 12-hour window on startup.
+    #[serde(default = "default_gauge_history_file")]
+    pub history_file: PathBuf,
 }
 
 fn default_gauge_enabled() -> bool {
@@ -293,12 +297,17 @@ fn default_gauge_address() -> u8 {
     0x55
 }
 
+fn default_gauge_history_file() -> PathBuf {
+    PathBuf::from("/var/lib/xbot/gauge-history.csv")
+}
+
 impl Default for GaugeConfig {
     fn default() -> Self {
         Self {
             enabled: default_gauge_enabled(),
             device: default_gauge_device(),
             address: default_gauge_address(),
+            history_file: default_gauge_history_file(),
         }
     }
 }
@@ -396,6 +405,9 @@ impl Config {
         }
         if self.gauge.enabled && self.gauge.device.trim().is_empty() {
             return Err("[gauge] device must not be empty while enabled".to_owned());
+        }
+        if self.gauge.enabled && !self.gauge.history_file.is_absolute() {
+            return Err("[gauge] history_file must be an absolute path".to_owned());
         }
         if !(0x08..=0x77).contains(&self.gauge.address) {
             return Err("[gauge] address must be a valid 7-bit I2C address".to_owned());
@@ -594,6 +606,10 @@ name = "XBOT bench"
         assert!(config.gauge.enabled);
         assert_eq!(config.gauge.device, "/dev/i2c-1");
         assert_eq!(config.gauge.address, 0x55);
+        assert_eq!(
+            config.gauge.history_file,
+            PathBuf::from("/var/lib/xbot/gauge-history.csv")
+        );
     }
 
     #[test]
@@ -602,6 +618,8 @@ name = "XBOT bench"
         assert!(Config::parse(&empty).is_err());
         let bad_address = format!("{}\n[gauge]\naddress = 7\n", sample());
         assert!(Config::parse(&bad_address).is_err());
+        let relative_history = format!("{}\n[gauge]\nhistory_file = \"gauge.csv\"\n", sample());
+        assert!(Config::parse(&relative_history).is_err());
         let disabled = format!("{}\n[gauge]\nenabled = false\ndevice = \"\"\n", sample());
         assert!(Config::parse(&disabled).is_ok());
     }

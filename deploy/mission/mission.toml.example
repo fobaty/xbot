@@ -63,6 +63,11 @@ speed_khz = 1000
 enabled = true
 device = "/dev/i2c-1"
 address = 0x55
+# Append-only 12-hour voltage/current history. The sampler writes one CSV row
+# per reading and compacts the file back to the window on startup, so a
+# service restart keeps the chart. A read-only path logs once and falls back
+# to memory only.
+history_file = "/var/lib/xbot/gauge-history.csv"
 
 [recording]
 # Offline SLAM recording: scans, odometry and health into one JSONL file per

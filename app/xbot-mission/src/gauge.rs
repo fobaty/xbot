@@ -5,10 +5,11 @@
 //! plus the Pico voltage thresholds remain authoritative.
 
 use std::collections::VecDeque;
-use std::fs::{File, OpenOptions};
-use std::io;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::raw::{c_int, c_ulong, c_void};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -36,6 +37,11 @@ const HISTORY_INTERVAL: Duration = Duration::from_secs(5);
 const HISTORY_MIN_SPACING_MS: u64 = 1_000;
 const HISTORY_WINDOW_MS: u64 = 12 * 60 * 60 * 1_000;
 const HISTORY_POINT_MAX: usize = 900;
+const HISTORY_HEADER: &str = "ms,voltage_mv,current_ma";
+/// Rewrite the append-only file after this many appends so points outside the
+/// 12-hour window leave the disk as well as the ring. At the 5 s sampler rate
+/// that is one compaction per 12 hours.
+const HISTORY_COMPACT_AFTER: usize = 8_640;
 
 const FLAG_NAMES: [(u16, &str); 13] = [
     (1 << 0, "DSG"),
@@ -107,6 +113,15 @@ pub struct Monitor {
     /// Newest successful reading and the epoch millisecond it was taken. The
     /// journal sampler reuses it instead of adding I2C traffic on its own.
     latest: Mutex<Option<(u64, Readings)>>,
+    /// Append-only CSV attached by the service; `None` keeps the monitor in
+    /// memory only, which is what unit tests use.
+    store: Mutex<Option<HistoryStore>>,
+}
+
+struct HistoryStore {
+    path: PathBuf,
+    file: File,
+    appended: usize,
 }
 
 impl Monitor {
@@ -115,7 +130,92 @@ impl Monitor {
             config,
             samples: Mutex::new(VecDeque::new()),
             latest: Mutex::new(None),
+            store: Mutex::new(None),
         })
+    }
+
+    /// Loads surviving points from the history CSV and appends every later
+    /// sample to it. Best effort: an unwritable path logs once and leaves the
+    /// in-memory ring working, so persistence can never block sampling.
+    pub fn open_history(&self, path: &Path) {
+        if !self.config.enabled {
+            return;
+        }
+        let now = now_millis();
+        let mut samples = self
+            .samples
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut merged = Vec::new();
+        match fs::read_to_string(path) {
+            Ok(text) => {
+                for line in text.lines() {
+                    if let Some(point) = parse_history_line(line) {
+                        if point.ms >= now.saturating_sub(HISTORY_WINDOW_MS) {
+                            merged.push(point);
+                        }
+                    }
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                log::warn!(
+                    "battery gauge history: cannot read {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        if !samples.is_empty() {
+            let mut existing: Vec<HistoryPoint> = samples.drain(..).collect();
+            merged.append(&mut existing);
+        }
+        merged.sort_by_key(|point| point.ms);
+        merged.dedup_by_key(|point| point.ms);
+        *samples = merged.into_iter().collect();
+
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                if let Err(error) = fs::create_dir_all(parent) {
+                    log::warn!(
+                        "battery gauge history: cannot create {}: {error}",
+                        parent.display()
+                    );
+                }
+            }
+        }
+        if path.exists() {
+            if let Err(error) = write_history(path, &samples) {
+                log::warn!(
+                    "battery gauge history: cannot rewrite {}: {error}",
+                    path.display()
+                );
+            }
+        }
+        match OpenOptions::new().create(true).append(true).open(path) {
+            Ok(mut file) => {
+                if file.metadata().map(|meta| meta.len() == 0).unwrap_or(false) {
+                    let _ = writeln!(file, "{HISTORY_HEADER}");
+                }
+                *self
+                    .store
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(HistoryStore {
+                    path: path.to_path_buf(),
+                    file,
+                    appended: 0,
+                });
+            }
+            Err(error) => {
+                log::warn!(
+                    "battery gauge history: cannot append to {}: {error}",
+                    path.display()
+                );
+                *self
+                    .store
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+            }
+        }
     }
 
     pub fn enabled(&self) -> bool {
@@ -153,11 +253,42 @@ impl Monitor {
         while samples.front().is_some_and(|sample| sample.ms < cutoff) {
             samples.pop_front();
         }
-        samples.push_back(HistoryPoint {
+        let point = HistoryPoint {
             ms,
             voltage_mv: readings.voltage_mv,
             current_ma: readings.current_ma,
-        });
+        };
+        samples.push_back(point.clone());
+        self.append_history(&samples, &point);
+    }
+
+    fn append_history(&self, samples: &VecDeque<HistoryPoint>, point: &HistoryPoint) {
+        let mut guard = self
+            .store
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(store) = guard.as_mut() else {
+            return;
+        };
+        let outcome = (|| -> io::Result<()> {
+            store.file.write_all(
+                format!("{},{},{}\n", point.ms, point.voltage_mv, point.current_ma).as_bytes(),
+            )?;
+            store.appended += 1;
+            if store.appended >= HISTORY_COMPACT_AFTER {
+                write_history(&store.path, samples)?;
+                store.file = OpenOptions::new().append(true).open(&store.path)?;
+                store.appended = 0;
+            }
+            Ok(())
+        })();
+        if let Err(error) = outcome {
+            log::warn!(
+                "battery gauge history: cannot append to {}: {error}",
+                store.path.display()
+            );
+            *guard = None;
+        }
     }
 
     /// Newest reading if it is no older than `max_age_ms`. The journal uses
@@ -255,6 +386,44 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+fn parse_history_line(line: &str) -> Option<HistoryPoint> {
+    let line = line.trim();
+    if line.is_empty() || line.starts_with("ms,") {
+        return None;
+    }
+    let mut fields = line.split(',');
+    let ms = fields.next()?.parse::<u64>().ok()?;
+    let voltage_mv = fields.next()?.parse::<u16>().ok()?;
+    let current_ma = fields.next()?.parse::<i16>().ok()?;
+    if fields.next().is_some() {
+        return None;
+    }
+    Some(HistoryPoint {
+        ms,
+        voltage_mv,
+        current_ma,
+    })
+}
+
+/// Writes the ring to a sibling temporary file and renames it over the live
+/// history, so a crash during compaction leaves the previous file readable.
+fn write_history(path: &Path, samples: &VecDeque<HistoryPoint>) -> io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    let mut file = File::create(&temporary)?;
+    writeln!(file, "{HISTORY_HEADER}")?;
+    for point in samples {
+        writeln!(
+            file,
+            "{},{},{}",
+            point.ms, point.voltage_mv, point.current_ma
+        )?;
+    }
+    file.sync_all()?;
+    fs::rename(&temporary, path)
 }
 
 /// Energy consumed over one journal interval. Positive values mean discharge;
@@ -584,6 +753,51 @@ mod tests {
         let empty = monitor.history_between(Some(10_000), Some(20_000));
         assert_eq!(empty.samples, 0);
         assert!(empty.points.is_empty());
+    }
+
+    #[test]
+    fn gauge_history_survives_a_restart_and_compacts_the_file() {
+        let path = std::env::temp_dir().join(format!(
+            "xbot-gauge-history-{}-{}.csv",
+            std::process::id(),
+            now_millis()
+        ));
+        let now = now_millis();
+        let old = now - HISTORY_WINDOW_MS - 60_000;
+        let first = now - 120_000;
+        let second = now - 60_000;
+        fs::write(
+            &path,
+            format!(
+                "{HISTORY_HEADER}\nnot,a,row\n{old},41000,100\n{first},40000,-500\n{second},40100,-600\n"
+            ),
+        )
+        .unwrap();
+
+        let monitor = Monitor::new(GaugeConfig::default());
+        monitor.open_history(&path);
+        let history = monitor.history();
+        assert_eq!(history.samples, 2, "old and malformed rows are dropped");
+        assert_eq!(history.points[0].ms, first);
+        assert_eq!(history.points[1].ms, second);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.starts_with(HISTORY_HEADER));
+        assert!(!text.contains("not,a,row"));
+        assert!(!text.contains(&old.to_string()));
+
+        let reading = readings(40_200, -700);
+        monitor.record(now, &reading);
+        drop(monitor);
+
+        let reopened = Monitor::new(GaugeConfig::default());
+        reopened.open_history(&path);
+        let history = reopened.history();
+        assert_eq!(history.samples, 3);
+        assert_eq!(history.points[2].ms, now);
+        assert_eq!(history.points[2].voltage_mv, 40_200);
+        assert_eq!(history.points[2].current_ma, -700);
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("csv.tmp"));
     }
 
     #[test]

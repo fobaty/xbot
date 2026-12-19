@@ -517,8 +517,10 @@ Run with the wheels lifted and the pack disconnect within reach.
   `install.sh`; the service opens it when `[lidar] enabled = true` and retries
   with backoff. An absent sensor only affects the LiDAR tile.
 - The BQ34Z100-G1 gauge is a monitor read for the header and Settings card, the
-  12-hour history and the journal's energy totals; the control loop and the CRSF
-  telemetry still use the Pico/mainboard battery path. The 5 mΩ shunt is fitted
+  12-hour history (persisted at `[gauge] history_file`, default
+  `/var/lib/xbot/gauge-history.csv`) and the journal's energy totals; the
+  control loop and the CRSF telemetry still use the Pico/mainboard battery
+  path. The 5 mΩ shunt is fitted
   and current is calibrated at 1.002 A, but full-range current/SOC validation
   and Pico gauge integration are still pending.
 - `[recording] enabled = true` writes one JSONL run per service start under
