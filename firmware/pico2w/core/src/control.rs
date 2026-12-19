@@ -653,6 +653,29 @@ mod tests {
     }
 
     #[test]
+    fn speed_loop_full_stick_lean_stays_bounded_without_integral() {
+        // A P-only outer loop must hold the configured full-stick lean
+        // reference for a sustained error instead of winding up.
+        let mut config = speed_config();
+        config.tilt_kp = 0.1;
+        config.tilt_ki = 0.0;
+        config.tilt_kd = 0.0;
+        config.speed_kp = 0.008;
+        config.speed_ki = 0.0;
+        config.speed_kd = 0.0;
+        config.drive_tilt_limit_deg = 10.0;
+        config.drive_speed_limit_rpm = 60.0;
+        let mut controller = SpeedBalanceController::new(config).unwrap();
+        let expected = -0.1 * (0.008 * 60.0 * 10.0);
+        let first = controller.update(0.0, 0.0, 1.0, 0.0, 0.01, 1.0).unwrap();
+        assert!((first.left - expected).abs() < 1e-4, "{}", first.left);
+        for _ in 0..500 {
+            let held = controller.update(0.0, 0.0, 1.0, 0.0, 0.01, 1.0).unwrap();
+            assert!((held.left - expected).abs() < 1e-4, "{}", held.left);
+        }
+    }
+
+    #[test]
     fn speed_loop_leans_when_wheels_are_slow() {
         let output = speed_controller()
             .update(0.0, 0.0, 1.0, 0.0, 0.005, 1.0)

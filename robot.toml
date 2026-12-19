@@ -150,14 +150,19 @@ tilt_kd = 0.001
 # release immediately commands the braking lean. At the earlier 40 rpm cap,
 # 0.01 gave a 4 degree reference at full stick: 1.5 s moved the chassis 21 cm
 # with the wheel peaking at 48 rpm, and the release braked it back to walking
-# pace without a fall. 0.015 adds low-speed push for thresholds and shag
-# carpet without raising the 60 rpm cruise target.
-speed_kp = 0.015
+# pace without a fall. Raising the gain to 0.015 while keeping the 60 rpm cap
+# asked for 9 degrees at full stick, which made the outer loop hunt around the
+# cruise speed: the inner angle loop is still settling the lean when the speed
+# error reverses, so the command surges forward and back instead of holding a
+# steady speed. 0.008 keeps the full-stick demand at 4.8 degrees, just above
+# the proven 4 degree authority, and lowers the small-signal gain to 0.08
+# degrees per rpm for phase margin at the 60 rpm cruise.
+speed_kp = 0.008
 speed_ki = 0.0
 speed_kd = 0.0
 # Wheel speed requested at full throttle. 60 rpm is about 0.52 m/s at the
 # wheel. The cap sets how hard the stick can push: a full-stick error turns
-# into speed_kp * 60 = 0.9 of the lean range, i.e. 9 degrees. At the earlier
+# into speed_kp * 60 = 0.48 of the lean range, i.e. 4.8 degrees. At the earlier
 # 20 rpm with speed_kp = 0.0015 that was 0.3 degrees, below the residual sway,
 # so a full stick barely moved the chassis.
 drive_speed_limit_rpm = 60.0
