@@ -138,6 +138,7 @@ fn main() -> ExitCode {
             log::info!("battery gauge disabled in [gauge]");
             None
         };
+        let journal = tokio::spawn(state::run_journal(state.clone(), shutdown.clone()));
         log::info!("mission service {} starting", env!("CARGO_PKG_VERSION"));
         let navigation = if config.navigation.enabled {
             log::info!("navigation enabled against {}", config.navigation.map);
@@ -165,6 +166,7 @@ fn main() -> ExitCode {
         if let Some(gauge) = gauge_monitor {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), gauge).await;
         }
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), journal).await;
         state.runs.close().await;
         match served {
             Ok(()) => ExitCode::SUCCESS,

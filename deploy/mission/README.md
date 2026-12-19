@@ -364,14 +364,17 @@ the goal and run the command again.
 
 ## Logs
 
-Every accepted telemetry frame, every DETAIL frame and every service event is
-appended to `/var/lib/xbot/logs/xbot-mission.jsonl` as one JSON object per line.
-The page shows the same stream under **Live log**; uncheck **telem** to hide the
-10 Hz telemetry and detail rows.
+Every accepted telemetry frame, every DETAIL frame, every service event and one
+unified journal sample per second are appended to
+`/var/lib/xbot/logs/xbot-mission.jsonl` as one JSON object per line. The page
+shows the live stream under **Mission log → Live tail**; uncheck **telem** to
+hide the 10 Hz telemetry and detail rows.
 
 ```sh
 tail -f /var/lib/xbot/logs/xbot-mission.jsonl
 jq -c 'select(.kind=="event")' /var/lib/xbot/logs/xbot-mission.jsonl | tail -50
+jq -c 'select(.kind=="sample") | {t, mode, power_w, energy_wh, forward_mps, pitch_deg, battery_v, gauge_soc_percent}' \
+  /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
 jq -c 'select(.kind=="detail") | {t, heading_deg, compass, current_r_a, board_temp_c, last_fault}' \
   /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
 jq -c 'select(.state=="FAULT")' /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
@@ -396,6 +399,25 @@ jq -c 'select(.state=="FAULT")' /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
 - The file rotates at `max_file_mb`; `max_files` archives are kept beside it.
   The writer never blocks the control loop: when its queue is full the record
   is counted in `logging.dropped` and visible in `/api/state`.
+- `kind=="sample"` is the unified 1 Hz journal row. It carries the classified
+  `mode` (`idle`, `balance`, `navigation`, `damping`, `sleep`, `fault`,
+  `e-stop`, `shutdown`, `boot`, `self-test` or `offline`), the sample interval
+  `dt_ms`, Pico telemetry (state, authority, armed, pitch, roll, speed, battery,
+  faults), DETAIL sensors (heading, gyro, currents, temperatures, mainboard
+  status, last fault) and, when a fresh BQ34Z100-G1 reading exists, the gauge
+  voltage/current/SoC, `power_w`, `energy_wh` and `charge_mah` integrated over
+  `dt_ms`. Discharge is positive and charging is negative. A missing or stale
+  gauge reading leaves energy at zero instead of integrating an old current.
+  Events carry the current `mode` as well.
+- The **Mission log** card plots these samples for a preset or custom period
+  with mode bands behind power, speed, pitch/roll and battery voltage, lists
+  the events from the period and totals time, energy, charge and average power
+  per mode. `GET /api/log/history?from=<ms>&to=<ms>` (session cookie required)
+  returns `{archive, samples, eventsTotal, coveredSeconds, gaugeSeconds,
+  totalEnergyWh, totalChargeMah, bucketSeconds, startMs, endMs, points, modes,
+  segments, events}` with points downsampled to at most 900 buckets; totals are
+  computed from the full period before downsampling. `from` and `to` are
+  inclusive epoch milliseconds and `from > to` returns `400`.
 - `GET /api/log?after=<id>&limit=200&telemetry=0` returns the in-memory tail:
   400 service events plus the newest 400 telemetry/detail rows. The two rings
   are separate, so the 10 Hz stream can never push a state change or a fault out

@@ -625,18 +625,94 @@ input:focus, select:focus, button:focus-visible {
 .noise-list-tools { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .gauge-history { display: grid; gap: 5px; min-width: 0; margin-top: 12px; }
 .gauge-history .sub-head { margin-top: 0; padding-top: 8px; }
+.gauge-range {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.gauge-range select { min-height: 30px; padding: 4px 8px; font-size: 12px; }
+.gauge-range-custom {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+.gauge-range-custom input {
+  min-height: 30px;
+  padding: 4px 8px;
+  font-size: 12px;
+  min-width: 0;
+  max-width: 100%;
+}
 .gauge-chart { min-width: 0; }
-.gauge-chart-scroll {
+.gauge-chart-scroll,
+.log-chart-scroll {
   overflow-x: auto;
   overflow-y: hidden;
   border: 1px solid var(--line);
   border-radius: 9px;
   background: #0a1016;
 }
-.gauge-chart-scroll canvas { display: block; height: 156px; }
-.gauge-chart-scroll::-webkit-scrollbar { height: 8px; }
-.gauge-chart-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
+.gauge-chart-scroll canvas,
+.log-chart-scroll canvas { display: block; }
+.gauge-chart-scroll canvas + canvas { border-top: 1px solid var(--line); }
+.gauge-chart-scroll::-webkit-scrollbar,
+.log-chart-scroll::-webkit-scrollbar { height: 8px; }
+.gauge-chart-scroll::-webkit-scrollbar-thumb,
+.log-chart-scroll::-webkit-scrollbar-thumb { background: var(--line); border-radius: 4px; }
 #gauge-history-note { margin: 0; }
+.log-history { display: grid; gap: 6px; min-width: 0; }
+.log-range { margin-top: 2px; }
+.log-summary { margin: 0; line-height: 1.45; font-variant-numeric: tabular-nums; }
+.log-chart { min-width: 0; }
+.log-modes { display: grid; gap: 4px; min-width: 0; }
+.log-mode {
+  display: grid;
+  grid-template-columns: 12px minmax(76px, 120px) 72px 86px 92px 72px;
+  gap: 8px;
+  align-items: center;
+  padding: 4px 7px;
+  border-radius: 6px;
+  background: var(--panel-2);
+  font-family: ui-monospace, monospace;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.log-mode > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.log-mode.head {
+  background: none;
+  padding-top: 0;
+  padding-bottom: 0;
+  font-size: 10px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.log-mode .mode-dot { width: 10px; height: 10px; border-radius: 50%; }
+.log-mode .mode-dot.empty { background: transparent; }
+.mode-tag {
+  display: inline-block;
+  justify-self: start;
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  font-size: 10px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.events li.event-row { grid-template-columns: 72px 84px 1fr; }
+.events li.log.event-row { grid-template-columns: 72px 84px 1fr; }
+.log-period-events { max-height: 220px; }
 .hint { margin: 0; line-height: 1.5; }
 
 .nav-map-box { display: grid; gap: 6px; }
@@ -813,6 +889,13 @@ input:focus, select:focus, button:focus-visible {
   .net-row { grid-template-columns: 1fr; }
   .events { max-height: 180px; }
   .events li.log { grid-template-columns: 1fr; gap: 1px; }
+  .events li.log.event-row { grid-template-columns: 64px 1fr; }
+  .events li.log.event-row .text { grid-column: 1 / -1; }
+  .log-mode {
+    grid-template-columns: 10px minmax(48px, 1fr) 46px 56px 58px 44px;
+    gap: 4px;
+    font-size: 11px;
+  }
 }
 
 /* Desktop console: the drive card must show its whole control surface at once.

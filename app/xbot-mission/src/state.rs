@@ -12,7 +12,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::{Mutex, Notify, RwLock};
 use xbot_core::state::State;
 use xbot_lidar::{ParserStats, Scan, ScanStats};
 use xbot_nav_core::{Point, Pose};
@@ -32,7 +32,7 @@ use crate::protocol::{
     Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioChannels, RadioLink, Telemetry, TofFrame,
     TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
 };
-use crate::record::{telemetry_decimation, Recorder};
+use crate::record::{telemetry_decimation, Recorder, SampleFields};
 use crate::runlog::{RunInfo, RunLog};
 
 include!(concat!(env!("OUT_DIR"), "/mission_config.rs"));
@@ -65,6 +65,14 @@ const FAULT_SUMMARY_INTERVAL: Duration = Duration::from_secs(60);
 /// times as fast. A steady line-noise background must stay quiet.
 const FAULT_RATE_JUMP_ABS: u32 = 100;
 const FAULT_RATE_JUMP_FACTOR: u32 = 3;
+/// Unified journal row period. One sample per second matches the DETAIL log
+/// rate and keeps a long archive small enough for per-mode analysis.
+const JOURNAL_INTERVAL: Duration = Duration::from_secs(1);
+/// The gauge background sampler runs every 5 s; a reading older than this is
+/// treated as absent so stale current is never integrated as fresh energy.
+const GAUGE_FRESH_MS: u64 = 12_000;
+/// A stalled journal task must not attribute a large gap to one mode/sample.
+const JOURNAL_MAX_GAP: Duration = Duration::from_secs(5);
 
 /// Why a control request was refused.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -399,6 +407,7 @@ struct Inner {
     runs: RunLog,
     telemetry_every: u32,
     telemetry_frames: u64,
+    journal_last_at: Option<Instant>,
     /// Start of the current one-minute fault window. `None` until the first
     /// telemetry frame after start or after a Pico reboot.
     fault_window_started: Option<Instant>,
@@ -461,6 +470,7 @@ impl Inner {
             logger,
             runs,
             telemetry_frames: 0,
+            journal_last_at: None,
             fault_window_started: None,
             window_start_counters: None,
             previous_window_deltas: None,
@@ -475,7 +485,9 @@ impl Inner {
 
     fn record_event(&mut self, now: Instant, level: &'static str, text: impl Into<String>) {
         let text = text.into();
-        self.logger.record_event(self.uptime_ms(now), level, &text);
+        let mode = self.mode(now);
+        self.logger
+            .record_event(self.uptime_ms(now), level, &text, mode);
         self.runs.send(Record::event(
             self.uptime_ms(now),
             format!("{level}: {text}"),
@@ -488,6 +500,103 @@ impl Inner {
             level,
             text,
         });
+    }
+
+    /// Classifies the current operating mode for events and journal samples.
+    /// Offline wins over every stored state so a dead link never attributes
+    /// time or energy to the last Pico mode.
+    fn mode(&self, now: Instant) -> &'static str {
+        if !self.link.open || !self.telemetry_fresh(now) {
+            return "offline";
+        }
+        let Some(telemetry) = self.telemetry else {
+            return "offline";
+        };
+        if self.sleep_active(now) {
+            return "sleep";
+        }
+        match State::from_tag(telemetry.state) {
+            Some(State::Fault) => return "fault",
+            Some(State::EStop) => return "e-stop",
+            Some(State::Shutdown) => return "shutdown",
+            Some(State::Boot) => return "boot",
+            Some(State::SelfTest) => return "self-test",
+            _ => {}
+        }
+        if self.nav.authorized {
+            return "navigation";
+        }
+        match State::from_tag(telemetry.state) {
+            Some(State::Idle) => "idle",
+            Some(State::Balance) => "balance",
+            Some(State::Damping) => "damping",
+            _ => "unknown",
+        }
+    }
+
+    /// Writes one unified 1 Hz sample: the current mode, Pico telemetry and
+    /// DETAIL, the fresh gauge reading and the energy increment since the last
+    /// tick. The first tick has no preceding interval, so it writes no energy.
+    fn record_journal_sample(&mut self, now: Instant, gauge_reading: Option<&gauge::Readings>) {
+        let dt_ms = match self.journal_last_at {
+            Some(previous) => {
+                let elapsed = now.saturating_duration_since(previous);
+                if elapsed > JOURNAL_MAX_GAP {
+                    0
+                } else {
+                    (elapsed.as_millis() as u32).min(JOURNAL_MAX_GAP.as_millis() as u32)
+                }
+            }
+            None => 0,
+        };
+        self.journal_last_at = Some(now);
+        let mode = self.mode(now);
+        let telemetry = self.telemetry;
+        let detail = self.detail;
+        let delta = gauge_reading
+            .map(|readings| gauge::energy_delta(readings, dt_ms))
+            .unwrap_or_default();
+        let sample = SampleFields {
+            mode: mode.to_owned(),
+            dt_ms,
+            state: telemetry.map(|telemetry| telemetry.state_name().to_owned()),
+            armed: telemetry.is_some_and(|telemetry| telemetry.mission_armed()),
+            authority: telemetry.map_or(0, |telemetry| telemetry.authority),
+            rejection: telemetry.map_or(0, |telemetry| telemetry.rejection),
+            navigation: self.nav.authorized,
+            sleep: self.sleep_active(now),
+            pitch_deg: telemetry.map(|telemetry| telemetry.pitch_deg),
+            roll_deg: telemetry.map(|telemetry| telemetry.roll_deg),
+            speed_r_rpm: telemetry.map(|telemetry| telemetry.speed_r_rpm),
+            speed_l_rpm: telemetry.map(|telemetry| telemetry.speed_l_rpm),
+            forward_mps: telemetry.map(|telemetry| {
+                forward_speed_mps(telemetry.speed_r_rpm, telemetry.speed_l_rpm, WHEEL_RADIUS_M)
+            }),
+            battery_v: telemetry.map(|telemetry| telemetry.battery_v),
+            faults: telemetry.map(|telemetry| telemetry.faults),
+            heading_deg: detail.map(|detail| detail.heading_deg),
+            gyro_x_deg_s: detail.map(|detail| detail.gyro_x_deg_s),
+            gyro_y_deg_s: detail.map(|detail| detail.gyro_y_deg_s),
+            gyro_z_deg_s: detail.map(|detail| detail.gyro_z_deg_s),
+            imu_temp_c: detail.map(|detail| detail.imu_temp_c),
+            current_r_a: detail.map(|detail| detail.current_r_a),
+            current_l_a: detail.map(|detail| detail.current_l_a),
+            board_temp_c: detail.map(|detail| detail.board_temp_c),
+            mainboard_status: detail
+                .and_then(|detail| detail.mainboard_status)
+                .map(str::to_owned),
+            last_fault: detail
+                .and_then(|detail| detail.last_fault)
+                .map(str::to_owned),
+            gauge_voltage_mv: gauge_reading.map(|readings| readings.voltage_mv),
+            gauge_current_ma: gauge_reading.map(|readings| readings.current_ma),
+            gauge_soc_percent: gauge_reading.map(|readings| readings.state_of_charge_percent),
+            power_w: gauge_reading.map(|_| delta.power_w as f32),
+            energy_wh: delta.energy_wh,
+            charge_mah: delta.charge_mah,
+        };
+        self.logger
+            .record_sample(crate::record::unix_ms(), self.uptime_ms(now), &sample);
     }
 
     fn telemetry_age(&self, now: Instant) -> Option<Duration> {
@@ -1799,6 +1908,29 @@ impl MissionState {
         let mut inner = self.inner.write().await;
         inner.link.crc_errors = inner.link.crc_errors.saturating_add(1);
     }
+
+    /// Captures one unified journal sample with the newest fresh gauge reading.
+    pub async fn record_journal(&self, now: Instant) {
+        let gauge = self
+            .gauge
+            .latest_at(crate::record::unix_ms(), GAUGE_FRESH_MS);
+        self.inner
+            .write()
+            .await
+            .record_journal_sample(now, gauge.as_ref());
+    }
+}
+
+/// Writes a unified journal sample once per second until shutdown.
+pub async fn run_journal(state: Arc<MissionState>, shutdown: Arc<Notify>) {
+    let mut interval = tokio::time::interval(JOURNAL_INTERVAL);
+    interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tokio::select! {
+            _ = interval.tick() => state.record_journal(Instant::now()).await,
+            _ = shutdown.notified() => break,
+        }
+    }
 }
 
 /// Best-effort constant-time comparison for the deployment password.
@@ -2110,6 +2242,113 @@ mod tests {
             crc_failure_count: crc_failure,
             radio_failsafe_count: 0,
         }
+    }
+
+    #[test]
+    fn journal_modes_follow_state_navigation_sleep_and_freshness() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        assert_eq!(inner.mode(now), "idle");
+
+        inner.update_telemetry(now, telemetry(3, 0, 0));
+        assert_eq!(inner.mode(now), "balance");
+
+        inner.engage_navigation(now, Point::new(1.0, 0.0)).unwrap();
+        assert_eq!(inner.mode(now), "navigation");
+        inner.update_telemetry(now, telemetry(5, 0, 0));
+        assert_eq!(inner.mode(now), "fault", "fault overrides navigation");
+        inner.update_telemetry(now, telemetry(7, 0, 0));
+        assert_eq!(inner.mode(now), "e-stop");
+        inner.update_telemetry(now, telemetry(3, 0, 0));
+        assert_eq!(inner.mode(now), "navigation");
+        inner.disengage_navigation(now);
+        assert_eq!(inner.mode(now), "balance");
+
+        inner.update_sleep(now, true);
+        assert_eq!(inner.mode(now), "sleep");
+        inner.update_sleep(now, false);
+        assert_eq!(inner.mode(now), "balance");
+
+        inner.update_telemetry(now, telemetry(6, 0, 0));
+        assert_eq!(inner.mode(now), "shutdown");
+        inner.update_telemetry(now, telemetry(0, 0, 0));
+        assert_eq!(inner.mode(now), "boot");
+        inner.update_telemetry(now, telemetry(1, 0, 0));
+        assert_eq!(inner.mode(now), "self-test");
+
+        inner.link.open = false;
+        assert_eq!(inner.mode(now), "offline");
+        inner.link.open = true;
+        let stale =
+            now + Duration::from_millis(MISSION_TELEMETRY_TIMEOUT_MS) + Duration::from_millis(1);
+        assert_eq!(inner.mode(stale), "offline");
+    }
+
+    #[test]
+    fn journal_samples_combine_mode_sensors_and_energy() {
+        let now = Instant::now();
+        let logger = Recorder::start(
+            &LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            1,
+        );
+        let mut inner = Inner::new(
+            "/dev/null".to_owned(),
+            LidarStatus::new("/dev/xbot-lidar".to_owned(), true),
+            &NavigationConfig::default(),
+            now,
+            logger.clone(),
+            RunLog::disabled(),
+        );
+        inner.link.open = true;
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.update_detail(now, detail(None, 0));
+        let readings = gauge::Readings {
+            voltage_mv: 40_000,
+            current_ma: -1_500,
+            average_current_ma: -1_500,
+            state_of_charge_percent: 80,
+            remaining_capacity_mah: 3_000,
+            full_charge_capacity_mah: 4_400,
+            temperature_c: 25.0,
+            flags: 0,
+            flags_set: Vec::new(),
+        };
+
+        inner.record_journal_sample(now, Some(&readings));
+        let later = now + Duration::from_secs(1);
+        inner.update_telemetry(later, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.record_journal_sample(later, Some(&readings));
+
+        let page = logger.tail(0, 100, true);
+        let samples: Vec<serde_json::Value> = page
+            .lines
+            .iter()
+            .filter(|line| line.kind == "sample")
+            .map(|line| serde_json::from_str(&line.json).expect("sample json"))
+            .collect();
+        assert_eq!(samples.len(), 2);
+        assert_eq!(samples[0]["mode"], "balance");
+        assert_eq!(samples[0]["dt_ms"], 0);
+        assert_eq!(samples[0]["energy_wh"], 0.0);
+        assert_eq!(samples[0]["charge_mah"], 0.0);
+        assert_eq!(samples[0]["state"], "BALANCE");
+        assert_eq!(samples[0]["armed"], true);
+        assert_eq!(samples[0]["navigation"], false);
+        assert_eq!(samples[0]["gauge_voltage_mv"], 40_000);
+        assert_eq!(samples[0]["gauge_current_ma"], -1_500);
+        assert_eq!(samples[0]["gauge_soc_percent"], 80);
+        assert_eq!(samples[0]["power_w"], 60.0);
+
+        assert_eq!(samples[1]["mode"], "balance");
+        assert_eq!(samples[1]["dt_ms"], 1_000);
+        assert!((samples[1]["energy_wh"].as_f64().unwrap() - 60.0 / 3_600.0).abs() < 1e-6);
+        assert!((samples[1]["charge_mah"].as_f64().unwrap() - 1_500.0 / 3_600.0).abs() < 1e-6);
+        assert_eq!(samples[1]["heading_deg"], 0.0);
+        assert_eq!(samples[1]["board_temp_c"], 30.0);
+        assert_eq!(samples[1]["mainboard_status"], serde_json::Value::Null);
     }
 
     #[test]

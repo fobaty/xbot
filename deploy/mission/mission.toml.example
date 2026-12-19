@@ -83,13 +83,15 @@ enabled = false
 map = "/var/lib/xbot/maps/room.map"
 
 [logging]
-# JSONL archive of telemetry and service events. The service always keeps an
-# in-memory tail for the page (400 events plus the newest 400 telemetry and
-# detail rows); this section owns the disk copy.
+# JSONL archive of telemetry, service events and the unified 1 Hz journal
+# sample (mode, sensors, fresh gauge reading and integrated energy). The service
+# always keeps an in-memory tail for the page (400 events plus the newest 400
+# telemetry/detail/journal rows); this section owns the disk copy.
 enabled = true
 directory = "/var/lib/xbot/logs"
 # Rotate when the current file reaches this size and keep this many archives
-# beside it. 16 MiB x 8 is about 128 MiB of retained history.
+# beside it. 16 MiB x 8 is about 128 MiB of retained history (roughly a day at
+# the default telemetry rate, depending on activity).
 max_file_mb = 16
 max_files = 8
 # Telemetry is written at most this many times per second. State, authority,

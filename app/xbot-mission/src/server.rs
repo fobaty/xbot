@@ -41,6 +41,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/logout", post(logout))
         .route("/api/state", get(read_state))
         .route("/api/log", get(log_tail))
+        .route("/api/log/history", get(log_history))
         .route("/api/audio", get(audio_status))
         .route("/api/audio/record", post(audio_record))
         .route("/api/audio/tuning", post(audio_tuning))
@@ -334,11 +335,67 @@ mod tests {
                 Path("noise-0000000000001-0001.csv".to_owned()),
             )
             .await,
-            gauge_history(State(state.clone()), HeaderMap::new()).await,
+            gauge_history(
+                State(state.clone()),
+                Query(GaugeHistoryQuery::default()),
+                HeaderMap::new(),
+            )
+            .await,
+            log_history(
+                State(state.clone()),
+                HeaderMap::new(),
+                Query(LogHistoryQuery::default()),
+            )
+            .await,
         ];
         for response in unauthorized {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
+    }
+
+    #[tokio::test]
+    async fn log_history_validates_the_period_and_reports_a_disabled_archive() {
+        let state = state();
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = log_history(
+            State(state.clone()),
+            session(),
+            Query(LogHistoryQuery {
+                from: Some(20),
+                to: Some(10),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&body).contains("from must not be after to"),
+            "{body:?}"
+        );
+
+        let response = log_history(
+            State(state),
+            session(),
+            Query(LogHistoryQuery {
+                from: Some(10),
+                to: Some(10),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["archive"], false);
+        assert_eq!(json["samples"], 0);
+        assert_eq!(json["points"].as_array().unwrap().len(), 0);
     }
 
     #[tokio::test]
@@ -849,6 +906,31 @@ async fn log_tail(
     .into_response()
 }
 
+#[derive(Deserialize, Default)]
+struct LogHistoryQuery {
+    from: Option<u64>,
+    to: Option<u64>,
+}
+
+/// Durable mission log for a period: events, downsampled telemetry/energy
+/// points, mode segments and per-mode energy totals. Optional `from`/`to` are
+/// inclusive epoch milliseconds; `from > to` is rejected like the gauge range.
+async fn log_history(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Query(query): Query<LogHistoryQuery>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    if let (Some(from), Some(to)) = (query.from, query.to) {
+        if from > to {
+            return api_error(StatusCode::BAD_REQUEST, "from must not be after to");
+        }
+    }
+    Json(state.logs.history(query.from, query.to).await).into_response()
+}
+
 async fn arm(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
     if !authenticated(&state, &headers).await {
         return api_error(StatusCode::UNAUTHORIZED, "login required");
@@ -1025,12 +1107,29 @@ async fn gauge_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderM
     Json(state.gauge.snapshot().await).into_response()
 }
 
+#[derive(Deserialize, Default)]
+struct GaugeHistoryQuery {
+    from: Option<u64>,
+    to: Option<u64>,
+}
+
 /// Downsampled voltage/current history recorded by the background sampler.
-async fn gauge_history(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+/// Optional `from`/`to` epoch milliseconds filter the stored ring before
+/// downsampling, so a shorter window keeps its denser samples.
+async fn gauge_history(
+    State(state): State<Arc<MissionState>>,
+    Query(query): Query<GaugeHistoryQuery>,
+    headers: HeaderMap,
+) -> Response {
     if !authenticated(&state, &headers).await {
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
-    Json(state.gauge.history()).into_response()
+    if let (Some(from), Some(to)) = (query.from, query.to) {
+        if from > to {
+            return api_error(StatusCode::BAD_REQUEST, "from must not be after to");
+        }
+    }
+    Json(state.gauge.history_between(query.from, query.to)).into_response()
 }
 
 async fn client_link(

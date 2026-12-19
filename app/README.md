@@ -167,9 +167,25 @@ touches the mission link.
   expired lease releases them. Every hold is zero, and a missing map or an
   uncalibrated wheelbase leaves the manual path untouched.
 - Every accepted frame and every service event is appended to a rotating JSONL
-  archive under `[logging] directory` and mirrored to the **Live log** panel;
-  telemetry and detail rows can be hidden there. DETAIL is archived every tenth
-  frame (1 Hz at the 10 Hz link rate); the page still shows every frame.
+  archive under `[logging] directory` and mirrored to the **Live tail** in the
+  **Mission log** panel; telemetry and detail rows can be hidden there. DETAIL
+  is archived every tenth frame (1 Hz at the 10 Hz link rate); the page still
+  shows every frame.
+- The same archive carries one unified `kind="sample"` journal row per second:
+  the current mode (`idle`, `balance`, `navigation`, `damping`, `sleep`,
+  `fault`, `e-stop`, `shutdown`, `boot`, `self-test` or `offline`), Pico
+  telemetry, DETAIL sensors and the fresh BQ34Z100-G1 reading with its
+  integrated energy. A mode is attributed per sample interval, and events also
+  carry the mode they happened in. The **Mission log** card charts power,
+  forward speed, pitch/roll and battery voltage over a chosen period with mode
+  bands, lists the period events and totals energy, charge and average power
+  per mode so the energy cost of each operating mode can be compared. The
+  period selector offers stored-history presets and a custom local start/end;
+  `GET /api/log/history?from=<ms>&to=<ms>` (session cookie required) returns
+  those points, segments, events and per-mode totals, and rejects `from > to`
+  with `400`. A missing or stale gauge reading contributes no energy rather
+  than integrating an old current; discharge is positive and charging is
+  negative in the period totals.
 - Every card on the drive and Settings pages folds to its header with the
   chevron button or a click on its title. The header keeps its badge and
   embedded controls visible (for example ARM/DISARM/SLEEP and the log filters),

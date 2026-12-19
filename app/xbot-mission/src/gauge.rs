@@ -104,6 +104,9 @@ pub struct History {
 pub struct Monitor {
     config: GaugeConfig,
     samples: Mutex<VecDeque<HistoryPoint>>,
+    /// Newest successful reading and the epoch millisecond it was taken. The
+    /// journal sampler reuses it instead of adding I2C traffic on its own.
+    latest: Mutex<Option<(u64, Readings)>>,
 }
 
 impl Monitor {
@@ -111,6 +114,7 @@ impl Monitor {
         Arc::new(Self {
             config,
             samples: Mutex::new(VecDeque::new()),
+            latest: Mutex::new(None),
         })
     }
 
@@ -132,6 +136,10 @@ impl Monitor {
     }
 
     pub fn record(&self, ms: u64, readings: &Readings) {
+        *self
+            .latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((ms, readings.clone()));
         let mut samples = self
             .samples
             .lock()
@@ -152,12 +160,32 @@ impl Monitor {
         });
     }
 
+    /// Newest reading if it is no older than `max_age_ms`. The journal uses
+    /// this freshness gate so a missing gauge leaves energy at zero instead of
+    /// integrating a stale current forever.
+    pub fn latest_at(&self, now_ms: u64, max_age_ms: u64) -> Option<Readings> {
+        let latest = self
+            .latest
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        latest.as_ref().and_then(|(ms, readings)| {
+            (now_ms.saturating_sub(*ms) <= max_age_ms).then(|| readings.clone())
+        })
+    }
+
+    #[cfg(test)]
     pub fn history(&self) -> History {
+        self.history_between(None, None)
+    }
+
+    /// Returns the stored samples between `from_ms` and `to_ms` (inclusive,
+    /// either side optional) before downsampling to the chart cap.
+    pub fn history_between(&self, from_ms: Option<u64>, to_ms: Option<u64>) -> History {
         let samples = self
             .samples
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        history_from(&samples)
+        history_from(&samples, from_ms, to_ms)
     }
 }
 
@@ -173,18 +201,26 @@ pub async fn run(monitor: Arc<Monitor>, shutdown: Arc<Notify>) {
     }
 }
 
-fn history_from(samples: &VecDeque<HistoryPoint>) -> History {
-    if samples.is_empty() {
+fn history_from(
+    samples: &VecDeque<HistoryPoint>,
+    from_ms: Option<u64>,
+    to_ms: Option<u64>,
+) -> History {
+    let selected: Vec<&HistoryPoint> = samples
+        .iter()
+        .filter(|sample| {
+            from_ms.is_none_or(|from| sample.ms >= from) && to_ms.is_none_or(|to| sample.ms <= to)
+        })
+        .collect();
+    if selected.is_empty() {
         return History {
             samples: 0,
             bucket_seconds: 0.0,
             points: Vec::new(),
         };
     }
-    let step = samples.len().div_ceil(HISTORY_POINT_MAX).max(1);
-    let points: Vec<HistoryPoint> = samples
-        .iter()
-        .collect::<Vec<_>>()
+    let step = selected.len().div_ceil(HISTORY_POINT_MAX).max(1);
+    let points: Vec<HistoryPoint> = selected
         .chunks(step)
         .map(|chunk| {
             let voltage = chunk
@@ -204,11 +240,11 @@ fn history_from(samples: &VecDeque<HistoryPoint>) -> History {
             }
         })
         .collect();
-    let first = samples.front().map(|sample| sample.ms).unwrap_or(0);
-    let last = samples.back().map(|sample| sample.ms).unwrap_or(first);
+    let first = selected.first().map(|sample| sample.ms).unwrap_or(0);
+    let last = selected.last().map(|sample| sample.ms).unwrap_or(first);
     let span_seconds = last.saturating_sub(first) as f32 / 1_000.0;
     History {
-        samples: samples.len(),
+        samples: selected.len(),
         bucket_seconds: span_seconds / points.len() as f32,
         points,
     }
@@ -219,6 +255,28 @@ fn now_millis() -> u64 {
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis() as u64
+}
+
+/// Energy consumed over one journal interval. Positive values mean discharge;
+/// charging (positive gauge current) yields negative consumption so a period's
+/// total remains net energy taken from the pack.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct EnergyDelta {
+    pub charge_mah: f64,
+    pub energy_wh: f64,
+    pub power_w: f64,
+}
+
+pub fn energy_delta(readings: &Readings, dt_ms: u32) -> EnergyDelta {
+    let voltage_v = f64::from(readings.voltage_mv) / 1000.0;
+    let current_a = f64::from(readings.current_ma) / 1000.0;
+    let power_w = -(voltage_v * current_a);
+    let dt_hours = f64::from(dt_ms) / 3_600_000.0;
+    EnergyDelta {
+        charge_mah: -f64::from(readings.current_ma) * dt_hours,
+        energy_wh: power_w * dt_hours,
+        power_w,
+    }
 }
 
 #[repr(C)]
@@ -507,6 +565,28 @@ mod tests {
     }
 
     #[test]
+    fn gauge_history_filters_the_requested_period() {
+        let monitor = Monitor::new(GaugeConfig::default());
+        let reading = readings(40_000, -1_000);
+        for index in 0..=5u64 {
+            monitor.record(1_000 + index * 1_000, &reading);
+        }
+
+        let window = monitor.history_between(Some(2_000), Some(4_000));
+        assert_eq!(window.samples, 3);
+        assert_eq!(window.points.len(), 3);
+        assert_eq!(window.points[0].ms, 2_000);
+        assert_eq!(window.points[2].ms, 4_000);
+        assert!((window.bucket_seconds - 2.0 / 3.0).abs() < 0.01);
+
+        assert_eq!(monitor.history_between(Some(4_000), None).samples, 3);
+        assert_eq!(monitor.history_between(None, Some(2_000)).samples, 2);
+        let empty = monitor.history_between(Some(10_000), Some(20_000));
+        assert_eq!(empty.samples, 0);
+        assert!(empty.points.is_empty());
+    }
+
+    #[test]
     fn gauge_history_downsamples_to_the_chart_cap() {
         let monitor = Monitor::new(GaugeConfig::default());
         let reading = readings(39_000, 500);
@@ -523,5 +603,48 @@ mod tests {
             .iter()
             .all(|point| { point.voltage_mv == 39_000 && point.current_ma == 500 }));
         assert!(history.bucket_seconds > 5.0 && history.bucket_seconds < 7.0);
+    }
+
+    #[test]
+    fn latest_reading_tracks_freshness_without_waiting_for_history_spacing() {
+        let monitor = Monitor::new(GaugeConfig::default());
+        assert!(monitor.latest_at(1_000, 12_000).is_none());
+
+        let mut reading = readings(40_000, -1_000);
+        monitor.record(1_000, &reading);
+        assert_eq!(
+            monitor
+                .latest_at(13_000, 12_000)
+                .map(|latest| latest.voltage_mv),
+            Some(40_000)
+        );
+        assert!(monitor.latest_at(13_001, 12_000).is_none());
+
+        reading.voltage_mv = 39_500;
+        monitor.record(1_500, &reading);
+        assert_eq!(
+            monitor
+                .latest_at(1_500, 12_000)
+                .map(|latest| latest.voltage_mv),
+            Some(39_500)
+        );
+        assert_eq!(monitor.history().samples, 1, "history spacing is unchanged");
+    }
+
+    #[test]
+    fn energy_delta_is_positive_for_discharge_and_negative_for_charge() {
+        let discharge = energy_delta(&readings(40_000, -1_000), 1_000);
+        assert!((discharge.power_w - 40.0).abs() < 1e-6);
+        assert!((discharge.energy_wh - 40.0 / 3_600.0).abs() < 1e-6);
+        assert!((discharge.charge_mah - 1_000.0 / 3_600.0).abs() < 1e-6);
+
+        let charge = energy_delta(&readings(40_000, 500), 3_600_000);
+        assert!((charge.power_w + 20.0).abs() < 1e-6);
+        assert!((charge.energy_wh + 20.0).abs() < 1e-6);
+        assert!((charge.charge_mah + 500.0).abs() < 1e-6);
+
+        let zero = energy_delta(&readings(40_000, -1_000), 0);
+        assert_eq!(zero.energy_wh, 0.0);
+        assert_eq!(zero.charge_mah, 0.0);
     }
 }

@@ -117,6 +117,19 @@ const ui = {
   logLive: el("log-live"),
   logTelemetry: el("log-telemetry"),
   logClear: el("log-clear"),
+  logHistoryStatus: el("log-history-status"),
+  logRange: el("log-range"),
+  logRangeCustom: el("log-range-custom"),
+  logRangeFrom: el("log-range-from"),
+  logRangeTo: el("log-range-to"),
+  logRangeApply: el("log-range-apply"),
+  logSummary: el("log-summary"),
+  logChart: el("log-chart"),
+  logChartScroll: el("log-chart-scroll"),
+  logHistoryNote: el("log-history-note"),
+  logModes: el("log-modes"),
+  logEvents: el("log-events"),
+  logEventsStatus: el("log-events-status"),
   interfaces: el("interfaces"),
   netSummary: el("net-summary"),
   netList: el("net-list"),
@@ -164,8 +177,14 @@ const ui = {
   gaugeTemperature: el("gauge-temperature"),
   gaugeFlags: el("gauge-flags"),
   gaugeError: el("gauge-error"),
-  gaugeChart: el("gauge-chart"),
+  gaugeVoltageChart: el("gauge-voltage-chart"),
+  gaugeCurrentChart: el("gauge-current-chart"),
   gaugeChartScroll: el("gauge-chart-scroll"),
+  gaugeRange: el("gauge-range"),
+  gaugeRangeCustom: el("gauge-range-custom"),
+  gaugeRangeFrom: el("gauge-range-from"),
+  gaugeRangeTo: el("gauge-range-to"),
+  gaugeRangeApply: el("gauge-range-apply"),
   gaugeHistoryStatus: el("gauge-history-status"),
   gaugeHistoryNote: el("gauge-history-note"),
   audioState: el("audio-state"),
@@ -250,8 +269,11 @@ let swdInFlight = false;
 // registers because the background sampler only adds a point every few seconds.
 let gaugeInFlight = false;
 let gaugeHistoryInFlight = false;
+let gaugeHistoryPending = false;
 let gaugeHistoryAt = 0;
 let gaugeHistoryData = null;
+let gaugeHistoryFromMs = null;
+let gaugeHistoryToMs = null;
 let gaugeChartFollow = true;
 // The capture status is polled while Settings is open; a record request holds
 // this flag so a second click cannot race the one-clip-at-a-time backend.
@@ -293,6 +315,16 @@ const rttHistory = [];
 let logCursor = 0;
 let logLive = true;
 let logIncludeTelemetry = false;
+// The durable mission log history is fetched on demand and while live is on;
+// one in-flight request queues a refresh so a quick period change shows the
+// periods the operator asked for, newest last.
+let logHistoryInFlight = false;
+let logHistoryPending = false;
+let logHistoryAt = 0;
+let logHistoryData = null;
+let logHistoryFromMs = null;
+let logHistoryToMs = null;
+let logChartFollow = true;
 // The most recent warning or error event, kept so the banner can explain why
 // control stopped without the operator digging through the live log.
 let lastStop = null;
@@ -306,6 +338,10 @@ const keys = new Set();
 
 const LOG_POLL_MS = 500;
 const LOG_DOM_LIMIT = 400;
+const LOG_HISTORY_POLL_MS = 5000;
+// The history query already caps returned events; keep the DOM bounded if a
+// period still contains many warnings and state changes.
+const LOG_EVENTS_DOM_LIMIT = 400;
 // A stuck request must not hold the single in-flight slot forever: without
 // this timeout one Wi-Fi stall would stop the arm heartbeat until reload. It
 // must stay below the mission authority window (600 ms in robot.toml), or the
@@ -412,6 +448,7 @@ function showView(view) {
     refreshNoiseList();
   } else {
     redrawCanvases();
+    if (logLive) refreshLogHistory();
   }
 }
 
@@ -1796,6 +1833,7 @@ function startLog() {
   clearInterval(logTimer);
   logTimer = setInterval(refreshLogs, LOG_POLL_MS);
   refreshLogs();
+  refreshLogHistory();
 }
 
 async function refreshLogs() {
@@ -1811,6 +1849,12 @@ async function refreshLogs() {
     ui.logStatus.textContent = page.lines.length ? `${page.lines.length} new` : "live";
   } catch (error) {
     if (error.message !== "unauthorized") ui.logStatus.textContent = "stream lost";
+  }
+  if (
+    Date.now() - logHistoryAt >= LOG_HISTORY_POLL_MS &&
+    ui.logRange.value !== "custom"
+  ) {
+    refreshLogHistory();
   }
 }
 
@@ -1882,6 +1926,563 @@ function formatClock(ms) {
   const pad = (value) => String(value).padStart(2, "0");
   // The panel tails live data; the full local timestamp stays in the title.
   return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+}
+
+// ------------------------------------------------------------ mission history
+
+const MODE_COLORS = {
+  balance: "#35d07f",
+  navigation: "#3fb6ff",
+  idle: "#8b9bab",
+  damping: "#ffb020",
+  fault: "#ff5c5c",
+  "e-stop": "#ff5c5c",
+  shutdown: "#a78bfa",
+  sleep: "#6c8cff",
+  boot: "#64748b",
+  "self-test": "#2dd4bf",
+  offline: "#475569",
+  unknown: "#475569",
+};
+
+const MISSION_CHART = {
+  left: 48,
+  right: 12,
+  pxPerHour: 120,
+  maxWidth: 4800,
+  emptyHeight: 140,
+};
+
+function modeColor(mode) {
+  const key = String(mode || "unknown");
+  if (MODE_COLORS[key]) return MODE_COLORS[key];
+  let hash = 0;
+  for (let index = 0; index < key.length; index += 1) {
+    hash = (hash * 31 + key.charCodeAt(index)) >>> 0;
+  }
+  return `hsl(${hash % 360} 62% 64%)`;
+}
+
+function formatWh(value) {
+  const number = Number(value) || 0;
+  if (number !== 0 && Math.abs(number) < 0.001) {
+    return `${(number * 1_000_000).toFixed(0)} µWh`;
+  }
+  if (Math.abs(number) < 1) return `${(number * 1000).toFixed(1)} mWh`;
+  return `${number.toFixed(number < 100 ? 2 : 1)} Wh`;
+}
+
+function formatMah(value) {
+  const number = Number(value) || 0;
+  if (number !== 0 && Math.abs(number) < 1) {
+    return `${(number * 1000).toFixed(0)} µAh`;
+  }
+  return `${number.toFixed(number < 100 ? 2 : 1)} mAh`;
+}
+
+function formatPower(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "--";
+  const number = Number(value);
+  return `${number.toFixed(Math.abs(number) < 1 ? 2 : 1)} W`;
+}
+
+function formatSpan(seconds) {
+  const total = Math.max(0, Math.round(Number(seconds) || 0));
+  if (total < 60) return `${total} s`;
+  const minutes = Math.floor(total / 60);
+  if (minutes < 60) {
+    return total % 60 === 0 ? `${minutes} m` : `${minutes} m ${total % 60} s`;
+  }
+  const hours = Math.floor(minutes / 60);
+  if (hours < 48) {
+    return minutes % 60 === 0 ? `${hours} h` : `${hours} h ${minutes % 60} m`;
+  }
+  return hours % 24 === 0
+    ? `${Math.floor(hours / 24)} d`
+    : `${Math.floor(hours / 24)} d ${hours % 24} h`;
+}
+
+function logHistoryQuery() {
+  const mode = ui.logRange.value;
+  if (mode === "custom") {
+    if (logHistoryFromMs == null || logHistoryToMs == null) return null;
+    return `?from=${logHistoryFromMs}&to=${logHistoryToMs}`;
+  }
+  if (mode === "all") return "";
+  const minutes = Number(mode);
+  if (!Number.isFinite(minutes) || minutes <= 0) return "";
+  return `?from=${Date.now() - Math.round(minutes * 60_000)}`;
+}
+
+function openLogCustomRange() {
+  const data = logHistoryData;
+  const endMs = data && data.endMs != null ? data.endMs : Date.now();
+  const startMs =
+    data && data.startMs != null ? data.startMs : endMs - 3_600_000;
+  ui.logRangeFrom.value = localDateTimeValue(startMs);
+  ui.logRangeTo.value = localDateTimeValue(endMs);
+  ui.logRangeCustom.classList.remove("hidden");
+}
+
+async function refreshLogHistory() {
+  if (!loggedIn) return;
+  const query = logHistoryQuery();
+  if (query == null) return;
+  if (logHistoryInFlight) {
+    logHistoryPending = true;
+    return;
+  }
+  logHistoryInFlight = true;
+  logHistoryPending = false;
+  logHistoryAt = Date.now();
+  try {
+    const data = await api(`/api/log/history${query}`);
+    logHistoryData = data;
+    renderLogHistory(data);
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.logHistoryStatus.textContent = "error";
+      ui.logHistoryStatus.className = "muted small bad-text";
+      ui.logHistoryNote.textContent = error.message;
+      ui.logHistoryNote.className = "muted small bad-text";
+    }
+  } finally {
+    logHistoryInFlight = false;
+    if (logHistoryPending) {
+      logHistoryPending = false;
+      refreshLogHistory();
+    }
+  }
+}
+
+function logModeRow(mode) {
+  const row = document.createElement("div");
+  row.className = "log-mode" + (mode ? "" : " head");
+  const dot = document.createElement("span");
+  dot.className = "mode-dot" + (mode ? "" : " empty");
+  if (mode) dot.style.background = modeColor(mode.mode);
+  const cells = mode
+    ? [
+        mode.mode,
+        formatSpan(mode.seconds),
+        formatWh(mode.energyWh),
+        formatMah(mode.chargeMah),
+        mode.gaugeSeconds > 0 ? formatPower(mode.averagePowerW) : "--",
+      ]
+    : ["mode", "time", "energy", "charge", "avg"];
+  row.append(dot);
+  for (const value of cells) {
+    const cell = document.createElement("span");
+    cell.textContent = value;
+    if (!mode) cell.className = "muted";
+    row.append(cell);
+  }
+  return row;
+}
+
+function renderLogHistory(data) {
+  const archive = Boolean(data.archive);
+  const samples = Number(data.samples) || 0;
+  const eventsTotal = Number(data.eventsTotal) || 0;
+  const events = Array.isArray(data.events) ? data.events : [];
+  const coveredSeconds = Number(data.coveredSeconds) || 0;
+  const gaugeSeconds = Number(data.gaugeSeconds) || 0;
+  const totalEnergyWh = Number(data.totalEnergyWh) || 0;
+  const totalChargeMah = Number(data.totalChargeMah) || 0;
+  const averagePower =
+    gaugeSeconds > 0 ? (totalEnergyWh / gaugeSeconds) * 3600 : null;
+
+  ui.logHistoryStatus.className = "muted small";
+  ui.logHistoryNote.className = "muted small";
+  ui.logSummary.title = "";
+  if (!archive) {
+    ui.logHistoryStatus.textContent = "archive off";
+    ui.logSummary.textContent =
+      "Logging is disabled in [logging]; the durable mission log is not written to disk.";
+    ui.logHistoryNote.textContent =
+      "The live tail below still shows in-memory events.";
+  } else if (!samples) {
+    ui.logHistoryStatus.textContent = "0 samples";
+    ui.logSummary.textContent = "No samples in this period.";
+    ui.logHistoryNote.textContent = "";
+  } else {
+    ui.logHistoryStatus.textContent = `${samples} sample${samples === 1 ? "" : "s"}`;
+    const summary = [
+      `Covered ${formatSpan(coveredSeconds)}`,
+      `energy ${formatWh(totalEnergyWh)}`,
+      `charge ${formatMah(totalChargeMah)}`,
+      averagePower == null ? "no gauge energy" : `avg ${formatPower(averagePower)}`,
+      `${samples} sample${samples === 1 ? "" : "s"}`,
+    ];
+    if (eventsTotal) {
+      summary.push(`${eventsTotal} event${eventsTotal === 1 ? "" : "s"}`);
+    }
+    ui.logSummary.textContent = summary.join(" · ");
+    if (data.startMs != null && data.endMs != null) {
+      ui.logSummary.title = `${new Date(data.startMs).toLocaleString()} – ${new Date(data.endMs).toLocaleString()}`;
+    }
+    ui.logHistoryNote.textContent =
+      gaugeSeconds <= 0
+        ? "No fresh BQ34Z100-G1 readings in this period; energy totals stay at zero."
+        : "";
+  }
+
+  const modeFragment = document.createDocumentFragment();
+  const modes = Array.isArray(data.modes) ? data.modes : [];
+  if (samples > 0 && modes.length) {
+    modeFragment.append(logModeRow(null));
+    for (const mode of modes) modeFragment.append(logModeRow(mode));
+  }
+  ui.logModes.replaceChildren(modeFragment);
+
+  const shownEvents = events.slice(-LOG_EVENTS_DOM_LIMIT);
+  const eventFragment = document.createDocumentFragment();
+  for (const event of shownEvents) {
+    const item = document.createElement("li");
+    item.className = "log event-row";
+    if (event.level) item.classList.add(event.level);
+    const at = document.createElement("span");
+    at.className = "at";
+    at.textContent = formatClock(event.t);
+    at.title = new Date(event.t).toLocaleString();
+    const mode = document.createElement("span");
+    mode.className = "mode-tag";
+    mode.textContent = event.mode || "unknown";
+    mode.title = `mode: ${event.mode || "unknown"}`;
+    mode.style.borderColor = modeColor(event.mode);
+    const text = document.createElement("span");
+    text.className = "text";
+    text.textContent = `${(event.level || "info").toUpperCase()} ${event.text}`;
+    item.append(at, mode, text);
+    eventFragment.append(item);
+  }
+  ui.logEvents.replaceChildren(eventFragment);
+  if (ui.logEvents.childElementCount) {
+    ui.logEvents.scrollTop = ui.logEvents.scrollHeight;
+  }
+  if (!archive) {
+    ui.logEventsStatus.textContent = "archive off";
+  } else if (!eventsTotal) {
+    ui.logEventsStatus.textContent = "0 events";
+  } else if (shownEvents.length < eventsTotal) {
+    ui.logEventsStatus.textContent = `${shownEvents.length} newest of ${eventsTotal}`;
+  } else {
+    ui.logEventsStatus.textContent = `${eventsTotal} event${eventsTotal === 1 ? "" : "s"}`;
+  }
+
+  drawMissionChart(data);
+}
+
+function missionNumber(point, key) {
+  const value = point[key];
+  if (value == null || !Number.isFinite(Number(value))) return null;
+  return Number(value);
+}
+
+function missionSeries(points, pick) {
+  return points.map((point, index) => {
+    const value = pick(point, index);
+    return value == null || !Number.isFinite(value) ? null : value;
+  });
+}
+
+function missionRange(series, minPad, fallback) {
+  const values = series.filter((value) => value != null);
+  if (!values.length) return { lo: fallback[0], hi: fallback[1], empty: true };
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const pad = Math.max(minPad, (max - min) * 0.1);
+  return { lo: min - pad, hi: max + pad, empty: false };
+}
+
+function missionCanvasSize(canvas, width, height) {
+  const dpr = window.devicePixelRatio || 1;
+  canvas.style.width = `${Math.ceil(width)}px`;
+  canvas.style.height = `${height}px`;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  ctx.font = "10px ui-monospace, monospace";
+  return ctx;
+}
+
+function missionClock(ms, span) {
+  const date = new Date(ms);
+  const pad = (value) => String(value).padStart(2, "0");
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (span <= 12 * 3_600_000) return hm;
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${hm}`;
+}
+
+function drawMissionSeries(ctx, points, values, x, y, color, dashed = false) {
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+  ctx.setLineDash(dashed ? [4, 3] : []);
+  ctx.beginPath();
+  let penDown = false;
+  let single = null;
+  for (let index = 0; index < values.length; index += 1) {
+    const value = values[index];
+    if (value == null) {
+      penDown = false;
+      continue;
+    }
+    const px = x(points[index].ms);
+    const py = y(value);
+    if (!penDown) {
+      ctx.moveTo(px, py);
+      penDown = true;
+    } else {
+      ctx.lineTo(px, py);
+    }
+    single = [px, py];
+  }
+  ctx.stroke();
+  ctx.setLineDash([]);
+  const present = values.filter((value) => value != null).length;
+  if (present === 1 && single) {
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.arc(single[0], single[1], 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+}
+
+function drawMissionChart(data) {
+  const scroll = ui.logChartScroll;
+  const canvas = ui.logChart;
+  const points = (data && data.points) || [];
+  const { left, right } = MISSION_CHART;
+  const container = Math.max(scroll.clientWidth || 0, 240);
+  if (!points.length) {
+    const ctx = missionCanvasSize(canvas, container, MISSION_CHART.emptyHeight);
+    ctx.strokeStyle = "rgba(35,48,64,0.55)";
+    ctx.lineWidth = 1;
+    const py = Math.round(MISSION_CHART.emptyHeight / 2) + 0.5;
+    ctx.beginPath();
+    ctx.moveTo(left, py);
+    ctx.lineTo(container - right, py);
+    ctx.stroke();
+    ctx.fillStyle = "#8b9bab";
+    ctx.textBaseline = "middle";
+    ctx.fillText("mission history", left, 12);
+    const note = data && data.archive === false
+      ? "Archive disabled."
+      : "No samples in this period.";
+    ctx.fillText(note, left + 6, MISSION_CHART.emptyHeight / 2);
+    return;
+  }
+
+  let span = Math.max(points[points.length - 1].ms - points[0].ms, 60_000);
+  const width = Math.min(
+    MISSION_CHART.maxWidth,
+    Math.max(
+      container,
+      (span / 3_600_000) * MISSION_CHART.pxPerHour + left + right,
+    ),
+  );
+  const plotWidth = Math.max(width - left - right, 1);
+  const start = points[0].ms;
+  const end = points[points.length - 1].ms;
+  const x = (ms) => left + ((ms - start) / span) * plotWidth;
+
+  const panels = [
+    {
+      title: "power W",
+      height: 92,
+      top: 18,
+      plot: 62,
+      color: "#ffb020",
+      series: [missionSeries(points, (point) => missionNumber(point, "powerW"))],
+      colors: ["#ffb020"],
+      range: missionRange(
+        missionSeries(points, (point) => missionNumber(point, "powerW")),
+        1,
+        [0, 1],
+      ),
+      format: (value) => `${value.toFixed(value >= 10 || value <= -10 ? 0 : 1)}W`,
+    },
+    {
+      title: "forward m/s",
+      height: 84,
+      top: 16,
+      plot: 56,
+      color: "#3fb6ff",
+      series: [
+        missionSeries(points, (point) => missionNumber(point, "forwardMps")),
+      ],
+      colors: ["#3fb6ff"],
+      range: missionRange(
+        missionSeries(points, (point) => missionNumber(point, "forwardMps")),
+        0.05,
+        [-0.5, 0.5],
+      ),
+      format: (value) => value.toFixed(1),
+    },
+    {
+      title: "pitch / roll °",
+      height: 88,
+      top: 16,
+      plot: 58,
+      color: "#8b9bab",
+      series: [
+        missionSeries(points, (point) => missionNumber(point, "pitchDeg")),
+        missionSeries(points, (point) => missionNumber(point, "rollDeg")),
+      ],
+      colors: ["#3fb6ff", "#ff6b8a"],
+      range: missionRange(
+        [
+          ...missionSeries(points, (point) => missionNumber(point, "pitchDeg")),
+          ...missionSeries(points, (point) => missionNumber(point, "rollDeg")),
+        ],
+        2,
+        [-10, 10],
+      ),
+      format: (value) => `${value.toFixed(0)}°`,
+    },
+    {
+      title: "battery V",
+      height: 96,
+      top: 16,
+      plot: 60,
+      color: "#35d07f",
+      series: [
+        missionSeries(points, (point) => {
+          const voltage = missionNumber(point, "voltageMv");
+          if (voltage != null) return voltage / 1000;
+          return missionNumber(point, "batteryV");
+        }),
+      ],
+      colors: ["#35d07f"],
+      range: missionRange(
+        missionSeries(points, (point) => {
+          const voltage = missionNumber(point, "voltageMv");
+          if (voltage != null) return voltage / 1000;
+          return missionNumber(point, "batteryV");
+        }),
+        0.2,
+        [0, 1],
+      ),
+      format: (value) => `${value.toFixed(1)}V`,
+    },
+  ];
+
+  const totalHeight = panels.reduce((sum, panel) => sum + panel.height, 0);
+  const ctx = missionCanvasSize(canvas, width, totalHeight);
+  ctx.textBaseline = "middle";
+
+  // Mode bands run behind every panel so the same instant lines up across
+  // power, motion, attitude and battery.
+  const segments = (data && data.segments) || [];
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left, 0, plotWidth, totalHeight);
+  ctx.clip();
+  for (const segment of segments) {
+    const from = Math.max(start, Number(segment.startMs) || start);
+    const to = Math.min(end, Number(segment.endMs) || from);
+    const x1 = x(from);
+    const x2 = Math.max(x(to), x1 + 2);
+    ctx.globalAlpha = 0.11;
+    ctx.fillStyle = modeColor(segment.mode);
+    ctx.fillRect(x1, 0, x2 - x1, totalHeight);
+    ctx.globalAlpha = 0.8;
+    ctx.fillRect(x1, 0, x2 - x1, 3);
+  }
+  ctx.restore();
+
+  const steps = [
+    15_000,
+    30_000,
+    60_000,
+    2 * 60_000,
+    5 * 60_000,
+    10 * 60_000,
+    15 * 60_000,
+    30 * 60_000,
+    3_600_000,
+    2 * 3_600_000,
+    6 * 3_600_000,
+    12 * 3_600_000,
+    24 * 3_600_000,
+    48 * 3_600_000,
+    7 * 24 * 3_600_000,
+  ];
+  const pxPerMs = plotWidth / span;
+  const step = steps.find((candidate) => candidate * pxPerMs >= 70) || steps[steps.length - 1];
+
+  let offset = 0;
+  for (let panelIndex = 0; panelIndex < panels.length; panelIndex += 1) {
+    const panel = panels[panelIndex];
+    const plotTop = offset + panel.top;
+    const plotBottom = plotTop + panel.plot;
+    const y = (value) =>
+      plotTop + panel.plot * (1 - (value - panel.range.lo) / (panel.range.hi - panel.range.lo));
+
+    ctx.textAlign = "left";
+    ctx.fillStyle = panel.color;
+    ctx.fillText(panel.title, left, offset + 9);
+    if (panel.series.length === 2) {
+      ctx.fillStyle = panel.colors[0];
+      ctx.fillText("pitch", left + 86, offset + 9);
+      ctx.fillStyle = panel.colors[1];
+      ctx.fillText("roll", left + 126, offset + 9);
+    }
+    ctx.textAlign = "right";
+    for (const fraction of [0, 0.5, 1]) {
+      const py = Math.round(plotTop + panel.plot * fraction) + 0.5;
+      ctx.strokeStyle = "rgba(35,48,64,0.65)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(left, py);
+      ctx.lineTo(width - right, py);
+      ctx.stroke();
+      const value = panel.range.hi - (panel.range.hi - panel.range.lo) * fraction;
+      ctx.fillStyle = "#8b9bab";
+      ctx.fillText(panel.format(value), left - 5, py);
+    }
+    ctx.textAlign = "left";
+
+    let lastLabel = "";
+    for (let ms = Math.ceil(start / step) * step; ms <= end; ms += step) {
+      const tx = Math.round(x(ms)) + 0.5;
+      ctx.strokeStyle = "rgba(35,48,64,0.4)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(tx, plotTop);
+      ctx.lineTo(tx, plotBottom);
+      ctx.stroke();
+      if (panelIndex !== panels.length - 1) continue;
+      const label = missionClock(ms, span);
+      if (label === lastLabel) continue;
+      lastLabel = label;
+      const labelWidth = ctx.measureText(label).width;
+      const lx = tx + 3 + labelWidth > width - 3 ? tx - labelWidth - 3 : tx + 3;
+      ctx.fillStyle = "#8b9bab";
+      ctx.fillText(label, lx, plotBottom + 14);
+    }
+
+    if (!panel.range.empty) {
+      for (let index = 0; index < panel.series.length; index += 1) {
+        drawMissionSeries(
+          ctx,
+          points,
+          panel.series[index],
+          x,
+          y,
+          panel.colors[index],
+          panel.series.length === 2 && index === 1,
+        );
+      }
+    }
+    offset += panel.height;
+  }
+
+  if (logChartFollow) scroll.scrollLeft = scroll.scrollWidth;
 }
 
 // ------------------------------------------------------------------- trends
@@ -2482,7 +3083,10 @@ function bindEvents() {
 
   ui.logLive.addEventListener("change", () => {
     logLive = ui.logLive.checked;
-    if (logLive) refreshLogs();
+    if (logLive) {
+      refreshLogs();
+      refreshLogHistory();
+    }
   });
   ui.logTelemetry.addEventListener("change", () => {
     // Switching the 10 Hz rows changes the cursor space as well, so reload the
@@ -2609,9 +3213,73 @@ function bindEvents() {
     gaugeChartFollow =
       scroll.scrollLeft + scroll.clientWidth >= scroll.scrollWidth - 8;
   });
+  ui.gaugeRange.addEventListener("change", () => {
+    if (ui.gaugeRange.value === "custom") {
+      openGaugeCustomRange();
+      return;
+    }
+    ui.gaugeRangeCustom.classList.add("hidden");
+    gaugeHistoryFromMs = null;
+    gaugeHistoryToMs = null;
+    gaugeChartFollow = true;
+    refreshGaugeHistory();
+  });
+  ui.gaugeRangeApply.addEventListener("click", () => {
+    const from = new Date(ui.gaugeRangeFrom.value).getTime();
+    const to = new Date(ui.gaugeRangeTo.value).getTime();
+    if (!Number.isFinite(from) || !Number.isFinite(to)) {
+      ui.gaugeHistoryNote.textContent = "Choose both a start and an end time.";
+      ui.gaugeHistoryNote.className = "muted small bad-text";
+      return;
+    }
+    if (from >= to) {
+      ui.gaugeHistoryNote.textContent = "Start must be before end.";
+      ui.gaugeHistoryNote.className = "muted small bad-text";
+      return;
+    }
+    gaugeHistoryFromMs = from;
+    gaugeHistoryToMs = to;
+    gaugeChartFollow = true;
+    refreshGaugeHistory();
+  });
+  ui.logChartScroll.addEventListener("scroll", () => {
+    const scroll = ui.logChartScroll;
+    logChartFollow =
+      scroll.scrollLeft + scroll.clientWidth >= scroll.scrollWidth - 8;
+  });
+  ui.logRange.addEventListener("change", () => {
+    if (ui.logRange.value === "custom") {
+      openLogCustomRange();
+      return;
+    }
+    ui.logRangeCustom.classList.add("hidden");
+    logHistoryFromMs = null;
+    logHistoryToMs = null;
+    logChartFollow = true;
+    refreshLogHistory();
+  });
+  ui.logRangeApply.addEventListener("click", () => {
+    const from = new Date(ui.logRangeFrom.value).getTime();
+    const to = new Date(ui.logRangeTo.value).getTime();
+    if (!Number.isFinite(from) || !Number.isFinite(to)) {
+      ui.logHistoryNote.textContent = "Choose both a start and an end time.";
+      ui.logHistoryNote.className = "muted small bad-text";
+      return;
+    }
+    if (from >= to) {
+      ui.logHistoryNote.textContent = "Start must be before end.";
+      ui.logHistoryNote.className = "muted small bad-text";
+      return;
+    }
+    logHistoryFromMs = from;
+    logHistoryToMs = to;
+    logChartFollow = true;
+    refreshLogHistory();
+  });
   window.addEventListener("resize", () => {
     if (noiseChartData) drawNoiseChart(noiseChartData);
     if (gaugeHistoryData) drawGaugeChart(gaugeHistoryData);
+    if (logHistoryData) drawMissionChart(logHistoryData);
   });
   ui.profiles.addEventListener("click", handleProfileAction);
   ui.settings.addEventListener("click", () => {
@@ -2802,14 +3470,46 @@ function setGaugeBadge(state) {
     "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
 }
 
-const GAUGE_CHART = { height: 156, top: 8, plot: 118, left: 50, right: 50, pxPerHour: 180 };
+function localDateTimeValue(ms) {
+  const date = new Date(ms);
+  const pad = (value) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}T${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function gaugeHistoryQuery() {
+  const mode = ui.gaugeRange.value;
+  if (mode === "custom") {
+    if (gaugeHistoryFromMs == null || gaugeHistoryToMs == null) return null;
+    return `?from=${gaugeHistoryFromMs}&to=${gaugeHistoryToMs}`;
+  }
+  if (mode === "all") return "";
+  const minutes = Number(mode);
+  if (!Number.isFinite(minutes) || minutes <= 0) return "";
+  return `?from=${Date.now() - Math.round(minutes * 60_000)}`;
+}
+
+function openGaugeCustomRange() {
+  const points = (gaugeHistoryData && gaugeHistoryData.points) || [];
+  const endMs = points.length ? points[points.length - 1].ms : Date.now();
+  const startMs = points.length ? points[0].ms : endMs - 3_600_000;
+  ui.gaugeRangeFrom.value = localDateTimeValue(startMs);
+  ui.gaugeRangeTo.value = localDateTimeValue(endMs);
+  ui.gaugeRangeCustom.classList.remove("hidden");
+}
 
 async function refreshGaugeHistory() {
-  if (!loggedIn || gaugeHistoryInFlight) return;
+  if (!loggedIn) return;
+  const query = gaugeHistoryQuery();
+  if (query == null) return;
+  if (gaugeHistoryInFlight) {
+    gaugeHistoryPending = true;
+    return;
+  }
   gaugeHistoryInFlight = true;
+  gaugeHistoryPending = false;
   gaugeHistoryAt = Date.now();
   try {
-    const data = await api("/api/gauge/history");
+    const data = await api(`/api/gauge/history${query}`);
     gaugeHistoryData = data;
     drawGaugeChart(data);
   } catch (error) {
@@ -2817,89 +3517,73 @@ async function refreshGaugeHistory() {
       ui.gaugeHistoryStatus.textContent = "error";
       ui.gaugeHistoryStatus.className = "muted small bad-text";
       ui.gaugeHistoryNote.textContent = error.message;
+      ui.gaugeHistoryNote.className = "muted small bad-text";
     }
   } finally {
     gaugeHistoryInFlight = false;
+    if (gaugeHistoryPending) {
+      gaugeHistoryPending = false;
+      refreshGaugeHistory();
+    }
   }
 }
 
-function drawGaugeChart(data) {
-  const canvas = ui.gaugeChart;
-  const scroll = ui.gaugeChartScroll;
-  const points = (data && data.points) || [];
-  const { height, top, plot, left, right } = GAUGE_CHART;
-  const container = Math.max(scroll.clientWidth || 0, 240);
-  let width = container;
-  let span = 60_000;
-  if (points.length > 1) {
-    span = Math.max(points[points.length - 1].ms - points[0].ms, 60_000);
-    width = Math.max(container, (span / 3_600_000) * GAUGE_CHART.pxPerHour + left + right);
-  }
+// Voltage and current keep separate scales and separate panels: one shared
+// plot made a 12 V line and a near-zero amp line overlap. Both panels live in
+// the same horizontal scroller so their time axes stay aligned.
+const GAUGE_CHART = {
+  left: 50,
+  right: 12,
+  pxPerHour: 180,
+  voltage: { height: 100, top: 20, plot: 70 },
+  current: { height: 122, top: 20, plot: 74 },
+};
+
+function gaugePanelCanvas(canvas, width, height) {
   const dpr = window.devicePixelRatio || 1;
   canvas.style.width = `${Math.ceil(width)}px`;
+  canvas.style.height = `${height}px`;
   canvas.width = Math.round(width * dpr);
   canvas.height = Math.round(height * dpr);
   const ctx = canvas.getContext("2d");
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, width, height);
   ctx.font = "10px ui-monospace, monospace";
+  return ctx;
+}
 
-  const plotWidth = Math.max(width - left - right, 1);
-  const start = points.length ? points[0].ms : 0;
-  const end = points.length ? points[points.length - 1].ms : start;
+function gaugeSeriesRange(values, minimumPad) {
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  const pad = Math.max(minimumPad, (max - min) * 0.1);
+  return { lo: min - pad, hi: max + pad };
+}
+
+function drawGaugePanel(canvas, points, values, range, layout, options) {
+  const { left, right } = GAUGE_CHART;
+  const { width, span, start, end, plotWidth } = options;
+  const { height, top, plot } = layout;
+  const ctx = gaugePanelCanvas(canvas, width, height);
   const x = (ms) => left + ((ms - start) / span) * plotWidth;
-  const clock = (ms) =>
-    new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const y = (value) =>
+    top + plot * (1 - (value - range.lo) / (range.hi - range.lo));
 
-  if (!points.length) {
-    ctx.strokeStyle = "rgba(35,48,64,0.55)";
-    ctx.lineWidth = 1;
-    for (const fraction of [0, 0.5, 1]) {
-      const y = Math.round(top + plot * fraction) + 0.5;
-      ctx.beginPath();
-      ctx.moveTo(left, y);
-      ctx.lineTo(width - right, y);
-      ctx.stroke();
-    }
-    ctx.fillStyle = "#8b9bab";
-    ctx.fillText("No history yet.", left + 6, top + plot / 2);
-    ui.gaugeHistoryStatus.textContent = "0 samples";
-    ui.gaugeHistoryStatus.className = "muted small";
-    ui.gaugeHistoryNote.textContent = "No history yet.";
-    return;
-  }
-
-  const voltages = points.map((point) => Number(point.voltageMv) || 0);
-  const currents = points.map((point) => Number(point.currentMa) || 0);
-  const vMin = Math.min(...voltages);
-  const vMax = Math.max(...voltages);
-  const vPad = Math.max(200, (vMax - vMin) * 0.1);
-  const vLo = vMin - vPad;
-  const vHi = vMax + vPad;
-  const cMin = Math.min(...currents);
-  const cMax = Math.max(...currents);
-  const cPad = Math.max(100, (cMax - cMin) * 0.1);
-  const cLo = cMin - cPad;
-  const cHi = cMax + cPad;
-  const y = (value, lo, hi) => top + plot * (1 - (value - lo) / (hi - lo));
+  ctx.textBaseline = "middle";
+  ctx.textAlign = "left";
+  ctx.fillStyle = options.color;
+  ctx.fillText(options.title, left, 9);
 
   ctx.strokeStyle = "rgba(35,48,64,0.65)";
   ctx.lineWidth = 1;
-  ctx.fillStyle = "#8b9bab";
-  ctx.textBaseline = "middle";
-  ctx.textAlign = "left";
   for (const fraction of [0, 0.5, 1]) {
     const py = Math.round(top + plot * fraction) + 0.5;
     ctx.beginPath();
     ctx.moveTo(left, py);
     ctx.lineTo(width - right, py);
     ctx.stroke();
-    const v = vHi - (vHi - vLo) * fraction;
-    ctx.fillText(`${(v / 1000).toFixed(2)}V`, 4, py);
-    const c = cHi - (cHi - cLo) * fraction;
-    ctx.textAlign = "right";
-    ctx.fillText(`${c >= 0 ? "+" : ""}${(c / 1000).toFixed(1)}A`, width - 4, py);
-    ctx.textAlign = "left";
+    const value = range.hi - (range.hi - range.lo) * fraction;
+    ctx.fillStyle = "#8b9bab";
+    ctx.fillText(options.format(value), 4, py);
   }
 
   const steps = [
@@ -2917,41 +3601,131 @@ function drawGaugeChart(data) {
     12 * 3_600_000,
   ];
   const pxPerMs = plotWidth / span;
-  const step = steps.find((candidate) => candidate * pxPerMs >= 64) || 12 * 3_600_000;
+  const step =
+    steps.find((candidate) => candidate * pxPerMs >= 64) || 12 * 3_600_000;
   ctx.strokeStyle = "rgba(35,48,64,0.45)";
+  let lastLabel = "";
   for (let ms = Math.ceil(start / step) * step; ms <= end; ms += step) {
     const tx = Math.round(x(ms)) + 0.5;
     ctx.beginPath();
     ctx.moveTo(tx, top);
     ctx.lineTo(tx, top + plot);
     ctx.stroke();
-    const label = clock(ms);
+    if (!options.showTime) continue;
+    const label = options.clock(ms);
+    // A sub-minute step repeats the same HH:MM text; one label per minute
+    // stays readable while the grid keeps its finer spacing.
+    if (label === lastLabel) continue;
+    lastLabel = label;
     const labelWidth = ctx.measureText(label).width;
     const lx = tx + 3 + labelWidth > width - 3 ? tx - labelWidth - 3 : tx + 3;
     ctx.fillStyle = "#8b9bab";
     ctx.fillText(label, lx, top + plot + 14);
   }
 
-  const drawSeries = (values, lo, hi, color) => {
+  ctx.beginPath();
+  values.forEach((value, index) => {
+    const px = x(points[index].ms);
+    const py = y(value);
+    if (index === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  });
+  ctx.strokeStyle = options.color;
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
+  if (values.length === 1) {
+    ctx.fillStyle = options.color;
     ctx.beginPath();
-    values.forEach((value, index) => {
-      const px = x(points[index].ms);
-      const py = y(value, lo, hi);
-      if (index === 0) ctx.moveTo(px, py);
-      else ctx.lineTo(px, py);
-    });
-    ctx.strokeStyle = color;
-    ctx.lineWidth = 1.8;
-    ctx.stroke();
-    if (values.length === 1) {
-      ctx.fillStyle = color;
-      ctx.beginPath();
-      ctx.arc(x(points[0].ms), y(values[0], lo, hi), 2.5, 0, Math.PI * 2);
-      ctx.fill();
+    ctx.arc(x(points[0].ms), y(values[0]), 2.5, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function drawGaugeChart(data) {
+  const scroll = ui.gaugeChartScroll;
+  const points = (data && data.points) || [];
+  const { left, right } = GAUGE_CHART;
+  const container = Math.max(scroll.clientWidth || 0, 240);
+  let width = container;
+  let span = 60_000;
+  if (points.length > 1) {
+    span = Math.max(points[points.length - 1].ms - points[0].ms, 60_000);
+    width = Math.max(
+      container,
+      (span / 3_600_000) * GAUGE_CHART.pxPerHour + left + right,
+    );
+  }
+  const plotWidth = Math.max(width - left - right, 1);
+  const start = points.length ? points[0].ms : 0;
+  const end = points.length ? points[points.length - 1].ms : start;
+  const clock = (ms) =>
+    new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+
+  if (!points.length) {
+    const emptyNote =
+      ui.gaugeRange.value === "all"
+        ? "No history yet."
+        : "No samples in this period.";
+    const panels = [
+      [ui.gaugeVoltageChart, GAUGE_CHART.voltage, "voltage", true],
+      [ui.gaugeCurrentChart, GAUGE_CHART.current, "current", false],
+    ];
+    for (const [canvas, layout, title, emptyText] of panels) {
+      const ctx = gaugePanelCanvas(canvas, width, layout.height);
+      ctx.strokeStyle = "rgba(35,48,64,0.55)";
+      ctx.lineWidth = 1;
+      for (const fraction of [0, 0.5, 1]) {
+        const py = Math.round(layout.top + layout.plot * fraction) + 0.5;
+        ctx.beginPath();
+        ctx.moveTo(left, py);
+        ctx.lineTo(width - right, py);
+        ctx.stroke();
+      }
+      ctx.fillStyle = "#8b9bab";
+      ctx.textBaseline = "middle";
+      ctx.fillText(title, left, 9);
+      if (emptyText) {
+        ctx.fillText(emptyNote, left + 6, layout.top + layout.plot / 2);
+      }
     }
-  };
-  drawSeries(voltages, vLo, vHi, "#35d07f");
-  drawSeries(currents, cLo, cHi, "#ffb020");
+    ui.gaugeHistoryStatus.textContent = "0 samples";
+    ui.gaugeHistoryStatus.className = "muted small";
+    ui.gaugeHistoryNote.textContent = emptyNote;
+    ui.gaugeHistoryNote.className = "muted small";
+    return;
+  }
+
+  const voltages = points.map((point) => Number(point.voltageMv) || 0);
+  const currents = points.map((point) => Number(point.currentMa) || 0);
+  const shared = { width, span, start, end, plotWidth, clock };
+
+  drawGaugePanel(
+    ui.gaugeVoltageChart,
+    points,
+    voltages,
+    gaugeSeriesRange(voltages, 200),
+    GAUGE_CHART.voltage,
+    {
+      ...shared,
+      title: "voltage",
+      color: "#35d07f",
+      format: (mv) => `${(mv / 1000).toFixed(2)}V`,
+    },
+  );
+  drawGaugePanel(
+    ui.gaugeCurrentChart,
+    points,
+    currents,
+    gaugeSeriesRange(currents, 100),
+    GAUGE_CHART.current,
+    {
+      ...shared,
+      title: "current",
+      color: "#ffb020",
+      format: (ma) => `${ma >= 0 ? "+" : ""}${(ma / 1000).toFixed(2)}A`,
+      showTime: true,
+    },
+  );
 
   if (gaugeChartFollow) scroll.scrollLeft = scroll.scrollWidth;
   const bucket = Math.max(1, Math.round(Number(data.bucketSeconds) || 0));
@@ -2960,7 +3734,8 @@ function drawGaugeChart(data) {
   ui.gaugeHistoryStatus.className = "muted small";
   ui.gaugeHistoryNote.textContent =
     `${points.length} point${points.length === 1 ? "" : "s"} · ${formatDuration(bucket)} each · ` +
-    `${clock(start)}–${clock(end)} · voltage / current`;
+    `${clock(start)}–${clock(end)} · separate voltage and current panels`;
+  ui.gaugeHistoryNote.className = "muted small";
 }
 
 // ------------------------------------------------------------------ audio

@@ -217,15 +217,54 @@
 
       <section class="card log-card" data-collapse="log">
         <div class="card-head">
-          <h2>Live log</h2>
+          <h2>Mission log</h2>
           <div class="log-tools">
             <label><input id="log-live" type="checkbox" checked> live</label>
             <label><input id="log-telemetry" type="checkbox"> telem</label>
             <button id="log-clear" class="ghost small" type="button">Clear</button>
           </div>
         </div>
+        <div class="log-history">
+          <div class="sub-head">
+            <h3>Telemetry &amp; energy</h3>
+            <span id="log-history-status" class="muted small">--</span>
+          </div>
+          <div class="gauge-range log-range">
+            <label for="log-range">Period</label>
+            <select id="log-range">
+              <option value="all">All stored</option>
+              <option value="360">Last 6 h</option>
+              <option value="60">Last 1 h</option>
+              <option value="15">Last 15 min</option>
+              <option value="5">Last 5 min</option>
+              <option value="custom">Custom…</option>
+            </select>
+            <div id="log-range-custom" class="gauge-range-custom hidden">
+              <input id="log-range-from" type="datetime-local" aria-label="Mission log period start">
+              <span class="muted">–</span>
+              <input id="log-range-to" type="datetime-local" aria-label="Mission log period end">
+              <button id="log-range-apply" class="ghost small" type="button">Show</button>
+            </div>
+          </div>
+          <p id="log-summary" class="log-summary muted small">No samples yet.</p>
+          <div class="log-chart">
+            <div id="log-chart-scroll" class="log-chart-scroll">
+              <canvas id="log-chart" aria-label="Mission telemetry and energy history"></canvas>
+            </div>
+          </div>
+          <p id="log-history-note" class="muted small"></p>
+          <div id="log-modes" class="log-modes"></div>
+          <div class="sub-head">
+            <h3>Events in period</h3>
+            <span id="log-events-status" class="muted small">--</span>
+          </div>
+          <ol id="log-events" class="events log-period-events"></ol>
+        </div>
+        <div class="sub-head">
+          <h3>Live tail</h3>
+          <span id="log-status" class="muted small"></span>
+        </div>
         <ol id="log-list" class="events"></ol>
-        <p id="log-status" class="muted small"></p>
       </section>
     </main>
 
@@ -289,9 +328,27 @@
             <h3>Voltage &amp; current history</h3>
             <span id="gauge-history-status" class="muted small">--</span>
           </div>
+          <div class="gauge-range">
+            <label for="gauge-range">Period</label>
+            <select id="gauge-range">
+              <option value="all">All stored (12 h)</option>
+              <option value="360">Last 6 h</option>
+              <option value="60">Last 1 h</option>
+              <option value="15">Last 15 min</option>
+              <option value="5">Last 5 min</option>
+              <option value="custom">Custom…</option>
+            </select>
+            <div id="gauge-range-custom" class="gauge-range-custom hidden">
+              <input id="gauge-range-from" type="datetime-local" aria-label="Period start">
+              <span class="muted">–</span>
+              <input id="gauge-range-to" type="datetime-local" aria-label="Period end">
+              <button id="gauge-range-apply" class="ghost small" type="button">Show</button>
+            </div>
+          </div>
           <div class="gauge-chart">
             <div id="gauge-chart-scroll" class="gauge-chart-scroll">
-              <canvas id="gauge-chart" aria-label="Battery voltage and current history"></canvas>
+              <canvas id="gauge-voltage-chart" aria-label="Battery voltage history"></canvas>
+              <canvas id="gauge-current-chart" aria-label="Battery current history"></canvas>
             </div>
           </div>
           <p id="gauge-history-note" class="muted small">No history yet.</p>

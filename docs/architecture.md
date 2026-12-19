@@ -35,7 +35,10 @@ temperature and flags through `GET /api/gauge`, plus a 12-hour voltage/current
 history at `GET /api/gauge/history` recorded by a 5 s background sampler. It is
 a monitor only: it does
 not replace the BMS or the Pico voltage limits, and its readings are not yet in
-Pico telemetry or control ([`bq34z100.md`](bq34z100.md)).
+Pico telemetry or control ([`bq34z100.md`](bq34z100.md)). The durable mission
+log under `[logging] directory` embeds a fresh gauge reading in its 1 Hz
+unified sample and integrates discharge energy into per-mode totals for
+analysis (`GET /api/log/history`).
 
 One WS2812B pixel on GP6 (PIO0 state machine 2, one DMA channel) carries motion
 and status. It is the only output besides the motor command and it is strictly
@@ -51,7 +54,7 @@ setpoint, a limit or the arm decision.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested; owns the ToF gate |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
-| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL archive, LiDAR USB task, in-process navigation pump, capture-only audio and noise log |
+| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI, UART transport, mission deadman, JSONL mission journal, LiDAR USB task, in-process navigation pump, capture-only audio and noise log |
 | `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
 | `xbot-lidar` | `app/xbot-lidar/` | I/O-free STL-27L frame parser and revolution builder; no dependencies, `forbid(unsafe_code)` |
 | `xbot-nav-core` | `app/xbot-nav-core/` | I/O-free odometry, scan matching, occupancy map, localisation, planning and following; no dependencies, `forbid(unsafe_code)` |
@@ -60,8 +63,9 @@ setpoint, a limit or the arm decision.
 
 `xbot-mission` serves an embedded single-page UI, keeps a session cookie and
 streams SETPOINT frames at the configured control period. It decodes TELEMETRY
-and DETAIL into one snapshot, archives both to a rotating JSONL file and mirrors
-the tail to the page. An explicit stop travels as a short `MISSION_FLAG_DISARM`
+and DETAIL into one snapshot, archives both to a rotating JSONL file with a
+1 Hz unified mode/sensor/energy journal and mirrors the tail to the page. An
+explicit stop travels as a short `MISSION_FLAG_DISARM`
 burst, retried until telemetry confirms `IDLE`. The browser sends a small tick
 body while the page is visible; the service expires its own lease and the Pico
 expires mission authority independently. Deployment scripts, systemd units and
