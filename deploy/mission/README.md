@@ -140,9 +140,10 @@ device. Add `--ssh` if you want the SSH marker file. The script:
 
 On first boot `firstrun.sh` installs everything, generates the web password and
 AP credentials, writes the AP configuration, enables the UART
-(`enable_uart=1`, `dtoverlay=disable-bt`), removes the serial console from the
-kernel command line, deletes the one-shot hook and reboots. The reboot starts
-the web service and the network manager with the new UART.
+(`enable_uart=1`, `dtoverlay=disable-bt`), enables I2C1 for the battery gauge
+(`dtparam=i2c_arm=on`), removes the serial console from the kernel command line,
+deletes the one-shot hook and reboots. The reboot starts the web service and the
+network manager with the new UART.
 
 Retrieve the generated credentials from the Pi:
 
@@ -209,7 +210,9 @@ disabled with a journal error and the in-memory tail keeps working.
 
 The audio release also needs `--full`: `install.sh` appends
 `dtparam=audio=off` and `dtoverlay=adau7002-simple,card-name=xbotmic` to
-`config.txt` and then asks for a reboot. An existing `/etc/xbot/mission.toml` is
+`config.txt` and then asks for a reboot. The same run uncomments or appends
+`dtparam=i2c_arm=on` so the battery gauge on I2C1 is reachable. An existing
+`/etc/xbot/mission.toml` is
 preserved, so add the section by hand to enable capture:
 
 ```toml

@@ -1,8 +1,8 @@
 //! Read-only BQ34Z100-G1 pack gauge on the Raspberry Pi I2C bus.
 //!
-//! The gauge is a monitor only. The Settings page reads it on demand; nothing
-//! in the control or safety path consumes these values, and the BMS plus the
-//! Pico voltage thresholds remain authoritative.
+//! The gauge is a monitor only. The header readout and Settings page poll it;
+//! nothing in the control or safety path consumes these values, and the BMS
+//! plus the Pico voltage thresholds remain authoritative.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};

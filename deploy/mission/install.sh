@@ -149,6 +149,41 @@ configure_audio() {
   fi
 }
 
+# The BQ34Z100-G1 pack gauge hangs on I2C1 (GPIO2 SDA, GPIO3 SCL) at 0x55 and
+# the mission service reads it for the Settings card. Stock images leave the
+# arm I2C dtparam commented out, so flip that line in place and append the
+# dtparam only when the image has none at all.
+configure_i2c() {
+  local boot
+  boot=$(boot_dir)
+  local config="${boot}/config.txt"
+  if [[ ! -f ${config} ]]; then
+    log "warning: ${config} not found; enable I2C1 for the battery gauge manually"
+    return 0
+  fi
+  local changed=0
+  if grep -q '^#dtparam=i2c_arm=on' "${config}"; then
+    sed -i 's/^#dtparam=i2c_arm=on$/dtparam=i2c_arm=on/' "${config}"
+    changed=1
+  elif ! grep -q '^dtparam=i2c_arm=on' "${config}"; then
+    printf '\n# XBOT: BQ34Z100-G1 battery gauge on I2C1, GPIO2/GPIO3 at 0x55\ndtparam=i2c_arm=on\n' >>"${config}"
+    changed=1
+  fi
+  # The bus device node only appears once i2c-dev is loaded; images do not load
+  # it by default, and the service opens /dev/i2c-1 directly.
+  local modules_load=/etc/modules-load.d/xbot-i2c.conf
+  if [[ ! -f ${modules_load} ]] || ! grep -qx 'i2c-dev' "${modules_load}"; then
+    install -d -m 0755 /etc/modules-load.d
+    printf '# XBOT: /dev/i2c-1 for the BQ34Z100-G1 battery gauge\n%s\n' i2c-dev >"${modules_load}"
+    chmod 0644 "${modules_load}"
+    changed=1
+  fi
+  modprobe -q i2c-dev 2>/dev/null || true
+  if [[ ${changed} -eq 1 ]]; then
+    log "enabled I2C1 for the battery gauge; reboot required"
+  fi
+}
+
 # The LiDAR adapter is a CP2102 and the only such device on the robot, so the
 # VID/PID pair is the whole match. A serial-number match replaces it if a second
 # adapter ever appears; docs/wiring.md owns the connection facts.
@@ -248,6 +283,7 @@ fi
 configure_uart
 configure_lidar
 configure_audio
+configure_i2c
 prepare_network
 
 password=$(sed -n 's/^password = "\(.*\)"$/\1/p' "${CONFIG_DIR}/mission.toml" | head -n 1)

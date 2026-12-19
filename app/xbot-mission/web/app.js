@@ -39,6 +39,8 @@ const ui = {
   sleepChip: el("sleep-chip"),
   sleep: el("sleep"),
   recChip: el("rec-chip"),
+  packVoltage: el("pack-voltage"),
+  packCurrent: el("pack-current"),
   stop: el("stop"),
   logout: el("logout"),
   arm: el("arm"),
@@ -56,7 +58,6 @@ const ui = {
   leaseMs: el("lease-ms"),
   throttle: el("throttle"),
   steer: el("steer"),
-  battery: el("battery"),
   forward: el("forward"),
   faults: el("faults"),
   wheelLGauge: el("wheel-l-gauge"),
@@ -264,9 +265,10 @@ let tickAborts = 0;
 let lastAbortAt = null;
 // One debug-port attach at a time; the endpoint itself is slow.
 let swdInFlight = false;
-// The gauge snapshot is polled while Settings is open; a slow I2C read must
-// not stack requests. The history chart is fetched less often than the live
-// registers because the background sampler only adds a point every few seconds.
+// The gauge snapshot feeds the header readout on every view and the Settings
+// page; a slow I2C read must not stack requests. The history chart is fetched
+// less often than the live registers because the background sampler only adds
+// a point every few seconds.
 let gaugeInFlight = false;
 let gaugeHistoryInFlight = false;
 let gaugeHistoryPending = false;
@@ -407,7 +409,7 @@ function enterApp() {
   }, 20000);
   clearInterval(gaugeTimer);
   gaugeTimer = setInterval(() => {
-    if (document.visibilityState === "visible" && settingsVisible()) refreshGauge();
+    if (document.visibilityState === "visible") refreshGauge();
   }, 2000);
   clearInterval(audioTimer);
   audioTimer = setInterval(() => {
@@ -417,6 +419,7 @@ function enterApp() {
   clearInterval(clientLinkTimer);
   clientLinkTimer = setInterval(refreshClientLink, CLIENT_LINK_POLL_MS);
   refreshClientLink();
+  refreshGauge();
   poll();
 }
 
@@ -745,8 +748,6 @@ function render() {
   ui.sleep.textContent = sleep.active ? "Wake" : "Sleep";
 
   if (telemetry) {
-    ui.battery.textContent = telemetry.batteryV.toFixed(2) + " V";
-    ui.battery.className = batteryClass(telemetry.batteryV, limits);
     ui.forward.textContent = telemetry.forwardSpeedMps.toFixed(2) + " m/s";
     ui.faults.textContent = String(telemetry.faults);
     ui.faults.className = telemetry.faults ? "bad-text" : "";
@@ -761,8 +762,6 @@ function render() {
       setRejection("ARM refused: " + telemetry.rejectionLabel);
     }
   } else {
-    ui.battery.textContent = "--";
-    ui.battery.className = "";
     ui.forward.textContent = "--";
     ui.faults.textContent = "--";
     ui.wheelR.textContent = "--";
@@ -3411,13 +3410,32 @@ async function refreshGauge() {
       setGaugeBadge("error");
       ui.gaugeSummary.textContent = "battery gauge unavailable";
       clearGaugeReadings();
+      clearPackReadout();
       ui.gaugeError.textContent = error.message;
       ui.gaugeError.className = "muted small bad-text";
     }
   } finally {
     gaugeInFlight = false;
   }
-  if (loggedIn && Date.now() - gaugeHistoryAt >= 5000) refreshGaugeHistory();
+  if (loggedIn && settingsVisible() && Date.now() - gaugeHistoryAt >= 5000) {
+    refreshGaugeHistory();
+  }
+}
+
+// The header readout mirrors the gauge snapshot on every view; the Settings
+// controls keep their own formatting and the chart is still fetched only there.
+function renderPackReadout(readings) {
+  const voltage = readings.voltageMv / 1000;
+  const current = readings.currentMa / 1000;
+  ui.packVoltage.textContent = `${voltage.toFixed(2)} V`;
+  ui.packVoltage.className = snapshot ? batteryClass(voltage, snapshot.limits) : "";
+  ui.packCurrent.textContent = `${current > 0 ? "+" : ""}${current.toFixed(2)} A`;
+}
+
+function clearPackReadout() {
+  ui.packVoltage.textContent = "--";
+  ui.packVoltage.className = "";
+  ui.packCurrent.textContent = "--";
 }
 
 function renderGauge(data) {
@@ -3426,6 +3444,7 @@ function renderGauge(data) {
   if (!data.available || !data.readings) {
     setGaugeBadge("error");
     clearGaugeReadings();
+    clearPackReadout();
     ui.gaugeError.textContent = data.error || "no gauge response";
     ui.gaugeError.className = "muted small bad-text";
     return;
@@ -3433,6 +3452,7 @@ function renderGauge(data) {
 
   setGaugeBadge("ok");
   const readings = data.readings;
+  renderPackReadout(readings);
   const signed = (value) => `${value > 0 ? "+" : ""}${value} mA`;
   ui.gaugeVoltage.textContent = `${(readings.voltageMv / 1000).toFixed(2)} V (${readings.voltageMv} mV)`;
   ui.gaugeCurrent.textContent = signed(readings.currentMa);

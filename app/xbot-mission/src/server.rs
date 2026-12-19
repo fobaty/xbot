@@ -1097,9 +1097,9 @@ async fn swd_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderMap
     Json(swd::snapshot(&state.swd).await).into_response()
 }
 
-/// Read-only BQ34Z100-G1 readings for the Settings page. The response always
-/// carries the device and address, with `available` false and an error string
-/// when the bus or gauge does not answer.
+/// Read-only BQ34Z100-G1 readings for the header readout and Settings page.
+/// The response always carries the device and address, with `available` false
+/// and an error string when the bus or gauge does not answer.
 async fn gauge_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
     if !authenticated(&state, &headers).await {
         return api_error(StatusCode::UNAUTHORIZED, "login required");

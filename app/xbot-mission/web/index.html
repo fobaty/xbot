@@ -25,9 +25,6 @@
         <strong id="robot-name">XBOT</strong>
         <span id="version" class="muted"></span>
         <time id="clock" class="clock" title="Local system time">--:--:--</time>
-        <span class="bat" title="Pack voltage; the warn and stop limits come from robot.toml">
-          <span class="muted">BAT</span> <b id="battery">--</b>
-        </span>
         <span id="rec-chip" class="chip" hidden>REC</span>
       </div>
       <div class="chips">
@@ -39,6 +36,11 @@
         <span id="arm-chip" class="chip">DISARMED</span>
         <span id="sleep-chip" class="chip" hidden>SLEEP</span>
       </div>
+      <span class="pack" title="Pack voltage and current from the BQ34Z100-G1 gauge; the voltage warn and stop limits come from robot.toml">
+        <span class="muted">PACK</span>
+        <b id="pack-voltage">--</b>
+        <b id="pack-current">--</b>
+      </span>
       <div class="top-actions">
         <button id="settings" class="ghost" type="button">Settings</button>
         <button id="logout" class="ghost" type="button">Log out</button>
