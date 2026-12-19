@@ -2934,6 +2934,22 @@ function signed(value, digits = 1) {
   return (value >= 0 ? "+" : "") + value.toFixed(digits);
 }
 
+// Layout-independent drive key: letter keys are matched by physical code so
+// WASD works on a non-Latin layout, while arrows already use layout-free names.
+function driveKey(event) {
+  switch (event.code) {
+    case "KeyW": return "w";
+    case "KeyA": return "a";
+    case "KeyS": return "s";
+    case "KeyD": return "d";
+    case "ArrowUp": return "arrowup";
+    case "ArrowDown": return "arrowdown";
+    case "ArrowLeft": return "arrowleft";
+    case "ArrowRight": return "arrowright";
+    default: return null;
+  }
+}
+
 function resetStick() {
   stick.x = 0;
   stick.y = 0;
@@ -3171,8 +3187,8 @@ function bindEvents() {
       stop();
       return;
     }
-    const key = event.key.toLowerCase();
-    if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) {
+    const key = driveKey(event);
+    if (key !== null) {
       event.preventDefault();
       if (event.repeat) return;
       if (!controlActive || navEngaged || stick.pointer !== null) return;
@@ -3182,8 +3198,8 @@ function bindEvents() {
     }
   });
   window.addEventListener("keyup", (event) => {
-    const key = event.key.toLowerCase();
-    if (!keys.delete(key)) return;
+    const key = driveKey(event);
+    if (key === null || !keys.delete(key)) return;
     if (keys.size === 0) {
       keyboardAt = 0;
       if (stick.pointer === null && (stick.x !== 0 || stick.y !== 0)) {
