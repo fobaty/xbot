@@ -6,6 +6,11 @@
 
 const TICK_MS = 50;
 const POLL_MS = 250;
+// Keyboard keys ramp like the desktop console; steering stops short of full
+// stick so a held turn stays controllable.
+const KEYBOARD_THROTTLE_RAMP_PER_S = 1.5;
+const KEYBOARD_STEER_RAMP_PER_S = 0.8;
+const KEYBOARD_STEER_LIMIT = 0.6;
 const TREND_SECONDS = 60;
 // The XR1 emits link statistics at about 1 Hz; three seconds of silence means
 // the radio link, not just one frame, is gone.
@@ -338,6 +343,7 @@ let linkRejection = "";
 const history = [];
 const stick = { x: 0, y: 0, pointer: null };
 const keys = new Set();
+let keyboardAt = 0;
 
 const LOG_POLL_MS = 500;
 const LOG_DOM_LIMIT = 400;
@@ -507,6 +513,7 @@ async function poll() {
 
 async function sendTick() {
   if (!loggedIn || !controlActive || document.visibilityState !== "visible") return;
+  stepKeyboard(performance.now());
   // A slow request must not stack ticks: each one refreshes the lease, so a
   // backlog would keep authority alive after the page stopped producing input.
   if (tickInFlight) return;
@@ -2932,15 +2939,11 @@ function resetStick() {
   stick.y = 0;
   stick.pointer = null;
   keys.clear();
+  keyboardAt = 0;
   drawStick();
 }
 
-function keyboardAxes() {
-  if (!controlActive || navEngaged) {
-    stick.x = 0;
-    stick.y = 0;
-    return;
-  }
+function keyboardTarget() {
   let x = 0;
   let y = 0;
   if (keys.has("a") || keys.has("arrowleft")) x -= 1;
@@ -2952,8 +2955,39 @@ function keyboardAxes() {
     x /= length;
     y /= length;
   }
-  stick.x = roundAxis(x);
-  stick.y = roundAxis(y);
+  return { x: x * KEYBOARD_STEER_LIMIT, y };
+}
+
+function rampAxis(current, target, maxStep) {
+  if (!Number.isFinite(current) || !Number.isFinite(target) || !Number.isFinite(maxStep)) {
+    return current;
+  }
+  return current + clamp(target - current, -Math.max(0, maxStep), Math.max(0, maxStep));
+}
+
+function stepKeyboard(now = performance.now()) {
+  if (stick.pointer !== null) return;
+  if (!controlActive || navEngaged) {
+    keys.clear();
+    keyboardAt = 0;
+    if (stick.x !== 0 || stick.y !== 0) {
+      stick.x = 0;
+      stick.y = 0;
+      drawStick();
+    }
+    return;
+  }
+  const elapsed = keyboardAt > 0 ? (now - keyboardAt) / 1000 : 0;
+  keyboardAt = now;
+  const dt = clamp(elapsed, 0, 0.1);
+  const target = keyboardTarget();
+  const nextX = roundAxis(rampAxis(stick.x, target.x, KEYBOARD_STEER_RAMP_PER_S * dt));
+  const nextY = roundAxis(rampAxis(stick.y, target.y, KEYBOARD_THROTTLE_RAMP_PER_S * dt));
+  if (nextX !== stick.x || nextY !== stick.y) {
+    stick.x = nextX;
+    stick.y = nextY;
+    drawStick();
+  }
 }
 
 // ------------------------------------------------------------- collapsible cards
@@ -3104,6 +3138,8 @@ function bindEvents() {
     event.preventDefault();
     canvas.setPointerCapture(event.pointerId);
     stick.pointer = event.pointerId;
+    keys.clear();
+    keyboardAt = 0;
     pointToStick(event);
     drawStick();
   });
@@ -3138,16 +3174,25 @@ function bindEvents() {
     const key = event.key.toLowerCase();
     if (["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) {
       event.preventDefault();
+      if (event.repeat) return;
+      if (!controlActive || navEngaged || stick.pointer !== null) return;
+      if (keys.size === 0) keyboardAt = performance.now() - TICK_MS;
       keys.add(key);
-      keyboardAxes();
-      drawStick();
+      stepKeyboard(performance.now());
     }
   });
   window.addEventListener("keyup", (event) => {
     const key = event.key.toLowerCase();
-    if (keys.delete(key)) {
-      keyboardAxes();
-      drawStick();
+    if (!keys.delete(key)) return;
+    if (keys.size === 0) {
+      keyboardAt = 0;
+      if (stick.pointer === null && (stick.x !== 0 || stick.y !== 0)) {
+        stick.x = 0;
+        stick.y = 0;
+        drawStick();
+      }
+    } else {
+      stepKeyboard(performance.now());
     }
   });
   window.addEventListener("blur", () => {
