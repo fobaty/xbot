@@ -1429,14 +1429,15 @@ function renderHome(home, limits) {
 // 3 are required, system and magnetometer are informational. The page picks
 // the active step from the live levels and keeps the instructions on screen
 // while the operator moves the chassis; it sends no calibration command.
-function updateImuLevel(row, pips, valueNode, level) {
+function updateImuLevel(row, pips, valueNode, level, restored = false) {
   const known = Number.isFinite(level);
   const bounded = known ? Math.max(0, Math.min(3, Math.round(level))) : 0;
+  const shown = restored ? 3 : bounded;
   for (let index = 0; index < pips.children.length; index += 1) {
-    pips.children[index].classList.toggle("on", index < bounded);
+    pips.children[index].classList.toggle("on", index < shown);
   }
-  valueNode.textContent = known ? `${bounded}/3` : "--";
-  row.classList.toggle("done", known && bounded === 3);
+  valueNode.textContent = known ? (restored ? "saved" : `${bounded}/3`) : "--";
+  row.classList.toggle("done", known && (bounded === 3 || restored));
 }
 
 function setImuStep(node, state) {
@@ -1507,14 +1508,23 @@ function renderImuCalibration() {
   } else if (!calibration) {
     ui.imuSummary.textContent = "The Pico has not read BNO055 CALIB_STAT yet.";
   } else {
+    const accelSummary = calibration.profileRestored
+      ? `accel ${calibration.accel}/3 live (restored profile)`
+      : `accel ${calibration.accel}/3`;
     ui.imuSummary.textContent =
-      `gyro ${calibration.gyro}/3 · accel ${calibration.accel}/3 · ` +
+      `gyro ${calibration.gyro}/3 · ${accelSummary} · ` +
       `sys ${calibration.sys}/3 · mag ${calibration.mag}/3 · ` +
       (calibration.profileSaved ? "profile saved" : "profile not saved");
   }
 
   updateImuLevel(ui.imuLevelGyro, ui.imuPipsGyro, ui.imuGyroValue, calibration?.gyro);
-  updateImuLevel(ui.imuLevelAccel, ui.imuPipsAccel, ui.imuAccelValue, calibration?.accel);
+  updateImuLevel(
+    ui.imuLevelAccel,
+    ui.imuPipsAccel,
+    ui.imuAccelValue,
+    calibration?.accel,
+    !!calibration?.profileRestored,
+  );
   updateImuLevel(ui.imuLevelSys, ui.imuPipsSys, ui.imuSysValue, calibration?.sys);
   updateImuLevel(ui.imuLevelMag, ui.imuPipsMag, ui.imuMagValue, calibration?.mag);
 
@@ -1529,8 +1539,13 @@ function renderImuCalibration() {
   } else {
     const gyro = Math.min(calibration.gyro, 3);
     const accel = Math.min(calibration.accel, 3);
-    progress = Math.round(((gyro + accel) / 6) * 100);
-    progressText = `${progress}% · gyro ${gyro}/3 · accel ${accel}/3`;
+    const restored = !!calibration.profileRestored;
+    progress = calibration.ready
+      ? 100
+      : Math.round(((gyro + (restored ? 3 : accel)) / 6) * 100);
+    progressText = restored
+      ? `${progress}% · gyro ${gyro}/3 · accel saved`
+      : `${progress}% · gyro ${gyro}/3 · accel ${accel}/3`;
     if (calibration.ready) {
       progressText += calibration.profileSaved ? " · saved" : " · saving profile";
     }
@@ -1560,7 +1575,12 @@ function renderImuCalibration() {
     if (!calibration) {
       hint = "The Pico has not read BNO055 CALIB_STAT yet.";
     } else if (calibration.ready && calibration.profileSaved) {
-      hint = "Calibrated and saved in Pico flash. Start the guide again after a mechanical change.";
+      if (calibration.profileRestored) {
+        hint =
+          `Saved profile restored from Pico flash. BNO055 reports live accel ${calibration.accel}/3 because the live calibration routine does not reflect restored offsets; ARM uses the restored calibration. Restart the guide only after a mechanical change.`;
+      } else {
+        hint = "Calibrated and saved in Pico flash. Start the guide again after a mechanical change.";
+      }
       hintClass = "imu-hint small ok-text";
     } else if (calibration.ready) {
       hint = "Required levels are ready; the Pico is saving the profile to flash.";
@@ -1573,7 +1593,8 @@ function renderImuCalibration() {
     setImuStep(ui.imuStepVerify, "pending");
   } else {
     const gyroDone = !!calibration && calibration.gyro === 3;
-    const accelDone = !!calibration && calibration.accel === 3;
+    const accelDone =
+      !!calibration && (calibration.accel === 3 || calibration.profileRestored);
     const ready = !!calibration && calibration.ready;
     setImuStep(ui.imuStepGyro, gyroDone ? "done" : "active");
     setImuStep(
@@ -1605,7 +1626,7 @@ function renderImuCalibration() {
         hint =
           `Chassis steady (${gyroRate.toFixed(0)} °/s). Keep holding; the gyro offset reaches 3/3 after a few seconds.`;
       }
-    } else if (calibration.accel < 3) {
+    } else if (!accelDone) {
       hint =
         `Accelerometer ${calibration.accel}/3: turn through all six faces and hold each still for about two seconds.`;
       if (gyroFresh && gyroRate > IMU_MOVING_RATE_DEG_S * 2) {
@@ -1613,6 +1634,10 @@ function renderImuCalibration() {
       }
     } else if (!calibration.profileSaved) {
       hint = "Gyro and accelerometer are at 3/3. Waiting for the Pico to write the profile to flash.";
+    } else if (calibration.profileRestored) {
+      hint =
+        `Saved profile restored from Pico flash. Live accel ${calibration.accel}/3 is live calibration routine progress, not lost offsets; ARM accepts the restored calibration once the gyro stays at 3/3.`;
+      hintClass = "imu-hint small ok-text";
     } else {
       hint =
         "Calibration saved to flash. ARM will accept the IMU; capture manual home below with the motors off in IDLE before powered balancing.";

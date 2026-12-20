@@ -112,6 +112,22 @@ impl Calibration {
                 OperationMode::Ndof => self.mag == 3 && self.sys == 3,
             }
     }
+
+    /// IMUPLUS readiness when a verified flash profile supplies the
+    /// accelerometer calibration. `CALIB_STAT` reports the live calibration
+    /// routine, not the offset registers the BNO055 was loaded with, so the
+    /// live accelerometer level can sit anywhere below 3 while the restored
+    /// offsets remain active. Only the gyro level must still reach 3 live.
+    pub const fn is_ready_with_restored_profile(
+        self,
+        mode: OperationMode,
+        restored_accel: bool,
+    ) -> bool {
+        match mode {
+            OperationMode::ImuPlus => self.gyro == 3 && (self.accel == 3 || restored_accel),
+            OperationMode::Ndof => self.is_ready_for(mode),
+        }
+    }
 }
 
 /// One sample in the chip's own frame, exactly as the registers report it.
@@ -324,8 +340,32 @@ mod tests {
             mag: 0,
         };
         assert!(imu_ready.is_ready_for(OperationMode::ImuPlus));
+        assert!(imu_ready.is_ready_with_restored_profile(OperationMode::ImuPlus, false));
         assert!(!imu_ready.is_ready_for(OperationMode::Ndof));
         assert_eq!(OperationMode::ImuPlus.register_value(), MODE_IMUPLUS);
+
+        let restored = Calibration {
+            sys: 0,
+            gyro: 3,
+            accel: 0,
+            mag: 0,
+        };
+        assert!(!restored.is_ready_for(OperationMode::ImuPlus));
+        assert!(restored.is_ready_with_restored_profile(OperationMode::ImuPlus, true));
+        assert!(!restored.is_ready_with_restored_profile(OperationMode::ImuPlus, false));
+        let partway = Calibration {
+            accel: 1,
+            ..restored
+        };
+        assert!(!partway.is_ready_for(OperationMode::ImuPlus));
+        assert!(partway.is_ready_with_restored_profile(OperationMode::ImuPlus, true));
+        assert!(!partway.is_ready_with_restored_profile(OperationMode::ImuPlus, false));
+        let gyro_waiting = Calibration {
+            gyro: 2,
+            ..restored
+        };
+        assert!(!gyro_waiting.is_ready_with_restored_profile(OperationMode::ImuPlus, true));
+        assert!(!imu_ready.is_ready_with_restored_profile(OperationMode::Ndof, false));
     }
 
     #[test]

@@ -382,22 +382,26 @@
             <p id="imu-gyro-readout" class="muted small">gyro --</p>
           </div>
           <div class="imu-levels">
-            <div id="imu-level-gyro" class="imu-level required">
+            <div id="imu-level-gyro" class="imu-level required"
+              title="BNO055 gyro CALIB_STAT level. Required for ARM: keep the chassis still until it reaches 3/3.">
               <span class="imu-level-name">gyro <em>required</em></span>
               <span id="imu-pips-gyro" class="imu-pips"><i></i><i></i><i></i></span>
               <b id="imu-gyro-value">--</b>
             </div>
-            <div id="imu-level-accel" class="imu-level required">
+            <div id="imu-level-accel" class="imu-level required"
+              title="BNO055 accelerometer CALIB_STAT level. Required once: turn through six faces to reach 3/3 and save the profile. After reboot the restored profile satisfies this row even while the live level stays below 3/3.">
               <span class="imu-level-name">accel <em>required</em></span>
               <span id="imu-pips-accel" class="imu-pips"><i></i><i></i><i></i></span>
               <b id="imu-accel-value">--</b>
             </div>
-            <div id="imu-level-sys" class="imu-level">
-              <span class="imu-level-name">system</span>
+            <div id="imu-level-sys" class="imu-level"
+              title="BNO055 system CALIB_STAT level, combined from all sensors. Informational only: the IMUPLUS arm gate does not require system 3/3.">
+              <span class="imu-level-name">system <em>info</em></span>
               <span id="imu-pips-sys" class="imu-pips"><i></i><i></i><i></i></span>
               <b id="imu-sys-value">--</b>
             </div>
-            <div id="imu-level-mag" class="imu-level">
+            <div id="imu-level-mag" class="imu-level"
+              title="BNO055 magnetometer CALIB_STAT level. Ignored: IMUPLUS does not use the magnetometer, so it is never required for ARM.">
               <span class="imu-level-name">mag <em>ignored</em></span>
               <span id="imu-pips-mag" class="imu-pips"><i></i><i></i><i></i></span>
               <b id="imu-mag-value">--</b>
@@ -423,7 +427,7 @@
             </li>
             <li id="imu-step-verify" data-step="verify">
               <strong>Confirm the saved profile</strong>
-              <span>When gyro and accelerometer reach 3/3, the Pico writes the 22-byte profile to flash. The card confirms it; no further click is needed.</span>
+              <span>When the gyro reaches 3/3 and the accelerometer is at 3/3 or restored from a saved profile, the Pico keeps the 22-byte profile in flash. The card confirms it; no further click is needed.</span>
             </li>
           </ol>
         </div>

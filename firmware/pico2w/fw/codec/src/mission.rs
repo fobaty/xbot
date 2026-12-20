@@ -60,8 +60,11 @@ pub const HOME_CMD_RESTORE: u8 = 2;
 pub const SLEEP_STATE_ACTIVE: u8 = 0x01;
 /// IMU_CALIBRATION flag bit 0: a BNO055 calibration status read exists.
 pub const IMU_CALIBRATION_PRESENT: u8 = 0x01;
-/// IMU_CALIBRATION flag bit 1: the ready profile is saved in Pico flash.
+/// IMU_CALIBRATION flag bit 1: the active ready calibration is saved in flash.
 pub const IMU_CALIBRATION_PROFILE_SAVED: u8 = 0x02;
+/// IMU_CALIBRATION flag bit 2: the saved flash profile is supplying the
+/// accelerometer calibration while live `CALIB_STAT` accelerometer is below 3.
+pub const IMU_CALIBRATION_PROFILE_RESTORED: u8 = 0x04;
 
 /// TELEMETRY authority bits. The mission service reports each source
 /// independently so the page can show which heartbeat keeps the robot armed.
@@ -125,10 +128,13 @@ pub fn encode_sleep_payload(sleeping: bool, output: &mut [u8; SLEEP_PAYLOAD_LEN]
 
 /// Values encoded into an IMU_CALIBRATION payload. `calibration` is `None`
 /// until the IMU task has read `CALIB_STAT`; `profile_saved` means the active
-/// ready calibration matches the record in Pico flash.
+/// ready calibration is backed by the record in Pico flash, and
+/// `profile_restored` means that record supplies the accelerometer
+/// calibration while live `CALIB_STAT` accelerometer is below 3.
 pub struct ImuCalibrationSnapshot {
     pub calibration: Option<Calibration>,
     pub profile_saved: bool,
+    pub profile_restored: bool,
     pub age_ms: Option<u32>,
 }
 
@@ -141,22 +147,31 @@ pub fn encode_imu_calibration_payload(
     output.fill(0);
     output[2..4].copy_from_slice(&u16::MAX.to_le_bytes());
     let Some(calibration) = snapshot.calibration else {
-        if snapshot.profile_saved || snapshot.age_ms.is_some() {
+        if snapshot.profile_saved || snapshot.profile_restored || snapshot.age_ms.is_some() {
             return Err(CoreError::OutOfRange);
         }
         return Ok(());
     };
-    let ready = calibration.is_ready_for(OperationMode::ImuPlus);
-    if snapshot.profile_saved && !ready {
+    if calibration.sys > 3 || calibration.gyro > 3 || calibration.accel > 3 || calibration.mag > 3 {
         return Err(CoreError::OutOfRange);
     }
-    if calibration.sys > 3 || calibration.gyro > 3 || calibration.accel > 3 || calibration.mag > 3 {
+    if snapshot.profile_restored && (!snapshot.profile_saved || calibration.accel == 3) {
+        return Err(CoreError::OutOfRange);
+    }
+    let ready = calibration
+        .is_ready_with_restored_profile(OperationMode::ImuPlus, snapshot.profile_restored);
+    if snapshot.profile_saved && !ready {
         return Err(CoreError::OutOfRange);
     }
     let age = snapshot.age_ms.ok_or(CoreError::OutOfRange)?;
     output[0] = IMU_CALIBRATION_PRESENT
         | if snapshot.profile_saved {
             IMU_CALIBRATION_PROFILE_SAVED
+        } else {
+            0
+        }
+        | if snapshot.profile_restored {
+            IMU_CALIBRATION_PROFILE_RESTORED
         } else {
             0
         };
@@ -1126,6 +1141,7 @@ mod tests {
             &ImuCalibrationSnapshot {
                 calibration: Some(calibration(1, 3, 3, 0)),
                 profile_saved: true,
+                profile_restored: false,
                 age_ms: Some(250),
             },
             &mut output,
@@ -1136,6 +1152,32 @@ mod tests {
             [0x03, 0x7C, 0xFA, 0x00],
             "the golden vector in docs/protocol.md must not drift"
         );
+
+        encode_imu_calibration_payload(
+            &ImuCalibrationSnapshot {
+                calibration: Some(calibration(0, 3, 0, 0)),
+                profile_saved: true,
+                profile_restored: true,
+                age_ms: Some(250),
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output, [0x07, 0x30, 0xFA, 0x00]);
+
+        // The live accelerometer routine can progress while the restored
+        // offsets remain active.
+        encode_imu_calibration_payload(
+            &ImuCalibrationSnapshot {
+                calibration: Some(calibration(0, 3, 1, 0)),
+                profile_saved: true,
+                profile_restored: true,
+                age_ms: Some(250),
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output, [0x07, 0x34, 0xFA, 0x00]);
     }
 
     #[test]
@@ -1145,6 +1187,7 @@ mod tests {
             &ImuCalibrationSnapshot {
                 calibration: None,
                 profile_saved: false,
+                profile_restored: false,
                 age_ms: None,
             },
             &mut output,
@@ -1157,6 +1200,7 @@ mod tests {
             &ImuCalibrationSnapshot {
                 calibration: Some(calibration(0, 3, 3, 0)),
                 profile_saved: false,
+                profile_restored: false,
                 age_ms: Some(0),
             },
             &mut output,
@@ -1169,6 +1213,7 @@ mod tests {
             &ImuCalibrationSnapshot {
                 calibration: Some(calibration(0, 3, 3, 0)),
                 profile_saved: false,
+                profile_restored: false,
                 age_ms: Some(100_000),
             },
             &mut output,
@@ -1184,27 +1229,57 @@ mod tests {
             ImuCalibrationSnapshot {
                 calibration: None,
                 profile_saved: true,
+                profile_restored: false,
                 age_ms: None,
             },
             ImuCalibrationSnapshot {
                 calibration: None,
                 profile_saved: false,
+                profile_restored: true,
+                age_ms: None,
+            },
+            ImuCalibrationSnapshot {
+                calibration: None,
+                profile_saved: false,
+                profile_restored: false,
                 age_ms: Some(0),
             },
             ImuCalibrationSnapshot {
                 calibration: Some(calibration(0, 3, 3, 0)),
                 profile_saved: true,
+                profile_restored: false,
                 age_ms: None,
             },
             // A saved profile cannot be claimed before both required levels reach 3.
             ImuCalibrationSnapshot {
                 calibration: Some(calibration(0, 3, 2, 0)),
                 profile_saved: true,
+                profile_restored: false,
+                age_ms: Some(0),
+            },
+            // A restored profile requires saved + accel below 3 and a ready gyro.
+            ImuCalibrationSnapshot {
+                calibration: Some(calibration(0, 3, 0, 0)),
+                profile_saved: false,
+                profile_restored: true,
+                age_ms: Some(0),
+            },
+            ImuCalibrationSnapshot {
+                calibration: Some(calibration(0, 3, 3, 0)),
+                profile_saved: true,
+                profile_restored: true,
+                age_ms: Some(0),
+            },
+            ImuCalibrationSnapshot {
+                calibration: Some(calibration(0, 2, 1, 0)),
+                profile_saved: true,
+                profile_restored: true,
                 age_ms: Some(0),
             },
             ImuCalibrationSnapshot {
                 calibration: Some(calibration(4, 3, 3, 0)),
                 profile_saved: false,
+                profile_restored: false,
                 age_ms: Some(0),
             },
         ] {

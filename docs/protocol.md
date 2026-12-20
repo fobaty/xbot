@@ -400,22 +400,43 @@ IMU_CALIBRATION payload:
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 1 | flags: bit 0 means a BNO055 calibration status read exists, bit 1 means the ready calibration profile is saved in Pico flash; other bits are reserved and must be zero. Bit 1 without bit 0 is invalid |
+| 0 | 1 | flags: bit 0 means a BNO055 calibration status read exists, bit 1 means the active ready calibration is backed by the profile saved in Pico flash, bit 2 means the restored flash profile is supplying the accelerometer calibration while live accelerometer level is below 3; other bits are reserved and must be zero. Bits 1 and 2 require bit 0, and bit 2 requires bit 1 |
 | 1 | 1 | packed `CALIB_STAT` levels: bits 7–6 system, 5–4 gyro, 3–2 accelerometer, 1–0 magnetometer, each `0..3` |
 | 2 | 2 | age of the calibration status read, `u16`, ms, `0xFFFF` when no read; a present flag with `0xFFFF` is invalid, and an absent read requires zero levels and the sentinel age |
 
 An absent read (flags zero) is the explicit "the IMU task has not read
 `CALIB_STAT` yet" state; a present read at level zero is a different state and
 must not be folded into it. The magnetometer level is reported but ignored by
-the IMUPLUS arm gate; system is informational. The profile-saved flag is valid
-only while the accelerometer and gyro are both at level 3, because the firmware
-writes the profile only once those required levels are ready. The host adds the
-time since frame arrival to the reported age, so a stalled link makes the
-status look older instead of freezing it. Golden vector: present and saved,
-system 1, gyro 3, accelerometer 3, magnetometer 0, age 250 ms:
+the IMUPLUS arm gate; system is informational. BNO055 `CALIB_STAT` reports the
+live calibration routine, not the offset registers loaded from flash: after a
+verified profile restore the gyro reaches 3 automatically while the live
+accelerometer level can sit anywhere below 3 (often 0) as its calibration
+routine progresses. The verified profile remains the accelerometer backing for
+the boot session even if the live level changes later. IMUPLUS readiness
+therefore needs gyro at level 3 and either accelerometer level 3 or bit 2 set
+with accelerometer level below 3.
+The profile-saved flag (bit 1) is valid only while that readiness holds, and
+bit 2 is rejected unless bit 1 is set and the live accelerometer level is
+below 3. The host adds the time since frame arrival to the reported age, so a
+stalled link makes the status look older instead of freezing it. Golden
+vector: present and saved, system 1, gyro 3, accelerometer 3, magnetometer 0,
+age 250 ms:
 
 ```
 03 7C FA 00
+```
+
+Restored-profile vector: present, saved and restored, system 0, gyro 3,
+accelerometer 0, magnetometer 0, age 250 ms:
+
+```
+07 30 FA 00
+```
+
+Restored profile with live accelerometer routine at level 1:
+
+```
+07 34 FA 00
 ```
 
 TOF payload, offsets relative to the payload start. `flags` is the only field a

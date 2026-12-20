@@ -303,16 +303,27 @@ running; with the timeout it counts as an `IMU` fault and the task re-probes.
 
 The 22-byte BNO055 calibration profile is stored in the last 4 KiB sector of
 the Pico's 4 MiB QSPI flash (`0x103FF000..0x10400000`) as a magic/version header,
-the profile and a CRC-8. `memory.x` limits the firmware image to 4095 KiB so it
-cannot overlap the record. At boot the IMU task reads and validates the
-record, writes the profile registers before entering `IMUPLUS`, and replaces
-the sector once the sensor reports accelerometer and gyro calibration at
-level 3. A blank or corrupt record falls back to fresh calibration. The
+the profile and a CRC-8. `memory.x` limits the firmware image to 4092 KiB so it
+cannot overlap the record. At boot the IMU task reads and validates the record,
+writes the profile registers before entering `IMUPLUS`, and reads them back to
+verify the load. A blank, corrupt or non-matching record falls back to fresh
+calibration. BNO055 `CALIB_STAT` reports the live calibration routine rather
+than the loaded offset registers, so a restored profile leaves the gyro level
+to reach 3 automatically while the live accelerometer level stays below 3
+(often 0, sometimes 1 or 2 as its routine progresses). The firmware treats the
+verified restored profile as the accelerometer calibration once the gyro
+reaches level 3 and keeps that flash-backed calibration for the boot session
+even if the live accelerometer level later moves between 0 and 3. When no
+verified profile is restored, the firmware writes the current profile to flash
+as soon as live accelerometer and gyro reach level 3. The
 `Settings → IMU calibration (BNO055)` card reads the same `CALIB_STAT` levels
 from the `IMU_CALIBRATION` frame and guides the two required levels: hold the
 chassis still until the gyro reaches 3/3, then turn it through six faces,
-holding each still for about two seconds, until the accelerometer reaches 3/3.
-The magnetometer level is displayed but ignored by the `IMUPLUS` arm gate.
+holding each still for about two seconds, until the accelerometer reaches
+3/3. After a reboot a restored profile is shown as
+`accel 0/3 live (restored profile)` (or the reported live level) with the row
+marked saved. The system level is informational and the magnetometer level is
+displayed but ignored by the `IMUPLUS` arm gate.
 The same card carries `Manual home calibration`: `Calibrate manual home`
 records the held stance in `IDLE` with the motors off, and
 `Restore robot.toml trim` returns to the compiled baseline. Automatic auto

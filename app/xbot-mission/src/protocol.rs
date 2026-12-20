@@ -47,8 +47,11 @@ const HOME_BASE_TRIM_PRESENT: u8 = 0x01;
 const SLEEP_STATE_ACTIVE: u8 = 0x01;
 /// IMU_CALIBRATION flag bit 0: a BNO055 calibration status read exists.
 const IMU_CALIBRATION_PRESENT: u8 = 0x01;
-/// IMU_CALIBRATION flag bit 1: the ready profile is saved in Pico flash.
+/// IMU_CALIBRATION flag bit 1: the active ready calibration is saved in flash.
 const IMU_CALIBRATION_PROFILE_SAVED: u8 = 0x02;
+/// IMU_CALIBRATION flag bit 2: the saved flash profile satisfies the
+/// accelerometer requirement while live `CALIB_STAT` accelerometer is below 3.
+const IMU_CALIBRATION_PROFILE_RESTORED: u8 = 0x04;
 pub const COMMAND_SCALE: f32 = 1000.0;
 /// `u16::MAX` in the age fields means "no sample", not "49 days old".
 const AGE_NONE: u16 = u16::MAX;
@@ -354,6 +357,9 @@ pub struct ImuCalibration {
     pub accel: u8,
     pub mag: u8,
     pub profile_saved: bool,
+    /// The saved flash profile supplies the accelerometer calibration while
+    /// the live `CALIB_STAT` accelerometer level is below 3.
+    pub profile_restored: bool,
     /// Age of the `CALIB_STAT` read inside the Pico, milliseconds.
     pub age_ms: u32,
 }
@@ -366,7 +372,12 @@ pub fn decode_imu_calibration(payload: &[u8]) -> Result<Option<ImuCalibration>, 
         return Err(CoreError::InvalidLength);
     }
     let flags = payload[0];
-    if flags & !(IMU_CALIBRATION_PRESENT | IMU_CALIBRATION_PROFILE_SAVED) != 0 {
+    if flags
+        & !(IMU_CALIBRATION_PRESENT
+            | IMU_CALIBRATION_PROFILE_SAVED
+            | IMU_CALIBRATION_PROFILE_RESTORED)
+        != 0
+    {
         return Err(CoreError::OutOfRange);
     }
     let age = u16::from_le_bytes([payload[2], payload[3]]);
@@ -385,9 +396,14 @@ pub fn decode_imu_calibration(payload: &[u8]) -> Result<Option<ImuCalibration>, 
     let gyro = (levels >> 4) & 0x03;
     let sys = (levels >> 6) & 0x03;
     let profile_saved = flags & IMU_CALIBRATION_PROFILE_SAVED != 0;
-    // IMUPLUS readiness needs accel and gyro at level 3; a saved profile
-    // before that is a state the Pico cannot report.
-    if profile_saved && !(accel == 3 && gyro == 3) {
+    let profile_restored = flags & IMU_CALIBRATION_PROFILE_RESTORED != 0;
+    if profile_restored && (!profile_saved || accel == 3) {
+        return Err(CoreError::OutOfRange);
+    }
+    // IMUPLUS readiness needs gyro at level 3 and accelerometer either live at
+    // level 3 or supplied by the restored profile while its live level is below 3.
+    let ready = gyro == 3 && (accel == 3 || profile_restored);
+    if profile_saved && !ready {
         return Err(CoreError::OutOfRange);
     }
     Ok(Some(ImuCalibration {
@@ -396,6 +412,7 @@ pub fn decode_imu_calibration(payload: &[u8]) -> Result<Option<ImuCalibration>, 
         accel,
         mag,
         profile_saved,
+        profile_restored,
         age_ms: u32::from(age),
     }))
 }
@@ -1423,6 +1440,39 @@ mod tests {
                 accel: 3,
                 mag: 0,
                 profile_saved: true,
+                profile_restored: false,
+                age_ms: 250,
+            }
+        );
+
+        let restored = decode_imu_calibration(&[0x07, 0x30, 0xFA, 0x00])
+            .unwrap()
+            .expect("restored profile status");
+        assert_eq!(
+            restored,
+            ImuCalibration {
+                sys: 0,
+                gyro: 3,
+                accel: 0,
+                mag: 0,
+                profile_saved: true,
+                profile_restored: true,
+                age_ms: 250,
+            }
+        );
+
+        let partway = decode_imu_calibration(&[0x07, 0x34, 0xFA, 0x00])
+            .unwrap()
+            .expect("restored profile with live accel progress");
+        assert_eq!(
+            partway,
+            ImuCalibration {
+                sys: 0,
+                gyro: 3,
+                accel: 1,
+                mag: 0,
+                profile_saved: true,
+                profile_restored: true,
                 age_ms: 250,
             }
         );
@@ -1442,6 +1492,7 @@ mod tests {
                 accel: 0,
                 mag: 0,
                 profile_saved: false,
+                profile_restored: false,
                 age_ms: 0,
             }
         );
@@ -1459,8 +1510,11 @@ mod tests {
             [0x00, 0x00, 0x00, 0x00], // absent without the age sentinel
             [0x01, 0x3C, 0xFF, 0xFF], // present without an age
             [0x03, 0x38, 0x00, 0x00], // saved profile before accel reaches 3
-            [0x03, 0x30, 0x00, 0x00], // saved profile before gyro reaches 3
+            [0x03, 0x30, 0x00, 0x00], // saved profile before gyro reaches 3 or restored
             [0x02, 0x00, 0x00, 0x00], // saved flag without present flag
+            [0x05, 0x30, 0x00, 0x00], // restored flag without saved flag
+            [0x07, 0x3C, 0x00, 0x00], // restored flag with live accel at 3
+            [0x07, 0x20, 0x00, 0x00], // restored profile before gyro reaches 3
         ] {
             assert_eq!(
                 decode_imu_calibration(&payload),

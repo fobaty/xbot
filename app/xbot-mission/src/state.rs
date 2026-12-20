@@ -1405,8 +1405,10 @@ impl Inner {
             gyro: calibration.gyro,
             accel: calibration.accel,
             mag: calibration.mag,
-            ready: calibration.accel == 3 && calibration.gyro == 3,
+            ready: calibration.gyro == 3
+                && (calibration.accel == 3 || calibration.profile_restored),
             profile_saved: calibration.profile_saved,
+            profile_restored: calibration.profile_restored,
             // The Pico's age is measured at frame send time; a stalled link
             // must make the status look older here rather than freeze it.
             age_ms: u64::from(calibration.age_ms) + imu_calibration_at.unwrap_or(0),
@@ -2101,8 +2103,11 @@ pub struct ImuCalibrationInfo {
     pub mag: u8,
     /// IMUPLUS readiness: accelerometer and gyro both at level 3.
     pub ready: bool,
-    /// The active ready calibration matches the profile saved in Pico flash.
+    /// The active ready calibration is backed by the profile saved in Pico flash.
     pub profile_saved: bool,
+    /// The saved profile supplies the accelerometer calibration while the live
+    /// `CALIB_STAT` accelerometer level is below 3.
+    pub profile_restored: bool,
     /// Age of the Pico's `CALIB_STAT` read plus the time since the frame arrived.
     pub age_ms: u64,
 }
@@ -2936,6 +2941,7 @@ mod tests {
                 accel: 3,
                 mag: 0,
                 profile_saved: true,
+                profile_restored: false,
                 age_ms: 250,
             }),
         );
@@ -2966,10 +2972,33 @@ mod tests {
                 accel: 3,
                 mag: 0,
                 profile_saved: false,
+                profile_restored: false,
                 age_ms: 0,
             }),
         );
         assert!(inner.snapshot(now, "XBOT").imu_calibration.unwrap().ready);
+
+        // A restored flash profile satisfies the accelerometer requirement
+        // even while the live CALIB_STAT accelerometer level is below 3.
+        for accel in [0, 1, 2] {
+            inner.update_imu_calibration(
+                now,
+                Some(ImuCalibration {
+                    sys: 0,
+                    gyro: 3,
+                    accel,
+                    mag: 0,
+                    profile_saved: true,
+                    profile_restored: true,
+                    age_ms: 0,
+                }),
+            );
+            let restored = inner.snapshot(now, "XBOT").imu_calibration.unwrap();
+            assert!(restored.ready);
+            assert!(restored.profile_saved);
+            assert!(restored.profile_restored);
+        }
+
         inner.update_imu_calibration(
             now,
             Some(ImuCalibration {
@@ -2978,6 +3007,7 @@ mod tests {
                 accel: 2,
                 mag: 3,
                 profile_saved: false,
+                profile_restored: false,
                 age_ms: 0,
             }),
         );

@@ -280,14 +280,19 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 ),
             };
             let imu_calibration = match runtime.imu_calibration {
-                Some(calibration) => ImuCalibrationSnapshot {
-                    calibration: Some(calibration),
-                    profile_saved: runtime.imu_profile_persisted,
-                    age_ms: Some(runtime.imu_calibration_age_ms()),
-                },
+                Some(calibration) => {
+                    let ready = runtime.imu_calibrated();
+                    ImuCalibrationSnapshot {
+                        calibration: Some(calibration),
+                        profile_saved: ready && runtime.imu_profile_saved,
+                        profile_restored: ready && runtime.imu_profile_restored_active(),
+                        age_ms: Some(runtime.imu_calibration_age_ms()),
+                    }
+                }
                 None => ImuCalibrationSnapshot {
                     calibration: None,
                     profile_saved: false,
+                    profile_restored: false,
                     age_ms: None,
                 },
             };

@@ -2,7 +2,7 @@ MEMORY {
     /* Pico 2 W: 4 MiB QSPI flash at 0x10000000.
        The last 4 KiB sector is reserved for the saved BNO055 calibration
        profile (see `imu.rs`), so the image must end before it. */
-    FLASH : ORIGIN = 0x10000000, LENGTH = 4095K
+    FLASH : ORIGIN = 0x10000000, LENGTH = 4092K
     /* SRAM0-SRAM7, striped contiguous mapping. */
     RAM : ORIGIN = 0x20000000, LENGTH = 512K
     /* SRAM8/SRAM9, direct-mapped scratch banks. */

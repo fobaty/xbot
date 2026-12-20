@@ -251,8 +251,11 @@ pub struct RuntimeState {
     pub imu_calibration: Option<Calibration>,
     /// Time of the last `CALIB_STAT` read, for the reported sample age.
     pub imu_calibration_ms: u32,
-    /// True only while the active ready calibration matches the saved profile.
-    pub imu_profile_persisted: bool,
+    /// True while the active ready calibration is backed by the saved profile.
+    pub imu_profile_saved: bool,
+    /// True while the verified profile was restored from flash and remains
+    /// the accelerometer backing for this boot session.
+    pub imu_profile_restored: bool,
     pub last_feedback: Option<Feedback>,
     /// Radio intent: only the transmitter can arm, and its setpoints are
     /// latest-value with an explicit reassert window.
@@ -343,7 +346,8 @@ impl RuntimeState {
             last_imu: None,
             imu_calibration: None,
             imu_calibration_ms: 0,
-            imu_profile_persisted: false,
+            imu_profile_saved: false,
+            imu_profile_restored: false,
             last_feedback: None,
             radio_setpoint: None,
             radio_ms: 0,
@@ -446,17 +450,27 @@ impl RuntimeState {
     }
 
     /// Stores the latest BNO055 calibration status for the arm gate, console
-    /// and mission page. A profile is only persisted with ready accel/gyro.
-    pub fn set_imu_calibration(&mut self, calibration: Calibration, profile_persisted: bool) {
-        let ready = calibration.is_ready_for(OperationMode::ImuPlus);
-        self.imu_profile_persisted = ready && profile_persisted;
+    /// and mission page. `profile_saved` means flash backs the active
+    /// calibration; `profile_restored` means that backing is a verified
+    /// profile restored from flash for this session.
+    pub fn set_imu_calibration(
+        &mut self,
+        calibration: Calibration,
+        profile_saved: bool,
+        profile_restored: bool,
+    ) {
         self.imu_calibration = Some(calibration);
         self.imu_calibration_ms = now_ms();
+        self.imu_profile_saved = profile_saved;
+        self.imu_profile_restored = profile_restored;
     }
 
-    /// Records that the ready calibration was just written to the flash profile.
-    pub fn set_imu_profile_persisted(&mut self, persisted: bool) {
-        self.imu_profile_persisted = persisted && self.imu_calibrated();
+    /// A restored profile satisfies the accelerometer requirement while its
+    /// offsets are active and `CALIB_STAT` reports accelerometer below 3.
+    pub fn imu_profile_restored_active(&self) -> bool {
+        self.imu_profile_saved
+            && self.imu_profile_restored
+            && self.imu_calibration.is_some_and(|c| c.accel < 3)
     }
 
     /// Age of the latest calibration status read, wrapped with the 32-bit clock.
@@ -464,10 +478,14 @@ impl RuntimeState {
         now_ms().wrapping_sub(self.imu_calibration_ms)
     }
 
-    /// True once the IMU task has read accel and gyro calibration at level 3.
+    /// True once the IMU task satisfies the IMUPLUS arm gate: gyro at level 3
+    /// and accelerometer either live at level 3 or supplied by the restored
+    /// saved profile.
     pub fn imu_calibrated(&self) -> bool {
-        self.imu_calibration
-            .is_some_and(|calibration| calibration.is_ready_for(OperationMode::ImuPlus))
+        let restored = self.imu_profile_restored_active();
+        self.imu_calibration.is_some_and(|calibration| {
+            calibration.is_ready_with_restored_profile(OperationMode::ImuPlus, restored)
+        })
     }
 
     /// Latest home-relative pitch rate for the arm stillness gate, in degrees

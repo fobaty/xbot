@@ -346,10 +346,15 @@ still, wait until the gyroscope reaches `3/3`, then turn the chassis through
 all six faces (upright, upside down, nose down, nose up, left side, right side)
 and hold each still for about two seconds until the accelerometer reaches
 `3/3`. The Pico saves the 22-byte profile to flash automatically and the card
-shows `calibrated` with `profile saved`. Until then `ARM` is refused with
+shows `calibrated` with `profile saved`. After a power cycle the saved profile
+is restored; BNO055 reports the live accelerometer level below `3/3` (often
+`0/3`, sometimes `1/3` or `2/3`) while the restored profile supplies the
+calibration, so the card marks
+that row saved and `ARM` accepts the restored IMU once the gyro reaches `3/3`.
+Until a profile is saved or a live calibration is ready, `ARM` is refused with
 code 12 (`IMU calibration is incomplete`). Redo the guide after any mechanical
-change, and re-measure `[control] pitch_trim_deg` or capture manual home at
-the same time.
+change, and re-measure `[control] pitch_trim_deg` or capture manual home at the
+same time.
 
 The mainboard runs `SPD_MODE` with `TANK_STEERING`: the Pico commands each
 wheel's **speed**, and the STM32 closes the speed loop. That is not a torque

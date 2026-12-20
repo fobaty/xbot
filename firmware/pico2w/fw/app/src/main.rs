@@ -16,7 +16,7 @@ mod watchdog;
 
 use embassy_executor::Spawner;
 use embassy_futures::join::join3;
-use embassy_rp::gpio::{Level, Output};
+use embassy_rp::gpio::{Flex, Level, Output, Pull};
 use embassy_rp::peripherals::{
     DMA_CH0, DMA_CH1, DMA_CH2, DMA_CH3, DMA_CH4, I2C0, I2C1, PIO0, UART0, UART1, USB,
 };
@@ -66,7 +66,7 @@ async fn main(spawner: Spawner) {
             }
         }
     };
-    let p = embassy_rp::init(Default::default());
+    let mut p = embassy_rp::init(Default::default());
     xinfo!("xbot pico2w boot");
 
     // Boot only starts the run; the self-test itself is the hardware bring-up.
@@ -179,6 +179,31 @@ async fn main(spawner: Spawner) {
     let ws2812_program = WS2812_PROGRAM.init(PioWs2812Program::new(&mut common));
     let ws2812 = PioWs2812::new(&mut common, sm2, p.DMA_CH4, Irqs, p.PIN_6, ws2812_program);
     spawn_task!(spawner, led::led_task(ws2812, config));
+
+    // A reset during an I2C transfer can leave the BNO055 driving SDA low
+    // while it waits for clocks. Release the bus before handing GP2/GP3 to
+    // the I2C controller; the temporary pin borrows end with this block.
+    {
+        let mut sda = Flex::new(p.PIN_2.reborrow());
+        let mut scl = Flex::new(p.PIN_3.reborrow());
+        sda.set_pull(Pull::Up);
+        scl.set_pull(Pull::Up);
+        sda.set_as_input();
+        scl.set_as_output();
+        scl.set_high();
+        Timer::after_micros(5).await;
+        for _ in 0..9 {
+            scl.set_low();
+            Timer::after_micros(5).await;
+            scl.set_high();
+            Timer::after_micros(5).await;
+        }
+        sda.set_as_output();
+        sda.set_low();
+        Timer::after_micros(5).await;
+        sda.set_as_input();
+        Timer::after_micros(5).await;
+    }
 
     // The IMU owns its I2C bus and retries discovery and initialisation on its
     // own; boot never waits for the sensor.
