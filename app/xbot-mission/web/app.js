@@ -17,6 +17,7 @@ const TREND_SECONDS = 60;
 const RADIO_STALE_MS = 3000;
 const CLIENT_LINK_POLL_MS = 5000;
 const COLLAPSED_CARDS_KEY = "xbot.mission.collapsedCards";
+const DISMISSED_ALERT_KEY = "xbot.mission.dismissedAlert";
 // Falls back to the desktop console's value until the first snapshot arrives.
 const DEFAULT_DEADBAND = 0.06;
 // The Pico faults outside the configured tilt limit (about 12 degrees), so a
@@ -360,7 +361,10 @@ let logChartFollow = true;
 // The most recent warning or error event, kept so the banner can explain why
 // control stopped without the operator digging through the live log.
 let lastStop = null;
-let alertDismissed = false;
+// Dismissal is tied to the exact stop reason, not to the banner. The live log
+// replays its tail after a reload, so a dismissed lease expiry would otherwise
+// come back as if it had just happened.
+let alertDismissedKey = loadDismissedAlertKey();
 // Text the mission link asked for, so a recovered link can take it back without
 // wiping an unrelated refusal line.
 let linkRejection = "";
@@ -604,9 +608,13 @@ async function arm() {
     controlActive = true;
     setRejection("");
     // A successful arm means this session resumed; drop the previous stop
-    // reason so the banner describes the current attempt, not history.
+    // reason so the banner describes the current attempt, not history. Keep
+    // it dismissed across a reload too, since the log tail is replayed.
+    if (lastStop) {
+      alertDismissedKey = stopReasonKey(lastStop);
+      storeDismissedAlertKey(alertDismissedKey);
+    }
     lastStop = null;
-    alertDismissed = false;
     render();
   } catch (error) {
     if (error.message === "unauthorized") return;
@@ -2162,6 +2170,47 @@ function isStopReason(level, text) {
   return STOP_HINTS.some((hint) => lower.includes(hint));
 }
 
+function alertReason() {
+  const detail = snapshot.detail;
+  // A live mainboard fault outranks the previous stop reason: it is the
+  // hardware saying it will not drive, not history.
+  const fresh =
+    detail &&
+    snapshot.detailAgeMs + snapshotDrift() <= snapshot.limits.telemetryTimeoutMs * 2;
+  if (fresh && detail.statusCode !== 0) {
+    const label = detail.mainboardStatus || `code ${detail.statusCode}`;
+    return { level: "error", text: `Mainboard: ${label}`, at: null };
+  }
+  if (lastStop) return lastStop;
+  if (detail && detail.lastFault) {
+    return { level: "error", text: `Pico fault: ${detail.lastFault}`, at: null };
+  }
+  return null;
+}
+
+function stopReasonKey(reason) {
+  if (!reason) return "";
+  return `${reason.level}|${reason.at ?? ""}|${reason.text}`;
+}
+
+function loadDismissedAlertKey() {
+  try {
+    return localStorage.getItem(DISMISSED_ALERT_KEY) || "";
+  } catch (_) {
+    return "";
+  }
+}
+
+function storeDismissedAlertKey(key) {
+  try {
+    if (key) localStorage.setItem(DISMISSED_ALERT_KEY, key);
+    else localStorage.removeItem(DISMISSED_ALERT_KEY);
+  } catch (_) {
+    // Storage can be unavailable in private mode; the banner still dismisses
+    // for this page session.
+  }
+}
+
 // The banner answers one question: why did control stop. It prefers the most
 // recent warning or error event because that is where the mission writes the
 // release reason, and falls back to the live fault label.
@@ -2170,22 +2219,8 @@ function renderAlert() {
     ui.alertBanner.classList.add("hidden");
     return;
   }
-  // A live mainboard fault outranks the previous stop reason: it is the
-  // hardware saying it will not drive, not history.
-  let reason = null;
-  const detail = snapshot.detail;
-  const fresh =
-    detail &&
-    snapshot.detailAgeMs + snapshotDrift() <= snapshot.limits.telemetryTimeoutMs * 2;
-  if (fresh && detail.statusCode !== 0) {
-    const label = detail.mainboardStatus || `code ${detail.statusCode}`;
-    reason = { level: "error", text: `Mainboard: ${label}`, at: null };
-  }
-  if (!reason) reason = lastStop;
-  if (!reason && detail && detail.lastFault) {
-    reason = { level: "error", text: `Pico fault: ${detail.lastFault}`, at: null };
-  }
-  if (!reason || alertDismissed) {
+  const reason = alertReason();
+  if (!reason || stopReasonKey(reason) === alertDismissedKey) {
     ui.alertBanner.classList.add("hidden");
     return;
   }
@@ -2310,7 +2345,6 @@ function appendLogLines(lines) {
     fragment.append(item);
     if (line.kind === "event" && isStopReason(line.record.level, line.record.text)) {
       lastStop = { level: line.record.level, text: line.record.text, at: line.record.t };
-      alertDismissed = false;
     }
   }
   ui.logList.append(fragment);
@@ -3672,7 +3706,8 @@ function bindEvents() {
   ui.homeRestore.addEventListener("click", restoreHome);
   ui.imuStart.addEventListener("click", startImuGuide);
   ui.alertDismiss.addEventListener("click", () => {
-    alertDismissed = true;
+    alertDismissedKey = stopReasonKey(alertReason());
+    storeDismissedAlertKey(alertDismissedKey);
     renderAlert();
   });
 
