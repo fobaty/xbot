@@ -1,8 +1,9 @@
 [package]
 name = "xbot-nav-core"
 version = "0.1.0"
-edition = "2021"
-license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "I/O-free pose and odometry math for XBOT navigation"
 
 [dependencies]

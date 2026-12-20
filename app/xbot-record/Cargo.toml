@@ -1,8 +1,9 @@
 [package]
 name = "xbot-record"
 version = "0.1.0"
-edition = "2021"
-license = "MIT"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
 description = "Versioned scan, odometry and health recording for XBOT offline SLAM"
 
 [dependencies]
