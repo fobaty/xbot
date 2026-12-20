@@ -476,16 +476,29 @@ input:focus, select:focus, button:focus-visible {
 .interfaces { display: grid; gap: 6px; }
 .iface {
   display: grid;
-  grid-template-columns: 56px 1fr auto;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 2px 8px;
   padding: 5px 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel-2);
   font-size: 12px;
 }
-.iface b { letter-spacing: 0.08em; }
-.iface .addr { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; overflow-wrap: anywhere; }
+.iface b { grid-column: 1; grid-row: 1; letter-spacing: 0.08em; }
+.iface .addr {
+  grid-column: 1 / -1;
+  grid-row: 2;
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  overflow-wrap: anywhere;
+}
+.iface .addr + .addr {
+  grid-column: 2;
+  grid-row: 1;
+  text-align: right;
+  white-space: nowrap;
+}
 
 .sub-head {
   display: flex;
@@ -507,8 +520,9 @@ input:focus, select:focus, button:focus-visible {
 .clients, .profiles { display: grid; gap: 6px; }
 .clients p, .profiles p { margin: 0; }
 .client {
-  display: grid;
-  grid-template-columns: 120px minmax(0, 1fr);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
   gap: 2px 8px;
   padding: 6px 8px;
   border: 1px solid var(--line);
@@ -518,116 +532,94 @@ input:focus, select:focus, button:focus-visible {
 }
 .client .addr { color: var(--muted); font-family: ui-monospace, monospace; font-size: 11px; overflow-wrap: anywhere; }
 .profile {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 6px 8px;
   padding: 6px 8px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: var(--panel-2);
   font-size: 12px;
 }
-.profile-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; }
+.profile-info { flex: 1 1 180px; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 6px; min-width: 0; }
 .profile-info b { overflow-wrap: anywhere; }
-.profile-info .small { flex-basis: 100%; font-family: ui-monospace, monospace; font-size: 11px; }
-.profile-actions { display: flex; gap: 6px; }
+.profile-info .small { flex-basis: 100%; font-size: 11px; overflow-wrap: anywhere; }
+.profile-actions { display: flex; flex: 0 0 auto; gap: 6px; margin-left: auto; }
 .danger-text { color: var(--bad); }
-@media (max-width: 560px) {
-  .client { grid-template-columns: 1fr; }
-  .profile { grid-template-columns: 1fr; }
-  .profile-actions { justify-content: flex-end; }
-}
 
 .net-connect { display: grid; gap: 6px; }
 .net-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 6px; }
 .net-row input, .net-row select { width: 100%; }
 #net-connect { width: 100%; }
+@container (max-width: 340px) {
+  .net-credentials { grid-template-columns: 1fr; }
+}
 .net-summary { margin: 0; }
 .bad-text { color: var(--bad); }
 .good-text { color: var(--good); }
 .warn-text { color: var(--warn); }
 
-/* The network card spans the settings page, so its lists sit in columns:
-   full-width rows turn into long empty stretches on a desktop screen. */
+/* The settings cards are packed into equal-height columns by the page script:
+   three columns when they fit, two on a wide phone or tablet, one on a narrow
+   phone. Each column stacks its cards independently, so a tall card never
+   leaves another row's cards sitting above a hole. */
+.settings-view {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+.settings-col {
+  flex: 1 1 0;
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.settings-card {
+  align-content: start;
+  container-type: inline-size;
+}
+.gauge-card { grid-template-columns: minmax(0, 1fr); }
+
+/* Network lists stay in one readable column on narrow cards and split into
+   two columns only when the card is wide enough for the rows to breathe. */
 .net-body {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  grid-template-areas: "if profiles join";
+  grid-template-columns: minmax(0, 1fr);
   gap: 10px 18px;
   align-items: start;
 }
 .net-block { display: grid; gap: 6px; align-content: start; min-width: 0; }
-.net-if { grid-area: if; }
-.net-profiles { grid-area: profiles; }
-.net-join { grid-area: join; }
 .net-block > .sub-head:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
-@media (max-width: 1199px) {
+@container (min-width: 560px) {
   .net-body {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
     grid-template-areas:
-      "if   profiles"
+      "if profiles"
       "join profiles";
   }
-}
-@media (max-width: 899px) {
-  .net-body {
-    grid-template-columns: 1fr;
-    grid-template-areas: "if" "profiles" "join";
-  }
+  .net-if { grid-area: if; }
+  .net-profiles { grid-area: profiles; }
+  .net-join { grid-area: join; }
 }
 
-/* Network and calibration live on their own page, not on the drive card: the
-   live view keeps room for drive, its telemetry and the log. Network is the most
-   visited block, so it spans the full width at the top; home calibration is
-   rarely touched and closes the page. */
-.settings-view {
-  display: grid;
-  align-items: start;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-areas:
-    "network network"
-    "gauge   gauge"
-    "imu     imu"
-    "radio   mb"
-    "swd     swd";
-  gap: 10px;
-}
-.network-card { grid-area: network; }
-.gauge-card { grid-area: gauge; grid-template-columns: minmax(0, 1fr); }
-.imu-card { grid-area: imu; }
-.radio-card { grid-area: radio; }
-.mb-card { grid-area: mb; }
-.swd-card { grid-area: swd; }
-.settings-card { align-content: start; }
-@media (max-width: 899px) {
-  .settings-view {
-    grid-template-columns: 1fr;
-    grid-template-areas:
-      "network"
-      "gauge"
-      "imu"
-      "radio"
-      "mb"
-      "swd";
-  }
-}
 .gauge-rows {
   display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: 1fr;
   gap: 5px;
 }
-@media (max-width: 1199px) {
+@container (min-width: 320px) {
   .gauge-rows { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (max-width: 599px) {
-  .gauge-rows { grid-template-columns: 1fr; }
+@container (min-width: 620px) {
+  .gauge-rows { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 }
 .home-summary { margin: 0; font-variant-numeric: tabular-nums; }
 .home-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .home-controls select { flex: 1 1 170px; }
 .home-controls button { flex: 0 0 auto; }
-.home-controls #home-status { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
+.home-controls #home-status { flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; }
 
 /* The BNO055 guide pairs the live gyro with the four CALIB_STAT levels, then
    walks the same required-level order the arm gate enforces. */
@@ -691,7 +683,7 @@ input:focus, select:focus, button:focus-visible {
   background: linear-gradient(90deg, #3fb6ff, #35d07f);
 }
 .imu-progress-row progress::-moz-progress-bar { background: #35d07f; }
-#imu-progress { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
+#imu-progress { flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; }
 .imu-actions { margin-top: 2px; }
 .imu-guide { display: grid; gap: 8px; }
 .imu-steps {
@@ -751,13 +743,13 @@ input:focus, select:focus, button:focus-visible {
   background: #0f151c;
   line-height: 1.35;
 }
-@media (min-width: 700px) {
+@container (min-width: 560px) {
   .imu-levels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
-@media (min-width: 1100px) {
+@container (min-width: 640px) {
   .imu-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
-@media (max-width: 520px) {
+@container (max-width: 400px) {
   .imu-gyro-wrap { flex-basis: 100%; }
 }
 
@@ -772,7 +764,7 @@ input:focus, select:focus, button:focus-visible {
   letter-spacing: 0.02em;
 }
 .noise-log { min-width: 0; }
-.noise-log #noise-status { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
+.noise-log #noise-status { flex: 1 1 auto; min-width: 0; font-variant-numeric: tabular-nums; }
 .noise-chart { display: flex; gap: 6px; margin: 10px 0 4px; }
 .noise-yaxis {
   display: flex;
@@ -927,7 +919,8 @@ input:focus, select:focus, button:focus-visible {
 }
 
 .nav-goal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.nav-goal-row input { flex: 1 1 88px; min-width: 0; }
+.nav-goal-row label { white-space: nowrap; }
+.nav-goal-row input { flex: 1 1 56px; min-width: 0; }
 .nav-goal-row button { flex: 0 0 auto; }
 .nav-card .stat b { font-variant-numeric: tabular-nums; }
 
@@ -1146,7 +1139,7 @@ input:focus, select:focus, button:focus-visible {
   font-family: ui-monospace, monospace;
   font-size: 11px;
 }
-.audio-tuning .home-controls #audio-tuning-status { flex: 1 1 100%; }
+.audio-tuning .home-controls #audio-tuning-status { flex: 1 1 auto; min-width: 0; }
 .clip-library { display: grid; gap: 6px; min-width: 0; margin-top: 4px; }
 .clip-library .sub-head { margin-top: 0; padding-top: 0; border-top: 0; }
 .clip-list { display: grid; gap: 6px; max-height: 320px; overflow-y: auto; }

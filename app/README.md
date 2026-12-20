@@ -192,7 +192,9 @@ touches the mission link.
   while the card body is hidden; expanding redraws its canvases from the
   current snapshot. The collapsed set is stored in the browser's
   `localStorage` under `xbot.mission.collapsedCards`.
-- The Network card leads the Settings page and spans the full width. It lists
+- The Network card leads the Settings page. Settings cards pack into as many
+  columns as the viewport holds: three on desktop, two when two fit, one on a
+  phone, with each column stacking tall and short cards independently. It lists
   interfaces, scans and connects through `nmcli`. For `wlan0` and `uap0` it
   shows the role (`station` or `access point`), the SSID it is attached to or
   serves, the channel, frequency and current signal quality; an Ethernet link

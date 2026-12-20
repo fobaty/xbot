@@ -416,6 +416,7 @@ async function api(path, options = {}) {
 
 async function boot() {
   setupCollapsibleCards();
+  setupSettingsLayout();
   bindEvents();
   updateClock();
   clearInterval(clockTimer);
@@ -485,6 +486,7 @@ function showView(view) {
   if (settings) {
     controlActive = false;
     resetStick();
+    layoutSettingsCards();
     refreshInterfaces();
     refreshSwd();
     refreshGauge();
@@ -880,7 +882,7 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
     ui.radioArm.textContent = "--";
     ui.radioRange.textContent = "--";
     ui.radioReceiver.textContent = "--";
-    ui.radioChannels.replaceChildren();
+    renderRadioChannelPlaceholders();
     return;
   }
 
@@ -963,6 +965,30 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
   ui.radioArm.className =
     channels.armHigh && stickIssues.length ? "bad-text" : channels.armHigh ? "warn-text" : "";
   drawRadioChannels(channels, fresh);
+}
+
+function renderRadioChannelPlaceholders() {
+  let cells = [...ui.radioChannels.children];
+  if (cells.length !== 16) {
+    ui.radioChannels.replaceChildren();
+    for (let index = 0; index < 16; index += 1) {
+      const cell = document.createElement("div");
+      cell.className = "radio-channel";
+      const label = document.createElement("span");
+      label.textContent = `CH${index + 1}`;
+      const value = document.createElement("b");
+      const bar = document.createElement("i");
+      cell.append(label, value, bar);
+      ui.radioChannels.append(cell);
+    }
+    cells = [...ui.radioChannels.children];
+  }
+  cells.forEach((cell, index) => {
+    cell.className = "radio-channel";
+    cell.children[1].textContent = "--";
+    cell.children[2].style.setProperty("--level", "0%");
+    cell.title = `raw channel ${index + 1}`;
+  });
 }
 
 function drawRadioChannels(channels, fresh) {
@@ -3458,6 +3484,127 @@ function setupCollapsibleCards() {
     });
     renderState(collapsed.has(key));
   }
+}
+
+// ---------------------------------------------------------- settings layout
+
+const SETTINGS_GAP_PX = 10;
+const SETTINGS_MIN_CARD_WIDTH = 340;
+const SETTINGS_MAX_COLUMNS = 3;
+let settingsCards = null;
+let settingsCols = [];
+let settingsColumnTotal = 0;
+let settingsLayoutFrame = 0;
+
+function settingsColumnCount(width) {
+  const fit = Math.floor(
+    (width + SETTINGS_GAP_PX) / (SETTINGS_MIN_CARD_WIDTH + SETTINGS_GAP_PX),
+  );
+  return Math.max(1, Math.min(SETTINGS_MAX_COLUMNS, fit));
+}
+
+// Exhaustive search is cheap for the handful of settings cards and avoids the
+// bottom-of-column holes a row-sized grid leaves when cards have different
+// heights. The first card stays in the first column so Network leads the page.
+function packSettingsCards(cards, heights, columnTotal) {
+  if (columnTotal <= 1) return [cards.slice()];
+  const columns = Array.from({ length: columnTotal }, () => []);
+  const totals = new Array(columnTotal).fill(0);
+  let best = null;
+  let bestMax = Infinity;
+  let bestSpread = Infinity;
+  const search = (index) => {
+    if (index === cards.length) {
+      if (columns.some((column) => column.length === 0)) return;
+      const max = Math.max(...totals);
+      const min = Math.min(...totals);
+      const spread = max - min;
+      if (
+        max < bestMax - 0.5 ||
+        (Math.abs(max - bestMax) <= 0.5 && spread < bestSpread - 0.5)
+      ) {
+        bestMax = max;
+        bestSpread = spread;
+        best = columns.map((column) => column.slice());
+      }
+      return;
+    }
+    const end = index === 0 ? 1 : columnTotal;
+    for (let column = 0; column < end; column += 1) {
+      columns[column].push(cards[index]);
+      totals[column] += heights[index];
+      search(index + 1);
+      totals[column] -= heights[index];
+      columns[column].pop();
+    }
+  };
+  search(0);
+  return best || columns;
+}
+
+function sameSettingsColumns(current, packed) {
+  return current.every(
+    (cards, index) =>
+      cards.length === packed[index].length &&
+      cards.every((card, offset) => card === packed[index][offset]),
+  );
+}
+
+function layoutSettingsCards() {
+  if (!settingsCards) {
+    settingsCards = [...ui.settingsView.querySelectorAll(":scope > .card")];
+    if (settingsCards.length === 0) return;
+  }
+  const width = ui.settingsView.clientWidth;
+  if (width <= 0) return;
+  const columnTotal = settingsColumnCount(width);
+  let rebuilt = false;
+  if (columnTotal !== settingsColumnTotal || settingsCols.length !== columnTotal) {
+    const columns = Array.from({ length: columnTotal }, () => {
+      const column = document.createElement("div");
+      column.className = "settings-col";
+      return column;
+    });
+    // Place the cards in the new tracks first so their heights are measured at
+    // the width they will actually get, not at the previous breakpoint's width.
+    settingsCards.forEach((card, index) => {
+      columns[index % columnTotal].append(card);
+    });
+    ui.settingsView.replaceChildren(...columns);
+    settingsCols = columns;
+    settingsColumnTotal = columnTotal;
+    rebuilt = true;
+  }
+
+  const heights = settingsCards.map(
+    (card) => card.getBoundingClientRect().height + SETTINGS_GAP_PX,
+  );
+  const packed = packSettingsCards(settingsCards, heights, columnTotal);
+  const current = settingsCols.map((column) => [...column.children]);
+  if (!sameSettingsColumns(current, packed)) {
+    packed.forEach((column, index) => {
+      for (const card of column) settingsCols[index].append(card);
+    });
+  }
+  if (rebuilt && snapshot) redrawExpandedCard();
+}
+
+function scheduleSettingsLayout() {
+  if (settingsLayoutFrame) return;
+  settingsLayoutFrame = requestAnimationFrame(() => {
+    settingsLayoutFrame = 0;
+    if (settingsVisible()) layoutSettingsCards();
+  });
+}
+
+function setupSettingsLayout() {
+  layoutSettingsCards();
+  if (typeof ResizeObserver === "function") {
+    const observer = new ResizeObserver(scheduleSettingsLayout);
+    observer.observe(ui.settingsView);
+    for (const card of settingsCards || []) observer.observe(card);
+  }
+  window.addEventListener("resize", scheduleSettingsLayout);
 }
 
 // ------------------------------------------------------------------ events
