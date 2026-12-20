@@ -214,7 +214,7 @@ Message types:
 | `0x0A` | RADIO_CHANNELS | raw CRSF channels, decoded axes, the compiled `[radio]` map and receiver UART diagnostics (53 bytes), sent at 5 Hz |
 | `0x0B` | SLEEP_CMD | sleep mode requested by the host (1 byte: 0 awake, 1 sleep), repeated over three control periods |
 | `0x0C` | SLEEP | confirmed Pico sleep state (1 byte flags, bit 0 asleep), sent beside every TELEMETRY frame |
-| `0x0D` | IMU_CALIBRATION | BNO055 calibration levels, whether the ready profile is saved in flash, and the status age (4 bytes), sent at 10 Hz |
+| `0x0D` | IMU_CALIBRATION | BNO055 live calibration levels, flash profile saved/restored flags, and the status age (4 bytes), sent at 10 Hz |
 
 SETPOINT flags:
 
@@ -415,12 +415,13 @@ routine progresses. The verified profile remains the accelerometer backing for
 the boot session even if the live level changes later. IMUPLUS readiness
 therefore needs gyro at level 3 and either accelerometer level 3 or bit 2 set
 with accelerometer level below 3.
-The profile-saved flag (bit 1) is valid only while that readiness holds, and
-bit 2 is rejected unless bit 1 is set and the live accelerometer level is
-below 3. The host adds the time since frame arrival to the reported age, so a
-stalled link makes the status look older instead of freezing it. Golden
-vector: present and saved, system 1, gyro 3, accelerometer 3, magnetometer 0,
-age 250 ms:
+
+The profile-saved flag (bit 1) is set only for a ready calibration: gyro at
+level 3 and either live accelerometer level 3 or restored bit 2. Bit 2 is
+rejected unless bit 1 is set and the live accelerometer level is below 3. The
+host adds the time since frame arrival to the reported age, so a stalled link
+makes the status look older instead of freezing it. Golden vector: present and
+saved, system 1, gyro 3, accelerometer 3, magnetometer 0, age 250 ms:
 
 ```
 03 7C FA 00

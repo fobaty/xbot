@@ -29,20 +29,19 @@ cutoff override every setpoint source.
 
 Before any authority can arm, the same measured self-check runs for the
 console, radio and mission paths: the BNO055 gyro must be at level 3 and the
-accelerometer must be either live at level 3 or backed by the verified flash
-profile restored at boot (live accelerometer level below 3), the home-relative
-pitch
-rate must be inside `[control] arm_still_rate_deg_s` (so setting the chassis
-down or pushing it is refused), IMU and mainboard data must be fresh, and the
-tilt must be inside `tilt_limit_deg`. A refusal reports the specific rejection
-code (12 for incomplete IMU calibration, 13 for chassis motion) and leaves the
-robot disarmed. The 22-byte BNO055 calibration profile is saved in the last
-4 KiB sector of Pico flash and restored on boot with a readback check; a
-missing, corrupt or non-matching profile is ignored and the sensor calibrates
-again. A verified restored profile stays active for the boot session while the
-gyro reaches level 3, even if the live accelerometer level later changes; a
-profile is written to flash only when a ready live calibration has no verified
-saved record.
+accelerometer must be either live at level 3 or supplied by the verified flash
+profile restored at boot (live accelerometer level below 3); the home-relative
+pitch rate must be inside `[control] arm_still_rate_deg_s` (so setting the
+chassis down or pushing it is refused); IMU and mainboard data must be fresh;
+and the tilt must be inside `tilt_limit_deg`. A refusal reports the specific
+rejection code (12 for incomplete IMU calibration, 13 for chassis motion) and
+leaves the robot disarmed. The 22-byte BNO055 calibration profile is stored in
+the last 4 KiB sector of Pico flash, checked by readback when restored at boot,
+and ignored when missing, corrupt or non-matching so the sensor calibrates
+again. A verified restored profile stays the accelerometer backing for the boot
+session while the gyro reaches level 3, even if the live accelerometer level
+later changes; a new profile is written to flash only when live accelerometer
+and gyro are both ready and no verified profile was restored.
 
 ## Arming authorities
 

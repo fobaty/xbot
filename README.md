@@ -48,7 +48,7 @@ Added to the robot:
 | Real-time controller | Raspberry Pi Pico 2 W (RP2350, dual Cortex-M33 150 MHz, FPU, 520 KB SRAM, 4 MB flash) | Balance loop, arbitration, safety state machine, IMU, radio, links, motion indicator, watchdog |
 | Radio transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels | Operator input; optional arming source |
 | Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF stream into Pico UART1 |
-| IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop |
+| IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop; 22-byte calibration profile saved in reserved Pico flash and restored across resets |
 | Forward ToF | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O on I²C0 | Forward obstacle assist; optional, and an assist rather than a safety interlock |
 | Motion indicator | WS2812B-compatible smart LED, one pixel, `VDD` from 5.0 V through a silicon diode, GP6 data direct | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, plus fault/link/pack codes; display-only |
 | 360° LiDAR | LDROBOT STL-27L (D800) with CP2102 adapter, 921 600 8N1 | Scan source for mapping and waypoint navigation on the mission computer; perception only, never in the balance path |

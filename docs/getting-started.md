@@ -35,9 +35,12 @@ rollback and reproduction. Images, hashes and the exact flash procedure are in
 also carries the forward ToF assist (Pico I2C0, `TOF 0x09`, dashboard tile),
 which is not part of a frozen release and whose physical bring-up is pending; it
 is optional, and an image built from `main` boots and drives exactly as `v0.03`
-with nothing attached. The mission service in `app/xbot-mission` serves the web
-UI, the arm lease and diagnostics, opens the LiDAR USB port and pumps the
-navigation loop in-process. The LiDAR driver, navigation core, JSONL recorder
+with nothing attached. The BNO055 calibration profile is stored in a reserved
+Pico flash sector and restored across resets; the web IMU card marks the saved
+accelerometer row ready while live `CALIB_STAT` accelerometer may read below
+3/3. The mission service in `app/xbot-mission` serves the web UI, the arm lease
+and diagnostics, opens the LiDAR USB port and pumps the navigation loop
+in-process. The LiDAR driver, navigation core, JSONL recorder
 and offline mapping tool are code-complete and host-tested without the sensor;
 the 30-minute LiDAR soak, the `[geometry]` bench measurements and a room run are
 still pending, and nothing in that path can arm the robot or enter the balance
@@ -349,12 +352,12 @@ and hold each still for about two seconds until the accelerometer reaches
 shows `calibrated` with `profile saved`. After a power cycle the saved profile
 is restored; BNO055 reports the live accelerometer level below `3/3` (often
 `0/3`, sometimes `1/3` or `2/3`) while the restored profile supplies the
-calibration, so the card marks
-that row saved and `ARM` accepts the restored IMU once the gyro reaches `3/3`.
-Until a profile is saved or a live calibration is ready, `ARM` is refused with
-code 12 (`IMU calibration is incomplete`). Redo the guide after any mechanical
-change, and re-measure `[control] pitch_trim_deg` or capture manual home at the
-same time.
+calibration. The card marks the accelerometer row saved, shows the live level
+as `accel N/3 live (restored profile)`, and lists `profile saved`; `ARM` then
+accepts the restored IMU once the gyro reaches `3/3`. Until a profile is saved
+or a live calibration is ready, `ARM` is refused with code 12 (`IMU calibration
+is incomplete`). Redo the guide after any mechanical change, and re-measure
+`[control] pitch_trim_deg` or capture manual home at the same time.
 
 The mainboard runs `SPD_MODE` with `TANK_STEERING`: the Pico commands each
 wheel's **speed**, and the STM32 closes the speed loop. That is not a torque

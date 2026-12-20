@@ -300,6 +300,9 @@ Every register access is bounded by a 20 ms timeout. A BNO055 that holds SDA low
 would otherwise block the async I2C driver forever, which looks like a frozen
 gyro on the mission page and in the console while the rest of the robot keeps
 running; with the timeout it counts as an `IMU` fault and the task re-probes.
+Before handing GP2/GP3 to the I2C1 controller at boot, the firmware also
+bit-bangs nine SCL clocks followed by a STOP sequence, so a sensor left holding
+SDA low by a reset during a transfer releases the bus.
 
 The 22-byte BNO055 calibration profile is stored in the last 4 KiB sector of
 the Pico's 4 MiB QSPI flash (`0x103FF000..0x10400000`) as a magic/version header,
@@ -315,15 +318,18 @@ verified restored profile as the accelerometer calibration once the gyro
 reaches level 3 and keeps that flash-backed calibration for the boot session
 even if the live accelerometer level later moves between 0 and 3. When no
 verified profile is restored, the firmware writes the current profile to flash
-as soon as live accelerometer and gyro reach level 3. The
-`Settings → IMU calibration (BNO055)` card reads the same `CALIB_STAT` levels
-from the `IMU_CALIBRATION` frame and guides the two required levels: hold the
-chassis still until the gyro reaches 3/3, then turn it through six faces,
-holding each still for about two seconds, until the accelerometer reaches
-3/3. After a reboot a restored profile is shown as
-`accel 0/3 live (restored profile)` (or the reported live level) with the row
-marked saved. The system level is informational and the magnetometer level is
-displayed but ignored by the `IMUPLUS` arm gate.
+as soon as live accelerometer and gyro reach level 3.
+
+The `Settings → IMU calibration (BNO055)` card reads the same `CALIB_STAT`
+levels from the `IMU_CALIBRATION` frame and guides the two required levels:
+hold the chassis still until the gyro reaches 3/3, then turn it through six
+faces, holding each still for about two seconds, until the accelerometer
+reaches 3/3. After a reboot a restored profile is shown as
+`accel 0/3 live (restored profile)` (or the reported live level), the
+accelerometer row is marked saved with all three pips lit, and progress counts
+the restored profile as its saved half. The system level is informational; the
+magnetometer level is displayed but ignored by the `IMUPLUS` arm gate.
+
 The same card carries `Manual home calibration`: `Calibrate manual home`
 records the held stance in `IDLE` with the motors off, and
 `Restore robot.toml trim` returns to the compiled baseline. Automatic auto
@@ -385,6 +391,7 @@ within reach. The full command sequence is in
 - [x] STM32F103 is built and flashed from the fetched fork tree `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
 - [x] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
 - [x] Pico is flashed over SWD from the Raspberry Pi and verified against flash (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
+- [x] BNO055 calibration profile survives a Pico reset: the restored profile reports `ready=true`, `profileSaved=true` and `profileRestored=true` while live `CALIB_STAT` accelerometer remains below 3/3.
 - [x] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.
 - [x] Radio is bound on the same ELRS major version; channel map and arm gate calibrated from the channel monitor, and `[radio]` in `robot.toml` updated.
 - [x] Transmitter failsafe, drive directions and neutral braking verified on lifted wheels (`plan.md` R5).

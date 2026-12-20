@@ -61,9 +61,10 @@ again instead of keeping the prompt on screen.
 
 `main` is ahead of that frozen pair. It adds the SWD and mainboard diagnostics in
 the mission service (now 0.1.38), the forward ToF assist described in section T,
-the motion indicator in section L, a bounded I2C access in the BNO055 task so a
-stuck bus re-probes instead of freezing the gyro, the read-only BQ34Z100-G1 pack
-gauge in section B, the unified mission journal with gauge history, the
+the motion indicator in section L, a bounded I2C access in the BNO055 task with
+boot-time bus recovery and a persistent 22-byte calibration profile restored
+across resets, the read-only BQ34Z100-G1 pack gauge in section B, the unified
+mission journal with gauge history, the
 capture-only audio and noise log in [`voice.md`](voice.md), HTTPS with a local
 CA, and the Rust FOC port beside the C tree. None of that is in a frozen release
 yet.

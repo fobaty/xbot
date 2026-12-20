@@ -42,6 +42,17 @@ dark pixel means the wiring or the supply. The sweep and the
 forced colours work without a mainboard, so the indicator can be checked before
 the robot is assembled.
 
+Before initialising I2C1, `main` bit-bangs nine SCL clocks and a STOP on GP2/GP3
+so a BNO055 left holding SDA low by a reset during a transfer releases the bus.
+The IMU task saves the 22-byte BNO055 calibration profile in the last 4 KiB
+flash sector (`0x103FF000..0x10400000`, with `memory.x` capping the image at
+4092 KiB), restores and reads back the offsets on boot, and keeps the verified
+restored profile as the accelerometer backing for the boot session even when
+the live `CALIB_STAT` accelerometer level later moves between 0 and 3. Without a
+verified restored profile, a live calibration ready at accelerometer and gyro
+level 3 writes the record. The arm gate and `IMU_CALIBRATION` telemetry carry
+the saved and restored flags described in `docs/protocol.md`.
+
 ## Assembled links
 
 Only these connections are populated on the bench so far:

@@ -18,10 +18,13 @@ speed-mode balance cascade, command arbitration and watchdog, and it arms on a
 console heartbeat, a radio switch edge or a mission ARM request. The STM32F103
 keeps the power stage and its own FOC/current and wheel-speed loops, so the Pico
 commands wheel speed rather than torque; it is the only board that drives the
-motors. The mission computer owns the web UI, the UART transport and the browser
-deadman; it proposes setpoints, requests mission arming and can ask for an
-explicit stop, and the Pico decides whether that request passes the shared
-safety gate.
+motors. The Pico keeps the BNO055 22-byte calibration profile in the last 4 KiB
+of its QSPI flash and restores it at boot; the verified profile satisfies the
+accelerometer side of the arm gate while the live `CALIB_STAT` accelerometer
+level can stay below 3. The mission computer owns the web UI, the UART transport
+and the browser deadman; it proposes setpoints, requests mission arming and can
+ask for an explicit stop, and the Pico decides whether that request passes the
+shared safety gate.
 
 An optional forward VL53L5CX-class ToF lives on its own I2C0 bus. Its gate runs
 on the Pico after arbitration and before the controller, so it can withhold
