@@ -4,8 +4,9 @@
 //! discovered at boot because `docs/hardware.md` marks 0x28/0x29 UNVERIFIED;
 //! an ambiguous result is treated as a wiring fault, never guessed.
 
+use embassy_rp::flash::{Blocking, Flash, ERASE_SIZE};
 use embassy_rp::i2c::{Async, I2c as EmbassyI2c};
-use embassy_rp::peripherals::I2C1;
+use embassy_rp::peripherals::{FLASH, I2C1};
 use embassy_time::{with_timeout, Duration, Ticker, Timer};
 use embedded_hal_async::delay::DelayNs;
 use embedded_hal_async::i2c::I2c;
@@ -18,11 +19,20 @@ use crate::{xinfo, xwarn};
 pub type BoardI2c = EmbassyI2c<'static, I2C1, Async>;
 use xbot_core::error::CoreError;
 use xbot_fw_codec::imu::{
-    decode_calibration, decode_sample, Calibration, ImuSample, OperationMode, CHIP_ID,
-    FUSION_RUNNING, MODE_CONFIG, MOTION_BURST_LEN, NO_ERROR, PAGE_0, POWER_NORMAL, REG_CALIB_STAT,
-    REG_CHIP_ID, REG_GYRO_X_LSB, REG_OPR_MODE, REG_PAGE_ID, REG_PWR_MODE, REG_SYS_ERR,
-    REG_SYS_STAT, REG_SYS_TRIGGER, REG_TEMP, REG_UNIT_SEL, SOFT_RESET, UNIT_SEL_DEFAULT,
+    decode_calibration, decode_profile_record, decode_sample, encode_profile_record, Calibration,
+    ImuSample, OperationMode, CALIBRATION_PROFILE_LEN, CHIP_ID, FUSION_RUNNING, MODE_CONFIG,
+    MOTION_BURST_LEN, NO_ERROR, PAGE_0, POWER_NORMAL, PROFILE_RECORD_LEN, REG_CALIBRATION_PROFILE,
+    REG_CALIB_STAT, REG_CHIP_ID, REG_GYRO_X_LSB, REG_OPR_MODE, REG_PAGE_ID, REG_PWR_MODE,
+    REG_SYS_ERR, REG_SYS_STAT, REG_SYS_TRIGGER, REG_TEMP, REG_UNIT_SEL, SOFT_RESET,
+    UNIT_SEL_DEFAULT,
 };
+
+pub const BOARD_FLASH_SIZE: usize = 4 * 1024 * 1024;
+pub type BoardFlash = Flash<'static, FLASH, Blocking, BOARD_FLASH_SIZE>;
+
+/// Poll the BNO055 calibration status every this many sample periods so the
+/// arm gate sees a recalibration without adding an I2C read to every sample.
+const CALIBRATION_POLL_TICKS: u32 = 25;
 
 const FIRST_ADDRESS: u8 = 0x28;
 const SECOND_ADDRESS: u8 = 0x29;
@@ -208,6 +218,33 @@ where
         Ok(decode_calibration(raw[0]))
     }
 
+    /// Reads the 22-byte calibration profile. The profile registers are only
+    /// valid in CONFIG mode, so the sensor briefly leaves its run mode and is
+    /// restored before returning.
+    pub async fn calibration_profile<D>(
+        &mut self,
+        delay: &mut D,
+    ) -> Result<[u8; CALIBRATION_PROFILE_LEN], Error<I2C::Error>>
+    where
+        D: DelayNs,
+    {
+        self.select_page_zero().await?;
+        self.write(REG_OPR_MODE, MODE_CONFIG).await?;
+        delay.delay_ms(MODE_SETTLE_MS).await;
+        let mut profile = [0u8; CALIBRATION_PROFILE_LEN];
+        let read = self.read(REG_CALIBRATION_PROFILE, &mut profile).await;
+        let restore = self.write(REG_OPR_MODE, self.mode.register_value()).await;
+        delay.delay_ms(MODE_SETTLE_MS).await;
+        read?;
+        restore?;
+        let mut mode = [0u8; 1];
+        self.read(REG_OPR_MODE, &mut mode).await?;
+        if mode[0] != self.mode.register_value() {
+            return Err(Error::ModeSwitchFailed);
+        }
+        Ok(profile)
+    }
+
     /// Fusion is healthy only after self-test and with no system error.
     pub async fn fusion_ok(&mut self) -> Result<bool, Error<I2C::Error>> {
         let mut status = [0u8; 1];
@@ -230,28 +267,51 @@ where
 /// running. The state machine stays in self-test until the first good
 /// initialisation, so no arming decision is made on an unverified IMU.
 #[embassy_executor::task]
-pub async fn imu_task(mut i2c: BoardI2c, config: RobotConfig) -> ! {
+pub async fn imu_task(mut i2c: BoardI2c, mut flash: BoardFlash, config: RobotConfig) -> ! {
     let mut delay = AsyncDelay;
     let period_us = (config.timing.imu_period_ms * 1000.0) as u64;
     let mut ticker = Ticker::every(Duration::from_micros(period_us));
 
     // Give the sensor its power-on time before the first probe.
     Timer::after(Duration::from_millis(POWER_ON_MS)).await;
+    let mut saved_profile = load_profile(&mut flash);
 
     loop {
         let address = probe_until_found(&mut i2c).await;
         let mut sensor = Bno055::new(i2c, address, OperationMode::ImuPlus);
-        if !init_until_ready(&mut sensor, &mut delay).await {
+        if !init_until_ready(&mut sensor, &mut delay, saved_profile.as_ref()).await {
             // The sensor answered its address but never accepted the mode
             // switch: release the bus and start discovery again.
             i2c = sensor.release();
             Timer::after(Duration::from_millis(PROBE_RETRY_MS)).await;
             continue;
         }
-        announce_ready(&mut sensor).await;
+        let calibration = announce_ready(&mut sensor).await;
+        let mut profile_persisted = saved_profile.is_some()
+            && calibration.is_some_and(|value| value.is_ready_for(OperationMode::ImuPlus));
+        if !profile_persisted {
+            // A profile that did not restore calibration is stale; once the
+            // sensor finishes calibrating, replace it with the new one.
+            saved_profile = None;
+        }
+        if calibration.is_some_and(|value| value.is_ready_for(OperationMode::ImuPlus))
+            && !profile_persisted
+        {
+            if let Some(profile) = persist_profile(&mut sensor, &mut delay, &mut flash).await {
+                saved_profile = Some(profile);
+                profile_persisted = true;
+            }
+        }
+        if let Some(calibration) = calibration {
+            RUNTIME
+                .lock()
+                .await
+                .set_imu_calibration(calibration, profile_persisted);
+        }
         note_self_test_passed().await;
 
         let mut consecutive_errors = 0u32;
+        let mut calibration_ticks = 0u32;
         loop {
             ticker.next().await;
             match sensor.sample().await {
@@ -264,6 +324,39 @@ pub async fn imu_task(mut i2c: BoardI2c, config: RobotConfig) -> ! {
                     RUNTIME.lock().await.record_counter(FaultCode::ImuTimeout);
                     if consecutive_errors >= SAMPLE_ERROR_LIMIT {
                         break;
+                    }
+                }
+            }
+            calibration_ticks = calibration_ticks.saturating_add(1);
+            if calibration_ticks >= CALIBRATION_POLL_TICKS {
+                calibration_ticks = 0;
+                match sensor.calibration().await {
+                    Ok(calibration) => {
+                        let ready = calibration.is_ready_for(OperationMode::ImuPlus);
+                        if !ready {
+                            // The active calibration no longer matches the record.
+                            profile_persisted = false;
+                        }
+                        RUNTIME
+                            .lock()
+                            .await
+                            .set_imu_calibration(calibration, profile_persisted);
+                        if ready && !profile_persisted {
+                            if let Some(profile) =
+                                persist_profile(&mut sensor, &mut delay, &mut flash).await
+                            {
+                                saved_profile = Some(profile);
+                                profile_persisted = true;
+                                RUNTIME.lock().await.set_imu_profile_persisted(true);
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        consecutive_errors = consecutive_errors.saturating_add(1);
+                        RUNTIME.lock().await.record_counter(FaultCode::ImuTimeout);
+                        if consecutive_errors >= SAMPLE_ERROR_LIMIT {
+                            break;
+                        }
                     }
                 }
             }
@@ -290,9 +383,13 @@ async fn probe_until_found(i2c: &mut BoardI2c) -> u8 {
 ///
 /// Returns `false` when the sensor keeps accepting writes but never completes
 /// the mode switch, so the caller can re-probe instead of waiting forever.
-async fn init_until_ready(sensor: &mut Bno055<BoardI2c>, delay: &mut AsyncDelay) -> bool {
+async fn init_until_ready(
+    sensor: &mut Bno055<BoardI2c>,
+    delay: &mut AsyncDelay,
+    profile: Option<&[u8; CALIBRATION_PROFILE_LEN]>,
+) -> bool {
     for _ in 0..INIT_RETRIES {
-        if sensor.init(delay, None).await.is_ok() {
+        if sensor.init(delay, profile).await.is_ok() {
             return true;
         }
         RUNTIME.lock().await.record_counter(FaultCode::ImuTimeout);
@@ -301,16 +398,81 @@ async fn init_until_ready(sensor: &mut Bno055<BoardI2c>, delay: &mut AsyncDelay)
     false
 }
 
-async fn announce_ready(sensor: &mut Bno055<BoardI2c>) {
+async fn announce_ready(sensor: &mut Bno055<BoardI2c>) -> Option<Calibration> {
     if !sensor.fusion_ok().await.unwrap_or(false) {
         xwarn!("imu fusion not settled yet");
     }
     match sensor.calibration().await {
-        Ok(calibration) if calibration.is_ready_for(OperationMode::ImuPlus) => {
-            xinfo!("imu accel+gyro calibrated");
+        Ok(calibration) => {
+            if calibration.is_ready_for(OperationMode::ImuPlus) {
+                xinfo!("imu accel+gyro calibrated");
+            } else {
+                xwarn!("imu calibration incomplete");
+            }
+            Some(calibration)
         }
-        Ok(_) => xwarn!("imu calibration incomplete"),
-        Err(_) => xwarn!("imu calibration read failed"),
+        Err(_) => {
+            xwarn!("imu calibration read failed");
+            None
+        }
+    }
+}
+
+fn profile_offset(flash: &BoardFlash) -> u32 {
+    (flash.capacity() - ERASE_SIZE) as u32
+}
+
+fn load_profile(flash: &mut BoardFlash) -> Option<[u8; CALIBRATION_PROFILE_LEN]> {
+    let offset = profile_offset(flash);
+    let mut record = [0u8; PROFILE_RECORD_LEN];
+    if flash.blocking_read(offset, &mut record).is_err() {
+        xwarn!("imu calibration profile flash read failed");
+        return None;
+    }
+    let profile = decode_profile_record(&record);
+    if profile.is_some() {
+        xinfo!("imu calibration profile loaded");
+    }
+    profile
+}
+
+fn save_profile(flash: &mut BoardFlash, profile: &[u8; CALIBRATION_PROFILE_LEN]) {
+    let offset = profile_offset(flash);
+    let mut record = [0u8; PROFILE_RECORD_LEN];
+    encode_profile_record(profile, &mut record);
+    let mut current = [0u8; PROFILE_RECORD_LEN];
+    if flash.blocking_read(offset, &mut current).is_ok() && current == record {
+        return;
+    }
+    if flash
+        .blocking_erase(offset, offset + ERASE_SIZE as u32)
+        .is_err()
+    {
+        xwarn!("imu calibration profile flash erase failed");
+        return;
+    }
+    if flash.blocking_write(offset, &record).is_err() {
+        xwarn!("imu calibration profile flash write failed");
+        return;
+    }
+    xinfo!("imu calibration profile saved");
+}
+
+async fn persist_profile(
+    sensor: &mut Bno055<BoardI2c>,
+    delay: &mut AsyncDelay,
+    flash: &mut BoardFlash,
+) -> Option<[u8; CALIBRATION_PROFILE_LEN]> {
+    match sensor.calibration_profile(delay).await {
+        Ok(profile) => {
+            save_profile(flash, &profile);
+            Some(profile)
+        }
+        Err(_) => {
+            RUNTIME.lock().await.record_counter(FaultCode::ImuTimeout);
+            xwarn!("imu calibration profile read failed");
+            None
+        }
     }
 }
 

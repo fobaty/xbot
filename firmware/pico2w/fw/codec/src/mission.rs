@@ -9,6 +9,8 @@ use xbot_core::protocol::CRSF_CHANNEL_COUNT;
 use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_4X4};
 use xbot_core::units::{checked, clamp};
 
+use crate::imu::{Calibration, OperationMode};
+
 pub const SETPOINT_PAYLOAD_LEN: usize = 4;
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const DETAIL_PAYLOAD_LEN: usize = 47;
@@ -21,6 +23,8 @@ pub const SLEEP_CMD_PAYLOAD_LEN: usize = 1;
 pub const SLEEP_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
+/// IMU_CALIBRATION: flags, the packed CALIB_STAT levels and the status age.
+pub const IMU_CALIBRATION_PAYLOAD_LEN: usize = 4;
 /// TOF: flags, the gate distance, age and 16 zones of (distance, status).
 /// 53 bytes is exactly the frozen mission payload ceiling.
 pub const TOF_PAYLOAD_LEN: usize = 53;
@@ -54,6 +58,10 @@ pub const HOME_BASE_TRIM_PRESENT: u8 = 0x01;
 pub const HOME_CMD_RESTORE: u8 = 2;
 /// SLEEP flag bit 0: the Pico is holding sleep mode.
 pub const SLEEP_STATE_ACTIVE: u8 = 0x01;
+/// IMU_CALIBRATION flag bit 0: a BNO055 calibration status read exists.
+pub const IMU_CALIBRATION_PRESENT: u8 = 0x01;
+/// IMU_CALIBRATION flag bit 1: the ready profile is saved in Pico flash.
+pub const IMU_CALIBRATION_PROFILE_SAVED: u8 = 0x02;
 
 /// TELEMETRY authority bits. The mission service reports each source
 /// independently so the page can show which heartbeat keeps the robot armed.
@@ -113,6 +121,52 @@ pub fn decode_sleep_command(payload: &[u8]) -> Result<bool, CoreError> {
 /// zero. The host treats an unknown or stale frame as "sleep state unknown".
 pub fn encode_sleep_payload(sleeping: bool, output: &mut [u8; SLEEP_PAYLOAD_LEN]) {
     output[0] = if sleeping { SLEEP_STATE_ACTIVE } else { 0 };
+}
+
+/// Values encoded into an IMU_CALIBRATION payload. `calibration` is `None`
+/// until the IMU task has read `CALIB_STAT`; `profile_saved` means the active
+/// ready calibration matches the record in Pico flash.
+pub struct ImuCalibrationSnapshot {
+    pub calibration: Option<Calibration>,
+    pub profile_saved: bool,
+    pub age_ms: Option<u32>,
+}
+
+/// IMU_CALIBRATION payload per `docs/protocol.md`: flags, the BNO055
+/// `CALIB_STAT` layout and the age of the latest calibration read.
+pub fn encode_imu_calibration_payload(
+    snapshot: &ImuCalibrationSnapshot,
+    output: &mut [u8; IMU_CALIBRATION_PAYLOAD_LEN],
+) -> Result<(), CoreError> {
+    output.fill(0);
+    output[2..4].copy_from_slice(&u16::MAX.to_le_bytes());
+    let Some(calibration) = snapshot.calibration else {
+        if snapshot.profile_saved || snapshot.age_ms.is_some() {
+            return Err(CoreError::OutOfRange);
+        }
+        return Ok(());
+    };
+    let ready = calibration.is_ready_for(OperationMode::ImuPlus);
+    if snapshot.profile_saved && !ready {
+        return Err(CoreError::OutOfRange);
+    }
+    if calibration.sys > 3 || calibration.gyro > 3 || calibration.accel > 3 || calibration.mag > 3 {
+        return Err(CoreError::OutOfRange);
+    }
+    let age = snapshot.age_ms.ok_or(CoreError::OutOfRange)?;
+    output[0] = IMU_CALIBRATION_PRESENT
+        | if snapshot.profile_saved {
+            IMU_CALIBRATION_PROFILE_SAVED
+        } else {
+            0
+        };
+    output[1] = (calibration.sys << 6)
+        | (calibration.gyro << 4)
+        | (calibration.accel << 2)
+        | calibration.mag;
+    let age = age_u16(age).min(u16::MAX - 1);
+    output[2..4].copy_from_slice(&age.to_le_bytes());
+    Ok(())
 }
 
 fn to_centidegrees(value: f32) -> Result<i16, CoreError> {
@@ -1054,5 +1108,110 @@ mod tests {
             ),
             Err(CoreError::OutOfRange)
         );
+    }
+
+    fn calibration(sys: u8, gyro: u8, accel: u8, mag: u8) -> Calibration {
+        Calibration {
+            sys,
+            gyro,
+            accel,
+            mag,
+        }
+    }
+
+    #[test]
+    fn imu_calibration_payload_matches_the_documented_golden_vector() {
+        let mut output = [0u8; IMU_CALIBRATION_PAYLOAD_LEN];
+        encode_imu_calibration_payload(
+            &ImuCalibrationSnapshot {
+                calibration: Some(calibration(1, 3, 3, 0)),
+                profile_saved: true,
+                age_ms: Some(250),
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(
+            output,
+            [0x03, 0x7C, 0xFA, 0x00],
+            "the golden vector in docs/protocol.md must not drift"
+        );
+    }
+
+    #[test]
+    fn imu_calibration_flags_and_levels_are_bounded() {
+        let mut output = [0u8; IMU_CALIBRATION_PAYLOAD_LEN];
+        encode_imu_calibration_payload(
+            &ImuCalibrationSnapshot {
+                calibration: None,
+                profile_saved: false,
+                age_ms: None,
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output, [0x00, 0x00, 0xFF, 0xFF]);
+
+        // Ready levels without the profile flag are a valid in-progress state.
+        encode_imu_calibration_payload(
+            &ImuCalibrationSnapshot {
+                calibration: Some(calibration(0, 3, 3, 0)),
+                profile_saved: false,
+                age_ms: Some(0),
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(output, [IMU_CALIBRATION_PRESENT, 0x3C, 0x00, 0x00]);
+
+        // Age shares the field with the "no read" sentinel, so it caps below it.
+        encode_imu_calibration_payload(
+            &ImuCalibrationSnapshot {
+                calibration: Some(calibration(0, 3, 3, 0)),
+                profile_saved: false,
+                age_ms: Some(100_000),
+            },
+            &mut output,
+        )
+        .unwrap();
+        assert_eq!(u16::from_le_bytes([output[2], output[3]]), u16::MAX - 1);
+    }
+
+    #[test]
+    fn invalid_imu_calibration_snapshots_are_rejected() {
+        let mut output = [0u8; IMU_CALIBRATION_PAYLOAD_LEN];
+        for snapshot in [
+            ImuCalibrationSnapshot {
+                calibration: None,
+                profile_saved: true,
+                age_ms: None,
+            },
+            ImuCalibrationSnapshot {
+                calibration: None,
+                profile_saved: false,
+                age_ms: Some(0),
+            },
+            ImuCalibrationSnapshot {
+                calibration: Some(calibration(0, 3, 3, 0)),
+                profile_saved: true,
+                age_ms: None,
+            },
+            // A saved profile cannot be claimed before both required levels reach 3.
+            ImuCalibrationSnapshot {
+                calibration: Some(calibration(0, 3, 2, 0)),
+                profile_saved: true,
+                age_ms: Some(0),
+            },
+            ImuCalibrationSnapshot {
+                calibration: Some(calibration(4, 3, 3, 0)),
+                profile_saved: false,
+                age_ms: Some(0),
+            },
+        ] {
+            assert_eq!(
+                encode_imu_calibration_payload(&snapshot, &mut output),
+                Err(CoreError::OutOfRange)
+            );
+        }
     }
 }

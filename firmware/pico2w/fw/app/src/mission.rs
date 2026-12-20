@@ -9,20 +9,22 @@ use embassy_time::{Duration, Instant, Timer};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{
     decode_mission_block, encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM,
-    MISSION_FLAG_DISARM, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_RADIO,
-    TYPE_RADIO_CHANNELS, TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF,
+    MISSION_FLAG_DISARM, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD,
+    TYPE_IMU_CALIBRATION, TYPE_RADIO, TYPE_RADIO_CHANNELS, TYPE_SETPOINT, TYPE_SLEEP,
+    TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF,
 };
 use xbot_core::state::FaultCode;
 use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_4X4};
 use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
     decode_home_command, decode_setpoint_payload, decode_sleep_command, encode_detail_payload,
-    encode_home_base_payload, encode_home_payload, encode_radio_channels_payload,
-    encode_radio_payload, encode_sleep_payload, encode_telemetry_payload, encode_tof_payload,
-    DetailSnapshot, HomeBaseSnapshot, HomeCommand, HomeSnapshot, RadioChannelsSnapshot,
-    RadioSnapshot, TelemetrySnapshot, TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN,
-    HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
-    SLEEP_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
+    encode_home_base_payload, encode_home_payload, encode_imu_calibration_payload,
+    encode_radio_channels_payload, encode_radio_payload, encode_sleep_payload,
+    encode_telemetry_payload, encode_tof_payload, DetailSnapshot, HomeBaseSnapshot, HomeCommand,
+    HomeSnapshot, ImuCalibrationSnapshot, RadioChannelsSnapshot, RadioSnapshot, TelemetrySnapshot,
+    TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
+    IMU_CALIBRATION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN, SLEEP_PAYLOAD_LEN,
+    TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
 };
 
 use crate::shared::{HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
@@ -153,12 +155,13 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
     let mut home_base_sequence = 0u16;
     let mut tof_sequence = 0u16;
     let mut sleep_sequence = 0u16;
+    let mut imu_calibration_sequence = 0u16;
     let mut tick = 0u32;
     loop {
         Timer::after(period).await;
         // Telemetry is independent of setpoint freshness: the web page must be
         // able to show state and arm rejection before it sends its first frame.
-        let (snapshot, detail, radio, radio_channels, home, tof, sleeping) = {
+        let (snapshot, detail, radio, radio_channels, home, tof, sleeping, imu_calibration) = {
             let runtime = RUNTIME.lock().await;
             let imu = runtime.last_imu;
             let feedback = runtime.last_feedback;
@@ -276,6 +279,18 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                     }; ZONES_4X4],
                 ),
             };
+            let imu_calibration = match runtime.imu_calibration {
+                Some(calibration) => ImuCalibrationSnapshot {
+                    calibration: Some(calibration),
+                    profile_saved: runtime.imu_profile_persisted,
+                    age_ms: Some(runtime.imu_calibration_age_ms()),
+                },
+                None => ImuCalibrationSnapshot {
+                    calibration: None,
+                    profile_saved: false,
+                    age_ms: None,
+                },
+            };
             (
                 snapshot,
                 detail,
@@ -284,6 +299,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 home,
                 tof,
                 runtime.sleeping,
+                imu_calibration,
             )
         };
         let mut payload = [0u8; TELEMETRY_PAYLOAD_LEN];
@@ -385,6 +401,27 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
                 let _ = TELEMETRY_TX.try_send((encoded, length));
                 home_base_sequence = home_base_sequence.wrapping_add(1);
+            }
+        }
+
+        // Calibration status changes slowly, but the settings guide polls it
+        // beside DETAIL so a ready profile confirmation appears promptly.
+        if tick.is_multiple_of(5) {
+            let mut payload = [0u8; IMU_CALIBRATION_PAYLOAD_LEN];
+            if encode_imu_calibration_payload(&imu_calibration, &mut payload).is_err() {
+                continue;
+            }
+            let header = MissionHeader {
+                version: xbot_core::protocol::MISSION_VERSION,
+                kind: TYPE_IMU_CALIBRATION,
+                flags: 0,
+                seq: imu_calibration_sequence,
+                timestamp_us: Instant::now().as_micros() as u32,
+            };
+            let mut encoded = [0u8; ENCODED_CAPACITY];
+            if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
+                let _ = TELEMETRY_TX.try_send((encoded, length));
+                imu_calibration_sequence = imu_calibration_sequence.wrapping_add(1);
             }
         }
 

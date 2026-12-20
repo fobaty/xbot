@@ -27,6 +27,17 @@ fitted or wired on the current build, so the event has no hardware source.
 Removing power means disconnecting the pack. The charger interlock and tilt
 cutoff override every setpoint source.
 
+Before any authority can arm, the same measured self-check runs for the
+console, radio and mission paths: the BNO055 accelerometer and gyro calibration
+must both be at level 3, the home-relative pitch rate must be inside
+`[control] arm_still_rate_deg_s` (so setting the chassis down or pushing it is
+refused), IMU and mainboard data must be fresh, and the tilt must be inside
+`tilt_limit_deg`. A refusal reports the specific rejection code (12 for
+incomplete IMU calibration, 13 for chassis motion) and leaves the robot
+disarmed. The 22-byte BNO055 calibration profile is saved in the last 4 KiB
+sector of Pico flash and restored on boot; a missing or corrupt profile is
+ignored and the sensor calibrates again.
+
 ## Arming authorities
 
 Arming needs the `[control]` gains to be present; without them the firmware
@@ -45,9 +56,11 @@ Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
 `BALANCE` and keeps only the samples where both wheel commands stay below 5 % of
 full scale and the pitch rate below 8 °/s, so it records the stance the
 controller already balances with almost no correction; fewer than 10 such
-samples is a rejection. Neither mode overrides the tilt limit, and an arm,
-disarm, tilt cutoff, E-stop or watchdog event cancels a capture in
-progress.
+samples is a rejection. Every accepted arm runs one automatic auto capture
+after `arm_settle_ms`, so a stale compiled trim is corrected while balancing
+without waiting on a heartbeat or a web click. Neither mode overrides the tilt
+limit, and an arm, disarm, tilt cutoff, E-stop or watchdog event cancels a
+capture in progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command
@@ -55,7 +68,9 @@ direction and the measured speed sign — and a wrong sign turns the controller
 into positive feedback. Do those checks before the first armed run.
 
 - **Console** — `ARM` over USB. Accepted only in `IDLE`, with `OPERATOR ON`,
-  fresh IMU and mainboard data, and a tilt inside `tilt_limit_deg`. It is a
+  fresh IMU and mainboard data, a calibrated BNO055, a still chassis (pitch
+  rate inside `[control] arm_still_rate_deg_s`), and a tilt inside
+  `tilt_limit_deg`. It is a
   deadman: the console repeats `ARM` at 10 Hz and the firmware disarms after
   `console_arm_timeout_ms` without one. `DISARM`, `OPERATOR OFF`, a USB
   disconnect, a critical fault or `E_STOP` stop it immediately.

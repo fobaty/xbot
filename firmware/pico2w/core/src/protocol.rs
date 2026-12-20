@@ -32,6 +32,8 @@ pub const TYPE_SLEEP_CMD: u8 = 0x0B;
 /// Pico sleep state, sent beside telemetry so the page shows the confirmed
 /// state rather than the last request.
 pub const TYPE_SLEEP: u8 = 0x0C;
+/// BNO055 calibration levels and whether the active profile is saved in flash.
+pub const TYPE_IMU_CALIBRATION: u8 = 0x0D;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.

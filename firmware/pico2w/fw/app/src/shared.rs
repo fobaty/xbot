@@ -14,7 +14,7 @@ use embassy_time::Instant;
 use heapless::{String, Vec as HeaplessVec};
 use xbot_core::arm::{check_start, heartbeat_expired, ArmEvidence, ArmRejection};
 use xbot_core::bench::{self, MotorDemand, MotorOutput};
-use xbot_core::calibration::{HomeCalibration, HomeMode, HomeReject, HomeSample};
+use xbot_core::calibration::{HomeCalibration, HomeMode, HomePhase, HomeReject, HomeSample};
 use xbot_core::config::RobotConfig;
 use xbot_core::control::SpeedBalanceConfig;
 use xbot_core::protocol::sequence_is_newer;
@@ -23,7 +23,7 @@ use xbot_core::tof::{ObstacleGate, Zone, ZONES_4X4};
 use xbot_core::units::{home_relative_pitch, radians_to_degrees, setpoint_axis};
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::console::LedOverride;
-use xbot_fw_codec::imu::ImuSample;
+use xbot_fw_codec::imu::{Calibration, ImuSample, OperationMode};
 use xbot_fw_codec::mainboard::{Command, Feedback};
 use xbot_fw_codec::radio::{LinkStatistics, RadioInput};
 
@@ -247,6 +247,12 @@ pub struct RuntimeState {
     pub motor_demand: Option<MotorDemand>,
     /// Latest samples retained for deferred console telemetry.
     pub last_imu: Option<ImuSample>,
+    /// Last BNO055 calibration status read by the IMU task.
+    pub imu_calibration: Option<Calibration>,
+    /// Time of the last `CALIB_STAT` read, for the reported sample age.
+    pub imu_calibration_ms: u32,
+    /// True only while the active ready calibration matches the saved profile.
+    pub imu_profile_persisted: bool,
     pub last_feedback: Option<Feedback>,
     /// Radio intent: only the transmitter can arm, and its setpoints are
     /// latest-value with an explicit reassert window.
@@ -335,6 +341,9 @@ impl RuntimeState {
             sleeping: false,
             motor_demand: None,
             last_imu: None,
+            imu_calibration: None,
+            imu_calibration_ms: 0,
+            imu_profile_persisted: false,
             last_feedback: None,
             radio_setpoint: None,
             radio_ms: 0,
@@ -436,6 +445,39 @@ impl RuntimeState {
         }
     }
 
+    /// Stores the latest BNO055 calibration status for the arm gate, console
+    /// and mission page. A profile is only persisted with ready accel/gyro.
+    pub fn set_imu_calibration(&mut self, calibration: Calibration, profile_persisted: bool) {
+        let ready = calibration.is_ready_for(OperationMode::ImuPlus);
+        self.imu_profile_persisted = ready && profile_persisted;
+        self.imu_calibration = Some(calibration);
+        self.imu_calibration_ms = now_ms();
+    }
+
+    /// Records that the ready calibration was just written to the flash profile.
+    pub fn set_imu_profile_persisted(&mut self, persisted: bool) {
+        self.imu_profile_persisted = persisted && self.imu_calibrated();
+    }
+
+    /// Age of the latest calibration status read, wrapped with the 32-bit clock.
+    pub fn imu_calibration_age_ms(&self) -> u32 {
+        now_ms().wrapping_sub(self.imu_calibration_ms)
+    }
+
+    /// True once the IMU task has read accel and gyro calibration at level 3.
+    pub fn imu_calibrated(&self) -> bool {
+        self.imu_calibration
+            .is_some_and(|calibration| calibration.is_ready_for(OperationMode::ImuPlus))
+    }
+
+    /// Latest home-relative pitch rate for the arm stillness gate, in degrees
+    /// per second. `NaN` when no sample has arrived.
+    pub fn pitch_rate_deg_s(&self) -> f32 {
+        self.last_imu
+            .and_then(|sample| radians_to_degrees(sample.pitch_rate_rad_s()).ok())
+            .unwrap_or(f32::NAN)
+    }
+
     /// Queues a capture request. The balance task validates the state and
     /// freshness on its next tick, so the mission reader never blocks on an IMU
     /// sample.
@@ -524,9 +566,12 @@ impl RuntimeState {
         } else {
             None
         };
+        let before_phase = self.home.phase();
         if let Some(trim) = self.home.poll(now, sample, config.limits.tilt_limit_deg) {
             self.home_trim_deg = Some(trim);
             crate::xinfo!("home trim captured: {} deg", trim);
+        } else if before_phase == HomePhase::Capturing && self.home.phase() == HomePhase::Rejected {
+            crate::xwarn!("home capture rejected: {}", self.home.reject().label());
         }
     }
 
@@ -625,6 +670,8 @@ impl RuntimeState {
             home_present: self.home_trim_deg.is_some(),
             imu_age_ms: self.imu_age_ms(),
             mainboard_age_ms: now.wrapping_sub(self.last_feedback_ms),
+            imu_calibrated: self.imu_calibrated(),
+            pitch_rate_deg_s: self.pitch_rate_deg_s(),
             tilt_deg: self
                 .last_imu
                 .and_then(|sample| radians_to_degrees(sample.pitch_rad).ok())
@@ -637,6 +684,7 @@ impl RuntimeState {
             &evidence,
             config.timing.console_arm_timeout_ms as u32,
             config.limits.tilt_limit_deg,
+            config.control.arm_still_rate_deg_s,
         )?;
         self.console_armed = true;
         self.console_arm_ms = now;
@@ -719,6 +767,8 @@ impl RuntimeState {
             home_present: self.home_trim_deg.is_some(),
             imu_age_ms: self.imu_age_ms(),
             mainboard_age_ms: now.wrapping_sub(self.last_feedback_ms),
+            imu_calibrated: self.imu_calibrated(),
+            pitch_rate_deg_s: self.pitch_rate_deg_s(),
             tilt_deg: self
                 .last_imu
                 .and_then(|sample| radians_to_degrees(sample.pitch_rad).ok())
@@ -731,6 +781,7 @@ impl RuntimeState {
             &evidence,
             config.timing.mission_authority_window_ms as u32,
             config.limits.tilt_limit_deg,
+            config.control.arm_still_rate_deg_s,
         )?;
         self.mission_armed = true;
         self.mission_arm_ms = now;
@@ -914,14 +965,12 @@ impl RuntimeState {
         self.radio_last_rx_ms.map(|at| now_ms().wrapping_sub(at))
     }
 
-    /// Stores the latest radio intent and the arm request from the transmitter.
-    pub fn note_radio(&mut self, input: RadioInput, arm_request: bool) {
+    /// Stores the latest radio setpoint and input. Arm authority is granted by
+    /// the radio task only after the shared arm self-check accepts the request.
+    pub fn note_radio(&mut self, input: RadioInput) {
         let now = now_ms();
         self.radio_setpoint = Some((input.throttle, input.steer));
         self.radio_ms = now;
-        // Sleep outranks the transmitter: moving the arm stick must not wake a
-        // robot the operator put to bed from the web page.
-        self.radio_armed = arm_request && !self.sleeping;
         self.radio_input = Some(input);
         self.radio_input_ms = now;
         if input.steer != 0.0 || input.throttle != 0.0 {

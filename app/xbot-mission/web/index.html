@@ -370,6 +370,71 @@
         </p>
       </section>
 
+      <section class="card settings-card imu-card" data-collapse="imu">
+        <div class="card-head">
+          <h2>IMU calibration (BNO055)</h2>
+          <span id="imu-state" class="badge">--</span>
+        </div>
+        <p id="imu-summary" class="muted small">Waiting for the Pico IMU_CALIBRATION frame.</p>
+        <div class="imu-body">
+          <div class="imu-gyro-wrap">
+            <canvas id="imu-gyro" width="150" height="150" aria-label="Live BNO055 gyro motion"></canvas>
+            <p id="imu-gyro-readout" class="muted small">gyro --</p>
+          </div>
+          <div class="imu-levels">
+            <div id="imu-level-gyro" class="imu-level required">
+              <span class="imu-level-name">gyro <em>required</em></span>
+              <span id="imu-pips-gyro" class="imu-pips"><i></i><i></i><i></i></span>
+              <b id="imu-gyro-value">--</b>
+            </div>
+            <div id="imu-level-accel" class="imu-level required">
+              <span class="imu-level-name">accel <em>required</em></span>
+              <span id="imu-pips-accel" class="imu-pips"><i></i><i></i><i></i></span>
+              <b id="imu-accel-value">--</b>
+            </div>
+            <div id="imu-level-sys" class="imu-level">
+              <span class="imu-level-name">system</span>
+              <span id="imu-pips-sys" class="imu-pips"><i></i><i></i><i></i></span>
+              <b id="imu-sys-value">--</b>
+            </div>
+            <div id="imu-level-mag" class="imu-level">
+              <span class="imu-level-name">mag <em>ignored</em></span>
+              <span id="imu-pips-mag" class="imu-pips"><i></i><i></i><i></i></span>
+              <b id="imu-mag-value">--</b>
+            </div>
+          </div>
+        </div>
+        <div class="imu-progress-row">
+          <progress id="imu-progress-bar" max="100" value="0" aria-label="BNO055 calibration progress"></progress>
+          <span id="imu-progress" class="muted small">--</span>
+        </div>
+        <div class="home-controls imu-actions">
+          <button id="imu-start" class="ghost" type="button">Start calibration</button>
+        </div>
+        <div id="imu-guide" class="imu-guide hidden">
+          <ol id="imu-steps" class="imu-steps">
+            <li id="imu-step-gyro" data-step="gyro">
+              <strong>Settle the gyro</strong>
+              <span>Keep the chassis still on the bench with the wheels lifted. The gyro offset calibrates automatically after a few steady seconds.</span>
+            </li>
+            <li id="imu-step-accel" data-step="accel">
+              <strong>Turn through six faces</strong>
+              <span>Turn the chassis through upright, upside down, nose down, nose up, left side and right side. Hold each face still for about two seconds.</span>
+            </li>
+            <li id="imu-step-verify" data-step="verify">
+              <strong>Confirm the saved profile</strong>
+              <span>When gyro and accelerometer reach 3/3, the Pico writes the 22-byte profile to flash. The card confirms it; no further click is needed.</span>
+            </li>
+          </ol>
+        </div>
+        <p id="imu-hint" class="imu-hint muted small"></p>
+        <p class="muted small hint">
+          The profile is restored at boot; redo the guide after any mechanical
+          change. Calibration alone never arms the robot: ARM also needs home,
+          fresh data and a still chassis.
+        </p>
+      </section>
+
       <section class="card settings-card audio-card" data-collapse="audio">
         <div class="card-head">
           <h2>Audio (I2S)</h2>

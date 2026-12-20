@@ -58,6 +58,31 @@ const ui = {
   homeStatus: el("home-status"),
   homeSummary: el("home-summary"),
   homePhase: el("home-phase"),
+  imuState: el("imu-state"),
+  imuSummary: el("imu-summary"),
+  imuGyro: el("imu-gyro"),
+  imuGyroReadout: el("imu-gyro-readout"),
+  imuLevelGyro: el("imu-level-gyro"),
+  imuLevelAccel: el("imu-level-accel"),
+  imuLevelSys: el("imu-level-sys"),
+  imuLevelMag: el("imu-level-mag"),
+  imuPipsGyro: el("imu-pips-gyro"),
+  imuPipsAccel: el("imu-pips-accel"),
+  imuPipsSys: el("imu-pips-sys"),
+  imuPipsMag: el("imu-pips-mag"),
+  imuGyroValue: el("imu-gyro-value"),
+  imuAccelValue: el("imu-accel-value"),
+  imuSysValue: el("imu-sys-value"),
+  imuMagValue: el("imu-mag-value"),
+  imuProgressBar: el("imu-progress-bar"),
+  imuProgress: el("imu-progress"),
+  imuGuide: el("imu-guide"),
+  imuSteps: el("imu-steps"),
+  imuStepGyro: el("imu-step-gyro"),
+  imuStepAccel: el("imu-step-accel"),
+  imuStepVerify: el("imu-step-verify"),
+  imuHint: el("imu-hint"),
+  imuStart: el("imu-start"),
   lease: el("lease"),
   webRtt: el("web-rtt"),
   tickGap: el("tick-gap"),
@@ -344,6 +369,17 @@ const history = [];
 const stick = { x: 0, y: 0, pointer: null };
 const keys = new Set();
 let keyboardAt = 0;
+// The BNO055 calibration guide is browser state: the Pico owns CALIB_STAT and
+// the flash profile, while the page only walks the operator through the two
+// required levels. The mini gyro integrates the 10 Hz DETAIL rates for display
+// and never feeds the arm gate or a setpoint.
+let imuGuideStarted = false;
+const imuGyroAngle = { pitch: 0, roll: 0, yaw: 0 };
+const imuGyroRates = { x: 0, y: 0, z: 0 };
+let imuGyroFresh = false;
+let imuGyroRaf = 0;
+let imuGyroLastPaint = 0;
+const IMU_MOVING_RATE_DEG_S = 8;
 
 const LOG_POLL_MS = 500;
 const LOG_DOM_LIMIT = 400;
@@ -456,7 +492,9 @@ function showView(view) {
     refreshAudio();
     refreshClips();
     refreshNoiseList();
+    startImuGyroLoop();
   } else {
+    stopImuGyroLoop();
     redrawCanvases();
     if (logLive) refreshLogHistory();
   }
@@ -466,6 +504,7 @@ function showLogin(message) {
   loggedIn = false;
   controlActive = false;
   resetStick();
+  stopImuGyroLoop();
   clearInterval(pollTimer);
   clearInterval(tickTimer);
   clearInterval(networkTimer);
@@ -799,6 +838,7 @@ function render() {
   renderRecording(snapshot.recording);
   renderAlert();
   renderHome(snapshot.home, limits);
+  renderImuCalibration();
 
   // The mission stops reporting a layout mismatch once a frame decodes again,
   // so the line must disappear then; otherwise it outlives the condition it
@@ -1361,6 +1401,341 @@ function renderHome(home, limits) {
     : home.baselineTrimDeg == null
       ? "robot.toml does not compile a [control] pitch_trim_deg"
       : "Only in IDLE with the motors off";
+}
+
+// The BNO055 guide mirrors the firmware gate: gyro and accelerometer at level
+// 3 are required, system and magnetometer are informational. The page picks
+// the active step from the live levels and keeps the instructions on screen
+// while the operator moves the chassis; it sends no calibration command.
+function updateImuLevel(row, pips, valueNode, level) {
+  const known = Number.isFinite(level);
+  const bounded = known ? Math.max(0, Math.min(3, Math.round(level))) : 0;
+  for (let index = 0; index < pips.children.length; index += 1) {
+    pips.children[index].classList.toggle("on", index < bounded);
+  }
+  valueNode.textContent = known ? `${bounded}/3` : "--";
+  row.classList.toggle("done", known && bounded === 3);
+}
+
+function setImuStep(node, state) {
+  node.classList.toggle("active", state === "active");
+  node.classList.toggle("done", state === "done");
+}
+
+function renderImuCalibration() {
+  if (!snapshot) return;
+  const limits = snapshot.limits;
+  const drift = snapshotDrift();
+  const frameAge =
+    snapshot.imuCalibrationFrameAgeMs == null
+      ? null
+      : snapshot.imuCalibrationFrameAgeMs + drift;
+  const hasFrame = frameAge != null;
+  // The frame arrives at 10 Hz beside DETAIL; two telemetry windows without
+  // one means the Pico image is old or the link stalled.
+  const fresh = hasFrame && frameAge <= limits.telemetryTimeoutMs * 2;
+  const calibration = fresh ? snapshot.imuCalibration : null;
+
+  const detail = snapshot.detail;
+  const detailAge = detail ? snapshot.detailAgeMs + drift : null;
+  const gyroFresh = !!detail && detailAge <= limits.telemetryTimeoutMs * 2;
+  imuGyroFresh = gyroFresh;
+  if (gyroFresh) {
+    imuGyroRates.x = detail.gyroXDegS;
+    imuGyroRates.y = detail.gyroYDegS;
+    imuGyroRates.z = detail.gyroZDegS;
+  } else {
+    imuGyroRates.x = 0;
+    imuGyroRates.y = 0;
+    imuGyroRates.z = 0;
+  }
+  const gyroRate = gyroFresh
+    ? Math.hypot(imuGyroRates.x, imuGyroRates.y, imuGyroRates.z)
+    : null;
+
+  const telemetry = snapshot.telemetry;
+  const telemetryAge = telemetry ? telemetry.ageMs + drift : null;
+  const telemetryFresh = !!telemetry && telemetryAge <= limits.telemetryTimeoutMs;
+  const started = imuGuideStarted;
+
+  let badge = "--";
+  let badgeClass = "badge";
+  if (!hasFrame) {
+    badge = "--";
+  } else if (!fresh) {
+    badge = "stale";
+    badgeClass = "badge bad";
+  } else if (!calibration) {
+    badge = "no read";
+  } else if (calibration.ready) {
+    badge = calibration.profileSaved ? "calibrated" : "saving";
+    badgeClass = calibration.profileSaved ? "badge on" : "badge warn";
+  } else {
+    badge = started ? "calibrating" : "not calibrated";
+    badgeClass = started ? "badge warn" : "badge";
+  }
+  ui.imuState.textContent = badge;
+  ui.imuState.className = badgeClass;
+
+  if (!hasFrame) {
+    ui.imuSummary.textContent = "Waiting for the Pico IMU_CALIBRATION frame.";
+  } else if (!fresh) {
+    ui.imuSummary.textContent =
+      `Calibration frame stale: last seen ${Math.round(frameAge)} ms ago.`;
+  } else if (!calibration) {
+    ui.imuSummary.textContent = "The Pico has not read BNO055 CALIB_STAT yet.";
+  } else {
+    ui.imuSummary.textContent =
+      `gyro ${calibration.gyro}/3 · accel ${calibration.accel}/3 · ` +
+      `sys ${calibration.sys}/3 · mag ${calibration.mag}/3 · ` +
+      (calibration.profileSaved ? "profile saved" : "profile not saved");
+  }
+
+  updateImuLevel(ui.imuLevelGyro, ui.imuPipsGyro, ui.imuGyroValue, calibration?.gyro);
+  updateImuLevel(ui.imuLevelAccel, ui.imuPipsAccel, ui.imuAccelValue, calibration?.accel);
+  updateImuLevel(ui.imuLevelSys, ui.imuPipsSys, ui.imuSysValue, calibration?.sys);
+  updateImuLevel(ui.imuLevelMag, ui.imuPipsMag, ui.imuMagValue, calibration?.mag);
+
+  let progress = 0;
+  let progressText = "waiting for levels";
+  if (!hasFrame) {
+    progressText = "waiting for frame";
+  } else if (!fresh) {
+    progressText = "stale";
+  } else if (!calibration) {
+    progressText = "no calibration read";
+  } else {
+    const gyro = Math.min(calibration.gyro, 3);
+    const accel = Math.min(calibration.accel, 3);
+    progress = Math.round(((gyro + accel) / 6) * 100);
+    progressText = `${progress}% · gyro ${gyro}/3 · accel ${accel}/3`;
+    if (calibration.ready) {
+      progressText += calibration.profileSaved ? " · saved" : " · saving profile";
+    }
+  }
+  ui.imuProgressBar.value = progress;
+  ui.imuProgress.textContent = progressText;
+
+  ui.imuGyroReadout.textContent = gyroFresh
+    ? `x ${signed(imuGyroRates.x, 0)} · y ${signed(imuGyroRates.y, 0)} · z ${signed(imuGyroRates.z, 0)} °/s`
+    : "gyro --";
+
+  ui.imuGuide.classList.toggle("hidden", !started);
+  ui.imuStart.textContent = started ? "Restart guide" : "Start calibration";
+  ui.imuStart.disabled = !hasFrame;
+  ui.imuStart.title = !hasFrame
+    ? "Waiting for the Pico IMU_CALIBRATION frame; reflash if it never arrives"
+    : "Walks through the BNO055 calibration steps; it never arms or moves the robot";
+
+  let hint = "";
+  let hintClass = "imu-hint muted small";
+  if (!hasFrame) {
+    hint = "Waiting for the Pico IMU_CALIBRATION frame. Reflash the Pico with this build if it never arrives.";
+  } else if (!fresh) {
+    hint = "The calibration frame is stale; check the Pico mission link before trusting these levels.";
+    hintClass = "imu-hint small warn-text";
+  } else if (!started) {
+    if (!calibration) {
+      hint = "The Pico has not read BNO055 CALIB_STAT yet.";
+    } else if (calibration.ready && calibration.profileSaved) {
+      hint = "Calibrated and saved in Pico flash. Start the guide again after a mechanical change.";
+      hintClass = "imu-hint small ok-text";
+    } else if (calibration.ready) {
+      hint = "Required levels are ready; the Pico is saving the profile to flash.";
+    } else {
+      hint =
+        "Press Start calibration for the BNO055 guide. It only reads live levels; it never arms or moves the robot.";
+    }
+    setImuStep(ui.imuStepGyro, "pending");
+    setImuStep(ui.imuStepAccel, "pending");
+    setImuStep(ui.imuStepVerify, "pending");
+  } else {
+    const gyroDone = !!calibration && calibration.gyro === 3;
+    const accelDone = !!calibration && calibration.accel === 3;
+    const ready = !!calibration && calibration.ready;
+    setImuStep(ui.imuStepGyro, gyroDone ? "done" : "active");
+    setImuStep(
+      ui.imuStepAccel,
+      !gyroDone ? "pending" : accelDone ? "done" : "active",
+    );
+    setImuStep(
+      ui.imuStepVerify,
+      !ready ? "pending" : calibration.profileSaved ? "done" : "active",
+    );
+
+    if (telemetryFresh && telemetry.state !== 2) {
+      hint =
+        `Chassis is ${telemetry.stateName}; calibrate only in IDLE with the wheels lifted.`;
+      hintClass = "imu-hint small warn-text";
+    } else if (!fresh) {
+      hint = "The calibration frame is stale; check the Pico mission link before trusting these levels.";
+      hintClass = "imu-hint small warn-text";
+    } else if (!calibration) {
+      hint = "The Pico has not read BNO055 CALIB_STAT yet; wait for the first calibration read.";
+    } else if (calibration.gyro < 3) {
+      if (!gyroFresh) {
+        hint = "Waiting for live DETAIL gyro data; keep the chassis still on the bench.";
+      } else if (gyroRate > IMU_MOVING_RATE_DEG_S) {
+        hint =
+          `Movement ${gyroRate.toFixed(0)} °/s: set the chassis down and hold it still until the gyro reaches 3/3.`;
+        hintClass = "imu-hint small warn-text";
+      } else {
+        hint =
+          `Chassis steady (${gyroRate.toFixed(0)} °/s). Keep holding; the gyro offset reaches 3/3 after a few seconds.`;
+      }
+    } else if (calibration.accel < 3) {
+      hint =
+        `Accelerometer ${calibration.accel}/3: turn through all six faces and hold each still for about two seconds.`;
+      if (gyroFresh && gyroRate > IMU_MOVING_RATE_DEG_S * 2) {
+        hint += " Move slowly between faces and let it settle on each one.";
+      }
+    } else if (!calibration.profileSaved) {
+      hint = "Gyro and accelerometer are at 3/3. Waiting for the Pico to write the profile to flash.";
+    } else {
+      hint =
+        "Calibration saved to flash. ARM will accept the IMU; re-measure [control] pitch_trim_deg before powered balancing.";
+      hintClass = "imu-hint small ok-text";
+    }
+  }
+  ui.imuHint.textContent = hint;
+  ui.imuHint.className = hintClass;
+}
+
+// The mini gyro integrates the latest DETAIL rates into a small 3D cube. It is
+// display-only and resets when the guide starts, so it never represents absolute
+// orientation or feeds any safety decision.
+const IMU_CUBE_FACES = [
+  { points: [[-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]], color: "#2b536b" },
+  { points: [[-1, 1, -1], [1, 1, -1], [1, -1, -1], [-1, -1, -1]], color: "#101b25" },
+  { points: [[-1, 1, 1], [1, 1, 1], [1, 1, -1], [-1, 1, -1]], color: "#204459" },
+  { points: [[-1, -1, -1], [1, -1, -1], [1, -1, 1], [-1, -1, 1]], color: "#172c3c" },
+  { points: [[1, -1, 1], [1, 1, 1], [1, 1, -1], [1, -1, -1]], color: "#1d3d52" },
+  { points: [[-1, -1, -1], [-1, 1, -1], [-1, 1, 1], [-1, -1, 1]], color: "#142535" },
+];
+
+function wrapDegrees(value) {
+  return ((((value + 180) % 360) + 360) % 360) - 180;
+}
+
+function rotateImuPoint(point, pitch, roll, yaw) {
+  const [x, y, z] = point;
+  const cp = Math.cos(pitch);
+  const sp = Math.sin(pitch);
+  const y1 = y * cp - z * sp;
+  const z1 = y * sp + z * cp;
+  const cr = Math.cos(roll);
+  const sr = Math.sin(roll);
+  const x2 = x * cr + z1 * sr;
+  const z2 = -x * sr + z1 * cr;
+  const cy = Math.cos(yaw);
+  const sy = Math.sin(yaw);
+  return [x2 * cy - y1 * sy, x2 * sy + y1 * cy, z2];
+}
+
+function drawImuGyro(frame = canvasFrame(ui.imuGyro)) {
+  if (!frame) return;
+  const { ctx, width, height } = frame;
+  const cx = width / 2;
+  const cy = height / 2;
+  const radius = Math.min(width, height) / 2 - 3;
+  if (radius < 12) return;
+  const live = imuGyroFresh;
+  ctx.clearRect(0, 0, width, height);
+
+  ctx.fillStyle = "#0f151c";
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius + 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = live ? "#233040" : "#1a2431";
+  ctx.lineWidth = 1.5;
+  ctx.beginPath();
+  ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+  ctx.stroke();
+
+  ctx.strokeStyle = live ? "rgba(139,155,171,0.35)" : "rgba(58,71,86,0.45)";
+  ctx.lineWidth = 1;
+  for (let deg = 0; deg < 360; deg += 30) {
+    const angle = (deg * Math.PI) / 180;
+    const inner = radius - (deg % 90 === 0 ? 7 : 4);
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.sin(angle) * (radius - 2), cy - Math.cos(angle) * (radius - 2));
+    ctx.lineTo(cx + Math.sin(angle) * inner, cy - Math.cos(angle) * inner);
+    ctx.stroke();
+  }
+
+  const pitch = (imuGyroAngle.pitch * Math.PI) / 180;
+  const roll = (imuGyroAngle.roll * Math.PI) / 180;
+  const yaw = (imuGyroAngle.yaw * Math.PI) / 180;
+  const tilt = 0.55;
+  const sinTilt = Math.sin(tilt);
+  const cosTilt = Math.cos(tilt);
+  const scale = radius * 0.42;
+  const faces = IMU_CUBE_FACES.map((face) => {
+    const points = face.points.map((point) => {
+      const rotated = rotateImuPoint(point, pitch, roll, yaw);
+      return {
+        x: cx + rotated[0] * scale,
+        y: cy + (rotated[1] * sinTilt - rotated[2] * cosTilt) * scale,
+        depth: rotated[1] * cosTilt + rotated[2] * sinTilt,
+      };
+    });
+    const depth = points.reduce((sum, point) => sum + point.depth, 0) / points.length;
+    return { points, depth, color: face.color };
+  });
+  faces.sort((left, right) => left.depth - right.depth);
+  ctx.lineJoin = "round";
+  ctx.lineWidth = 1;
+  ctx.strokeStyle = live ? "rgba(63,182,255,0.55)" : "rgba(58,71,86,0.6)";
+  for (const face of faces) {
+    ctx.beginPath();
+    ctx.moveTo(face.points[0].x, face.points[0].y);
+    for (const point of face.points.slice(1)) ctx.lineTo(point.x, point.y);
+    ctx.closePath();
+    ctx.fillStyle = live ? face.color : "#17212b";
+    ctx.fill();
+    ctx.stroke();
+  }
+
+  ctx.fillStyle = live ? "#3fb6ff" : "#3a4756";
+  ctx.beginPath();
+  ctx.arc(cx, cy, 2, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function startImuGyroLoop() {
+  if (imuGyroRaf || !loggedIn || !settingsVisible()) return;
+  imuGyroLastPaint = performance.now();
+  const step = (now) => {
+    imuGyroRaf = 0;
+    if (!loggedIn || !settingsVisible()) return;
+    const frame = canvasFrame(ui.imuGyro);
+    if (!frame) return;
+    const dt = Math.min(0.1, Math.max(0, (now - imuGyroLastPaint) / 1000));
+    imuGyroLastPaint = now;
+    if (imuGyroFresh) {
+      imuGyroAngle.pitch = wrapDegrees(imuGyroAngle.pitch + imuGyroRates.x * dt);
+      imuGyroAngle.roll = wrapDegrees(imuGyroAngle.roll + imuGyroRates.y * dt);
+      imuGyroAngle.yaw = wrapDegrees(imuGyroAngle.yaw + imuGyroRates.z * dt);
+    }
+    drawImuGyro(frame);
+    imuGyroRaf = requestAnimationFrame(step);
+  };
+  imuGyroRaf = requestAnimationFrame(step);
+}
+
+function stopImuGyroLoop() {
+  if (imuGyroRaf) cancelAnimationFrame(imuGyroRaf);
+  imuGyroRaf = 0;
+}
+
+function startImuGuide() {
+  imuGuideStarted = true;
+  imuGyroAngle.pitch = 0;
+  imuGyroAngle.roll = 0;
+  imuGyroAngle.yaw = 0;
+  imuGyroLastPaint = performance.now();
+  renderImuCalibration();
+  startImuGyroLoop();
 }
 
 // The diagnostics answer "why did control stop or feel laggy" without reading
@@ -3039,6 +3414,7 @@ function redrawExpandedCard() {
   renderNavigation(snapshot.navigation);
   if (gaugeHistoryData) drawGaugeChart(gaugeHistoryData);
   if (noiseChartData) drawNoiseChart(noiseChartData);
+  startImuGyroLoop();
 }
 
 function setupCollapsibleCards() {
@@ -3126,6 +3502,7 @@ function bindEvents() {
   ui.navCanvas.addEventListener("click", navCanvasGoal);
   ui.homeCalibrate.addEventListener("click", calibrateHome);
   ui.homeRestore.addEventListener("click", restoreHome);
+  ui.imuStart.addEventListener("click", startImuGuide);
   ui.alertDismiss.addEventListener("click", () => {
     alertDismissed = true;
     renderAlert();

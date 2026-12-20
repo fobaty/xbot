@@ -643,6 +643,8 @@ fn arm_rejection(rejection: ArmRejection) -> &'static str {
         ArmRejection::ConsoleArmed => "armed by the console",
         ArmRejection::NoConsent => "operator consent required",
         ArmRejection::ImuStale => "imu data stale",
+        ArmRejection::ImuUncalibrated => "imu calibration incomplete",
+        ArmRejection::ChassisMoving => "chassis still moving",
         ArmRejection::MainboardStale => "mainboard data stale",
         ArmRejection::TiltLimit => "tilt outside arm limit",
         ArmRejection::Sleeping => "sleep mode is active",

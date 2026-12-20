@@ -168,11 +168,17 @@ speed_ki = 0.001
 # what hunted at cruise speed. It is cleared whenever the stick centres or
 # reverses, so a held tether cannot store a lean for the release.
 drive_ki = 0.005
-# Bound on the drive-load integral in lean-fraction units. The total lean
+# Bound on the speed loop's drive-load integral in lean-fraction units. The total lean
 # reference is clamped to +/-1 of `drive_tilt_limit_deg`, so this limit can
 # request the full 10 degrees when the proportional term alone is too weak.
 drive_integral_limit = 0.6
 speed_kd = 0.0
+# Pitch rate above which an arm request is refused because the chassis is
+# still moving, in degrees per second. The gyro shows a degree or two of noise
+# while the chassis is held still, so 15 rejects a push or a fall without
+# blocking an operator who is holding the robot steady. Applies to the console,
+# mission and radio arm paths.
+arm_still_rate_deg_s = 15.0
 # Wheel speed requested at full throttle. 60 rpm is about 0.52 m/s at the
 # wheel. The cap sets how hard the stick can push: a full-stick error turns
 # into speed_kp * 60 = 0.48 of the lean range, i.e. 4.8 degrees. At the earlier

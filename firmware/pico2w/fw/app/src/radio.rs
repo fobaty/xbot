@@ -6,10 +6,11 @@
 
 use embassy_rp::uart::{self, Async, UartRx, UartTx};
 use embassy_time::{with_timeout, Duration, Timer};
+use xbot_core::arm::{check_start, ArmEvidence};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{CRSF_LINK_STAT_TYPE, CRSF_RC_TYPE};
 use xbot_core::state::{Event, FaultCode, State};
-use xbot_core::units::battery_percent;
+use xbot_core::units::{battery_percent, radians_to_degrees};
 use xbot_fw_codec::crsf::{
     battery_frame, flight_mode_frame, CrsfDecoder, CRSF_BATTERY_FRAME_LEN,
     CRSF_FLIGHT_MODE_FRAME_LEN,
@@ -66,9 +67,9 @@ pub async fn radio_task(mut rx: UartRx<'static, Async>, map: ChannelMap, config:
                                     input.arm_request,
                                     input.throttle_neutral && input.steer_centered,
                                 );
-                                runtime.note_radio(input, arm_request);
+                                runtime.note_radio(input);
                                 if !arm.awaiting_release() {
-                                    update_arming(&mut runtime, arm_request);
+                                    update_arming(&mut runtime, arm_request, &config);
                                 }
                                 failsafe = false;
                                 crc_failing = false;
@@ -214,22 +215,76 @@ fn mode_label(state: State) -> &'static str {
     }
 }
 
-fn update_arming(runtime: &mut RuntimeState, arm_request: bool) {
-    if !gains_present() || runtime.home_trim_deg.is_none() {
+fn update_arming(runtime: &mut RuntimeState, arm_request: bool, config: &RobotConfig) {
+    if runtime.sleeping {
+        // Sleep outranks the transmitter: moving the arm switch must not wake
+        // a robot the operator put to bed from the web page.
+        runtime.radio_armed = false;
         return;
     }
-    match runtime.state {
-        State::Idle if arm_request => {
-            runtime.apply(Event::ArmRequest);
-        }
+    if !arm_request {
+        runtime.radio_armed = false;
         // A disarmed stick only disarms a radio session; console and mission
         // sessions have their own authority and must not be cancelled by an
         // idle transmitter.
-        State::Balance | State::Damping
-            if !arm_request && !runtime.console_armed && !runtime.mission_armed =>
+        if matches!(runtime.state, State::Balance | State::Damping)
+            && !runtime.console_armed
+            && !runtime.mission_armed
         {
             runtime.apply(Event::Disarm);
         }
-        _ => {}
+        return;
+    }
+    let gains_ok = gains_present();
+    let home_present = runtime.home_trim_deg.is_some();
+    match runtime.state {
+        State::Idle => {
+            if !gains_ok || !home_present {
+                runtime.radio_armed = false;
+                return;
+            }
+            // The transmitter applies the same measured self-check as the
+            // console and mission paths: fresh, calibrated IMU, fresh
+            // mainboard feedback, a still chassis and a sane tilt.
+            let now = now_ms();
+            let evidence = ArmEvidence {
+                state: runtime.state,
+                consent: true,
+                gains_present: gains_ok,
+                home_present,
+                imu_age_ms: runtime.imu_age_ms(),
+                mainboard_age_ms: now.wrapping_sub(runtime.last_feedback_ms),
+                imu_calibrated: runtime.imu_calibrated(),
+                pitch_rate_deg_s: runtime.pitch_rate_deg_s(),
+                tilt_deg: runtime
+                    .last_imu
+                    .and_then(|sample| radians_to_degrees(sample.pitch_rad).ok())
+                    .unwrap_or(f32::NAN),
+                radio_armed: false,
+                mission_armed: runtime.mission_armed,
+                console_armed: runtime.console_armed,
+            };
+            if check_start(
+                &evidence,
+                config.timing.command_timeout_ms as u32,
+                config.limits.tilt_limit_deg,
+                config.control.arm_still_rate_deg_s,
+            )
+            .is_ok()
+            {
+                runtime.radio_armed = true;
+                runtime.apply(Event::ArmRequest);
+            } else {
+                runtime.radio_armed = false;
+            }
+        }
+        // A switch raised while another authority is already balancing adds
+        // radio authority; the state is already past the arm gate.
+        State::Balance | State::Damping if gains_ok && home_present => {
+            runtime.radio_armed = true;
+        }
+        _ => {
+            runtime.radio_armed = false;
+        }
     }
 }

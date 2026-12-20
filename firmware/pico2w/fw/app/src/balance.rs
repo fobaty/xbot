@@ -5,6 +5,7 @@
 //! while the measured gains in `robot.toml` are absent.
 
 use embassy_time::{Duration, Ticker};
+use xbot_core::calibration::HomeMode;
 use xbot_core::config::RobotConfig;
 use xbot_core::control::{SpeedBalanceController, TiltSample};
 use xbot_core::error::CoreError;
@@ -13,7 +14,7 @@ use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mainboard::{command_from_wheels, Command};
 
 use crate::config::BALANCE_CONFIG;
-use crate::shared::{now_ms, RuntimeState, COMMANDS, RUNTIME};
+use crate::shared::{now_ms, HomeRequest, RuntimeState, COMMANDS, RUNTIME};
 use crate::xwarn;
 
 #[embassy_executor::task]
@@ -23,6 +24,8 @@ pub async fn balance_task(config: RobotConfig) -> ! {
     let mut controller = BALANCE_CONFIG.and_then(|gains| SpeedBalanceController::new(gains).ok());
     // Set on entry to BALANCE, cleared on exit; drives the zero-command settle.
     let mut session_started_ms: Option<u32> = None;
+    // One automatic home capture per armed session, started after the settle.
+    let mut auto_home_requested = false;
     // Last command actually sent. The IMU reports at `imu_period_ms` while this
     // loop ticks faster, so a tick without a new sample must not blink the
     // bridges off; the staleness guard above ends motion instead.
@@ -73,6 +76,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             if runtime.state == State::Balance {
                 if session_started_ms.is_none() {
                     session_started_ms = Some(now_ms());
+                    auto_home_requested = false;
                     last_update_ms = None;
                     // Rebuild from the active gains so a bench `TUNE` takes
                     // effect and every session starts from a clean state.
@@ -187,9 +191,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             // the chassis is already at the angle the controller wants. The
             // settle window forces zero command, so it must not look like a
             // balanced pass.
-            let settling_now = session_started_ms.is_some_and(|started| {
-                now_ms().wrapping_sub(started) < config.control.arm_settle_ms
-            });
+            let now = now_ms();
+            let settling_now = session_started_ms
+                .is_some_and(|started| now.wrapping_sub(started) < config.control.arm_settle_ms);
             let effort = if runtime.state == State::Balance && command.enable && !settling_now {
                 f32::from(
                     command
@@ -200,7 +204,20 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             } else {
                 1.0
             };
-            runtime.poll_home(now_ms(), imu.is_some(), effort, &config);
+            // After the zero-command settle, start one automatic home capture
+            // per armed session so a stale trim is corrected while balancing.
+            // Heartbeat and repeated ARM frames never restart it.
+            if runtime.state == State::Balance
+                && !auto_home_requested
+                && session_started_ms.is_some_and(|started| {
+                    now.wrapping_sub(started) >= config.control.arm_settle_ms
+                })
+            {
+                auto_home_requested = true;
+                runtime.request_home(HomeRequest::Capture(HomeMode::Auto));
+                crate::xinfo!("home trim auto-capture requested after arm");
+            }
+            runtime.poll_home(now, imu.is_some(), effort, &config);
         }
 
         // Latest value only: a full queue means an older command was superseded.

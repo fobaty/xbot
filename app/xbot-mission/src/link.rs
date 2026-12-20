@@ -13,14 +13,14 @@ use tokio::time::MissedTickBehavior;
 use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
-    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_RADIO, TYPE_RADIO_CHANNELS,
-    TYPE_SLEEP, TYPE_TELEMETRY, TYPE_TOF,
+    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION, TYPE_RADIO,
+    TYPE_RADIO_CHANNELS, TYPE_SLEEP, TYPE_TELEMETRY, TYPE_TOF,
 };
 
 use crate::protocol::{
-    decode_detail, decode_home, decode_home_base, decode_radio, decode_radio_channels,
-    decode_sleep, decode_telemetry, decode_tof, encode_home_command, encode_setpoint,
-    encode_sleep_command,
+    decode_detail, decode_home, decode_home_base, decode_imu_calibration, decode_radio,
+    decode_radio_channels, decode_sleep, decode_telemetry, decode_tof, encode_home_command,
+    encode_setpoint, encode_sleep_command,
 };
 use crate::state::{MissionState, MISSION_BAUD, MISSION_CONTROL_PERIOD_MS};
 
@@ -246,6 +246,27 @@ async fn process_frame(frame: &[u8], state: &MissionState) {
                 }
             }
         }
+        Ok(decoded) if decoded.header.kind == TYPE_IMU_CALIBRATION => {
+            match decode_imu_calibration(decoded.payload) {
+                Ok(calibration) => {
+                    let now = Instant::now();
+                    state.frame_received(now).await;
+                    state.update_imu_calibration(now, calibration).await;
+                }
+                Err(error) => {
+                    if error == CoreError::InvalidLength {
+                        state
+                            .link_error(
+                                Instant::now(),
+                                "IMU_CALIBRATION frame rejected: reflash the Pico with this build"
+                                    .to_owned(),
+                            )
+                            .await;
+                    }
+                    state.crc_error().await;
+                }
+            }
+        }
         Ok(_) => {}
         Err(_) => state.crc_error().await,
     }
@@ -316,12 +337,13 @@ mod tests {
     use crate::config::LoggingConfig;
     use crate::protocol::{
         HomeMode, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
-        RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
+        IMU_CALIBRATION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
+        TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
     };
     use xbot_core::protocol::TYPE_HOME_CMD;
     use xbot_core::protocol::{
-        encode_mission, MissionHeader, MISSION_VERSION, TYPE_HOME_BASE, TYPE_SETPOINT, TYPE_SLEEP,
-        TYPE_SLEEP_CMD,
+        encode_mission, MissionHeader, MISSION_VERSION, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION,
+        TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD,
     };
 
     fn detail_payload() -> [u8; DETAIL_PAYLOAD_LEN] {
@@ -650,6 +672,75 @@ mod tests {
         assert!(snapshot.tof.is_none());
         assert_eq!(snapshot.link.crc_errors, 1);
         let text = snapshot.link.last_error.unwrap_or_default();
+        assert!(text.contains("reflash the Pico"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn an_imu_calibration_frame_reaches_the_snapshot() {
+        let state = state();
+        process_frame(
+            &block(TYPE_IMU_CALIBRATION, &[0x03, 0x7C, 0xFA, 0x00]),
+            &state,
+        )
+        .await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        let calibration = snapshot.imu_calibration.expect("calibration status");
+        assert_eq!(calibration.sys, 1);
+        assert_eq!(calibration.gyro, 3);
+        assert_eq!(calibration.accel, 3);
+        assert_eq!(calibration.mag, 0);
+        assert!(calibration.ready);
+        assert!(calibration.profile_saved);
+        assert!(calibration.age_ms >= 250);
+        assert!(snapshot.imu_calibration_frame_age_ms.is_some());
+        assert_eq!(snapshot.link.frames, 1);
+        assert!(snapshot.telemetry.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_absent_calibration_read_is_distinct_from_level_zero() {
+        let state = state();
+        process_frame(&block(TYPE_IMU_CALIBRATION, &[0, 0, 0xFF, 0xFF]), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.imu_calibration.is_none());
+        assert!(snapshot.imu_calibration_frame_age_ms.is_some());
+        assert_eq!(snapshot.link.frames, 1);
+
+        process_frame(
+            &block(TYPE_IMU_CALIBRATION, &[0x01, 0x00, 0x00, 0x00]),
+            &state,
+        )
+        .await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        let pending = snapshot.imu_calibration.expect("level zero read");
+        assert!(!pending.ready);
+        assert_eq!(
+            (pending.sys, pending.gyro, pending.accel, pending.mag),
+            (0, 0, 0, 0)
+        );
+    }
+
+    #[tokio::test]
+    async fn invalid_imu_calibration_frames_are_rejected() {
+        let state = state();
+        process_frame(
+            &block(TYPE_IMU_CALIBRATION, &[0x80, 0x3C, 0x00, 0x00]),
+            &state,
+        )
+        .await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.imu_calibration.is_none());
+        assert_eq!(snapshot.link.crc_errors, 1);
+
+        process_frame(
+            &block(TYPE_IMU_CALIBRATION, &[0; IMU_CALIBRATION_PAYLOAD_LEN - 1]),
+            &state,
+        )
+        .await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert_eq!(snapshot.link.crc_errors, 2);
+        let text = snapshot.link.last_error.unwrap_or_default();
+        assert!(text.contains("IMU_CALIBRATION frame rejected"), "{text}");
         assert!(text.contains("reflash the Pico"), "{text}");
     }
 

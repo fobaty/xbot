@@ -29,8 +29,8 @@ use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::gauge;
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
-    Detail, HomeBaseStatus, HomeMode, HomeStatus, RadioChannels, RadioLink, Telemetry, TofFrame,
-    TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
+    Detail, HomeBaseStatus, HomeMode, HomeStatus, ImuCalibration, RadioChannels, RadioLink,
+    Telemetry, TofFrame, TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
 };
 use crate::record::{telemetry_decimation, Recorder, SampleFields};
 use crate::runlog::{RunInfo, RunLog};
@@ -379,6 +379,11 @@ struct Inner {
     radio: Option<RadioLink>,
     radio_at: Option<Instant>,
     radio_channels: Option<(RadioChannels, Instant)>,
+    imu_calibration: Option<ImuCalibration>,
+    /// Arrival of the latest IMU_CALIBRATION frame, even when it reports no
+    /// calibration read yet, so the page can separate a missing frame from a
+    /// missing sensor read.
+    imu_calibration_at: Option<Instant>,
     tof: Option<TofFrame>,
     tof_at: Option<Instant>,
     home: Option<HomeStatus>,
@@ -437,6 +442,8 @@ impl Inner {
             radio: None,
             radio_at: None,
             radio_channels: None,
+            imu_calibration: None,
+            imu_calibration_at: None,
             tof: None,
             tof_at: None,
             home: None,
@@ -1224,6 +1231,13 @@ impl Inner {
         self.radio_channels = Some((channels, now));
     }
 
+    fn update_imu_calibration(&mut self, now: Instant, calibration: Option<ImuCalibration>) {
+        // An absent read clears the last levels instead of leaving them on
+        // screen; the frame itself still arrived, so its age starts here.
+        self.imu_calibration = calibration;
+        self.imu_calibration_at = Some(now);
+    }
+
     fn clear_radio(&mut self) {
         // A RADIO frame without a sample is a deliberate statement from the
         // Pico that the receiver has not reported a link yet. Keeping the last
@@ -1383,6 +1397,20 @@ impl Inner {
             }
             channels
         });
+        let imu_calibration_at = self
+            .imu_calibration_at
+            .map(|at| now.saturating_duration_since(at).as_millis() as u64);
+        let imu_calibration = self.imu_calibration.map(|calibration| ImuCalibrationInfo {
+            sys: calibration.sys,
+            gyro: calibration.gyro,
+            accel: calibration.accel,
+            mag: calibration.mag,
+            ready: calibration.accel == 3 && calibration.gyro == 3,
+            profile_saved: calibration.profile_saved,
+            // The Pico's age is measured at frame send time; a stalled link
+            // must make the status look older here rather than freeze it.
+            age_ms: u64::from(calibration.age_ms) + imu_calibration_at.unwrap_or(0),
+        });
         let tof = self.tof.map(|tof| TofInfo {
             present: tof.present,
             fresh: tof.fresh,
@@ -1435,6 +1463,8 @@ impl Inner {
             detail: self.detail,
             radio,
             radio_channels,
+            imu_calibration,
+            imu_calibration_frame_age_ms: imu_calibration_at,
             tof,
             lidar: self.lidar.snapshot(now),
             odometry: self.odometry.info(),
@@ -1786,6 +1816,13 @@ impl MissionState {
             .update_radio_channels(now, channels);
     }
 
+    pub async fn update_imu_calibration(&self, now: Instant, calibration: Option<ImuCalibration>) {
+        self.inner
+            .write()
+            .await
+            .update_imu_calibration(now, calibration);
+    }
+
     pub async fn update_tof(&self, now: Instant, tof: TofFrame) {
         self.inner.write().await.update_tof(now, tof);
     }
@@ -1975,6 +2012,9 @@ pub struct Snapshot {
     pub detail: Option<Detail>,
     pub radio: Option<RadioInfo>,
     pub radio_channels: Option<RadioChannels>,
+    pub imu_calibration: Option<ImuCalibrationInfo>,
+    /// Age of the latest IMU_CALIBRATION frame; `None` before the first one.
+    pub imu_calibration_frame_age_ms: Option<u64>,
     pub tof: Option<TofInfo>,
     pub lidar: LidarInfo,
     pub odometry: OdometryInfo,
@@ -2049,6 +2089,21 @@ pub struct TofInfo {
     pub nearest_mm: Option<u16>,
     pub zones: [TofZone; xbot_core::tof::ZONES_4X4],
     /// Frame age reported by the Pico plus the time since this service saw it.
+    pub age_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImuCalibrationInfo {
+    pub sys: u8,
+    pub gyro: u8,
+    pub accel: u8,
+    pub mag: u8,
+    /// IMUPLUS readiness: accelerometer and gyro both at level 3.
+    pub ready: bool,
+    /// The active ready calibration matches the profile saved in Pico flash.
+    pub profile_saved: bool,
+    /// Age of the Pico's `CALIB_STAT` read plus the time since the frame arrived.
     pub age_ms: u64,
 }
 
@@ -2863,6 +2918,71 @@ mod tests {
         inner.frame_received(now + Duration::from_millis(10));
         assert!(inner.link.last_error.is_none());
         assert_eq!(inner.link.frames, 1);
+    }
+
+    #[test]
+    fn imu_calibration_age_grows_between_frames() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        assert!(inner
+            .snapshot(now, "XBOT")
+            .imu_calibration_frame_age_ms
+            .is_none());
+        inner.update_imu_calibration(
+            now,
+            Some(ImuCalibration {
+                sys: 1,
+                gyro: 3,
+                accel: 3,
+                mag: 0,
+                profile_saved: true,
+                age_ms: 250,
+            }),
+        );
+        let snapshot = inner.snapshot(now + Duration::from_millis(500), "XBOT");
+        let calibration = snapshot.imu_calibration.expect("calibration status");
+        assert!(calibration.ready);
+        assert!(calibration.profile_saved);
+        assert_eq!(calibration.age_ms, 750);
+        assert_eq!(snapshot.imu_calibration_frame_age_ms, Some(500));
+
+        // An explicit "no CALIB_STAT read yet" clears the levels but not the
+        // arrival age: the frame arrived, the sensor just has nothing to say.
+        inner.update_imu_calibration(now + Duration::from_millis(600), None);
+        let snapshot = inner.snapshot(now + Duration::from_millis(700), "XBOT");
+        assert!(snapshot.imu_calibration.is_none());
+        assert_eq!(snapshot.imu_calibration_frame_age_ms, Some(100));
+    }
+
+    #[test]
+    fn imu_calibration_ready_ignores_sys_and_mag() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.update_imu_calibration(
+            now,
+            Some(ImuCalibration {
+                sys: 0,
+                gyro: 3,
+                accel: 3,
+                mag: 0,
+                profile_saved: false,
+                age_ms: 0,
+            }),
+        );
+        assert!(inner.snapshot(now, "XBOT").imu_calibration.unwrap().ready);
+        inner.update_imu_calibration(
+            now,
+            Some(ImuCalibration {
+                sys: 3,
+                gyro: 3,
+                accel: 2,
+                mag: 3,
+                profile_saved: false,
+                age_ms: 0,
+            }),
+        );
+        let calibration = inner.snapshot(now, "XBOT").imu_calibration.unwrap();
+        assert!(!calibration.ready);
     }
 
     #[test]

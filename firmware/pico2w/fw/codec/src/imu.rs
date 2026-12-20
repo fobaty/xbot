@@ -11,6 +11,7 @@
 //! knows how the module is mounted.
 
 use xbot_core::error::CoreError;
+use xbot_core::protocol::crc8_dvb_s2;
 
 pub const CHIP_ID: u8 = 0xA0;
 pub const REG_CHIP_ID: u8 = 0x00;
@@ -29,6 +30,10 @@ pub const REG_SYS_TRIGGER: u8 = 0x3F;
 pub const REG_TEMP_SOURCE: u8 = 0x40;
 pub const REG_CALIBRATION_PROFILE: u8 = 0x55;
 pub const CALIBRATION_PROFILE_LEN: usize = 22;
+/// Flash storage record: magic, version, the 22-byte profile and a CRC.
+pub const PROFILE_RECORD_MAGIC: [u8; 4] = *b"XBCP";
+pub const PROFILE_RECORD_VERSION: u8 = 1;
+pub const PROFILE_RECORD_LEN: usize = 28;
 
 pub const PAGE_0: u8 = 0x00;
 pub const MODE_CONFIG: u8 = 0x00;
@@ -181,6 +186,37 @@ pub fn decode_calibration(raw: u8) -> Calibration {
     }
 }
 
+/// Encodes the BNO055 calibration profile for the reserved flash sector.
+pub fn encode_profile_record(
+    profile: &[u8; CALIBRATION_PROFILE_LEN],
+    out: &mut [u8; PROFILE_RECORD_LEN],
+) {
+    out[..4].copy_from_slice(&PROFILE_RECORD_MAGIC);
+    out[4] = PROFILE_RECORD_VERSION;
+    out[5..5 + CALIBRATION_PROFILE_LEN].copy_from_slice(profile);
+    let checksum = crc8_dvb_s2(&out[..PROFILE_RECORD_LEN - 1]);
+    out[PROFILE_RECORD_LEN - 1] = checksum;
+}
+
+/// Decodes a saved profile; a blank sector, old layout or bad CRC is `None`.
+pub fn decode_profile_record(record: &[u8]) -> Option<[u8; CALIBRATION_PROFILE_LEN]> {
+    if record.len() != PROFILE_RECORD_LEN {
+        return None;
+    }
+    if record[..4] != PROFILE_RECORD_MAGIC {
+        return None;
+    }
+    if record[4] != PROFILE_RECORD_VERSION {
+        return None;
+    }
+    if crc8_dvb_s2(&record[..PROFILE_RECORD_LEN - 1]) != record[PROFILE_RECORD_LEN - 1] {
+        return None;
+    }
+    let mut profile = [0u8; CALIBRATION_PROFILE_LEN];
+    profile.copy_from_slice(&record[5..5 + CALIBRATION_PROFILE_LEN]);
+    Some(profile)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -290,5 +326,30 @@ mod tests {
         assert!(imu_ready.is_ready_for(OperationMode::ImuPlus));
         assert!(!imu_ready.is_ready_for(OperationMode::Ndof));
         assert_eq!(OperationMode::ImuPlus.register_value(), MODE_IMUPLUS);
+    }
+
+    #[test]
+    fn calibration_profile_record_round_trips_and_detects_corruption() {
+        let mut profile = [0u8; CALIBRATION_PROFILE_LEN];
+        for (index, byte) in profile.iter_mut().enumerate() {
+            *byte = index as u8 * 7 + 3;
+        }
+        let mut record = [0u8; PROFILE_RECORD_LEN];
+        encode_profile_record(&profile, &mut record);
+        assert_eq!(record[..4], PROFILE_RECORD_MAGIC);
+        assert_eq!(record[4], PROFILE_RECORD_VERSION);
+        assert_eq!(decode_profile_record(&record), Some(profile));
+
+        let mut corrupted = record;
+        corrupted[10] ^= 0x01;
+        assert_eq!(decode_profile_record(&corrupted), None);
+        let mut wrong_version = record;
+        wrong_version[4] = PROFILE_RECORD_VERSION + 1;
+        assert_eq!(decode_profile_record(&wrong_version), None);
+        assert_eq!(decode_profile_record(&[0xFF; PROFILE_RECORD_LEN]), None);
+        assert_eq!(
+            decode_profile_record(&record[..PROFILE_RECORD_LEN - 1]),
+            None
+        );
     }
 }

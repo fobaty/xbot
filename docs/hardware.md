@@ -288,7 +288,7 @@ receiver label order is not used as evidence.
 | Outputs | Euler pitch/roll and calibrated gyro |
 | Sample period | in `robot.toml`; slower than the balance step |
 | Mounting | Rigidly fixed, low and centred between the wheels; module X to the rear, Y to the right, Z up |
-| Calibration | Saved and restored at boot; re-run after any mechanical change |
+| Calibration | Saved in the last 4 KiB flash sector (`0x103FF000..0x10400000`) with CRC-8 and restored at boot; re-run after any mechanical change |
 
 The BNO055 publishes one fused sample per `imu_period_ms`, which is slower than
 the balance tick, so the controller advances once per sample and takes its rate
@@ -300,6 +300,19 @@ Every register access is bounded by a 20 ms timeout. A BNO055 that holds SDA low
 would otherwise block the async I2C driver forever, which looks like a frozen
 gyro on the mission page and in the console while the rest of the robot keeps
 running; with the timeout it counts as an `IMU` fault and the task re-probes.
+
+The 22-byte BNO055 calibration profile is stored in the last 4 KiB sector of
+the Pico's 4 MiB QSPI flash (`0x103FF000..0x10400000`) as a magic/version header,
+the profile and a CRC-8. `memory.x` limits the firmware image to 4095 KiB so it
+cannot overlap the record. At boot the IMU task reads and validates the
+record, writes the profile registers before entering `IMUPLUS`, and replaces
+the sector once the sensor reports accelerometer and gyro calibration at
+level 3. A blank or corrupt record falls back to fresh calibration. The
+`Settings → IMU calibration (BNO055)` card reads the same `CALIB_STAT` levels
+from the `IMU_CALIBRATION` frame and guides the two required levels: hold the
+chassis still until the gyro reaches 3/3, then turn it through six faces,
+holding each still for about two seconds, until the accelerometer reaches 3/3.
+The magnetometer level is displayed but ignored by the `IMUPLUS` arm gate.
 
 The module's chip frame is a quarter turn away from the chassis frame, so the
 chip reports chassis pitch as Euler roll. The BNO055 also reports Euler roll

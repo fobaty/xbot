@@ -97,13 +97,10 @@ impl CrsfDecoder {
             return None;
         }
         if self.buffer[0] != CRSF_SYNC {
-            let mut resume = self.filled;
-            for index in 0..self.filled {
-                if self.buffer[index] == CRSF_SYNC {
-                    resume = index;
-                    break;
-                }
-            }
+            let resume = self.buffer[..self.filled]
+                .iter()
+                .position(|&byte| byte == CRSF_SYNC)
+                .unwrap_or(self.filled);
             if resume == self.filled {
                 self.filled = 0;
             } else {

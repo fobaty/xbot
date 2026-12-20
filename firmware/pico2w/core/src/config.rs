@@ -78,6 +78,9 @@ pub struct ControlConfig {
     /// Subtracted from every IMU pitch so "home" reads zero. Absent means the
     /// equilibrium was never recorded, and arming stays refused.
     pub pitch_trim_deg: Option<f32>,
+    /// Pitch rate above which arming is refused because the chassis is moving,
+    /// in degrees per second.
+    pub arm_still_rate_deg_s: f32,
 }
 
 /// Link rates from `robot.toml`.
@@ -213,6 +216,7 @@ impl RobotConfig {
         if self.control.arm_settle_ms == 0 {
             return Err(CoreError::InvalidConfiguration);
         }
+        positive(self.control.arm_still_rate_deg_s)?;
         if let Some(trim) = self.control.pitch_trim_deg {
             // The trim is signed, so only finiteness is checked here.
             if !trim.is_finite() {
@@ -273,6 +277,7 @@ mod tests {
                 speed_limit: 0.2,
                 arm_settle_ms: 300,
                 pitch_trim_deg: Some(0.0),
+                arm_still_rate_deg_s: 15.0,
             },
             links: LinkConfig {
                 radio_baud: 420_000,
@@ -349,6 +354,15 @@ mod tests {
     fn arm_settle_must_be_nonzero() {
         let mut config = valid_config();
         config.control.arm_settle_ms = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn arm_still_rate_must_be_positive() {
+        let mut config = valid_config();
+        config.control.arm_still_rate_deg_s = 0.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        config.control.arm_still_rate_deg_s = f32::NAN;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
     }
 

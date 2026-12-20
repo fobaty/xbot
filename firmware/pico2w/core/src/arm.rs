@@ -26,6 +26,10 @@ pub enum ArmRejection {
     NoConsent,
     /// No fresh IMU sample for the tilt guard.
     ImuStale,
+    /// The BNO055 accelerometer or gyro calibration is incomplete.
+    ImuUncalibrated,
+    /// The chassis pitch rate is above the configured stillness limit.
+    ChassisMoving,
     /// No fresh mainboard feedback to trust the motor path.
     MainboardStale,
     /// The chassis is leaning beyond the tilt limit.
@@ -50,6 +54,8 @@ impl ArmRejection {
             Self::MissionArmed => 9,
             Self::ConsoleArmed => 10,
             Self::Sleeping => 11,
+            Self::ImuUncalibrated => 12,
+            Self::ChassisMoving => 13,
         }
     }
 
@@ -64,6 +70,8 @@ impl ArmRejection {
             Self::ConsoleArmed => "console already armed",
             Self::NoConsent => "operator consent required",
             Self::ImuStale => "IMU data is stale",
+            Self::ImuUncalibrated => "IMU calibration is incomplete",
+            Self::ChassisMoving => "chassis is still moving",
             Self::MainboardStale => "mainboard data is stale",
             Self::TiltLimit => "tilt limit exceeded",
             Self::Sleeping => "sleep mode is active",
@@ -80,18 +88,24 @@ pub struct ArmEvidence {
     pub home_present: bool,
     pub imu_age_ms: u32,
     pub mainboard_age_ms: u32,
+    pub imu_calibrated: bool,
+    pub pitch_rate_deg_s: f32,
     pub tilt_deg: f32,
     pub radio_armed: bool,
     pub mission_armed: bool,
     pub console_armed: bool,
 }
 
-/// Decides a console arm start. A running console session refreshes on its
-/// heartbeat path instead of calling this again.
+/// Decides a console arm start. `still_rate_deg_s` bounds the chassis pitch
+/// rate so arming while the operator is still setting the robot down is
+/// refused instead of handing the controller a moving start.
+/// A running console session refreshes on its heartbeat path instead of
+/// calling this again.
 pub fn check_start(
     evidence: &ArmEvidence,
     timeout_ms: u32,
     tilt_limit_deg: f32,
+    still_rate_deg_s: f32,
 ) -> Result<(), ArmRejection> {
     if !evidence.gains_present {
         return Err(ArmRejection::GainsAbsent);
@@ -117,8 +131,18 @@ pub fn check_start(
     if evidence.imu_age_ms > timeout_ms {
         return Err(ArmRejection::ImuStale);
     }
+    if !evidence.imu_calibrated {
+        return Err(ArmRejection::ImuUncalibrated);
+    }
     if evidence.mainboard_age_ms > timeout_ms {
         return Err(ArmRejection::MainboardStale);
+    }
+    if !evidence.pitch_rate_deg_s.is_finite()
+        || !still_rate_deg_s.is_finite()
+        || still_rate_deg_s <= 0.0
+        || evidence.pitch_rate_deg_s.abs() > still_rate_deg_s
+    {
+        return Err(ArmRejection::ChassisMoving);
     }
     if !evidence.tilt_deg.is_finite() || evidence.tilt_deg.abs() > tilt_limit_deg {
         return Err(ArmRejection::TiltLimit);
@@ -143,6 +167,8 @@ mod tests {
             home_present: true,
             imu_age_ms: 10,
             mainboard_age_ms: 20,
+            imu_calibrated: true,
+            pitch_rate_deg_s: 0.0,
             tilt_deg: 1.0,
             radio_armed: false,
             mission_armed: false,
@@ -152,7 +178,7 @@ mod tests {
 
     #[test]
     fn a_healthy_bench_request_is_accepted() {
-        assert_eq!(check_start(&evidence(), 100, 30.0), Ok(()));
+        assert_eq!(check_start(&evidence(), 100, 30.0, 15.0), Ok(()));
     }
 
     #[test]
@@ -216,6 +242,27 @@ mod tests {
             ),
             (
                 ArmEvidence {
+                    imu_calibrated: false,
+                    ..evidence()
+                },
+                ArmRejection::ImuUncalibrated,
+            ),
+            (
+                ArmEvidence {
+                    pitch_rate_deg_s: 15.1,
+                    ..evidence()
+                },
+                ArmRejection::ChassisMoving,
+            ),
+            (
+                ArmEvidence {
+                    pitch_rate_deg_s: f32::NAN,
+                    ..evidence()
+                },
+                ArmRejection::ChassisMoving,
+            ),
+            (
+                ArmEvidence {
                     mainboard_age_ms: 101,
                     ..evidence()
                 },
@@ -237,8 +284,33 @@ mod tests {
             ),
         ];
         for (evidence, expected) in cases {
-            assert_eq!(check_start(&evidence, 100, 30.0), Err(expected));
+            assert_eq!(check_start(&evidence, 100, 30.0, 15.0), Err(expected));
         }
+    }
+
+    #[test]
+    fn an_uncalibrated_or_moving_chassis_is_refused_before_arming() {
+        let mut moving = evidence();
+        moving.pitch_rate_deg_s = -15.0;
+        assert_eq!(check_start(&moving, 100, 30.0, 15.0), Ok(()));
+        moving.pitch_rate_deg_s = -15.1;
+        assert_eq!(
+            check_start(&moving, 100, 30.0, 15.0),
+            Err(ArmRejection::ChassisMoving)
+        );
+        // A non-positive configured limit cannot disable the stillness check.
+        let still = evidence();
+        assert_eq!(
+            check_start(&still, 100, 30.0, 0.0),
+            Err(ArmRejection::ChassisMoving)
+        );
+        let mut uncalibrated = evidence();
+        uncalibrated.imu_calibrated = false;
+        uncalibrated.tilt_deg = 40.0;
+        assert_eq!(
+            check_start(&uncalibrated, 100, 30.0, 15.0),
+            Err(ArmRejection::ImuUncalibrated)
+        );
     }
 
     #[test]
@@ -255,6 +327,8 @@ mod tests {
             (ArmRejection::MissionArmed, 9),
             (ArmRejection::ConsoleArmed, 10),
             (ArmRejection::Sleeping, 11),
+            (ArmRejection::ImuUncalibrated, 12),
+            (ArmRejection::ChassisMoving, 13),
         ];
         for (rejection, code) in cases {
             assert_eq!(rejection.code(), code);

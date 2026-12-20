@@ -280,6 +280,10 @@ fn main() {
     output.push_str(&format!(
         "pub const BALANCE_SETTLE_MS: u32 = {balance_settle}u32;\n"
     ));
+    let arm_still_rate = number("control", "arm_still_rate_deg_s");
+    output.push_str(&format!(
+        "pub const ARM_STILL_RATE_DEG_S: f32 = {arm_still_rate}f32;\n"
+    ));
     // The equilibrium pitch is optional: an absent key means "never measured",
     // which keeps arming refused instead of silently assuming a level sensor.
     match sections

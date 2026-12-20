@@ -465,6 +465,7 @@ input:focus, select:focus, button:focus-visible {
   letter-spacing: 0.08em;
 }
 .badge.on { color: var(--good); border-color: rgba(53, 208, 127, 0.5); }
+.badge.warn { color: var(--warn); border-color: rgba(255, 176, 32, 0.5); }
 
 .legend { display: flex; gap: 14px; font-size: 11px; color: var(--muted); align-items: center; }
 .dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 4px; }
@@ -587,12 +588,14 @@ input:focus, select:focus, button:focus-visible {
   grid-template-areas:
     "network network"
     "gauge   gauge"
+    "imu     imu"
     "radio   mb"
     "swd     home";
   gap: 10px;
 }
 .network-card { grid-area: network; }
 .gauge-card { grid-area: gauge; grid-template-columns: minmax(0, 1fr); }
+.imu-card { grid-area: imu; }
 .radio-card { grid-area: radio; }
 .mb-card { grid-area: mb; }
 .swd-card { grid-area: swd; }
@@ -604,6 +607,7 @@ input:focus, select:focus, button:focus-visible {
     grid-template-areas:
       "network"
       "gauge"
+      "imu"
       "radio"
       "mb"
       "swd"
@@ -626,6 +630,138 @@ input:focus, select:focus, button:focus-visible {
 .home-controls select { flex: 1 1 170px; }
 .home-controls button { flex: 0 0 auto; }
 .home-controls #home-status { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
+
+/* The BNO055 guide pairs the live gyro with the four CALIB_STAT levels, then
+   walks the same required-level order the arm gate enforces. */
+.imu-body { display: flex; flex-wrap: wrap; align-items: center; gap: 14px; }
+.imu-gyro-wrap { flex: 0 0 154px; display: grid; gap: 4px; justify-items: center; }
+.imu-gyro-wrap canvas { width: 150px; height: 150px; display: block; }
+.imu-gyro-wrap p { margin: 0; font-size: 11px; text-align: center; font-variant-numeric: tabular-nums; }
+.imu-levels { flex: 1 1 240px; display: grid; gap: 6px; min-width: 0; }
+.imu-level {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  font-size: 12px;
+}
+.imu-level-name { flex: 1 1 auto; min-width: 0; }
+.imu-level-name em {
+  margin-left: 3px;
+  color: var(--muted);
+  font-size: 10px;
+  font-style: normal;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+}
+.imu-level b {
+  min-width: 2.4em;
+  font-family: ui-monospace, monospace;
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.imu-level.required.done { border-color: rgba(53, 208, 127, 0.5); }
+.imu-level.required.done b { color: var(--good); }
+.imu-pips { display: inline-flex; gap: 3px; flex: 0 0 auto; }
+.imu-pips i {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #0a1016;
+  box-shadow: inset 0 0 0 1px #2a3a4c;
+}
+.imu-pips i.on { background: var(--good); box-shadow: none; }
+.imu-level:not(.required) .imu-pips i.on { background: #3fb6ff; }
+.imu-progress-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.imu-progress-row progress {
+  flex: 1 1 180px;
+  height: 9px;
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  border-radius: 999px;
+  background: #0a1016;
+  overflow: hidden;
+}
+.imu-progress-row progress::-webkit-progress-bar { background: #0a1016; }
+.imu-progress-row progress::-webkit-progress-value {
+  background: linear-gradient(90deg, #3fb6ff, #35d07f);
+}
+.imu-progress-row progress::-moz-progress-bar { background: #35d07f; }
+#imu-progress { flex: 1 1 100%; font-variant-numeric: tabular-nums; }
+.imu-actions { margin-top: 2px; }
+.imu-guide { display: grid; gap: 8px; }
+.imu-steps {
+  counter-reset: imu-step;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 6px;
+}
+.imu-steps li {
+  counter-increment: imu-step;
+  position: relative;
+  min-width: 0;
+  padding: 8px 10px 8px 34px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--muted);
+  font-size: 12px;
+}
+.imu-steps li::before {
+  content: counter(imu-step);
+  position: absolute;
+  left: 9px;
+  top: 9px;
+  width: 15px;
+  height: 15px;
+  border: 1px solid #3a4756;
+  border-radius: 50%;
+  background: #0a1016;
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  text-align: center;
+}
+.imu-steps li strong { display: block; margin-bottom: 2px; color: var(--text); font-size: 12px; }
+.imu-steps li span { display: block; line-height: 1.35; }
+.imu-steps li.active { border-color: rgba(63, 182, 255, 0.6); color: var(--text); }
+.imu-steps li.active::before { border-color: #3fb6ff; box-shadow: 0 0 0 3px rgba(63, 182, 255, 0.15); }
+.imu-steps li.done { border-color: rgba(53, 208, 127, 0.4); }
+.imu-steps li.done::before {
+  content: "✓";
+  border-color: var(--good);
+  background: var(--good);
+  color: #04120a;
+  font-size: 10px;
+  line-height: 15px;
+}
+.imu-hint {
+  margin: 0;
+  padding: 7px 10px;
+  border-left: 3px solid var(--line);
+  border-radius: 0 8px 8px 0;
+  background: #0f151c;
+  line-height: 1.35;
+}
+@media (min-width: 700px) {
+  .imu-levels { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (min-width: 1100px) {
+  .imu-steps { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 520px) {
+  .imu-gyro-wrap { flex-basis: 100%; }
+}
 
 .noise-log {
   margin-top: 14px;

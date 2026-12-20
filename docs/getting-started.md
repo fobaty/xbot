@@ -340,6 +340,16 @@ in §9 rather than editing firmware.
 
 ## 9. Record home, check the mapping, then enable arming
 
+Before arming, calibrate the BNO055. Open `Settings → IMU calibration
+(BNO055)` and press `Start calibration`: with the wheels lifted and the chassis
+still, wait until the gyroscope reaches `3/3`, then turn the chassis through
+all six faces (upright, upside down, nose down, nose up, left side, right side)
+and hold each still for about two seconds until the accelerometer reaches
+`3/3`. The Pico saves the 22-byte profile to flash automatically and the card
+shows `calibrated` with `profile saved`. Until then `ARM` is refused with
+code 12 (`IMU calibration is incomplete`). Redo the guide after any mechanical
+change, and re-measure `[control] pitch_trim_deg` at the same time.
+
 The mainboard runs `SPD_MODE` with `TANK_STEERING`: the Pico commands each
 wheel's **speed**, and the STM32 closes the speed loop. That is not a torque
 interface, so a torque controller cannot work here. The firmware therefore uses
@@ -364,7 +374,8 @@ step 5 records why the integral is gated that way.
    - **Web console, auto.** After a manual value or a compiled value has made
      arming possible, balance the robot and choose `Auto · while balancing`.
      The Pico averages only the passes with less than 5 % wheel correction and
-     a slow pitch rate, and adopts that attitude as home.
+     a slow pitch rate, and adopts that attitude as home. An accepted arm also
+     requests one automatic auto capture as soon as `arm_settle_ms` ends.
    - **Back to the compiled value.** Press `Restore robot.toml trim` on the
      `Settings` page while in `IDLE` with the motors off. This drops the RAM
      capture without a reboot, which is the quickest way out of a bad manual

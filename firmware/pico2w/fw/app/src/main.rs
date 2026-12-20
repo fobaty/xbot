@@ -185,7 +185,8 @@ async fn main(spawner: Spawner) {
     let mut i2c_config = i2c::Config::default();
     i2c_config.frequency = config.links.imu_i2c_hz;
     let i2c = i2c::I2c::new_async(p.I2C1, p.PIN_3, p.PIN_2, Irqs, i2c_config);
-    spawn_task!(spawner, imu::imu_task(i2c, config));
+    let flash: imu::BoardFlash = embassy_rp::flash::Flash::new_blocking(p.FLASH);
+    spawn_task!(spawner, imu::imu_task(i2c, flash, config));
 
     // The ToF owns I2C0 (GP21 SCL / GP20 SDA) so its microcode upload can never
     // stall the IMU. The pair sits next to LPn on GP18 and the optional INT on

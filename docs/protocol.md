@@ -214,6 +214,7 @@ Message types:
 | `0x0A` | RADIO_CHANNELS | raw CRSF channels, decoded axes, the compiled `[radio]` map and receiver UART diagnostics (53 bytes), sent at 5 Hz |
 | `0x0B` | SLEEP_CMD | sleep mode requested by the host (1 byte: 0 awake, 1 sleep), repeated over three control periods |
 | `0x0C` | SLEEP | confirmed Pico sleep state (1 byte flags, bit 0 asleep), sent beside every TELEMETRY frame |
+| `0x0D` | IMU_CALIBRATION | BNO055 calibration levels, whether the ready profile is saved in flash, and the status age (4 bytes), sent at 10 Hz |
 
 SETPOINT flags:
 
@@ -352,6 +353,9 @@ capture runs while balancing and averages only the samples where both wheel
 commands stay below 5 % of full scale and the pitch rate stays below 8 °/s, so
 the recorded angle is the stance the controller is already balancing with
 almost no correction. A window with fewer than 10 such samples is rejected.
+After every arm enters `BALANCE`, the firmware requests one auto capture as
+soon as `arm_settle_ms` ends; heartbeat and repeated ARM frames never restart
+it.
 
 HOME_BASE payload:
 
@@ -392,6 +396,28 @@ mainboard down but leave the physical power button as the only way back. Sleep
 therefore keeps sending disabled command frames, so the motors stay off and the
 board stays ready for an immediate web wake.
 
+IMU_CALIBRATION payload:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | flags: bit 0 means a BNO055 calibration status read exists, bit 1 means the ready calibration profile is saved in Pico flash; other bits are reserved and must be zero. Bit 1 without bit 0 is invalid |
+| 1 | 1 | packed `CALIB_STAT` levels: bits 7–6 system, 5–4 gyro, 3–2 accelerometer, 1–0 magnetometer, each `0..3` |
+| 2 | 2 | age of the calibration status read, `u16`, ms, `0xFFFF` when no read; a present flag with `0xFFFF` is invalid, and an absent read requires zero levels and the sentinel age |
+
+An absent read (flags zero) is the explicit "the IMU task has not read
+`CALIB_STAT` yet" state; a present read at level zero is a different state and
+must not be folded into it. The magnetometer level is reported but ignored by
+the IMUPLUS arm gate; system is informational. The profile-saved flag is valid
+only while the accelerometer and gyro are both at level 3, because the firmware
+writes the profile only once those required levels are ready. The host adds the
+time since frame arrival to the reported age, so a stalled link makes the
+status look older instead of freezing it. Golden vector: present and saved,
+system 1, gyro 3, accelerometer 3, magnetometer 0, age 250 ms:
+
+```
+03 7C FA 00
+```
+
 TOF payload, offsets relative to the payload start. `flags` is the only field a
 host may use before checking the grid; the gate distance is the closest valid
 masked zone, so it never reports the floor row:
@@ -417,7 +443,7 @@ A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 ```
 
-A host that does not know type `0x05` through `0x0C` ignores it, so the frames
+A host that does not know type `0x05` through `0x0D` ignores it, so the frames
 are additive to the existing version 2 mission link.
 
 Losing authority is not a stop. When the last authority (console heartbeat,
@@ -442,6 +468,8 @@ Mission arm rejection codes:
 | 9 | mission computer already armed |
 | 10 | console already armed |
 | 11 | sleep mode is active |
+| 12 | IMU calibration is incomplete |
+| 13 | chassis is still moving |
 
 Validation order is mandatory and must not be reordered: length → version →
 CRC → sequence → flags → age → range. Age is the receiver's own clock since
@@ -552,11 +580,13 @@ from arbitration after `command_timeout_ms`.
 remains an optional second one. The first `ARM` is accepted only when the
 firmware is `IDLE`, `[control]` gains are present, `[control] pitch_trim_deg`
 records the measured equilibrium, `OPERATOR ON` is active, IMU and mainboard
-data are fresher than `command_timeout_ms`, and the chassis is inside
-`tilt_limit_deg`. Every later `ARM` is a heartbeat that refreshes
-`console_arm_timeout_ms` (300 ms); a gap, `DISARM`, `OPERATOR OFF`, a lost USB
-link, leaving `BALANCE`/`DAMPING` for another state, or any critical fault
-disarms. `STATUS` reports the union as `ARM` and the console source as
+data are fresher than `command_timeout_ms`, the BNO055 reports accelerometer
+and gyro calibration level 3, the home-relative pitch rate is within
+`[control] arm_still_rate_deg_s`, and the chassis is inside `tilt_limit_deg`.
+The console, mission and radio arm paths share this self-check. Every later
+`ARM` is a heartbeat that refreshes `console_arm_timeout_ms` (300 ms); a gap,
+`DISARM`, `OPERATOR OFF`, a lost USB link, leaving `BALANCE`/`DAMPING` for
+another state, or any critical fault disarms. `STATUS` reports the union as `ARM` and the console source as
 `CONSOLE_ARM`. Refusals name the missing piece, for example
 `REJECTED: balance gains are absent` or
 `REJECTED: equilibrium pitch is not recorded`.
@@ -574,8 +604,10 @@ is not cancelled by an idle transmitter while the console holds authority.
 Every balance session starts with both wheel commands held at zero for
 `[control] arm_settle_ms`: the mainboard enables its bridges only while both
 commanded speeds are below 50 units, so moving straight from `IDLE` to a live
-command would leave the motors disabled. Leaving `BALANCE` clears the
-controller state so a later session cannot inherit accumulated integral.
+command would leave the motors disabled. As soon as the settle ends, the
+firmware requests one auto home capture for that armed session. Leaving
+`BALANCE` clears the controller state so a later session cannot inherit
+accumulated integral.
 
 `MOTOR` is a bench-only open-loop test, not arming: it is refused unless the
 firmware is `IDLE`, operator consent is on, an IMU sample newer than

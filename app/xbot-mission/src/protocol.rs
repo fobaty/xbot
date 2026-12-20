@@ -19,6 +19,7 @@ pub const RADIO_CHANNELS_PAYLOAD_LEN: usize = 53;
 pub const SLEEP_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
+pub const IMU_CALIBRATION_PAYLOAD_LEN: usize = 4;
 pub const TOF_PAYLOAD_LEN: usize = 53;
 /// RADIO flag bit 0: a CRSF link statistics sample is present.
 const RADIO_LINK_PRESENT: u8 = 0x01;
@@ -44,6 +45,10 @@ const HOME_TRIM_PRESENT: u8 = 0x01;
 const HOME_BASE_TRIM_PRESENT: u8 = 0x01;
 /// SLEEP flag bit 0: the Pico is holding sleep mode.
 const SLEEP_STATE_ACTIVE: u8 = 0x01;
+/// IMU_CALIBRATION flag bit 0: a BNO055 calibration status read exists.
+const IMU_CALIBRATION_PRESENT: u8 = 0x01;
+/// IMU_CALIBRATION flag bit 1: the ready profile is saved in Pico flash.
+const IMU_CALIBRATION_PROFILE_SAVED: u8 = 0x02;
 pub const COMMAND_SCALE: f32 = 1000.0;
 /// `u16::MAX` in the age fields means "no sample", not "49 days old".
 const AGE_NONE: u16 = u16::MAX;
@@ -337,6 +342,62 @@ pub fn decode_home(payload: &[u8]) -> Result<HomeStatus, CoreError> {
         mode: payload[4],
         trim_deg,
     })
+}
+
+/// Decoded IMU_CALIBRATION payload: latest BNO055 calibration levels and
+/// whether the active ready profile matched the Pico flash record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImuCalibration {
+    pub sys: u8,
+    pub gyro: u8,
+    pub accel: u8,
+    pub mag: u8,
+    pub profile_saved: bool,
+    /// Age of the `CALIB_STAT` read inside the Pico, milliseconds.
+    pub age_ms: u32,
+}
+
+/// Decodes an IMU_CALIBRATION payload. `Ok(None)` is the explicit "no
+/// calibration status read yet" state; reserved bits and contradictory flags
+/// are rejected instead of showing stale levels as live.
+pub fn decode_imu_calibration(payload: &[u8]) -> Result<Option<ImuCalibration>, CoreError> {
+    if payload.len() != IMU_CALIBRATION_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    let flags = payload[0];
+    if flags & !(IMU_CALIBRATION_PRESENT | IMU_CALIBRATION_PROFILE_SAVED) != 0 {
+        return Err(CoreError::OutOfRange);
+    }
+    let age = u16::from_le_bytes([payload[2], payload[3]]);
+    if flags & IMU_CALIBRATION_PRESENT == 0 {
+        if flags != 0 || payload[1] != 0 || age != AGE_NONE {
+            return Err(CoreError::OutOfRange);
+        }
+        return Ok(None);
+    }
+    if age == AGE_NONE {
+        return Err(CoreError::OutOfRange);
+    }
+    let levels = payload[1];
+    let mag = levels & 0x03;
+    let accel = (levels >> 2) & 0x03;
+    let gyro = (levels >> 4) & 0x03;
+    let sys = (levels >> 6) & 0x03;
+    let profile_saved = flags & IMU_CALIBRATION_PROFILE_SAVED != 0;
+    // IMUPLUS readiness needs accel and gyro at level 3; a saved profile
+    // before that is a state the Pico cannot report.
+    if profile_saved && !(accel == 3 && gyro == 3) {
+        return Err(CoreError::OutOfRange);
+    }
+    Ok(Some(ImuCalibration {
+        sys,
+        gyro,
+        accel,
+        mag,
+        profile_saved,
+        age_ms: u32::from(age),
+    }))
 }
 
 /// Decoded HOME_BASE payload: the compiled `robot.toml` trim.
@@ -760,6 +821,8 @@ pub fn rejection_label(code: u8) -> Option<&'static str> {
         9 => Some("mission computer already armed"),
         10 => Some("console already armed"),
         11 => Some("sleep mode is active"),
+        12 => Some("IMU calibration is incomplete"),
+        13 => Some("chassis is still moving"),
         _ => None,
     }
 }
@@ -838,6 +901,13 @@ mod tests {
         assert_eq!(telemetry.faults, 9);
         assert!(telemetry.mission_armed());
         assert_eq!(telemetry.rejection_label(), Some("none"));
+    }
+
+    #[test]
+    fn arm_rejections_name_calibration_and_motion() {
+        assert_eq!(rejection_label(12), Some("IMU calibration is incomplete"));
+        assert_eq!(rejection_label(13), Some("chassis is still moving"));
+        assert_eq!(rejection_label(14), None);
     }
 
     #[test]
@@ -1338,5 +1408,65 @@ mod tests {
         assert_eq!(decode_sleep(&[SLEEP_STATE_ACTIVE]), Ok(true));
         assert_eq!(decode_sleep(&[0x80]), Err(CoreError::OutOfRange));
         assert_eq!(decode_sleep(&[]), Err(CoreError::InvalidLength));
+    }
+
+    #[test]
+    fn imu_calibration_decodes_the_documented_golden_vector() {
+        let calibration = decode_imu_calibration(&[0x03, 0x7C, 0xFA, 0x00])
+            .unwrap()
+            .expect("calibration status");
+        assert_eq!(
+            calibration,
+            ImuCalibration {
+                sys: 1,
+                gyro: 3,
+                accel: 3,
+                mag: 0,
+                profile_saved: true,
+                age_ms: 250,
+            }
+        );
+    }
+
+    #[test]
+    fn imu_calibration_distinguishes_an_absent_read_from_level_zero() {
+        assert_eq!(decode_imu_calibration(&[0x00, 0x00, 0xFF, 0xFF]), Ok(None));
+        let pending = decode_imu_calibration(&[0x01, 0x00, 0x00, 0x00])
+            .unwrap()
+            .expect("a read exists even at level zero");
+        assert_eq!(
+            pending,
+            ImuCalibration {
+                sys: 0,
+                gyro: 0,
+                accel: 0,
+                mag: 0,
+                profile_saved: false,
+                age_ms: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn imu_calibration_rejects_reserved_bits_and_contradictions() {
+        assert_eq!(
+            decode_imu_calibration(&[0u8; IMU_CALIBRATION_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        for payload in [
+            [0x80, 0x3C, 0x00, 0x00], // reserved flag bit
+            [0x00, 0x3C, 0xFF, 0xFF], // levels without a present read
+            [0x00, 0x00, 0x00, 0x00], // absent without the age sentinel
+            [0x01, 0x3C, 0xFF, 0xFF], // present without an age
+            [0x03, 0x38, 0x00, 0x00], // saved profile before accel reaches 3
+            [0x03, 0x30, 0x00, 0x00], // saved profile before gyro reaches 3
+            [0x02, 0x00, 0x00, 0x00], // saved flag without present flag
+        ] {
+            assert_eq!(
+                decode_imu_calibration(&payload),
+                Err(CoreError::OutOfRange),
+                "{payload:02x?}"
+            );
+        }
     }
 }
