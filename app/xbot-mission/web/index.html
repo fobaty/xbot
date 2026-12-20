@@ -37,16 +37,15 @@
         <span id="sleep-chip" class="chip" hidden>SLEEP</span>
       </div>
       <span class="pack" title="Pack voltage and current from the BQ34Z100-G1 gauge; the voltage warn and stop limits come from robot.toml">
-        <span class="pack-label">PACK</span>
-        <span class="pack-cell" title="Pack voltage">
+        <span class="pack-cell voltage" title="Pack voltage">
           <b id="pack-voltage">--</b><span class="pack-unit">V</span>
         </span>
-        <span class="pack-cell" title="Pack current; positive is charging">
+        <span class="pack-cell current" title="Pack current; positive is charging">
           <b id="pack-current">--</b><span id="pack-current-unit" class="pack-unit">mA</span>
         </span>
       </span>
       <div class="top-actions">
-        <button id="settings" class="ghost" type="button">Settings</button>
+        <button id="settings" class="page-toggle" type="button">Settings</button>
         <button id="logout" class="ghost" type="button">Log out</button>
         <button id="stop" class="danger" type="button">STOP</button>
       </div>
@@ -212,16 +211,6 @@
         <p id="nav-note" class="muted small">--</p>
       </section>
 
-      <section class="card trends-card" data-collapse="trends">
-        <div class="card-head"><h2>Trends</h2><span class="muted">60 s</span></div>
-        <canvas id="trend" width="440" height="200" aria-label="Telemetry trends"></canvas>
-        <div class="legend">
-          <span class="dot pitch"></span> pitch
-          <span class="dot roll"></span> roll
-          <span class="dot battery"></span> battery
-        </div>
-      </section>
-
       <section class="card log-card" data-collapse="log">
         <div class="card-head">
           <h2>Mission log</h2>
@@ -353,6 +342,10 @@
             </div>
           </div>
           <div class="gauge-chart">
+            <div class="gauge-yaxis" aria-hidden="true">
+              <div id="gauge-voltage-yaxis" class="gauge-yaxis-panel"></div>
+              <div id="gauge-current-yaxis" class="gauge-yaxis-panel"></div>
+            </div>
             <div id="gauge-chart-scroll" class="gauge-chart-scroll">
               <canvas id="gauge-voltage-chart" aria-label="Battery voltage history"></canvas>
               <canvas id="gauge-current-chart" aria-label="Battery current history"></canvas>

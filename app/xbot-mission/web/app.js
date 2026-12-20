@@ -11,7 +11,6 @@ const POLL_MS = 250;
 const KEYBOARD_THROTTLE_RAMP_PER_S = 1.5;
 const KEYBOARD_STEER_RAMP_PER_S = 0.8;
 const KEYBOARD_STEER_LIMIT = 0.6;
-const TREND_SECONDS = 60;
 // The XR1 emits link statistics at about 1 Hz; three seconds of silence means
 // the radio link, not just one frame, is gone.
 const RADIO_STALE_MS = 3000;
@@ -143,7 +142,6 @@ const ui = {
   alertDismiss: el("alert-dismiss"),
   lastFault: el("last-fault"),
   faultCounters: el("fault-counters"),
-  trend: el("trend"),
   logList: el("log-list"),
   logStatus: el("log-status"),
   logLive: el("log-live"),
@@ -211,6 +209,8 @@ const ui = {
   gaugeError: el("gauge-error"),
   gaugeVoltageChart: el("gauge-voltage-chart"),
   gaugeCurrentChart: el("gauge-current-chart"),
+  gaugeVoltageYAxis: el("gauge-voltage-yaxis"),
+  gaugeCurrentYAxis: el("gauge-current-yaxis"),
   gaugeChartScroll: el("gauge-chart-scroll"),
   gaugeRange: el("gauge-range"),
   gaugeRangeCustom: el("gauge-range-custom"),
@@ -283,14 +283,13 @@ let networkTimer = null;
 let gaugeTimer = null;
 let audioTimer = null;
 let logTimer = null;
-let lastTelemetryAt = null;
 let snapshotAt = 0;
 let serverLost = false;
 let clientRttMs = null;
 let clientSignal = null;
 let clientLinkTimer = null;
 // Accepted-tick aborts and the round-trip samples, both for the control-link
-// diagnostics. A failed poll already marks the page stale; the trend shows
+// diagnostics. A failed poll already marks the page stale; the counters show
 // whether the link is degrading before the lease actually dies.
 let tickAborts = 0;
 let lastAbortAt = null;
@@ -368,7 +367,6 @@ let alertDismissedKey = loadDismissedAlertKey();
 // Text the mission link asked for, so a recovered link can take it back without
 // wiping an unrelated refusal line.
 let linkRejection = "";
-const history = [];
 const stick = { x: 0, y: 0, pointer: null };
 const keys = new Set();
 let keyboardAt = 0;
@@ -487,6 +485,7 @@ function showView(view) {
   ui.driveView.classList.toggle("hidden", settings);
   ui.settingsView.classList.toggle("hidden", !settings);
   ui.settings.textContent = settings ? "Drive" : "Settings";
+  ui.settings.classList.toggle("to-drive", settings);
   if (settings) {
     controlActive = false;
     resetStick();
@@ -861,10 +860,8 @@ function render() {
     setRejection("");
   }
 
-  recordTrend(telemetry, stale);
   drawHorizon(telemetry, stale);
   drawCompass(detail, stale);
-  drawTrend();
   drawStick();
 }
 
@@ -2243,7 +2240,6 @@ function redrawCanvases() {
   const stale = !telemetry || telemetryAge(telemetry) > snapshot.limits.telemetryTimeoutMs;
   drawHorizon(telemetry, stale);
   drawCompass(snapshot.detail, stale);
-  drawTrend();
   drawStick();
 }
 
@@ -2948,23 +2944,6 @@ function drawMissionChart(data) {
   if (logChartFollow) scroll.scrollLeft = scroll.scrollWidth;
 }
 
-// ------------------------------------------------------------------- trends
-
-function recordTrend(telemetry, stale) {
-  if (!telemetry || stale) return;
-  const now = performance.now();
-  if (lastTelemetryAt !== null && now - lastTelemetryAt < 200) return;
-  lastTelemetryAt = now;
-  history.push({
-    t: now,
-    pitch: telemetry.pitchDeg,
-    roll: telemetry.rollDeg,
-    battery: telemetry.batteryV,
-  });
-  const cutoff = now - TREND_SECONDS * 1000;
-  while (history.length && history[0].t < cutoff) history.shift();
-}
-
 function drawCompass(detail, stale) {
   const frame = canvasFrame(ui.compass);
   if (!frame) return;
@@ -3044,45 +3023,6 @@ function drawCompass(detail, stale) {
   ctx.moveTo(cx, cy - radius);
   ctx.lineTo(cx, cy - radius + 3);
   ctx.stroke();
-}
-
-function drawTrend() {
-  const frame = canvasFrame(ui.trend);
-  if (!frame) return;
-  const { ctx, width, height } = frame;
-  ctx.clearRect(0, 0, width, height);
-  ctx.strokeStyle = "#1c2836";
-  ctx.lineWidth = 1;
-  for (let i = 1; i < 4; i += 1) {
-    const y = (height * i) / 4;
-    ctx.beginPath();
-    ctx.moveTo(0, y);
-    ctx.lineTo(width, y);
-    ctx.stroke();
-  }
-  if (history.length < 2) return;
-
-  const now = performance.now();
-  const start = now - TREND_SECONDS * 1000;
-  const pitchMax = 10;
-  const series = [
-    { key: "pitch", color: "#3fb6ff", min: -pitchMax, max: pitchMax, scale: (v) => v },
-    { key: "roll", color: "#ffb020", min: -pitchMax, max: pitchMax, scale: (v) => v },
-    { key: "battery", color: "#35d07f", min: 30, max: 45, scale: (v) => v },
-  ];
-  for (const line of series) {
-    ctx.beginPath();
-    ctx.strokeStyle = line.color;
-    ctx.lineWidth = 2;
-    history.forEach((point, index) => {
-      const x = ((point.t - start) / (TREND_SECONDS * 1000)) * width;
-      const normal = (point[line.key] - line.min) / (line.max - line.min);
-      const y = height - Math.min(1, Math.max(0, normal)) * height;
-      if (index === 0) ctx.moveTo(x, y);
-      else ctx.lineTo(x, y);
-    });
-    ctx.stroke();
-  }
 }
 
 // ------------------------------------------------------------------ horizon
@@ -4208,7 +4148,7 @@ async function refreshGaugeHistory() {
 // the same horizontal scroller so their time axes stay aligned, using the
 // same fixed scale and follow-latest behavior as the noise log chart.
 const GAUGE_CHART = {
-  left: 58,
+  left: 10,
   right: 12,
   pxPerHour: 240,
   voltage: { height: 100, top: 20, plot: 70 },
@@ -4235,6 +4175,23 @@ function gaugeSeriesRange(values, minimumPad) {
   return { lo: min - pad, hi: max + pad };
 }
 
+function renderGaugeAxis(panel, layout, range, format) {
+  if (!panel) return;
+  panel.style.height = `${layout.height}px`;
+  if (!range) {
+    panel.replaceChildren();
+    return;
+  }
+  panel.replaceChildren(
+    ...[0, 0.5, 1].map((fraction) => {
+      const label = document.createElement("span");
+      label.textContent = format(range.hi - (range.hi - range.lo) * fraction);
+      label.style.top = `${layout.top + layout.plot * fraction}px`;
+      return label;
+    }),
+  );
+}
+
 function drawGaugePanel(canvas, points, values, range, layout, options) {
   const { left, right } = GAUGE_CHART;
   const { width, span, start, end, plotWidth } = options;
@@ -4257,9 +4214,6 @@ function drawGaugePanel(canvas, points, values, range, layout, options) {
     ctx.moveTo(left, py);
     ctx.lineTo(width - right, py);
     ctx.stroke();
-    const value = range.hi - (range.hi - range.lo) * fraction;
-    ctx.fillStyle = "#8b9bab";
-    ctx.fillText(options.format(value), 4, py);
   }
 
   const steps = [
@@ -4343,10 +4297,11 @@ function drawGaugeChart(data) {
         ? "No history yet."
         : "No samples in this period.";
     const panels = [
-      [ui.gaugeVoltageChart, GAUGE_CHART.voltage, "voltage", true],
-      [ui.gaugeCurrentChart, GAUGE_CHART.current, "current", false],
+      [ui.gaugeVoltageChart, ui.gaugeVoltageYAxis, GAUGE_CHART.voltage, "voltage", true],
+      [ui.gaugeCurrentChart, ui.gaugeCurrentYAxis, GAUGE_CHART.current, "current", false],
     ];
-    for (const [canvas, layout, title, emptyText] of panels) {
+    for (const [canvas, axis, layout, title, emptyText] of panels) {
+      renderGaugeAxis(axis, layout, null, null);
       const ctx = gaugePanelCanvas(canvas, width, layout.height);
       ctx.strokeStyle = "rgba(35,48,64,0.55)";
       ctx.lineWidth = 1;
@@ -4374,32 +4329,37 @@ function drawGaugeChart(data) {
 
   const voltages = points.map((point) => Number(point.voltageMv) || 0);
   const currents = points.map((point) => Number(point.currentMa) || 0);
+  const voltageRange = gaugeSeriesRange(voltages, 200);
+  const currentRange = gaugeSeriesRange(currents, 100);
+  const voltageFormat = (mv) => `${(mv / 1000).toFixed(2)}V`;
+  const currentFormat = (ma) => `${ma >= 0 ? "+" : ""}${Math.round(ma)} mA`;
   const shared = { width, span, start, end, plotWidth, clock };
+
+  renderGaugeAxis(ui.gaugeVoltageYAxis, GAUGE_CHART.voltage, voltageRange, voltageFormat);
+  renderGaugeAxis(ui.gaugeCurrentYAxis, GAUGE_CHART.current, currentRange, currentFormat);
 
   drawGaugePanel(
     ui.gaugeVoltageChart,
     points,
     voltages,
-    gaugeSeriesRange(voltages, 200),
+    voltageRange,
     GAUGE_CHART.voltage,
     {
       ...shared,
       title: "voltage",
       color: "#35d07f",
-      format: (mv) => `${(mv / 1000).toFixed(2)}V`,
     },
   );
   drawGaugePanel(
     ui.gaugeCurrentChart,
     points,
     currents,
-    gaugeSeriesRange(currents, 100),
+    currentRange,
     GAUGE_CHART.current,
     {
       ...shared,
       title: "current (mA)",
       color: "#ffb020",
-      format: (ma) => `${ma >= 0 ? "+" : ""}${Math.round(ma)} mA`,
       showTime: true,
     },
   );

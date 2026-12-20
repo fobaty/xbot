@@ -166,17 +166,19 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
     grid-template-areas:
       "drive  nav"
       "drive  nav"
-      "tof    trends"
+      "tof    tof"
       "lidar  lidar"
       "log    log";
   }
   .control-card { grid-area: drive; align-content: start; }
   .tof-card { grid-area: tof; align-content: start; }
+  /* With the full row the three ToF counters sit side by side next to the grid. */
+  .tof-card .tof-body { align-items: center; }
+  .tof-card .stats.tof-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   /* Full width buys the LiDAR counters one row of eight instead of two of four. */
   .lidar-card { grid-area: lidar; align-content: start; }
   .lidar-card .stats { grid-template-columns: repeat(8, minmax(0, 1fr)); }
   .nav-card { grid-area: nav; align-content: start; }
-  .trends-card { grid-area: trends; align-content: start; }
   .log-card { grid-area: log; }
 }
 
@@ -222,6 +224,34 @@ button.danger {
 }
 button.ghost { background: transparent; }
 button.small { min-height: 28px; padding: 2px 8px; font-size: 11px; }
+
+/* The page switch is the only view-navigation control, so it carries the accent
+   instead of blending in with the secondary ghost actions next to it. */
+button.page-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: linear-gradient(180deg, rgba(63, 182, 255, 0.24), rgba(63, 182, 255, 0.08));
+  border-color: rgba(63, 182, 255, 0.55);
+  color: #bfe9ff;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+button.page-toggle::before {
+  content: "⚙";
+  font-size: 14px;
+  line-height: 1;
+}
+button.page-toggle.to-drive::before {
+  content: "◀";
+  font-size: 10px;
+}
+button.page-toggle:hover {
+  background: linear-gradient(180deg, rgba(63, 182, 255, 0.36), rgba(63, 182, 255, 0.16));
+  border-color: var(--accent);
+  color: #fff;
+}
 
 .card-toggle {
   flex: 0 0 auto;
@@ -275,40 +305,39 @@ input:focus, select:focus, button:focus-visible {
 .pack {
   display: inline-flex;
   align-items: stretch;
+  gap: 4px;
   margin-left: auto;
-  background: var(--panel-2);
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  font: 600 12px/1 ui-monospace, monospace;
   font-variant-numeric: tabular-nums;
-  letter-spacing: 0.03em;
   white-space: nowrap;
-  overflow: hidden;
-}
-.pack-label {
-  align-self: center;
-  padding: 0 8px;
-  font-size: 10px;
-  letter-spacing: 0.12em;
-  color: var(--muted);
 }
 .pack-cell {
   display: inline-flex;
   align-items: baseline;
-  justify-content: flex-end;
   gap: 3px;
-  padding: 6px 8px;
-  border-left: 1px solid var(--line);
+  padding: 5px 9px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--panel-2);
+  font: 600 12px/1 ui-monospace, monospace;
+  letter-spacing: 0.02em;
+}
+.pack-cell.voltage {
+  border-color: rgba(53, 208, 127, 0.38);
+  background: rgba(53, 208, 127, 0.08);
+}
+.pack-cell.current {
+  border-color: rgba(255, 176, 32, 0.38);
+  background: rgba(255, 176, 32, 0.08);
 }
 .pack-unit {
-  display: inline-block;
-  min-width: 2ch;
   font-size: 10px;
   font-weight: 500;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.04em;
   color: var(--muted);
 }
-.pack b { font-weight: 600; color: var(--text); text-align: right; }
+.pack b { font-weight: 700; color: var(--text); text-align: right; }
+.pack-cell.voltage b { color: #a7f3cf; }
+.pack-cell.current b { color: #ffd9a0; }
 #pack-voltage { min-width: 5ch; }
 #pack-current { min-width: 5ch; }
 .pack b.bad-text { color: var(--bad); }
@@ -426,8 +455,6 @@ input:focus, select:focus, button:focus-visible {
 .stat span { font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.1em; }
 .stat b { font-variant-numeric: tabular-nums; font-size: 14px; overflow: hidden; text-overflow: ellipsis; }
 
-#trend { display: block; width: 100%; height: 160px; border-radius: 9px; background: #0a1016; border: 1px solid var(--line); }
-
 .detail-line { margin: 0; font-variant-numeric: tabular-nums; }
 .hint { margin: 0; line-height: 1.35; }
 
@@ -466,12 +493,6 @@ input:focus, select:focus, button:focus-visible {
 }
 .badge.on { color: var(--good); border-color: rgba(53, 208, 127, 0.5); }
 .badge.warn { color: var(--warn); border-color: rgba(255, 176, 32, 0.5); }
-
-.legend { display: flex; gap: 14px; font-size: 11px; color: var(--muted); align-items: center; }
-.dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; margin-right: 4px; }
-.dot.pitch { background: var(--accent); }
-.dot.roll { background: var(--warn); }
-.dot.battery { background: var(--good); }
 
 .interfaces { display: grid; gap: 6px; }
 .iface {
@@ -817,7 +838,33 @@ input:focus, select:focus, button:focus-visible {
   min-width: 0;
   max-width: 100%;
 }
-.gauge-chart { min-width: 0; max-width: 100%; }
+.gauge-chart {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+/* The scale sits outside the horizontal scroller so the volts and mA labels
+   stay visible while the operator scrolls back through the history. */
+.gauge-yaxis {
+  flex: 0 0 58px;
+  display: flex;
+  flex-direction: column;
+  padding-top: 1px;
+  font: 10px/1 ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  pointer-events: none;
+}
+.gauge-yaxis-panel { position: relative; }
+.gauge-yaxis-panel + .gauge-yaxis-panel { margin-top: 1px; }
+.gauge-yaxis-panel span {
+  position: absolute;
+  right: 2px;
+  transform: translateY(-50%);
+  white-space: nowrap;
+}
 .gauge-chart-scroll,
 .log-chart-scroll {
   overflow-x: auto;
@@ -829,6 +876,7 @@ input:focus, select:focus, button:focus-visible {
   border-radius: 9px;
   background: #0a1016;
 }
+.gauge-chart-scroll { flex: 1 1 auto; width: auto; }
 .gauge-chart-scroll canvas,
 .log-chart-scroll canvas { display: block; }
 .gauge-chart-scroll canvas + canvas { border-top: 1px solid var(--line); }
@@ -1040,22 +1088,28 @@ input:focus, select:focus, button:focus-visible {
   .app { padding: 8px; gap: 8px; }
   .topbar {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: auto minmax(0, 1fr) auto;
     align-items: center;
-    padding: 8px 10px;
-    gap: 6px 8px;
+    padding: 7px 8px;
+    gap: 6px 4px;
   }
-  .brand { grid-column: 1; grid-row: 1; gap: 6px; min-width: 0; }
-  .brand strong { font-size: 16px; }
+  .brand { grid-column: 1; grid-row: 1; gap: 5px; min-width: 0; }
+  .brand strong { font-size: 14px; letter-spacing: 0.08em; }
   #version { display: none; }
   .clock { display: none; }
-  .pack { grid-column: 1 / -1; grid-row: 2; margin-left: 0; width: 100%; }
-  .pack-cell { flex: 1 1 0; justify-content: center; }
-  .chips { grid-column: 1 / -1; grid-row: 3; gap: 4px; }
-  .top-actions { grid-column: 2; grid-row: 1; gap: 4px; }
+  /* The battery pills ride with the page actions so the header loses one row
+     and the chips start right under it. */
+  .pack { grid-column: 2; grid-row: 1; margin-left: 0; gap: 2px; justify-self: center; min-width: 0; }
+  .pack-cell { padding: 4px 6px; font-size: 11px; }
+  .pack-unit { font-size: 9px; }
+  #pack-voltage, #pack-current { min-width: 4ch; }
+  .chips { grid-column: 1 / -1; grid-row: 2; gap: 4px; }
+  .top-actions { grid-column: 3; grid-row: 1; gap: 3px; }
   .chip { padding: 4px 7px; font-size: 10px; }
-  .top-actions button { min-height: 34px; padding: 6px 8px; font-size: 13px; }
-  button.danger { min-height: 40px; padding: 0 14px; }
+  .top-actions button { min-height: 32px; padding: 4px 6px; font-size: 11px; }
+  button.page-toggle { gap: 4px; }
+  button.page-toggle::before { display: none; }
+  button.danger { min-height: 34px; padding: 0 9px; font-size: 11px; letter-spacing: 0.05em; }
   .card { padding: 10px; gap: 8px; }
   .arm-row button { min-height: 34px; padding: 0 9px; }
   .drive-head { gap: 6px; }
@@ -1077,6 +1131,25 @@ input:focus, select:focus, button:focus-visible {
   }
 }
 
+/* Narrow phones keep the brand, battery pills and page actions on one line by
+   tightening each piece instead of letting the row wrap. */
+@media (max-width: 380px) {
+  .topbar { padding: 7px 6px; }
+  .brand strong { font-size: 12px; letter-spacing: 0.04em; }
+  .pack-cell { padding: 3px 5px; font-size: 10px; }
+  .pack-unit { font-size: 8px; }
+  #pack-voltage, #pack-current { min-width: 3.5ch; }
+  .top-actions button { padding: 4px 5px; font-size: 10px; }
+  button.danger { padding: 0 8px; font-size: 10px; }
+}
+
+@media (max-width: 335px) {
+  .brand { display: none; }
+  .topbar { grid-template-columns: minmax(0, 1fr) auto; }
+  .pack { grid-column: 1; justify-self: start; }
+  .top-actions { grid-column: 2; }
+}
+
 /* Desktop console: the drive card must show its whole control surface at once.
    The page scrolls instead of the card; the log ends the page, so it never
    steals height from the controls. */
@@ -1091,7 +1164,6 @@ input:focus, select:focus, button:focus-visible {
   .stick-wrap { flex-basis: 190px; }
   .hint { font-size: 11px; }
   .stat b { font-size: 15px; }
-  #trend { height: 170px; }
   .events { max-height: 320px; height: auto; }
 }
 

@@ -114,7 +114,7 @@ voltage limits.
 
 *The mission console served by the Raspberry Pi Zero 2 W: link and safety
 chips, ARM/DISARM with the lease countdown, attitude and heading gauges, the
-virtual stick, chassis telemetry, trends and the live log.*
+virtual stick, chassis telemetry and the live log.*
 
 The balance loop depends on neither external link: losing the radio or the
 mission computer zeroes setpoints, it does not cut the motor command. An
