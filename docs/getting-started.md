@@ -348,7 +348,8 @@ and hold each still for about two seconds until the accelerometer reaches
 `3/3`. The Pico saves the 22-byte profile to flash automatically and the card
 shows `calibrated` with `profile saved`. Until then `ARM` is refused with
 code 12 (`IMU calibration is incomplete`). Redo the guide after any mechanical
-change, and re-measure `[control] pitch_trim_deg` at the same time.
+change, and re-measure `[control] pitch_trim_deg` or capture manual home at
+the same time.
 
 The mainboard runs `SPD_MODE` with `TANK_STEERING`: the Pico commands each
 wheel's **speed**, and the STM32 closes the speed loop. That is not a torque
@@ -366,20 +367,22 @@ step 5 records why the integral is gated that way.
    equilibrium — the stance where it would balance — and capture that angle.
    There are three equivalent paths, in order of convenience:
 
-   - **Web console, manual.** Open `Settings`, set the chassis down at the
-     balance stance with the motors off in `IDLE`, choose `Manual · motors off`
-     and press `Calibrate home`. The page shows the current trim, the compiled
+   - **Web console, manual.** Open `Settings → IMU calibration (BNO055)` and
+     use `Manual home calibration`. With the wheels lifted, the chassis in
+     `IDLE` with the motors off, hold it at the balance stance and press
+     `Calibrate manual home`. The card shows the current trim, the compiled
      `robot.toml` baseline and their deviation; the captured value lasts until
      the Pico reboots.
-   - **Web console, auto.** After a manual value or a compiled value has made
-     arming possible, balance the robot and choose `Auto · while balancing`.
-     The Pico averages only the passes with less than 5 % wheel correction and
-     a slow pitch rate, and adopts that attitude as home. An accepted arm also
-     requests one automatic auto capture as soon as `arm_settle_ms` ends.
-   - **Back to the compiled value.** Press `Restore robot.toml trim` on the
-     `Settings` page while in `IDLE` with the motors off. This drops the RAM
-     capture without a reboot, which is the quickest way out of a bad manual
-     capture.
+   - **Web console, auto.** There is no mode selector: after every accepted arm
+     enters `BALANCE`, the firmware waits for `arm_settle_ms` and requests one
+     automatic capture for that session. It averages only the passes with less
+     than 5 % wheel correction and a slow pitch rate, and rejects a window with
+     fewer than 10 such samples. This fine-tunes a working home; it cannot
+     replace manual home when the compiled trim is far off.
+   - **Back to the compiled value.** Press `Restore robot.toml trim` under
+     `Manual home calibration` while in `IDLE` with the motors off. This drops
+     the RAM capture without a reboot, which is the quickest way out of a bad
+     manual capture.
    - **Permanent value.** Read `TELEM IMU` pitch at the same stance, write it in
      degrees with its sign into `[control] pitch_trim_deg`, rebuild and reflash.
      At the same stance pitch must now read `0.000`.

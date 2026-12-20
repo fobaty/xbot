@@ -52,7 +52,6 @@ const ui = {
   arm: el("arm"),
   disarm: el("disarm"),
   rejection: el("rejection"),
-  homeMode: el("home-mode"),
   homeCalibrate: el("home-calibrate"),
   homeRestore: el("home-restore"),
   homeStatus: el("home-status"),
@@ -690,12 +689,11 @@ async function stopNavigation() {
 }
 
 async function calibrateHome() {
-  const mode = ui.homeMode.value;
   try {
     setSnapshot(
       await api("/api/home/calibrate", {
         method: "POST",
-        body: JSON.stringify({ mode }),
+        body: JSON.stringify({ mode: "manual" }),
       }),
     );
     setRejection("");
@@ -1392,9 +1390,7 @@ function renderHome(home, limits) {
   ui.homeCalibrate.disabled = capturing;
   ui.homeCalibrate.title = capturing
     ? "A home capture is already running"
-    : ui.homeMode.value === "manual"
-      ? "Hold the robot at its balance stance with the motors off"
-      : "Let the robot balance with almost no wheel correction";
+    : "Hold the robot at its balance stance with the wheels lifted and the motors off in IDLE";
   ui.homeRestore.disabled = capturing || home.baselineTrimDeg == null;
   ui.homeRestore.title = !home.baselineKnown
     ? "The Pico has not reported the compiled robot.toml baseline"
@@ -1593,7 +1589,7 @@ function renderImuCalibration() {
       hint = "Gyro and accelerometer are at 3/3. Waiting for the Pico to write the profile to flash.";
     } else {
       hint =
-        "Calibration saved to flash. ARM will accept the IMU; re-measure [control] pitch_trim_deg before powered balancing.";
+        "Calibration saved to flash. ARM will accept the IMU; capture manual home below with the motors off in IDLE before powered balancing.";
       hintClass = "imu-hint small ok-text";
     }
   }

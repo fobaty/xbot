@@ -47,10 +47,11 @@ are a starting point to tune, not a measurement for this chassis. Arming also
 needs a home pitch: the firmware subtracts it from every IMU pitch, so "home"
 reads zero and the tilt guard measures lean from vertical rather than from a
 mounting offset. The boot value comes from `[control] pitch_trim_deg`; the web
-`Calibrate home` action can replace it in RAM until reboot. The `Settings` page
-shows the compiled baseline and the deviation of a RAM capture, and
-`Restore robot.toml trim` drops the capture in `IDLE` without a reboot. Without
-either source the console answers `REJECTED: equilibrium pitch is not recorded`.
+`Calibrate manual home` in the `Settings → IMU calibration (BNO055)` card can
+replace it in RAM until reboot. That card shows the compiled baseline and the
+deviation of a RAM capture, and `Restore robot.toml trim` drops the capture in
+`IDLE` without a reboot. Without either source the console answers
+`REJECTED: equilibrium pitch is not recorded`.
 
 Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
 `BALANCE` and keeps only the samples where both wheel commands stay below 5 % of

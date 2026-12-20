@@ -428,6 +428,23 @@
           </ol>
         </div>
         <p id="imu-hint" class="imu-hint muted small"></p>
+        <div class="sub-head">
+          <h3>Manual home calibration</h3>
+          <span id="home-phase" class="badge">--</span>
+        </div>
+        <p id="home-summary" class="home-summary muted small">trim -- · robot.toml --</p>
+        <div class="home-controls">
+          <button id="home-calibrate" class="ghost" type="button">Calibrate manual home</button>
+          <button id="home-restore" class="ghost" type="button">Restore robot.toml trim</button>
+          <span id="home-status" class="muted small">trim --</span>
+        </div>
+        <p class="muted small hint">
+          With wheels lifted and the motors off in IDLE, hold the chassis at its
+          balance stance and press Calibrate manual home. It records a coarse
+          starting point in RAM; Auto home still runs once after each accepted ARM
+          and keeps only low-correction passes. Restore returns to the compiled
+          robot.toml trim.
+        </p>
         <p class="muted small hint">
           The profile is restored at boot; redo the guide after any mechanical
           change. Calibration alone never arms the robot: ARM also needs home,
@@ -620,31 +637,6 @@
         </p>
       </section>
 
-      <section class="card settings-card home-card" data-collapse="home">
-        <div class="card-head">
-          <h2>Home calibration</h2>
-          <span id="home-phase" class="badge">--</span>
-        </div>
-        <p id="home-summary" class="home-summary muted small">trim -- · robot.toml --</p>
-        <div class="home-controls">
-          <label class="muted small" for="home-mode">Mode</label>
-          <select id="home-mode">
-            <option value="auto" selected>Auto · while balancing</option>
-            <option value="manual">Manual · motors off</option>
-          </select>
-          <button id="home-calibrate" class="ghost" type="button">Calibrate home</button>
-        </div>
-        <div class="home-controls">
-          <button id="home-restore" class="ghost" type="button">Restore robot.toml trim</button>
-          <span id="home-status" class="muted small">trim --</span>
-        </div>
-        <p class="muted small hint">
-          Manual records the angle you hold with the motors off; it is a coarse
-          starting point. Auto keeps only the passes where the wheels barely
-          correct and is the value that stops a steady forward or backward pull.
-          Restore returns to the compiled trim and needs IDLE with the motors off.
-        </p>
-      </section>
     </main>
   </div>
 

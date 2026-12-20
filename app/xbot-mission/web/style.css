@@ -590,7 +590,7 @@ input:focus, select:focus, button:focus-visible {
     "gauge   gauge"
     "imu     imu"
     "radio   mb"
-    "swd     home";
+    "swd     swd";
   gap: 10px;
 }
 .network-card { grid-area: network; }
@@ -599,7 +599,6 @@ input:focus, select:focus, button:focus-visible {
 .radio-card { grid-area: radio; }
 .mb-card { grid-area: mb; }
 .swd-card { grid-area: swd; }
-.home-card { grid-area: home; }
 .settings-card { align-content: start; }
 @media (max-width: 899px) {
   .settings-view {
@@ -610,8 +609,7 @@ input:focus, select:focus, button:focus-visible {
       "imu"
       "radio"
       "mb"
-      "swd"
-      "home";
+      "swd";
   }
 }
 .gauge-rows {

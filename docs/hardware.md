@@ -313,6 +313,10 @@ from the `IMU_CALIBRATION` frame and guides the two required levels: hold the
 chassis still until the gyro reaches 3/3, then turn it through six faces,
 holding each still for about two seconds, until the accelerometer reaches 3/3.
 The magnetometer level is displayed but ignored by the `IMUPLUS` arm gate.
+The same card carries `Manual home calibration`: `Calibrate manual home`
+records the held stance in `IDLE` with the motors off, and
+`Restore robot.toml trim` returns to the compiled baseline. Automatic auto
+home still runs once after each accepted arm.
 
 The module's chip frame is a quarter turn away from the chassis frame, so the
 chip reports chassis pitch as Euler roll. The BNO055 also reports Euler roll
