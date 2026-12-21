@@ -149,40 +149,33 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
   }
 }
 
-.grid {
+/* The drive and settings cards are packed into equal-width columns by the
+   page script: three columns when they fit, two on a tablet, one on a phone.
+   Each column stacks its cards independently, so a tall card never leaves
+   another row's cards sitting above a hole. A `.card-wide` card spans the
+   whole row below the columns for panels that need the full width. */
+.drive-view {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: repeat(var(--card-columns, 1), minmax(0, 1fr));
   gap: 10px;
   align-items: start;
 }
-
-/* Two columns from tablet width up. Drive and the live camera share the top
-   rows so the operator watches the stream while holding the joystick. The
-   sensor strip spans the width below them, navigation follows, and the log
-   closes the page last. */
-@media (min-width: 900px) {
-  .grid {
-    grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
-    grid-template-areas:
-      "drive  camera"
-      "drive  camera"
-      "tof    tof"
-      "lidar  lidar"
-      "nav    nav"
-      "log    log";
-  }
-  .control-card { grid-area: drive; align-content: start; }
-  .tof-card { grid-area: tof; align-content: start; }
-  /* With the full row the three ToF counters sit side by side next to the grid. */
-  .tof-card .tof-body { align-items: center; }
-  .tof-card .stats.tof-stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  /* Full width buys the LiDAR counters one row of eight instead of two of four. */
-  .lidar-card { grid-area: lidar; align-content: start; }
-  .lidar-card .stats { grid-template-columns: repeat(8, minmax(0, 1fr)); }
-  .nav-card { grid-area: nav; align-content: start; }
-  .camera-card { grid-area: camera; align-content: start; }
-  .log-card { grid-area: log; }
+.settings-view {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
 }
+.drive-col,
+.settings-col {
+  min-width: 0;
+  display: grid;
+  gap: 10px;
+  align-content: start;
+}
+.drive-col { container-type: inline-size; }
+.settings-col { flex: 1 1 0; }
+.drive-view .card { align-content: start; }
+.drive-view > .card-wide { grid-column: 1 / -1; }
 
 .card {
   background: linear-gradient(180deg, var(--panel), var(--panel-2));
@@ -380,7 +373,11 @@ input:focus, select:focus, button:focus-visible {
    phone. The gauge pair stays on one row: flex growth uses the available width,
    the cap keeps the desktop row compact, and the canvases shrink together on a
    narrow phone instead of wrapping onto a second row. */
+.control-card { container-type: inline-size; }
 .drive-stage { display: grid; gap: 8px; }
+@container (min-width: 560px) {
+  .control-card .gauge-panel { max-width: 210px; }
+}
 .drive-panels {
   display: flex;
   justify-content: center;
@@ -390,7 +387,7 @@ input:focus, select:focus, button:focus-visible {
 .gauge-panel {
   flex: 1 1 0;
   min-width: 0;
-  max-width: 132px;
+  max-width: 160px;
   margin: 0;
   display: grid;
   justify-items: center;
@@ -435,10 +432,11 @@ input:focus, select:focus, button:focus-visible {
 }
 .stick-readout b { color: var(--text); }
 
-.tof-body { display: grid; grid-template-columns: minmax(220px, 320px) minmax(0, 1fr); gap: 12px; align-items: start; }
+.tof-card { container-type: inline-size; }
+.tof-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: start; }
 .tof-visual { display: grid; gap: 7px; min-width: 0; }
-#tof-grid { display: block; width: 100%; max-width: 320px; height: auto; aspect-ratio: 1; }
-.tof-legend { display: grid; gap: 5px; max-width: 320px; }
+#tof-grid { display: block; width: 100%; max-width: 280px; height: auto; aspect-ratio: 1; margin: 0 auto; }
+.tof-legend { display: grid; gap: 5px; max-width: 280px; width: 100%; margin: 0 auto; }
 .tof-scale { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
 .tof-scale i { height: 7px; border-radius: 999px; border: 1px solid var(--line); background: linear-gradient(90deg, hsl(0 65% 38%), hsl(70 65% 38%), hsl(140 65% 38%)); }
 .tof-keys { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 10px; color: var(--muted); }
@@ -448,14 +446,22 @@ input:focus, select:focus, button:focus-visible {
 .tof-keys .swatch.empty { background: #0e141b; }
 .tof-keys .swatch.block { background: transparent; border-color: #ff4d4d; }
 .stats.tof-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-@media (max-width: 560px) {
-  .tof-body { grid-template-columns: 1fr; }
-  #tof-grid { max-width: 280px; }
-  .tof-legend { max-width: 280px; }
+@container (min-width: 360px) {
+  .tof-card .tof-body { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
+  #tof-grid { max-width: 100%; }
+  .tof-legend { max-width: 100%; }
 }
 
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 @media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.lidar-card { container-type: inline-size; }
+.lidar-card .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+@container (max-width: 340px) {
+  .lidar-card .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 640px) {
+  .lidar-card .stats { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+}
 .stat {
   padding: 6px 9px;
   background: var(--panel-2);
@@ -594,22 +600,6 @@ input:focus, select:focus, button:focus-visible {
 .good-text { color: var(--good); }
 .warn-text { color: var(--warn); }
 
-/* The settings cards are packed into equal-height columns by the page script:
-   three columns when they fit, two on a wide phone or tablet, one on a narrow
-   phone. Each column stacks its cards independently, so a tall card never
-   leaves another row's cards sitting above a hole. */
-.settings-view {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
-}
-.settings-col {
-  flex: 1 1 0;
-  min-width: 0;
-  display: grid;
-  gap: 10px;
-  align-content: start;
-}
 .settings-card {
   align-content: start;
   container-type: inline-size;
@@ -909,14 +899,14 @@ input:focus, select:focus, button:focus-visible {
 .log-modes { display: grid; gap: 4px; min-width: 0; }
 .log-mode {
   display: grid;
-  grid-template-columns: 12px minmax(76px, 120px) 72px 86px 92px 72px;
-  gap: 8px;
+  grid-template-columns: 10px minmax(0, 1.35fr) repeat(4, minmax(0, 1fr));
+  gap: 6px;
   align-items: center;
   padding: 4px 7px;
   border-radius: 6px;
   background: var(--panel-2);
   font-family: ui-monospace, monospace;
-  font-size: 12px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
 .log-mode > span {
@@ -984,6 +974,26 @@ input:focus, select:focus, button:focus-visible {
 .nav-goal-row input { flex: 1 1 56px; min-width: 0; }
 .nav-goal-row button { flex: 0 0 auto; }
 .nav-card .stat b { font-variant-numeric: tabular-nums; }
+@container (min-width: 600px) {
+  .nav-card {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "head head"
+      "stats1 map"
+      "stats2 map"
+      "goal map"
+      "note map";
+    align-items: start;
+  }
+  .nav-card > .card-head { grid-area: head; }
+  .nav-card > .stats:nth-child(2) { grid-area: stats1; }
+  .nav-card > .stats:nth-child(3) { grid-area: stats2; }
+  .nav-card > .nav-map-box { grid-area: map; }
+  .nav-card > .nav-goal-row { grid-area: goal; }
+  .nav-card > #nav-note { grid-area: note; }
+  .nav-card .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .nav-card .nav-map-frame { max-width: 100%; }
+}
 
 .mb-rows { display: grid; gap: 5px; }
 .mb-row {
@@ -1173,8 +1183,8 @@ input:focus, select:focus, button:focus-visible {
     grid-template-rows: auto 1fr;
   }
 
-  #stick { width: min(190px, 100%); }
-  .stick-wrap { flex-basis: 190px; }
+  #stick { width: min(210px, 100%); }
+  .stick-wrap { flex-basis: 210px; }
   .hint { font-size: 11px; }
   .stat b { font-size: 15px; }
   .events { max-height: 320px; height: auto; }

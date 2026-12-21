@@ -118,7 +118,7 @@ cargo run -p xbot-lidar --release --example soak -- 30
 Raspberry Pi web service and mission-link transport. It serves an embedded
 single-page UI, opens `/dev/serial0` at `[links] mission_baud`, sends a SETPOINT
 frame every `[mission] control_period_ms` and decodes continuous TELEMETRY,
-DETAIL and TOF into one JSON snapshot. A separate task owns the LiDAR USB port
+DETAIL, TOF and chunked TOF_GRID frames into one JSON snapshot. A separate task owns the LiDAR USB port
 at `[links] lidar_baud`, publishes scan health into the same snapshot and never
 touches the mission link.
 
@@ -138,11 +138,14 @@ touches the mission link.
 - The Drive card shows the attitude horizon and the compass rose side by side,
   with the drive stick below them. The Chassis card carries the state, the
   battery, the last Pico fault and the pitch/roll/wheel detail.
-- The forward ToF card decodes the `TOF 0x09` frame: it shows the 4×4 grid, the
-  nearest masked distance, the frame age and whether forward motion is blocked.
-  With no sensor it reads `NO SENSOR` and the gate is open; a stale frame reads
-  `STALE` and is a warning, not a fault. The gate itself lives on the Pico, so a
-  mission host that predates this frame only loses the tile, not the assist.
+- The forward ToF card decodes the chunked `TOF_GRID 0x0E` frame into the 8×8
+  grid: it shows all 64 zones with distance and sensor status, the nearest
+  masked distance, the frame age and whether forward motion is blocked. The
+  legacy 4×4 `TOF 0x09` frame is still decoded and expanded into the 8×8 grid
+  for an older Pico image. With no sensor it reads `NO SENSOR` and the gate is
+  open; a stale frame reads `STALE` and is a warning, not a fault. The gate
+  itself lives on the Pico, so a mission host that predates these frames only
+  loses the tile, not the assist.
 - Odometry integrates the STM32 hall positions and gyro Z from DETAIL into a
   pose with the `xbot-nav-core` model. It reports `uncalibrated` until
   `[geometry]` carries the measured `ticks_per_rev` and `wheelbase_m`; a bench
@@ -192,9 +195,13 @@ touches the mission link.
   while the card body is hidden; expanding redraws its canvases from the
   current snapshot. The collapsed set is stored in the browser's
   `localStorage` under `xbot.mission.collapsedCards`.
-- The Network card leads the Settings page. Settings cards pack into as many
-  columns as the viewport holds: three on desktop, two when two fit, one on a
-  phone, with each column stacking tall and short cards independently. It lists
+- The drive cards pack into two equal-width columns when they fit and one on a
+  phone; the Settings cards pack into up to three columns. Each column stacks
+  its cards independently so a tall card never leaves a hole beside it, and
+  expanding or collapsing a card keeps its column so the page does not jump
+  under the operator. The drive page leads with the Drive card and the Mission
+  log spans the full width below the packed cards; the Network card leads the
+  Settings page. The Network card lists
   interfaces, scans and connects through `nmcli`. For `wlan0` and `uap0` it
   shows the role (`station` or `access point`), the SSID it is attached to or
   serves, the channel, frequency and current signal quality; an Ethernet link

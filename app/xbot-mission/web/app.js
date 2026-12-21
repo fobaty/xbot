@@ -463,6 +463,7 @@ async function api(path, options = {}) {
 async function boot() {
   setupCollapsibleCards();
   setupSettingsLayout();
+  setupDriveLayout();
   bindEvents();
   updateClock();
   clearInterval(clockTimer);
@@ -552,6 +553,7 @@ function showView(view) {
     refreshCameraSnapshots();
   } else {
     stopImuGyroLoop();
+    layoutDriveCards();
     redrawCanvases();
     if (logLive) refreshLogHistory();
     refreshCamera();
@@ -3564,6 +3566,7 @@ function redrawExpandedCard() {
   renderNavigation(snapshot.navigation);
   if (gaugeHistoryData) drawGaugeChart(gaugeHistoryData);
   if (noiseChartData) drawNoiseChart(noiseChartData);
+  if (logHistoryData) drawMissionChart(logHistoryData);
   startImuGyroLoop();
 }
 
@@ -3614,27 +3617,22 @@ function setupCollapsibleCards() {
   }
 }
 
-// ---------------------------------------------------------- settings layout
+// ------------------------------------------------------ card column layout
 
-const SETTINGS_GAP_PX = 10;
+const CARD_GAP_PX = 10;
+const CARD_MAX_COLUMNS = 3;
 const SETTINGS_MIN_CARD_WIDTH = 340;
-const SETTINGS_MAX_COLUMNS = 3;
-let settingsCards = null;
-let settingsCols = [];
-let settingsColumnTotal = 0;
-let settingsLayoutFrame = 0;
+const DRIVE_MIN_CARD_WIDTH = 400;
 
-function settingsColumnCount(width) {
-  const fit = Math.floor(
-    (width + SETTINGS_GAP_PX) / (SETTINGS_MIN_CARD_WIDTH + SETTINGS_GAP_PX),
-  );
-  return Math.max(1, Math.min(SETTINGS_MAX_COLUMNS, fit));
+function cardColumnCount(width, minCardWidth, maxColumns) {
+  const fit = Math.floor((width + CARD_GAP_PX) / (minCardWidth + CARD_GAP_PX));
+  return Math.max(1, Math.min(maxColumns, fit));
 }
 
-// Exhaustive search is cheap for the handful of settings cards and avoids the
+// Exhaustive search is cheap for the handful of cards and avoids the
 // bottom-of-column holes a row-sized grid leaves when cards have different
-// heights. The first card stays in the first column so Network leads the page.
-function packSettingsCards(cards, heights, columnTotal) {
+// heights. The first card stays in the first column so the primary card leads.
+function packCards(cards, heights, columnTotal) {
   if (columnTotal <= 1) return [cards.slice()];
   const columns = Array.from({ length: columnTotal }, () => []);
   const totals = new Array(columnTotal).fill(0);
@@ -3670,7 +3668,7 @@ function packSettingsCards(cards, heights, columnTotal) {
   return best || columns;
 }
 
-function sameSettingsColumns(current, packed) {
+function sameColumns(current, packed) {
   return current.every(
     (cards, index) =>
       cards.length === packed[index].length &&
@@ -3678,63 +3676,94 @@ function sameSettingsColumns(current, packed) {
   );
 }
 
-function layoutSettingsCards() {
-  if (!settingsCards) {
-    settingsCards = [...ui.settingsView.querySelectorAll(":scope > .card")];
-    if (settingsCards.length === 0) return;
-  }
-  const width = ui.settingsView.clientWidth;
-  if (width <= 0) return;
-  const columnTotal = settingsColumnCount(width);
-  // Repack only when the column count changes (initial layout or breakpoint),
-  // never when a card expands or collapses: moving a card between columns
-  // would shift the page under the operator while they are reading it.
-  if (columnTotal === settingsColumnTotal && settingsCols.length === columnTotal) {
-    return;
-  }
-  const columns = Array.from({ length: columnTotal }, () => {
-    const column = document.createElement("div");
-    column.className = "settings-col";
-    return column;
-  });
-  // Place the cards in the new tracks first so their heights are measured at
-  // the width they will actually get, not at the previous breakpoint's width.
-  settingsCards.forEach((card, index) => {
-    columns[index % columnTotal].append(card);
-  });
-  ui.settingsView.replaceChildren(...columns);
-  settingsCols = columns;
-  settingsColumnTotal = columnTotal;
+function createCardLayout({ view, columnClass, minCardWidth, maxColumns }) {
+  let cards = null;
+  let wideCards = [];
+  let cols = [];
+  let columnTotal = 0;
+  let frame = 0;
 
-  const heights = settingsCards.map(
-    (card) => card.getBoundingClientRect().height + SETTINGS_GAP_PX,
-  );
-  const packed = packSettingsCards(settingsCards, heights, columnTotal);
-  const current = settingsCols.map((column) => [...column.children]);
-  if (!sameSettingsColumns(current, packed)) {
-    packed.forEach((column, index) => {
-      for (const card of column) settingsCols[index].append(card);
+  const layout = () => {
+    if (!cards) {
+      const all = [...view.querySelectorAll(":scope > .card")];
+      cards = all.filter((card) => !card.classList.contains("card-wide"));
+      wideCards = all.filter((card) => card.classList.contains("card-wide"));
+      if (cards.length === 0) return;
+    }
+    const width = view.clientWidth;
+    if (width <= 0) return;
+    const total = cardColumnCount(width, minCardWidth, maxColumns);
+    // Repack only when the column count changes (initial layout or
+    // breakpoint), never when a card expands or collapses: moving a card
+    // between columns would shift the page under the operator while they are
+    // reading it.
+    if (total === columnTotal && cols.length === total) return;
+    view.style.setProperty("--card-columns", String(total));
+    const columns = Array.from({ length: total }, () => {
+      const column = document.createElement("div");
+      column.className = columnClass;
+      return column;
     });
-  }
-  if (snapshot) redrawExpandedCard();
+    // Place the cards in the new tracks first so their heights are measured at
+    // the width they will actually get, not at the previous breakpoint's width.
+    cards.forEach((card, index) => {
+      columns[index % total].append(card);
+    });
+    view.replaceChildren(...columns, ...wideCards);
+    cols = columns;
+    columnTotal = total;
+
+    const heights = cards.map(
+      (card) => card.getBoundingClientRect().height + CARD_GAP_PX,
+    );
+    const packed = packCards(cards, heights, total);
+    const current = cols.map((column) => [...column.children]);
+    if (!sameColumns(current, packed)) {
+      packed.forEach((column, index) => {
+        for (const card of column) cols[index].append(card);
+      });
+    }
+    if (snapshot) redrawExpandedCard();
+  };
+
+  const schedule = () => {
+    if (frame) return;
+    frame = requestAnimationFrame(() => {
+      frame = 0;
+      if (!view.classList.contains("hidden")) layout();
+    });
+  };
+
+  const setup = () => {
+    layout();
+    if (typeof ResizeObserver === "function") {
+      const observer = new ResizeObserver(schedule);
+      observer.observe(view);
+    }
+    window.addEventListener("resize", schedule);
+  };
+
+  return { layout, schedule, setup };
 }
 
-function scheduleSettingsLayout() {
-  if (settingsLayoutFrame) return;
-  settingsLayoutFrame = requestAnimationFrame(() => {
-    settingsLayoutFrame = 0;
-    if (settingsVisible()) layoutSettingsCards();
-  });
-}
+const settingsLayout = createCardLayout({
+  view: ui.settingsView,
+  columnClass: "settings-col",
+  minCardWidth: SETTINGS_MIN_CARD_WIDTH,
+  maxColumns: CARD_MAX_COLUMNS,
+});
+const driveLayout = createCardLayout({
+  view: ui.driveView,
+  columnClass: "drive-col",
+  minCardWidth: DRIVE_MIN_CARD_WIDTH,
+  maxColumns: 2,
+});
 
-function setupSettingsLayout() {
-  layoutSettingsCards();
-  if (typeof ResizeObserver === "function") {
-    const observer = new ResizeObserver(scheduleSettingsLayout);
-    observer.observe(ui.settingsView);
-  }
-  window.addEventListener("resize", scheduleSettingsLayout);
-}
+function layoutSettingsCards() { settingsLayout.layout(); }
+function scheduleSettingsLayout() { settingsLayout.schedule(); }
+function setupSettingsLayout() { settingsLayout.setup(); }
+function layoutDriveCards() { driveLayout.layout(); }
+function setupDriveLayout() { driveLayout.setup(); }
 
 // ------------------------------------------------------------------ events
 
