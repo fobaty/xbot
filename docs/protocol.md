@@ -353,9 +353,8 @@ capture runs while balancing and averages only the samples where both wheel
 commands stay below 5 % of full scale and the pitch rate stays below 8 °/s, so
 the recorded angle is the stance the controller is already balancing with
 almost no correction. A window with fewer than 10 such samples is rejected.
-After every arm enters `BALANCE`, the firmware requests one auto capture as
-soon as `arm_settle_ms` ends; heartbeat and repeated ARM frames never restart
-it.
+After every arm enters `BALANCE`, the effective trim stays unchanged; the
+firmware no longer requests an auto capture when `arm_settle_ms` ends.
 
 HOME_BASE payload:
 
@@ -626,10 +625,9 @@ is not cancelled by an idle transmitter while the console holds authority.
 Every balance session starts with both wheel commands held at zero for
 `[control] arm_settle_ms`: the mainboard enables its bridges only while both
 commanded speeds are below 50 units, so moving straight from `IDLE` to a live
-command would leave the motors disabled. As soon as the settle ends, the
-firmware requests one auto home capture for that armed session. Leaving
-`BALANCE` clears the controller state so a later session cannot inherit
-accumulated integral.
+command would leave the motors disabled. The firmware does not request an auto
+home capture when the settle ends. Leaving `BALANCE` clears the controller
+state so a later session cannot inherit accumulated integral.
 
 `MOTOR` is a bench-only open-loop test, not arming: it is refused unless the
 firmware is `IDLE`, operator consent is on, an IMU sample newer than

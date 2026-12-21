@@ -380,12 +380,12 @@ step 5 records why the integral is gated that way.
      `Calibrate manual home`. The card shows the current trim, the compiled
      `robot.toml` baseline and their deviation; the captured value lasts until
      the Pico reboots.
-   - **Web console, auto.** There is no mode selector: after every accepted arm
-     enters `BALANCE`, the firmware waits for `arm_settle_ms` and requests one
-     automatic capture for that session. It averages only the passes with less
-     than 5 % wheel correction and a slow pitch rate, and rejects a window with
-     fewer than 10 such samples. This fine-tunes a working home; it cannot
-     replace manual home when the compiled trim is far off.
+   - **Automatic capture after ARM is disabled.** Arming leaves the effective
+     trim unchanged, so request manual home again or restore the compiled
+     baseline if it is wrong. An explicit auto capture request while balancing
+     still averages only the passes with less than 5 % wheel correction and a
+     slow pitch rate, and rejects a window with fewer than 10 such samples. It
+     cannot replace manual home when the compiled trim is far off.
    - **Back to the compiled value.** Press `Restore robot.toml trim` under
      `Manual home calibration` while in `IDLE` with the motors off. This drops
      the RAM capture without a reboot, which is the quickest way out of a bad

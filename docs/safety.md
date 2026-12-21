@@ -62,9 +62,9 @@ Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
 `BALANCE` and keeps only the samples where both wheel commands stay below 5 % of
 full scale and the pitch rate below 8 °/s, so it records the stance the
 controller already balances with almost no correction; fewer than 10 such
-samples is a rejection. Every accepted arm runs one automatic auto capture
-after `arm_settle_ms`, so a stale compiled trim is corrected while balancing
-without waiting on a heartbeat or a web click. Neither mode overrides the tilt
+samples is a rejection. Arming does not start an automatic capture, so the
+effective trim stays at the last manual capture or compiled baseline until the
+operator requests one. Neither mode overrides the tilt
 limit, and an arm, disarm, tilt cutoff, E-stop or watchdog event cancels a
 capture in progress.
 
