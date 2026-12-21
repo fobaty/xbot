@@ -34,12 +34,19 @@ test fixture can supply substitutes.
 | `still_command` | `"rpicam-still"` | One-shot still capture binary |
 | `video_command` | `"rpicam-vid"` | Live MJPEG capture binary |
 | `directory` | `"/var/lib/xbot/recordings/camera"` | Absolute snapshot directory |
+| `rotation` | `0` | Default capture rotation in degrees, `0` or `180` |
 | `max_files` | `256` | Newest snapshot JPEGs retained (1–1024) |
 | `max_total_mb` | `128` | Total snapshot size retained (1–4096 MB) |
 
 When `enabled = true` the config parser rejects an empty device or command, a
-relative directory and out-of-range quotas. When disabled, the commands and
-directory are never touched.
+relative directory, a rotation other than `0` or `180`, and out-of-range
+quotas. When disabled, the commands and directory are never touched.
+
+The operator can flip the orientation from the page. The choice is stored as
+`.camera-orientation.json` in `directory`; when that file exists it overrides
+`rotation` from `mission.toml`, so the setting survives a service restart. It
+is passed to `rpicam-still` and `rpicam-vid` as `--rotation 180` only when the
+capture is flipped; at `0` no flag is passed.
 
 `robot.toml [camera]` holds compile-time numbers read by the mission service
 `build.rs`:
@@ -77,6 +84,9 @@ device.
 Stopping is explicit and automatic:
 
 - `POST /api/camera/stop` kills the stream process and clears activation.
+- Changing rotation persists the choice and restarts an active stream so the
+  new orientation applies immediately; no process starts if the camera was
+  idle.
 - The browser stops the stream and posts stop when leaving the Drive view,
   opening Settings, logging out, or hiding the tab; this releases the viewer
   slot so the partner process ends.
@@ -134,6 +144,7 @@ one. A disabled camera returns `503` on action routes while status still reports
 | `GET` | `/api/camera` | Status: enabled, state, viewers, geometry, frames, errors, advisory |
 | `POST` | `/api/camera/start` | Lazily starts the live stream process |
 | `POST` | `/api/camera/stop` | Stops the stream process |
+| `POST` | `/api/camera/rotation` | Sets persisted rotation (`0` or `180`), restarts active stream |
 | `GET` | `/api/camera/stream.mjpg` | Live `multipart/x-mixed-replace` MJPEG stream |
 | `POST` | `/api/camera/snapshot` | Captures and saves one snapshot, returns its info |
 | `GET` | `/api/camera/snapshots` | Bounded list of saved snapshots, newest first |
@@ -142,21 +153,26 @@ one. A disabled camera returns `503` on action routes while status still reports
 
 ## 7. Dashboard and Settings
 
-The Drive view has a Camera card: activate/stop button, live MJPEG image,
-snapshot button, last-snapshot link, advisory state and error text. The Settings
-view has a Camera snapshots card: status, format, stream state, advisory,
-storage directory, refresh, snapshot button and the snapshot/event library with
-thumbnail, event text, view and delete. Both views poll status; the snapshot
-list refreshes only while Settings is open or after a save/delete.
+The Drive view places the Camera card beside the joystick, replacing the
+Navigation card in the top row: activate/stop button, live MJPEG image,
+snapshot button, rotate 180° button, last-snapshot link, orientation row,
+advisory state and error text. Navigation follows the sensor cards. The
+Settings view has a Camera snapshots card: status, format, stream state,
+orientation row and rotate button, advisory, storage directory, refresh,
+snapshot button and the snapshot/event library with thumbnail, event text, view
+and delete. Both views poll status; the snapshot list refreshes only while
+Settings is open or after a save/delete. Rotating while the stream is live
+reconnects the preview to the restarted capture process.
 
 ## 8. Verification status
 
 Host tests cover config defaults and validation, lazy construction with fake
 commands, MJPEG framing and chunked input, stream activation/subscription and
-stop, snapshots reusing a live frame, quota pruning, event snapshot cooldown,
-snapshot name validation, advisory classification and session auth on every
-camera route. Tests use a fake executable script and an embedded JPEG fixture
-because no camera is present in the build environment.
+stop, rotation persistence, command flags and live restart, snapshots reusing
+a live frame, quota pruning, event snapshot cooldown, snapshot name validation,
+advisory classification and session auth on every camera route. Tests use a
+fake executable script and an embedded JPEG fixture because no camera is
+present in the build environment.
 
 On-hardware C1–C4 verification, H.264/WebRTC streaming, explicit bounded video
 recording and CPU/thermal/latency measurements remain open. Fit the camera and

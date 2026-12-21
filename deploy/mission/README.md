@@ -246,6 +246,7 @@ device = "0"
 still_command = "rpicam-still"
 video_command = "rpicam-vid"
 directory = "/var/lib/xbot/recordings/camera"
+rotation = 0
 ```
 
 Fit a CSI camera (22-pin connector; 15-pin modules use the adapter cable),
@@ -253,9 +254,11 @@ install `rpicam-apps`, then set `enabled = true` in `/etc/xbot/mission.toml`
 and restart `xbot-mission`. With it enabled, the Drive view's Camera card
 activates an MJPEG stream only on request and stops it when the card is
 stopped, the view is left, the page is hidden or logged out, or no viewer
-remains for the idle timeout. Manual snapshots and warn/error mission-event
-snapshots share `/var/lib/xbot/recordings/camera` and are pruned to
-`max_files` and `max_total_mb` (`256` and `128` unless overridden). Geometry,
+remains for the idle timeout. The Rotate 180° button flips the image live and
+saves the choice in `.camera-orientation.json` under the camera directory.
+Manual snapshots and warn/error mission-event snapshots share
+`/var/lib/xbot/recordings/camera` and are pruned to `max_files` and
+`max_total_mb` (`256` and `128` unless overridden). Geometry,
 frame rate, JPEG quality, timeouts, advisory thresholds and the event cooldown
 come from `robot.toml [camera]` and need a rebuild to change. Advisory vision
 is a frame-difference cue only and never drives control or safety. No

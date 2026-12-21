@@ -158,6 +158,8 @@ pub struct CameraConfig {
     pub video_command: String,
     #[serde(default = "default_camera_directory")]
     pub directory: PathBuf,
+    #[serde(default = "default_camera_rotation")]
+    pub rotation: u16,
     #[serde(default = "default_camera_max_files")]
     pub max_files: u32,
     #[serde(default = "default_camera_max_total_mb")]
@@ -180,6 +182,10 @@ fn default_camera_directory() -> PathBuf {
     PathBuf::from("/var/lib/xbot/recordings/camera")
 }
 
+fn default_camera_rotation() -> u16 {
+    0
+}
+
 fn default_camera_max_files() -> u32 {
     256
 }
@@ -196,6 +202,7 @@ impl Default for CameraConfig {
             still_command: default_camera_still_command(),
             video_command: default_camera_video_command(),
             directory: default_camera_directory(),
+            rotation: default_camera_rotation(),
             max_files: default_camera_max_files(),
             max_total_mb: default_camera_max_total_mb(),
         }
@@ -466,6 +473,9 @@ impl Config {
             if !self.camera.directory.is_absolute() {
                 return Err("[camera] directory must be an absolute path".to_owned());
             }
+            if !matches!(self.camera.rotation, 0 | 180) {
+                return Err("[camera] rotation must be 0 or 180".to_owned());
+            }
             if !(1..=1_024).contains(&self.camera.max_files) {
                 return Err("[camera] max_files must be in 1..=1024".to_owned());
             }
@@ -634,6 +644,7 @@ name = "XBOT bench"
             config.camera.directory,
             PathBuf::from("/var/lib/xbot/recordings/camera")
         );
+        assert_eq!(config.camera.rotation, 0);
     }
 
     #[test]
@@ -662,6 +673,10 @@ name = "XBOT bench"
         let text = format!("{}\n[camera]\nenabled = true\nmax_files = 0\n", sample());
         let error = Config::parse(&text).unwrap_err();
         assert!(error.contains("[camera] max_files"), "{error}");
+
+        let text = format!("{}\n[camera]\nenabled = true\nrotation = 90\n", sample());
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[camera] rotation"), "{error}");
     }
 
     #[test]

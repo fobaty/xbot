@@ -63,6 +63,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/camera/start", post(camera_start))
         .route("/api/camera/stop", post(camera_stop))
         .route("/api/camera/stream.mjpg", get(camera_stream))
+        .route("/api/camera/rotation", post(camera_rotation))
         .route("/api/camera/snapshot", post(camera_snapshot))
         .route("/api/camera/snapshots", get(camera_snapshots))
         .route("/api/camera/snapshots/:name", get(camera_snapshot_file))
@@ -374,6 +375,12 @@ mod tests {
             camera_start(State(state.clone()), HeaderMap::new()).await,
             camera_stop(State(state.clone()), HeaderMap::new()).await,
             camera_stream(State(state.clone()), HeaderMap::new()).await,
+            camera_rotation(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(CameraRotationRequest { rotation: 180 }),
+            )
+            .await,
             camera_snapshot(State(state.clone()), HeaderMap::new()).await,
             camera_snapshots(State(state.clone()), HeaderMap::new()).await,
             camera_snapshot_file(
@@ -416,6 +423,12 @@ mod tests {
             camera_start(State(state.clone()), session()).await,
             camera_stop(State(state.clone()), session()).await,
             camera_stream(State(state.clone()), session()).await,
+            camera_rotation(
+                State(state.clone()),
+                session(),
+                Json(CameraRotationRequest { rotation: 180 }),
+            )
+            .await,
             camera_snapshot(State(state.clone()), session()).await,
             camera_snapshots(State(state.clone()), session()).await,
             camera_snapshot_file(
@@ -948,6 +961,25 @@ async fn camera_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap)
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
     match state.camera.deactivate().await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => camera_failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct CameraRotationRequest {
+    rotation: u16,
+}
+
+async fn camera_rotation(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<CameraRotationRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.camera.set_rotation(request.rotation).await {
         Ok(status) => Json(status).into_response(),
         Err(error) => camera_failure(error),
     }

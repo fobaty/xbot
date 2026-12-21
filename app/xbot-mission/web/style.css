@@ -156,19 +156,19 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
   align-items: start;
 }
 
-/* Two columns from tablet width up. Drive and the navigation map share the top
-   rows because both are tall; the short cards pair below them so no column ends
-   in a tall hole. The sensor strip spans the width between them, and the log
+/* Two columns from tablet width up. Drive and the live camera share the top
+   rows so the operator watches the stream while holding the joystick. The
+   sensor strip spans the width below them, navigation follows, and the log
    closes the page last. */
 @media (min-width: 900px) {
   .grid {
     grid-template-columns: minmax(0, 1.08fr) minmax(0, 1fr);
     grid-template-areas:
-      "drive  nav"
-      "drive  nav"
+      "drive  camera"
+      "drive  camera"
       "tof    tof"
       "lidar  lidar"
-      "camera camera"
+      "nav    nav"
       "log    log";
   }
   .control-card { grid-area: drive; align-content: start; }

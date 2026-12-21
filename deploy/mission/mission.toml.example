@@ -59,7 +59,10 @@ video_command = "rpicam-vid"
 # Manual and event snapshots share this directory and are pruned to the newest
 # max_files and max_total_mb. Event snapshots are taken on warn/error mission
 # events with a cooldown from robot.toml [camera]; no continuous recording.
+# Runtime orientation from the page is stored here as .camera-orientation.json
+# and overrides this default.
 directory = "/var/lib/xbot/recordings/camera"
+rotation = 0
 max_files = 256
 max_total_mb = 128
 

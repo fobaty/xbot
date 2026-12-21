@@ -247,6 +247,8 @@ const ui = {
   cameraPlaceholder: el("camera-placeholder"),
   cameraToggle: el("camera-toggle"),
   cameraSnapshot: el("camera-snapshot"),
+  cameraRotate: el("camera-rotate"),
+  cameraRotation: el("camera-rotation"),
   cameraLastSnapshot: el("camera-last-snapshot"),
   cameraActionStatus: el("camera-action-status"),
   cameraAdvisory: el("camera-advisory"),
@@ -258,9 +260,11 @@ const ui = {
   cameraSettingsDevice: el("camera-settings-device"),
   cameraSettingsFormat: el("camera-settings-format"),
   cameraSettingsStream: el("camera-settings-stream"),
+  cameraSettingsRotation: el("camera-settings-rotation"),
   cameraSettingsAdvisory: el("camera-settings-advisory"),
   cameraSettingsStorage: el("camera-settings-storage"),
   cameraSettingsSnapshot: el("camera-settings-snapshot"),
+  cameraSettingsRotate: el("camera-settings-rotate"),
   cameraSettingsRefresh: el("camera-settings-refresh"),
   cameraSettingsStatus: el("camera-settings-status"),
   cameraSnapshotsStatus: el("camera-snapshots-status"),
@@ -339,6 +343,7 @@ let audioInFlight = false;
 let audioRecording = false;
 let cameraPollInFlight = false;
 let cameraBusy = false;
+let cameraRotationBusy = false;
 let cameraSnapshotBusy = false;
 let cameraPreviewActive = false;
 let cameraSnapshotsInFlight = null;
@@ -3801,7 +3806,9 @@ function bindEvents() {
   ui.audioRecord.addEventListener("click", recordClip);
   ui.cameraToggle.addEventListener("click", toggleCamera);
   ui.cameraSnapshot.addEventListener("click", takeCameraSnapshot);
+  ui.cameraRotate.addEventListener("click", flipCameraRotation);
   ui.cameraSettingsSnapshot.addEventListener("click", takeCameraSnapshot);
+  ui.cameraSettingsRotate.addEventListener("click", flipCameraRotation);
   ui.cameraSettingsRefresh.addEventListener("click", refreshCameraSnapshots);
   ui.cameraSnapshotList.addEventListener("click", handleCameraSnapshotAction);
   ui.cameraStream.addEventListener("load", () => {
@@ -4566,10 +4573,15 @@ function renderCamera(data) {
     ui.cameraPlaceholder.classList.add("hidden");
   }
 
+  const rotation = Number(data.rotation) === 180 ? 180 : 0;
+  ui.cameraRotation.textContent = enabled ? `${rotation}°` : "--";
+  ui.cameraSettingsRotation.textContent = enabled ? `${rotation}°` : "--";
   ui.cameraToggle.disabled = !enabled || cameraBusy;
   ui.cameraToggle.textContent = cameraPreviewActive ? "Stop camera" : "Activate camera";
   ui.cameraSnapshot.disabled = !enabled || cameraSnapshotBusy;
+  ui.cameraRotate.disabled = !enabled || cameraRotationBusy;
   ui.cameraSettingsSnapshot.disabled = !enabled || cameraSnapshotBusy;
+  ui.cameraSettingsRotate.disabled = !enabled || cameraRotationBusy;
   ui.cameraSettingsRefresh.disabled = !enabled || Boolean(cameraSnapshotsInFlight);
   ui.cameraAdvisory.textContent = formatAdvisory(data.advisory);
   ui.cameraAdvisory.title = "Advisory only: never feeds control or safety";
@@ -4636,6 +4648,50 @@ async function toggleCamera() {
     }
   } finally {
     cameraBusy = false;
+    if (cameraData) renderCamera(cameraData);
+  }
+}
+
+async function flipCameraRotation() {
+  if (!loggedIn || cameraRotationBusy || !cameraData) return;
+  const current = Number(cameraData.rotation) === 180 ? 180 : 0;
+  const next = current === 180 ? 0 : 180;
+  const primary = settingsVisible() ? ui.cameraSettingsStatus : ui.cameraActionStatus;
+  const secondary = settingsVisible() ? ui.cameraActionStatus : ui.cameraSettingsStatus;
+  const preview = cameraPreviewActive;
+  cameraRotationBusy = true;
+  renderCamera(cameraData);
+  const pending = `rotating to ${next}°…`;
+  primary.textContent = pending;
+  primary.className = "muted small warn-text";
+  secondary.textContent = pending;
+  secondary.className = "muted small warn-text";
+  try {
+    if (preview) stopCameraPreview(false);
+    const data = await api("/api/camera/rotation", {
+      method: "POST",
+      body: JSON.stringify({ rotation: next }),
+    });
+    cameraData = data;
+    if (preview && data.activated && data.state === "streaming") {
+      startCameraPreview();
+    }
+    renderCamera(data);
+    const message = `orientation ${Number(data.rotation) === 180 ? 180 : 0}°`;
+    primary.textContent = message;
+    primary.className = "muted small good-text";
+    secondary.textContent = message;
+    secondary.className = "muted small good-text";
+  } catch (error) {
+    if (preview && cameraData && cameraData.activated) startCameraPreview();
+    if (error.message !== "unauthorized") {
+      primary.textContent = error.message;
+      primary.className = "muted small bad-text";
+      secondary.textContent = error.message;
+      secondary.className = "muted small bad-text";
+    }
+  } finally {
+    cameraRotationBusy = false;
     if (cameraData) renderCamera(cameraData);
   }
 }

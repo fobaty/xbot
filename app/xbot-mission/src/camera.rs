@@ -40,6 +40,8 @@ const SIDE_CAR_SUFFIX: &str = ".json";
 const SNAPSHOT_PREFIX: &str = "snap-";
 const EVENT_PREFIX: &str = "event-";
 const SNAPSHOT_SUFFIX: &str = ".jpg";
+const ORIENTATION_FILE: &str = ".camera-orientation.json";
+const ORIENTATION_TEMP: &str = ".camera-orientation.tmp";
 
 static SNAPSHOT_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -56,6 +58,7 @@ pub struct CameraStatus {
     pub height: u32,
     pub fps: u32,
     pub quality: u8,
+    pub rotation: u16,
     pub directory: Option<String>,
     pub frames: u64,
     pub last_frame_age_ms: Option<u64>,
@@ -152,6 +155,7 @@ struct Inner {
 struct Status {
     state: CameraState,
     activated: bool,
+    rotation: u16,
     last_error: Option<String>,
     storage_error: Option<String>,
     advisory_state: VisionState,
@@ -203,6 +207,11 @@ impl Camera {
         } else {
             CameraState::Disabled
         };
+        let rotation = if enabled {
+            load_rotation(&config.directory, config.rotation)
+        } else {
+            config.rotation
+        };
         Arc::new(Self {
             inner: Arc::new(Inner {
                 config: config.clone(),
@@ -210,6 +219,7 @@ impl Camera {
                 status: StdRwLock::new(Status {
                     state,
                     activated: false,
+                    rotation,
                     last_error: None,
                     storage_error: None,
                     advisory_state: VisionState::Idle,
@@ -263,6 +273,7 @@ impl Camera {
             height: CAMERA_HEIGHT,
             fps: CAMERA_FPS,
             quality: CAMERA_JPEG_QUALITY,
+            rotation: status.rotation,
             directory: inner
                 .enabled
                 .then(|| inner.config.directory.display().to_string()),
@@ -296,6 +307,49 @@ impl Camera {
         }
         write_std(&self.inner.status).activated = false;
         self.stop_runtime().await;
+        Ok(self.status())
+    }
+
+    /// Sets the capture rotation to 0 or 180 degrees and persists the choice
+    /// next to the snapshots. An active stream is restarted so the new
+    /// orientation applies immediately; no capture process runs otherwise.
+    pub async fn set_rotation(
+        self: &Arc<Self>,
+        rotation: u16,
+    ) -> Result<CameraStatus, CameraError> {
+        if !self.inner.enabled {
+            return Err(CameraError::Disabled);
+        }
+        if !matches!(rotation, 0 | 180) {
+            return Err(CameraError::Invalid(
+                "rotation must be 0 or 180 degrees".to_owned(),
+            ));
+        }
+        let current = read_std(&self.inner.status).rotation;
+        if current == rotation {
+            return Ok(self.status());
+        }
+        persist_rotation(&self.inner.config.directory, rotation)
+            .await
+            .map_err(|error| {
+                CameraError::Unavailable(format!("cannot save camera orientation: {error}"))
+            })?;
+        let was_active = {
+            let mut status = write_std(&self.inner.status);
+            status.rotation = rotation;
+            status.activated
+        };
+        if self.is_stream_running().await {
+            self.stop_runtime().await;
+            if was_active {
+                write_std(&self.inner.status).activated = true;
+                if let Err(error) = self.ensure_runtime().await {
+                    let mut status = write_std(&self.inner.status);
+                    status.activated = false;
+                    return Err(error);
+                }
+            }
+        }
         Ok(self.status())
     }
 
@@ -411,7 +465,8 @@ impl Camera {
         if self.is_stream_running().await {
             return self.wait_latest().await;
         }
-        run_still(&self.inner.config).await
+        let rotation = read_std(&self.inner.status).rotation;
+        run_still(&self.inner.config, rotation).await
     }
 
     async fn wait_latest(&self) -> Result<Vec<u8>, CameraError> {
@@ -601,10 +656,60 @@ fn part(frame: &[u8]) -> Bytes {
     Bytes::from(bytes)
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+struct Orientation {
+    rotation: u16,
+}
+
+impl Orientation {
+    fn valid(self) -> bool {
+        matches!(self.rotation, 0 | 180)
+    }
+}
+
+fn load_rotation(directory: &Path, fallback: u16) -> u16 {
+    let path = directory.join(ORIENTATION_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return fallback,
+        Err(error) => {
+            log::warn!(
+                "cannot read {}: {error}; using rotation {fallback}",
+                path.display()
+            );
+            return fallback;
+        }
+    };
+    match serde_json::from_slice::<Orientation>(&bytes) {
+        Ok(orientation) if orientation.valid() => orientation.rotation,
+        Ok(orientation) => {
+            log::warn!(
+                "ignoring invalid camera rotation {} in {}",
+                orientation.rotation,
+                path.display()
+            );
+            fallback
+        }
+        Err(error) => {
+            log::warn!("ignoring invalid {}: {error}", path.display());
+            fallback
+        }
+    }
+}
+
+async fn persist_rotation(directory: &Path, rotation: u16) -> std::io::Result<()> {
+    tokio::fs::create_dir_all(directory).await?;
+    let body = serde_json::to_vec(&Orientation { rotation }).map_err(std::io::Error::other)?;
+    let temp = directory.join(ORIENTATION_TEMP);
+    tokio::fs::write(&temp, body).await?;
+    tokio::fs::rename(&temp, directory.join(ORIENTATION_FILE)).await
+}
+
 async fn spawn_stream(
     inner: &Inner,
 ) -> Result<(Child, broadcast::Sender<Arc<Vec<u8>>>, watch::Sender<bool>), String> {
     let config = &inner.config;
+    let rotation = read_std(&inner.status).rotation;
     let mut command = Command::new(&config.video_command);
     command
         .arg("--camera")
@@ -619,7 +724,11 @@ async fn spawn_stream(
         .arg("mjpeg")
         .arg("--quality")
         .arg(CAMERA_JPEG_QUALITY.to_string())
-        .arg("--nopreview")
+        .arg("--nopreview");
+    if rotation == 180 {
+        command.arg("--rotation").arg("180");
+    }
+    command
         .arg("--timeout")
         .arg("0")
         .arg("--inline")
@@ -768,7 +877,7 @@ async fn drain_stderr(mut stderr: tokio::process::ChildStderr, tail: Arc<StdMute
     }
 }
 
-async fn run_still(config: &CameraConfig) -> Result<Vec<u8>, CameraError> {
+async fn run_still(config: &CameraConfig, rotation: u16) -> Result<Vec<u8>, CameraError> {
     let mut command = Command::new(&config.still_command);
     command
         .arg("--camera")
@@ -779,7 +888,11 @@ async fn run_still(config: &CameraConfig) -> Result<Vec<u8>, CameraError> {
         .arg(CAMERA_HEIGHT.to_string())
         .arg("--quality")
         .arg(CAMERA_JPEG_QUALITY.to_string())
-        .arg("--nopreview")
+        .arg("--nopreview");
+    if rotation == 180 {
+        command.arg("--rotation").arg("180");
+    }
+    command
         .arg("--timeout")
         .arg("100")
         .arg("--output")
@@ -1191,6 +1304,7 @@ EBAQEBD/3QAEAAL/2gAMAwEAAhEDEQA/APl+iiivcPHPqyiiiv5DP6kP/9D5fooor3Dxz6sooor+Qz+p
             still_command: still.to_owned(),
             video_command: video.to_owned(),
             directory: directory.to_path_buf(),
+            rotation: 0,
             max_files: 8,
             max_total_mb: 4,
         }
@@ -1402,6 +1516,87 @@ EBAQEBD/3QAEAAL/2gAMAwEAAhEDEQA/APl+iiivcPHPqyiiiv5DP6kP/9D5fooor3Dxz6sooor+Qz+p
             .filter(|item| item.kind == "event")
             .count();
         assert_eq!(events, 1, "cooldown must collapse the burst");
+    }
+
+    #[tokio::test]
+    async fn rotation_persists_restarts_stream_and_reaches_capture_commands() {
+        let directory = scratch("rotation");
+        let fixture = directory.join("fixture.jpg");
+        std::fs::write(&fixture, fixture_jpeg()).unwrap();
+        let still_args = directory.join("still-args");
+        let video_args = directory.join("video-args");
+        let still = script(
+            &directory,
+            "still.sh",
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'; cat '{}'",
+                still_args.display(),
+                fixture.display()
+            ),
+        );
+        let video = script(
+            &directory,
+            "video.sh",
+            &format!(
+                "printf '%s\\n' \"$@\" >> '{}'; cat '{}'; sleep 30",
+                video_args.display(),
+                fixture.display()
+            ),
+        );
+        let output = scratch("rotation-out");
+        let camera = Arc::new(Camera::start(&config(&output, &still, &video)));
+        assert_eq!(camera.status().rotation, 0);
+        assert!(matches!(
+            camera.set_rotation(90).await,
+            Err(CameraError::Invalid(_))
+        ));
+        assert_eq!(camera.status().rotation, 0);
+
+        let status = camera.set_rotation(180).await.expect("rotate");
+        assert_eq!(status.rotation, 180);
+        assert_eq!(load_rotation(&output, 0), 180);
+        let saved: Orientation =
+            serde_json::from_slice(&std::fs::read(output.join(ORIENTATION_FILE)).unwrap()).unwrap();
+        assert_eq!(saved.rotation, 180);
+
+        let snapshot = camera.snapshot().await.expect("snapshot");
+        assert!(snapshot.bytes > 0);
+        let args = std::fs::read_to_string(&still_args).unwrap();
+        assert!(args.lines().any(|arg| arg == "--rotation"), "{args}");
+        assert!(args.lines().any(|arg| arg == "180"), "{args}");
+
+        camera.activate().await.expect("activate");
+        let mut first = String::new();
+        for _ in 0..40 {
+            first = std::fs::read_to_string(&video_args).unwrap_or_default();
+            if first.contains("--rotation") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert!(first.contains("--rotation"), "{first}");
+        assert!(first.contains("180"), "{first}");
+
+        let status = camera.set_rotation(0).await.expect("rotate back");
+        assert_eq!(status.rotation, 0);
+        assert_eq!(status.state, CameraState::Streaming);
+        assert!(status.activated);
+        let mut restarted = String::new();
+        for _ in 0..60 {
+            restarted = std::fs::read_to_string(&video_args).unwrap_or_default();
+            if restarted.matches("--camera").count() >= 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let invocations: Vec<&str> = restarted.split("--camera").skip(1).collect();
+        assert_eq!(invocations.len(), 2, "{restarted}");
+        assert!(invocations[0].contains("--rotation"), "{restarted}");
+        assert!(!invocations[1].contains("--rotation"), "{restarted}");
+        camera.deactivate().await.unwrap();
+
+        let reopened = Camera::start(&config(&output, &still, &video));
+        assert_eq!(reopened.status().rotation, 0);
     }
 
     #[tokio::test]
