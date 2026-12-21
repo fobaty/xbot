@@ -184,8 +184,6 @@ fn main() {
     let max_valid_mm: u32 = tof_integer("max_valid_mm");
     let release_hold_ms: u32 = tof_integer("release_hold_ms");
     let stale_ms: u32 = tof_integer("stale_ms");
-    let reaction_ms: u32 = tof_integer("reaction_ms");
-    let brake_decel_mm_s2: u32 = tof_integer("brake_decel_mm_s2");
     let zone_raw = get("tof", "zone_mask");
     let zone_mask: u64 = zone_raw
         .parse()
@@ -215,12 +213,6 @@ fn main() {
         "pub const TOF_RELEASE_HOLD_MS: u32 = {release_hold_ms}u32;\n"
     ));
     output.push_str(&format!("pub const TOF_STALE_MS: u32 = {stale_ms}u32;\n"));
-    output.push_str(&format!(
-        "pub const TOF_REACTION_MS: u32 = {reaction_ms}u32;\n"
-    ));
-    output.push_str(&format!(
-        "pub const TOF_BRAKE_DECEL_MM_S2: u32 = {brake_decel_mm_s2}u32;\n"
-    ));
     output.push_str(&format!("pub const TOF_ZONE_MASK: u64 = {zone_mask}u64;\n"));
 
     // Motion LED indication. The numbers stay tunable from `robot.toml`, and

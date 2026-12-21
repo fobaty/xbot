@@ -873,18 +873,10 @@ impl RuntimeState {
     /// Applies the stop-only forward assist to an arbitrated setpoint.
     ///
     /// The gate runs on the same update as the controller, so the release hold
-    /// is measured in controller steps. The measured forward speed widens the
-    /// approach zone so the controller starts braking earlier. A stale or
-    /// missing frame opens the gate: losing the assist must not stop a balancing
-    /// robot. `enabled = false` keeps evaluating the zones for telemetry but
-    /// returns the setpoint as is.
-    pub fn gate_setpoint(
-        &mut self,
-        config: &RobotConfig,
-        throttle: f32,
-        steer: f32,
-        forward_speed_rpm: f32,
-    ) -> (f32, f32) {
+    /// is measured in controller steps. A stale or missing frame opens the gate:
+    /// losing the assist must not stop a balancing robot. `enabled = false`
+    /// keeps evaluating the zones for telemetry but returns the setpoint as is.
+    pub fn gate_setpoint(&mut self, config: &RobotConfig, throttle: f32, steer: f32) -> (f32, f32) {
         let now = now_ms();
         let zones = self.tof_zones;
         let age = zones.map(|_| now.wrapping_sub(self.last_tof_ms));
@@ -893,8 +885,6 @@ impl RuntimeState {
             age,
             now,
             &config.tof.gate,
-            forward_speed_rpm,
-            config.wheel_radius_m,
         );
         self.tof_distance_mm = decision.distance_mm;
         self.tof_blocked = decision.blocked && config.tof.enabled;

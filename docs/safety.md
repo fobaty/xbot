@@ -135,17 +135,11 @@ pack disconnect remains the only emergency path.
 ## Forward obstacle assist
 
 The forward ToF is an assist, not a safety-rated interlock. While a fresh frame
-shows a masked zone at or below the stop distance, the balance task clamps the
-forward component of the arbitrated setpoint to zero. At standstill the stop
-distance is `[tof] stop_mm`; with measured forward wheel speed it starts earlier
-by the distance covered during the frame age plus `reaction_ms` and the braking
-distance `v² / (2 * brake_decel_mm_s2)`. Clamping the forward setpoint makes the
-speed controller's target zero, so it leans back and brakes before the fixed
-margin. The gate only removes forward motion and never commands reverse.
-Steering and reverse stay available so the operator can escape, the bridges stay
-enabled and balancing is never disabled. Forward motion returns only after every
-masked zone stays beyond `clear_mm` for `release_hold_ms`. A reverse, missing or
-non-finite speed measurement falls back to `stop_mm`.
+shows a masked zone at or below `[tof] stop_mm`, the balance task clamps the
+forward component of the arbitrated setpoint to zero. Steering and reverse stay
+available so the operator can escape, the bridges stay enabled and balancing is
+never disabled. Forward motion returns only after every masked zone stays beyond
+`clear_mm` for `release_hold_ms`.
 
 Sensor loss cannot stop the robot: a missing or stale frame (older than
 `[tof] stale_ms`) opens the gate, because losing the assist must not leave a

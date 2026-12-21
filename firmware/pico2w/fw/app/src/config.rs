@@ -66,8 +66,6 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
                 max_valid_mm: TOF_MAX_VALID_MM,
                 release_hold_ms: TOF_RELEASE_HOLD_MS,
                 stale_ms: TOF_STALE_MS,
-                reaction_ms: TOF_REACTION_MS,
-                brake_decel_mm_s2: TOF_BRAKE_DECEL_MM_S2,
                 zone_mask: TOF_ZONE_MASK,
             },
         },

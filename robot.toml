@@ -228,13 +228,10 @@ drive_tilt_limit_deg = 10.0
 
 [tof]
 # Forward obstacle assist (VL53L5CX class, 4x4, I2C0). It is not a safety-rated
-# interlock: while a fresh frame shows a masked zone at or below the stop
-# distance, the balance task removes the forward component of the arbitrated
-# setpoint and the speed controller leans back to brake. With measured forward
-# speed the stop distance starts earlier than `stop_mm` by the reaction and
-# braking lookahead below. It never arms, never raises a limit and never
-# touches reverse or steering. Without a fresh frame the gate opens and the
-# robot behaves exactly as before.
+# interlock: while a fresh frame shows a masked zone at or below `stop_mm`, the
+# balance task removes the forward component of the arbitrated setpoint. It
+# never arms, never raises a limit and never touches reverse or steering.
+# Without a fresh frame the gate opens and the robot behaves exactly as before.
 enabled = true
 # 4x4 zones at 15 Hz. 8x8 would need a chunked mission frame; the forward mask
 # below is the 3 non-floor rows of the 4x4 grid.
@@ -247,12 +244,6 @@ max_valid_mm = 4000
 release_hold_ms = 300
 # At 15 Hz a frame is 67 ms old; three missed frames mean the assist is gone.
 stale_ms = 200
-# Early-braking lookahead, added to the measured frame age: distance covered
-# during reaction_ms plus v^2 / (2 * brake_decel_mm_s2). 600 mm/s^2 is 0.6 m/s^2,
-# below the ~0.8 m/s^2 lean authority near the 0.52 m/s drive cap; tune on the
-# bench with wheels lifted before a powered run.
-reaction_ms = 100
-brake_decel_mm_s2 = 600
 # Zone index = row * 4 + column, row 0 is the top of the frame. 0x0FFF covers
 # rows 0..2 and excludes the floor row (12..15), which sees the ground.
 zone_mask = 4095
