@@ -199,11 +199,12 @@ steering_gain = 0.30
 # degrees, in the telemetry sign. Every IMU pitch is shifted by this value so
 # home reads zero and the tilt guards measure lean from vertical. Leave it
 # commented out until measured: an absent key keeps arming refused.
-# Manual home captured +0.25 deg on the reassembled chassis. That capture is
-# RAM only, so the baseline is written here to survive a Pico reboot; re-measure
-# on the stand after any mechanical change because rotating or resoldering the
-# IMU moves mounting tilt between pitch and roll.
-pitch_trim_deg = 0.25
+# Manual home captured +0.56 deg on the reassembled chassis after BNO055
+# recalibration. That capture is RAM only, so the baseline is written here to
+# survive a Pico reboot; re-measure on the stand after any mechanical change
+# because rotating or resoldering the IMU moves mounting tilt between pitch and
+# roll.
+pitch_trim_deg = 0.56
 # Signed pitch reference at full speed-loop output, i.e. at full throttle, in
 # degrees. Positive means the measured pitch grows when the chassis leans toward
 # the forward wheel direction; flip the sign after the bench push test if the
