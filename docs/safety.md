@@ -40,10 +40,11 @@ the last 4 KiB sector of Pico flash, checked by readback when restored at boot,
 and ignored when missing, corrupt or non-matching so the sensor calibrates
 again. A verified restored profile supplies the accelerometer backing while
 the gyro reaches level 3 and the live accelerometer stays below 3; once live
-accelerometer and gyro both reach level 3, the firmware writes the fresh
-profile over the flash record and clears the restored fallback. A new profile
-is also written to flash when live accelerometer and gyro are both ready and no
-verified profile was restored.
+accelerometer and gyro both reach level 3, the firmware compares the active
+profile with the flash record, keeps the restored fallback when they match, and
+writes only changed offsets over the record while clearing the fallback. A new
+profile is also written to flash when live accelerometer and gyro are both
+ready and no verified profile was restored.
 
 ## Arming authorities
 

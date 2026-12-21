@@ -233,6 +233,14 @@ pub fn decode_profile_record(record: &[u8]) -> Option<[u8; CALIBRATION_PROFILE_L
     Some(profile)
 }
 
+/// Returns whether `active` is already the saved calibration profile.
+pub fn profile_matches_saved(
+    saved: Option<&[u8; CALIBRATION_PROFILE_LEN]>,
+    active: &[u8; CALIBRATION_PROFILE_LEN],
+) -> bool {
+    saved.is_some_and(|saved| saved == active)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -391,5 +399,10 @@ mod tests {
             decode_profile_record(&record[..PROFILE_RECORD_LEN - 1]),
             None
         );
+        assert!(profile_matches_saved(Some(&profile), &profile));
+        assert!(!profile_matches_saved(None, &profile));
+        let mut changed = profile;
+        changed[0] ^= 0x01;
+        assert!(!profile_matches_saved(Some(&profile), &changed));
     }
 }

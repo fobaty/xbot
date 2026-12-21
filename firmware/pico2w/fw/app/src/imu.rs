@@ -19,12 +19,12 @@ use crate::{xinfo, xwarn};
 pub type BoardI2c = EmbassyI2c<'static, I2C1, Async>;
 use xbot_core::error::CoreError;
 use xbot_fw_codec::imu::{
-    decode_calibration, decode_profile_record, decode_sample, encode_profile_record, Calibration,
-    ImuSample, OperationMode, CALIBRATION_PROFILE_LEN, CHIP_ID, FUSION_RUNNING, MODE_CONFIG,
-    MOTION_BURST_LEN, NO_ERROR, PAGE_0, POWER_NORMAL, PROFILE_RECORD_LEN, REG_CALIBRATION_PROFILE,
-    REG_CALIB_STAT, REG_CHIP_ID, REG_GYRO_X_LSB, REG_OPR_MODE, REG_PAGE_ID, REG_PWR_MODE,
-    REG_SYS_ERR, REG_SYS_STAT, REG_SYS_TRIGGER, REG_TEMP, REG_UNIT_SEL, SOFT_RESET,
-    UNIT_SEL_DEFAULT,
+    decode_calibration, decode_profile_record, decode_sample, encode_profile_record,
+    profile_matches_saved, Calibration, ImuSample, OperationMode, CALIBRATION_PROFILE_LEN, CHIP_ID,
+    FUSION_RUNNING, MODE_CONFIG, MOTION_BURST_LEN, NO_ERROR, PAGE_0, POWER_NORMAL,
+    PROFILE_RECORD_LEN, REG_CALIBRATION_PROFILE, REG_CALIB_STAT, REG_CHIP_ID, REG_GYRO_X_LSB,
+    REG_OPR_MODE, REG_PAGE_ID, REG_PWR_MODE, REG_SYS_ERR, REG_SYS_STAT, REG_SYS_TRIGGER, REG_TEMP,
+    REG_UNIT_SEL, SOFT_RESET, UNIT_SEL_DEFAULT,
 };
 
 pub const BOARD_FLASH_SIZE: usize = 4 * 1024 * 1024;
@@ -190,10 +190,20 @@ where
 
         let mut profile_applied = false;
         if let Some(bytes) = profile {
-            for (offset, &byte) in bytes.iter().enumerate() {
-                let register = REG_CALIBRATION_PROFILE.wrapping_add(offset as u8);
-                self.write(register, byte).await?;
-            }
+            // The profile spans a contiguous block starting at 0x55, so write
+            // it as one auto-increment burst like the Bosch profile tooling.
+            // Per-register writes can ACK while the block silently drops bytes
+            // on a sensor whose profile must be restored as a unit.
+            let mut frame = [0u8; 1 + CALIBRATION_PROFILE_LEN];
+            frame[0] = REG_CALIBRATION_PROFILE;
+            frame[1..].copy_from_slice(bytes);
+            with_timeout(
+                Duration::from_millis(I2C_TIMEOUT_MS),
+                self.i2c.write(self.address, &frame),
+            )
+            .await
+            .map_err(|_| Error::Timeout)?
+            .map_err(Error::I2c)?;
             delay.delay_ms(MODE_SETTLE_MS).await;
             let mut readback = [0u8; CALIBRATION_PROFILE_LEN];
             self.read(REG_CALIBRATION_PROFILE, &mut readback).await?;
@@ -306,6 +316,7 @@ pub async fn imu_task(mut i2c: BoardI2c, mut flash: BoardFlash, config: RobotCon
         }
         let mut profile_restored = profile_verified;
         let mut profile_saved = profile_verified;
+        let mut profile_checked = false;
 
         let calibration = announce_ready(&mut sensor, profile_restored).await;
         if let Some(calibration) = calibration {
@@ -317,6 +328,7 @@ pub async fn imu_task(mut i2c: BoardI2c, mut flash: BoardFlash, config: RobotCon
                 &mut saved_profile,
                 &mut profile_restored,
                 &mut profile_saved,
+                &mut profile_checked,
             )
             .await;
             RUNTIME
@@ -356,6 +368,7 @@ pub async fn imu_task(mut i2c: BoardI2c, mut flash: BoardFlash, config: RobotCon
                             &mut saved_profile,
                             &mut profile_restored,
                             &mut profile_saved,
+                            &mut profile_checked,
                         )
                         .await;
                         RUNTIME.lock().await.set_imu_calibration(
@@ -416,11 +429,12 @@ async fn init_until_ready(
 /// `CALIB_STAT` reports the live calibration routine rather than the loaded
 /// offset registers, so its accelerometer level can move between 0 and 3
 /// while a verified restored profile stays loaded. Keep that restored profile
-/// as the saved backing while live levels are below 3; once live gyro and
-/// accelerometer calibration both reach level 3, persist the fresh profile
-/// over the old flash record and drop the restored fallback. When no verified
-/// profile was restored, persist the current profile as soon as live
-/// accelerometer and gyro calibration reach level 3.
+/// as the saved backing while live levels are below 3. Once live gyro and
+/// accelerometer calibration both reach level 3, read the active profile once;
+/// keep the restored fallback when it still matches the saved record, and only
+/// replace the saved profile and drop the fallback when the offsets changed.
+/// When no verified profile was restored, persist the current profile as soon
+/// as live accelerometer and gyro calibration reach level 3.
 async fn refresh_profile_state(
     sensor: &mut Bno055<BoardI2c>,
     delay: &mut AsyncDelay,
@@ -429,20 +443,26 @@ async fn refresh_profile_state(
     saved_profile: &mut Option<[u8; CALIBRATION_PROFILE_LEN]>,
     profile_restored: &mut bool,
     profile_saved: &mut bool,
+    profile_checked: &mut bool,
 ) {
     if !calibration.is_ready_for(OperationMode::ImuPlus) {
+        *profile_checked = false;
         if *profile_restored {
             *profile_saved = true;
         }
         return;
     }
-    if *profile_saved && !*profile_restored {
+    if (*profile_saved && !*profile_restored) || *profile_checked {
         return;
     }
     if let Some(profile) = persist_profile(sensor, delay, flash).await {
+        let unchanged = profile_matches_saved(saved_profile.as_ref(), &profile);
         *saved_profile = Some(profile);
         *profile_saved = true;
-        *profile_restored = false;
+        if !unchanged {
+            *profile_restored = false;
+        }
+        *profile_checked = true;
     }
 }
 

@@ -316,10 +316,12 @@ to reach 3 automatically while the live accelerometer level stays below 3
 (often 0, sometimes 1 or 2 as its routine progresses). The firmware treats the
 verified restored profile as the accelerometer calibration once the gyro
 reaches level 3 while live accelerometer remains below 3. When live
-accelerometer and gyro both reach level 3, the firmware writes the current
-profile over the flash record and drops the restored fallback. When no
-verified profile is restored, the firmware writes the current profile to flash
-as soon as live accelerometer and gyro reach level 3.
+accelerometer and gyro both reach level 3, it reads the active profile once and
+keeps the restored fallback if it still matches the flash record; only changed
+offsets are written over the flash record and drop the restored fallback. A
+matching profile keeps backing the accelerometer if the live level later falls
+below 3. When no verified profile is restored, the firmware writes the current
+profile to flash as soon as live accelerometer and gyro reach level 3.
 
 The `Settings → IMU calibration (BNO055)` card reads the same `CALIB_STAT`
 levels from the `IMU_CALIBRATION` frame and guides the two required levels:

@@ -353,11 +353,13 @@ is restored; BNO055 reports the live accelerometer level below `3/3` (often
 `0/3`, sometimes `1/3` or `2/3`) while the restored profile supplies the
 calibration. The card marks the accelerometer row saved, shows the live level
 as `accel N/3 live (restored profile)`, and lists `profile saved`; `ARM` then
-accepts the restored IMU once the gyro reaches `3/3`. Until a profile is saved
-or a live calibration is ready, `ARM` is refused with code 12 (`IMU calibration
-is incomplete`). Press `Start calibration` after any mechanical change: while
-the guide is open it requires the live accelerometer to reach `3/3` and the
-Pico then overwrites the saved profile in flash. Re-measure
+accepts the restored IMU once the gyro reaches `3/3`. A restored profile that
+still matches the flash record keeps backing the accelerometer if the live
+level later falls below `3/3`. Until a profile is saved or a live calibration
+is ready, `ARM` is refused with code 12 (`IMU calibration is incomplete`).
+Press `Start calibration` after any mechanical change: while the guide is open
+it requires the live accelerometer to reach `3/3` and the Pico then overwrites
+the saved profile in flash when the offsets changed. Re-measure
 `[control] pitch_trim_deg` or capture manual home at the same time.
 
 The mainboard runs `SPD_MODE` with `TANK_STEERING`: the Pico commands each

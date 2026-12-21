@@ -412,8 +412,11 @@ verified profile restore the gyro reaches 3 automatically while the live
 accelerometer level can sit anywhere below 3 (often 0) as its calibration
 routine progresses. Bit 2 keeps the restored profile as the accelerometer
 backing while the live level is below 3. Once live gyro and accelerometer
-calibration both reach level 3, the firmware writes the fresh profile over the
-old flash record and clears bit 2 on later frames. IMUPLUS readiness therefore
+calibration both reach level 3, the firmware reads the active profile once and
+keeps bit 2 while it still matches the flash record; only changed offsets
+replace the record and clear bit 2 on later frames. A matching restored profile
+keeps supplying the backing if the live accelerometer level later falls below
+3. IMUPLUS readiness therefore
 needs gyro at level 3 and either accelerometer level 3 or bit 2 set with
 accelerometer level below 3.
 
