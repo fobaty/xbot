@@ -1539,6 +1539,8 @@ function renderImuCalibration() {
   const telemetryAge = telemetry ? telemetry.ageMs + drift : null;
   const telemetryFresh = !!telemetry && telemetryAge <= limits.telemetryTimeoutMs;
   const started = imuGuideStarted;
+  const liveReady =
+    !!calibration && calibration.gyro === 3 && calibration.accel === 3;
 
   let badge = "--";
   let badgeClass = "badge";
@@ -1549,7 +1551,7 @@ function renderImuCalibration() {
     badgeClass = "badge bad";
   } else if (!calibration) {
     badge = "no read";
-  } else if (calibration.ready) {
+  } else if (calibration.ready && (!started || liveReady)) {
     badge = calibration.profileSaved ? "calibrated" : "saving";
     badgeClass = calibration.profileSaved ? "badge on" : "badge warn";
   } else {
@@ -1582,7 +1584,7 @@ function renderImuCalibration() {
     ui.imuPipsAccel,
     ui.imuAccelValue,
     calibration?.accel,
-    !!calibration?.profileRestored,
+    !!calibration?.profileRestored && !started,
   );
   updateImuLevel(ui.imuLevelSys, ui.imuPipsSys, ui.imuSysValue, calibration?.sys);
   updateImuLevel(ui.imuLevelMag, ui.imuPipsMag, ui.imuMagValue, calibration?.mag);
@@ -1598,14 +1600,15 @@ function renderImuCalibration() {
   } else {
     const gyro = Math.min(calibration.gyro, 3);
     const accel = Math.min(calibration.accel, 3);
-    const restored = !!calibration.profileRestored;
-    progress = calibration.ready
+    const restored = !!calibration.profileRestored && !started;
+    const ready = started ? liveReady : calibration.ready;
+    progress = ready
       ? 100
       : Math.round(((gyro + (restored ? 3 : accel)) / 6) * 100);
     progressText = restored
       ? `${progress}% · gyro ${gyro}/3 · accel saved`
       : `${progress}% · gyro ${gyro}/3 · accel ${accel}/3`;
-    if (calibration.ready) {
+    if (ready) {
       progressText += calibration.profileSaved ? " · saved" : " · saving profile";
     }
   }
@@ -1636,7 +1639,7 @@ function renderImuCalibration() {
     } else if (calibration.ready && calibration.profileSaved) {
       if (calibration.profileRestored) {
         hint =
-          `Saved profile restored from Pico flash. BNO055 reports live accel ${calibration.accel}/3 because the live calibration routine does not reflect restored offsets; ARM uses the restored calibration. Restart the guide only after a mechanical change.`;
+          `Saved profile restored from Pico flash. BNO055 reports live accel ${calibration.accel}/3 because the live calibration routine does not reflect restored offsets; ARM uses the restored calibration. Press Start calibration to replace it after a mechanical change.`;
       } else {
         hint = "Calibrated and saved in Pico flash. Start the guide again after a mechanical change.";
       }
@@ -1652,9 +1655,8 @@ function renderImuCalibration() {
     setImuStep(ui.imuStepVerify, "pending");
   } else {
     const gyroDone = !!calibration && calibration.gyro === 3;
-    const accelDone =
-      !!calibration && (calibration.accel === 3 || calibration.profileRestored);
-    const ready = !!calibration && calibration.ready;
+    const accelDone = !!calibration && calibration.accel === 3;
+    const calibrated = gyroDone && accelDone;
     setImuStep(ui.imuStepGyro, gyroDone ? "done" : "active");
     setImuStep(
       ui.imuStepAccel,
@@ -1662,7 +1664,7 @@ function renderImuCalibration() {
     );
     setImuStep(
       ui.imuStepVerify,
-      !ready ? "pending" : calibration.profileSaved ? "done" : "active",
+      !calibrated ? "pending" : calibration.profileSaved ? "done" : "active",
     );
 
     if (telemetryFresh && telemetry.state !== 2) {
@@ -1693,10 +1695,6 @@ function renderImuCalibration() {
       }
     } else if (!calibration.profileSaved) {
       hint = "Gyro and accelerometer are at 3/3. Waiting for the Pico to write the profile to flash.";
-    } else if (calibration.profileRestored) {
-      hint =
-        `Saved profile restored from Pico flash. Live accel ${calibration.accel}/3 is live calibration routine progress, not lost offsets; ARM accepts the restored calibration once the gyro stays at 3/3.`;
-      hintClass = "imu-hint small ok-text";
     } else {
       hint =
         "Calibration saved to flash. ARM will accept the IMU; capture manual home below with the motors off in IDLE before powered balancing.";

@@ -304,7 +304,7 @@ pub async fn imu_task(mut i2c: BoardI2c, mut flash: BoardFlash, config: RobotCon
             // fresh calibration replaces it once live levels are ready.
             saved_profile = None;
         }
-        let profile_restored = profile_verified;
+        let mut profile_restored = profile_verified;
         let mut profile_saved = profile_verified;
 
         let calibration = announce_ready(&mut sensor, profile_restored).await;
@@ -315,7 +315,7 @@ pub async fn imu_task(mut i2c: BoardI2c, mut flash: BoardFlash, config: RobotCon
                 &mut flash,
                 calibration,
                 &mut saved_profile,
-                &profile_restored,
+                &mut profile_restored,
                 &mut profile_saved,
             )
             .await;
@@ -354,7 +354,7 @@ pub async fn imu_task(mut i2c: BoardI2c, mut flash: BoardFlash, config: RobotCon
                             &mut flash,
                             calibration,
                             &mut saved_profile,
-                            &profile_restored,
+                            &mut profile_restored,
                             &mut profile_saved,
                         )
                         .await;
@@ -415,9 +415,10 @@ async fn init_until_ready(
 ///
 /// `CALIB_STAT` reports the live calibration routine rather than the loaded
 /// offset registers, so its accelerometer level can move between 0 and 3
-/// while a verified restored profile stays loaded. Once the flash record has
-/// been restored and verified, keep it as the saved backing for this session
-/// instead of discarding it when that live level changes. When no verified
+/// while a verified restored profile stays loaded. Keep that restored profile
+/// as the saved backing while live levels are below 3; once live gyro and
+/// accelerometer calibration both reach level 3, persist the fresh profile
+/// over the old flash record and drop the restored fallback. When no verified
 /// profile was restored, persist the current profile as soon as live
 /// accelerometer and gyro calibration reach level 3.
 async fn refresh_profile_state(
@@ -426,18 +427,22 @@ async fn refresh_profile_state(
     flash: &mut BoardFlash,
     calibration: Calibration,
     saved_profile: &mut Option<[u8; CALIBRATION_PROFILE_LEN]>,
-    profile_restored: &bool,
+    profile_restored: &mut bool,
     profile_saved: &mut bool,
 ) {
-    if *profile_restored {
-        *profile_saved = true;
-        return;
-    }
-    if !*profile_saved && calibration.is_ready_for(OperationMode::ImuPlus) {
-        if let Some(profile) = persist_profile(sensor, delay, flash).await {
-            *saved_profile = Some(profile);
+    if !calibration.is_ready_for(OperationMode::ImuPlus) {
+        if *profile_restored {
             *profile_saved = true;
         }
+        return;
+    }
+    if *profile_saved && !*profile_restored {
+        return;
+    }
+    if let Some(profile) = persist_profile(sensor, delay, flash).await {
+        *saved_profile = Some(profile);
+        *profile_saved = true;
+        *profile_restored = false;
     }
 }
 

@@ -355,7 +355,9 @@ calibration. The card marks the accelerometer row saved, shows the live level
 as `accel N/3 live (restored profile)`, and lists `profile saved`; `ARM` then
 accepts the restored IMU once the gyro reaches `3/3`. Until a profile is saved
 or a live calibration is ready, `ARM` is refused with code 12 (`IMU calibration
-is incomplete`). Redo the guide after any mechanical change, and re-measure
+is incomplete`). Press `Start calibration` after any mechanical change: while
+the guide is open it requires the live accelerometer to reach `3/3` and the
+Pico then overwrites the saved profile in flash. Re-measure
 `[control] pitch_trim_deg` or capture manual home at the same time.
 
 The mainboard runs `SPD_MODE` with `TANK_STEERING`: the Pico commands each

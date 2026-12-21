@@ -38,10 +38,12 @@ rejection code (12 for incomplete IMU calibration, 13 for chassis motion) and
 leaves the robot disarmed. The 22-byte BNO055 calibration profile is stored in
 the last 4 KiB sector of Pico flash, checked by readback when restored at boot,
 and ignored when missing, corrupt or non-matching so the sensor calibrates
-again. A verified restored profile stays the accelerometer backing for the boot
-session while the gyro reaches level 3, even if the live accelerometer level
-later changes; a new profile is written to flash only when live accelerometer
-and gyro are both ready and no verified profile was restored.
+again. A verified restored profile supplies the accelerometer backing while
+the gyro reaches level 3 and the live accelerometer stays below 3; once live
+accelerometer and gyro both reach level 3, the firmware writes the fresh
+profile over the flash record and clears the restored fallback. A new profile
+is also written to flash when live accelerometer and gyro are both ready and no
+verified profile was restored.
 
 ## Arming authorities
 

@@ -452,7 +452,8 @@ impl RuntimeState {
     /// Stores the latest BNO055 calibration status for the arm gate, console
     /// and mission page. `profile_saved` means flash backs the active
     /// calibration; `profile_restored` means that backing is a verified
-    /// profile restored from flash for this session.
+    /// profile restored from flash and still supplying the accelerometer while
+    /// its live level is below 3. It clears once a fresh profile replaces it.
     pub fn set_imu_calibration(
         &mut self,
         calibration: Calibration,

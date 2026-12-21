@@ -315,8 +315,9 @@ than the loaded offset registers, so a restored profile leaves the gyro level
 to reach 3 automatically while the live accelerometer level stays below 3
 (often 0, sometimes 1 or 2 as its routine progresses). The firmware treats the
 verified restored profile as the accelerometer calibration once the gyro
-reaches level 3 and keeps that flash-backed calibration for the boot session
-even if the live accelerometer level later moves between 0 and 3. When no
+reaches level 3 while live accelerometer remains below 3. When live
+accelerometer and gyro both reach level 3, the firmware writes the current
+profile over the flash record and drops the restored fallback. When no
 verified profile is restored, the firmware writes the current profile to flash
 as soon as live accelerometer and gyro reach level 3.
 
@@ -327,7 +328,9 @@ faces, holding each still for about two seconds, until the accelerometer
 reaches 3/3. After a reboot a restored profile is shown as
 `accel 0/3 live (restored profile)` (or the reported live level), the
 accelerometer row is marked saved with all three pips lit, and progress counts
-the restored profile as its saved half. The system level is informational; the
+the restored profile as its saved half. Pressing `Start calibration` switches
+the guide to live accelerometer progress, so the six faces must reach 3/3 to
+replace the saved profile. The system level is informational; the
 magnetometer level is displayed but ignored by the `IMUPLUS` arm gate.
 
 The same card carries `Manual home calibration`: `Calibrate manual home`
