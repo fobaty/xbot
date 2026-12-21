@@ -1,6 +1,6 @@
 [package]
 name = "xbot-mission"
-version = "0.1.40"
+version = "0.1.41"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ axum = "0.7"
 axum-server = { version = "0.9", features = ["tls-rustls-ring"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 env_logger = "0.11"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
 log = "0.4"
 rcgen = "0.14"
 serde = { version = "1", features = ["derive"] }
@@ -27,6 +28,7 @@ xbot-core = { path = "../../firmware/pico2w/core" }
 xbot-lidar = { path = "../xbot-lidar" }
 xbot-nav-core = { path = "../xbot-nav-core" }
 xbot-record = { path = "../xbot-record" }
+zune-jpeg = "0.5"
 
 [dev-dependencies]
 # `start_paused` in the LiDAR retry test needs the controllable clock.

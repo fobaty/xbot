@@ -198,6 +198,96 @@ fn main() {
         "pub const AUDIO_NOISE_EVENT_CLIP_SECONDS: f32 = {noise_clip}f32;\n"
     ));
 
+    // Camera capture and the advisory vision heuristic are perception only.
+    // Geometry and rates live here because they are robot numbers; whether a
+    // camera is fitted and where snapshots go are deployment facts.
+    let camera_width = integer("camera", "width");
+    let camera_height = integer("camera", "height");
+    assert!(
+        (64..=1920).contains(&camera_width) && (64..=1080).contains(&camera_height),
+        "robot.toml: [camera] width must be 64..=1920 and height 64..=1080"
+    );
+    output.push_str(&format!(
+        "pub const CAMERA_WIDTH: u32 = {camera_width}u32;\n"
+    ));
+    output.push_str(&format!(
+        "pub const CAMERA_HEIGHT: u32 = {camera_height}u32;\n"
+    ));
+    let camera_fps = integer("camera", "fps");
+    assert!(
+        (1..=30).contains(&camera_fps),
+        "robot.toml: [camera] fps is outside 1..=30"
+    );
+    output.push_str(&format!("pub const CAMERA_FPS: u32 = {camera_fps}u32;\n"));
+    let camera_quality = integer("camera", "quality");
+    assert!(
+        (10..=100).contains(&camera_quality),
+        "robot.toml: [camera] quality is outside 10..=100"
+    );
+    output.push_str(&format!(
+        "pub const CAMERA_JPEG_QUALITY: u8 = {camera_quality}u8;\n"
+    ));
+    let camera_timeout = integer("camera", "snapshot_timeout_ms");
+    assert!(
+        (500..=30_000).contains(&camera_timeout),
+        "robot.toml: [camera] snapshot_timeout_ms is outside 500..=30000"
+    );
+    output.push_str(&format!(
+        "pub const CAMERA_SNAPSHOT_TIMEOUT_MS: u64 = {camera_timeout}u64;\n"
+    ));
+    let camera_idle = integer("camera", "stream_idle_ms");
+    assert!(
+        (1_000..=600_000).contains(&camera_idle),
+        "robot.toml: [camera] stream_idle_ms is outside 1000..=600000"
+    );
+    output.push_str(&format!(
+        "pub const CAMERA_STREAM_IDLE_MS: u64 = {camera_idle}u64;\n"
+    ));
+    let advisory_interval = integer("camera", "advisory_interval_ms");
+    assert!(
+        (100..=10_000).contains(&advisory_interval),
+        "robot.toml: [camera] advisory_interval_ms is outside 100..=10000"
+    );
+    output.push_str(&format!(
+        "pub const CAMERA_ADVISORY_INTERVAL_MS: u64 = {advisory_interval}u64;\n"
+    ));
+    let advisory_grid = integer("camera", "advisory_grid");
+    assert!(
+        (4..=64).contains(&advisory_grid),
+        "robot.toml: [camera] advisory_grid is outside 4..=64"
+    );
+    output.push_str(&format!(
+        "pub const CAMERA_ADVISORY_GRID: usize = {advisory_grid}usize;\n"
+    ));
+    let camera_motion = finite("camera", "motion_threshold");
+    let camera_scene = finite("camera", "scene_threshold");
+    assert!(
+        camera_motion > 0.0 && camera_scene > camera_motion,
+        "robot.toml: [camera] thresholds must satisfy 0 < motion_threshold < scene_threshold"
+    );
+    output.push_str(&format!(
+        "pub const CAMERA_MOTION_THRESHOLD: f32 = {camera_motion}f32;\n"
+    ));
+    output.push_str(&format!(
+        "pub const CAMERA_SCENE_THRESHOLD: f32 = {camera_scene}f32;\n"
+    ));
+    let camera_dark = finite("camera", "dark_luma");
+    assert!(
+        (0.0..=128.0).contains(&camera_dark),
+        "robot.toml: [camera] dark_luma is outside 0..=128"
+    );
+    output.push_str(&format!(
+        "pub const CAMERA_DARK_LUMA: f32 = {camera_dark}f32;\n"
+    ));
+    let camera_cooldown = integer("camera", "event_cooldown_ms");
+    assert!(
+        camera_cooldown <= 600_000,
+        "robot.toml: [camera] event_cooldown_ms is above 600000"
+    );
+    output.push_str(&format!(
+        "pub const CAMERA_EVENT_COOLDOWN_MS: u64 = {camera_cooldown}u64;\n"
+    ));
+
     let authority_window = finite("time", "mission_authority_window_ms");
     let command_timeout = finite("time", "command_timeout_ms");
     assert!(authority_window > 0.0);

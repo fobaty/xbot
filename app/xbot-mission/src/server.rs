@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Instant;
 
+use axum::body::Body;
 use axum::extract::connect_info::ConnectInfo;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
@@ -20,6 +21,7 @@ use axum_server::Handle;
 use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioError;
+use crate::camera::{Camera, CameraError};
 use crate::network;
 use crate::protocol::HomeMode;
 use crate::state::{ControlError, MissionState};
@@ -57,6 +59,17 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/audio/noise/:name/points", get(noise_points))
         .route("/api/audio/noise/:name/rename", post(noise_rename))
         .route("/api/audio/noise/:name/delete", post(noise_delete))
+        .route("/api/camera", get(camera_status))
+        .route("/api/camera/start", post(camera_start))
+        .route("/api/camera/stop", post(camera_stop))
+        .route("/api/camera/stream.mjpg", get(camera_stream))
+        .route("/api/camera/snapshot", post(camera_snapshot))
+        .route("/api/camera/snapshots", get(camera_snapshots))
+        .route("/api/camera/snapshots/:name", get(camera_snapshot_file))
+        .route(
+            "/api/camera/snapshots/:name/delete",
+            post(camera_snapshot_delete),
+        )
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
         .route("/api/sleep", post(sleep))
@@ -350,6 +363,70 @@ mod tests {
         ];
         for response in unauthorized {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_camera_endpoints_need_a_session() {
+        let state = state();
+        let unauthorized = [
+            camera_status(State(state.clone()), HeaderMap::new()).await,
+            camera_start(State(state.clone()), HeaderMap::new()).await,
+            camera_stop(State(state.clone()), HeaderMap::new()).await,
+            camera_stream(State(state.clone()), HeaderMap::new()).await,
+            camera_snapshot(State(state.clone()), HeaderMap::new()).await,
+            camera_snapshots(State(state.clone()), HeaderMap::new()).await,
+            camera_snapshot_file(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path("snap-1-1.jpg".to_owned()),
+            )
+            .await,
+            camera_snapshot_delete(
+                State(state),
+                HeaderMap::new(),
+                Path("snap-1-1.jpg".to_owned()),
+            )
+            .await,
+        ];
+        for response in unauthorized {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_disabled_camera_refuses_capture_and_stays_idle() {
+        let state = state();
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = camera_status(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["state"], "disabled");
+        assert_eq!(json["enabled"], false);
+        assert_eq!(json["advisory"]["advisoryOnly"], true);
+
+        for response in [
+            camera_start(State(state.clone()), session()).await,
+            camera_stop(State(state.clone()), session()).await,
+            camera_stream(State(state.clone()), session()).await,
+            camera_snapshot(State(state.clone()), session()).await,
+            camera_snapshots(State(state.clone()), session()).await,
+            camera_snapshot_file(
+                State(state.clone()),
+                session(),
+                Path("../snap-1-1.jpg".to_owned()),
+            )
+            .await,
+            camera_snapshot_delete(State(state), session(), Path("snap-1-1.jpg".to_owned())).await,
+        ] {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
         }
     }
 
@@ -846,6 +923,128 @@ fn audio_failure(error: AudioError) -> Response {
         AudioError::Invalid(message) => api_error(StatusCode::BAD_REQUEST, &message),
         AudioError::NotFound => api_error(StatusCode::NOT_FOUND, "not found"),
         AudioError::Unavailable(message) => api_error(StatusCode::SERVICE_UNAVAILABLE, &message),
+    }
+}
+
+async fn camera_status(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.camera.status()).into_response()
+}
+
+async fn camera_start(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.camera.activate().await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => camera_failure(error),
+    }
+}
+
+async fn camera_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.camera.deactivate().await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => camera_failure(error),
+    }
+}
+
+async fn camera_stream(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.camera.subscribe().await {
+        Ok(session) => {
+            let body = Body::from_stream(Camera::stream_body(session));
+            let mut response = body.into_response();
+            response.headers_mut().insert(
+                header::CONTENT_TYPE,
+                HeaderValue::from_static("multipart/x-mixed-replace; boundary=frame"),
+            );
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            response
+        }
+        Err(error) => camera_failure(error),
+    }
+}
+
+async fn camera_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.camera.snapshot().await {
+        Ok(snapshot) => Json(snapshot).into_response(),
+        Err(error) => camera_failure(error),
+    }
+}
+
+async fn camera_snapshots(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.camera.list_snapshots().await {
+        Ok(snapshots) => Json(snapshots).into_response(),
+        Err(error) => camera_failure(error),
+    }
+}
+
+async fn camera_snapshot_file(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.camera.read_snapshot(&name).await {
+        Ok(bytes) => {
+            let mut response = bytes.into_response();
+            response
+                .headers_mut()
+                .insert(header::CONTENT_TYPE, HeaderValue::from_static("image/jpeg"));
+            response
+                .headers_mut()
+                .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+            if let Ok(value) = HeaderValue::from_str(&format!("inline; filename=\"{name}\"")) {
+                response
+                    .headers_mut()
+                    .insert(header::CONTENT_DISPOSITION, value);
+            }
+            response
+        }
+        Err(error) => camera_failure(error),
+    }
+}
+
+async fn camera_snapshot_delete(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(name): Path<String>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.camera.delete_snapshot(&name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => camera_failure(error),
+    }
+}
+
+fn camera_failure(error: CameraError) -> Response {
+    match error {
+        CameraError::Disabled => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "camera is disabled in [camera]",
+        ),
+        CameraError::Invalid(message) => api_error(StatusCode::BAD_REQUEST, &message),
+        CameraError::NotFound => api_error(StatusCode::NOT_FOUND, "snapshot not found"),
+        CameraError::Unavailable(message) => api_error(StatusCode::SERVICE_UNAVAILABLE, &message),
     }
 }
 

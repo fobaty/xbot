@@ -5,6 +5,7 @@
 //! Pico decides whether the request is acceptable.
 
 mod audio;
+mod camera;
 mod config;
 mod control;
 mod gauge;
@@ -91,6 +92,7 @@ fn main() -> ExitCode {
             device: config.link.device.clone(),
             lidar: config.lidar.clone(),
             audio: config.audio.clone(),
+            camera: config.camera.clone(),
             navigation: config.navigation.clone(),
             logging: config.logging.clone(),
             swd: config.swd.clone(),
@@ -105,6 +107,16 @@ fn main() -> ExitCode {
             );
         } else {
             log::info!("audio disabled in [audio]");
+        }
+        if config.camera.enabled {
+            log::info!(
+                "camera enabled in [camera] ({}x{} at {} fps, lazy activation)",
+                state::CAMERA_WIDTH,
+                state::CAMERA_HEIGHT,
+                state::CAMERA_FPS
+            );
+        } else {
+            log::info!("camera disabled in [camera]");
         }
         if let Some(directory) = state.logs.directory() {
             log::info!("logging to {}", directory.display());

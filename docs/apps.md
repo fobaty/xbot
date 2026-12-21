@@ -61,7 +61,7 @@ image). Binaries and read-only examples stay in `/opt/xbot` and the repository.
     scheduler.json        # durable trigger anchors
   maps/
     <map-id>/             # meta.json plus occupancy data
-  recordings/             # camera or audio, bounded by quota
+  recordings/             # audio clips and camera snapshots, bounded by quota
   models/                 # wake-word, STT or local model files
   logs/                   # existing telemetry and event JSONL archive
 ```
@@ -74,9 +74,9 @@ Rules:
 - The data root is `0750`; files are `0640`. The service must not store
   credentials, API keys or session tokens there.
 - `maps/` is written by `xbot-map` and read by `mission.toml [navigation]`;
-  `recordings/` and `models/` remain reserved names whose consumers are added
-  with the camera, audio and model work. None of them belongs to the automation
-  foundation.
+  `recordings/` holds bounded audio clips (`recordings/noise`, `recordings/audio`)
+  and camera snapshots (`recordings/camera`); `models/` remains reserved for
+  future model work. None of them belongs to the automation foundation.
 - Backup is a copy of `tasks/`, `apps/`, `maps/` and `scheduler.json`. The
   history is diagnostic and may be rotated away.
 
@@ -268,7 +268,7 @@ script.
 | `motion` | Propose setpoints inside an operator lease | Not grantable until §11 |
 | `led` | Set status or effect | Not implemented |
 | `audio` | Speak or record | Not implemented; the mission service has a capture-only path outside the app runtime (meter, clips, noise log), see [`voice.md`](voice.md) |
-| `camera` | Snapshot or stream | Not implemented |
+| `camera` | Snapshot or stream | Not grantable: the app runtime is not built. The mission service has a read-only camera path outside the app runtime (live MJPEG, manual/event snapshots, advisory vision), see [`camera.md`](camera.md) |
 | `storage` | Read/write a named subdirectory | Not implemented |
 | `net` | Call an allowlisted host | Not implemented |
 

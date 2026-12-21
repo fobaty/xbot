@@ -159,6 +159,7 @@ outside the control path; the code table is in
 | Every tunable number, limit and period | `robot.toml` |
 | Every byte on a wire | `docs/protocol.md` |
 | LiDAR sensor, protocol and driver | `docs/lidar.md` |
+| Camera capture, stream, snapshots and advisory vision | `docs/camera.md` |
 | Battery gauge registers, Data Flash and calibration | `docs/bq34z100.md` |
 | Inventory identity and specs | `docs/hardware.md` |
 | Safety state machine and watchdog chain | `docs/safety.md` |
@@ -219,6 +220,7 @@ xbot/
     ├── hardware.md
     ├── bom.md
     ├── lidar.md            # sensor facts, wire format, driver and bench plan
+    ├── camera.md           # on-demand CSI camera, snapshots and advisory vision
     ├── bq34z100.md         # battery gauge wiring, register/API parsing, Data Flash, calibration and sealing
     ├── voice.md            # audio boundary, capture and noise log, wake and skills plan
     ├── navigation.md       # pose, odometry, mapping, records
@@ -266,6 +268,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/bom.md`](docs/bom.md) | Part counts and owned parts |
 | [`docs/protocol.md`](docs/protocol.md) | Every byte on every link |
 | [`docs/lidar.md`](docs/lidar.md) | Spinning LiDAR: sensor facts, wire format, mounting, driver |
+| [`docs/camera.md`](docs/camera.md) | On-demand CSI camera: stream, snapshots, event captures, advisory vision |
 | [`docs/bq34z100.md`](docs/bq34z100.md) | BQ34Z100-G1 pack gauge: connections, register/API parsing, Data Flash, calibration, verification and sealing |
 | [`docs/voice.md`](docs/voice.md) | Audio boundary, capture and noise log, wake and skills plan |
 | [`docs/navigation.md`](docs/navigation.md) | Pose, odometry, scan-matching, mapping, planning, calibration and recording conventions |

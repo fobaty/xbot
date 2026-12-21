@@ -246,12 +246,12 @@ measurement, not an assumption.
 | ID | Task | Status | Done when |
 |---|---|---|---|
 | C1 | Select the CSI camera and mount it rigidly with vibration isolation | planned | Part is owned and in `bom.md`; FOV and focus are recorded |
-| C2 | Capture and stream pipeline on Zero 2 W: hardware H.264/WebRTC with MJPEG fallback | planned | 720p at a usable frame rate with measured CPU and temperature |
-| C3 | Dashboard tile, snapshot and optional explicit recording with a storage cap | planned | Stream reconnects; no recording by default; storage is bounded |
+| C2 | Capture and stream pipeline on Zero 2 W: hardware H.264/WebRTC with MJPEG fallback | partial: on-demand MJPEG via `rpicam-vid`/`rpicam-still` is implemented and host-tested with fake commands; hardware H.264/WebRTC and on-hardware 720p measurement pending | 720p at a usable frame rate with measured CPU and temperature |
+| C3 | Dashboard tile, snapshot and optional explicit recording with a storage cap | partial: Drive tile, manual/event snapshots, quota pruning, idle stop and advisory vision are implemented; automatic stream reconnect and explicit bounded recording pending | Stream reconnects; no recording by default; storage is bounded |
 | C4 | CPU/thermal/latency verification with the mission service and LiDAR running | planned | Camera does not starve telemetry or navigation; latency and throttle behaviour are recorded |
 
 Camera is read-only perception. It must never feed the balance loop or hold
-arming authority.
+arming authority. The implemented path is described in [`camera.md`](camera.md).
 
 ## N — LiDAR and navigation
 
@@ -437,7 +437,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 |---|---|---|
 | D1 | Human radio stick vs mission setpoint precedence | Radio deflection overrides mission for `radio_reassert_ms`; this is the safer default |
 | D2 | Keep Zero 2 W for v1? | Yes: dashboard, camera, LiDAR driver and the Rust navigation core fit; the heavy map work may run on a command post (N6) |
-| D3 | Camera and LiDAR models | LiDAR decided: LDROBOT STL-27L on the Pi USB adapter, see `lidar.md`. Camera still open |
+| D3 | Camera and LiDAR models | LiDAR decided: LDROBOT STL-27L on the Pi USB adapter, see `lidar.md`. Camera model still open; it attaches to the Zero 2 W CSI-2 connector (22-pin 0.5 mm, adapter cable for 15-pin modules), see `camera.md` |
 | D4 | AP+STA support on the built-in radio | Not usable on the Zero 2 W: a client beside the station link drops within seconds; the manager runs station or AP, never both |
 | D5 | Web auth model | Per-robot password plus session token over the local link; no cloud |
 | D6 | Mission sleep | Rail cut with cold boot; wake from console, radio or button; never sleep while armed |

@@ -23,6 +23,8 @@ pub struct Config {
     #[serde(default)]
     pub audio: AudioConfig,
     #[serde(default)]
+    pub camera: CameraConfig,
+    #[serde(default)]
     pub ui: UiConfig,
     #[serde(default)]
     pub logging: LoggingConfig,
@@ -136,6 +138,66 @@ impl Default for AudioConfig {
             directory: default_audio_directory(),
             max_files: default_audio_max_files(),
             max_total_mb: default_audio_max_total_mb(),
+        }
+    }
+}
+
+/// CSI camera on the mission computer. Disabled until the deployment enables
+/// it and the operator requests a stream or snapshot; no process runs at
+/// startup. The commands are the libcamera `rpicam-*` binaries, kept as
+/// deployment facts so tests and images can point at another path.
+#[derive(Clone, Debug, Deserialize)]
+pub struct CameraConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default = "default_camera_device")]
+    pub device: String,
+    #[serde(default = "default_camera_still_command")]
+    pub still_command: String,
+    #[serde(default = "default_camera_video_command")]
+    pub video_command: String,
+    #[serde(default = "default_camera_directory")]
+    pub directory: PathBuf,
+    #[serde(default = "default_camera_max_files")]
+    pub max_files: u32,
+    #[serde(default = "default_camera_max_total_mb")]
+    pub max_total_mb: u64,
+}
+
+fn default_camera_device() -> String {
+    "0".to_owned()
+}
+
+fn default_camera_still_command() -> String {
+    "rpicam-still".to_owned()
+}
+
+fn default_camera_video_command() -> String {
+    "rpicam-vid".to_owned()
+}
+
+fn default_camera_directory() -> PathBuf {
+    PathBuf::from("/var/lib/xbot/recordings/camera")
+}
+
+fn default_camera_max_files() -> u32 {
+    256
+}
+
+fn default_camera_max_total_mb() -> u64 {
+    128
+}
+
+impl Default for CameraConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            device: default_camera_device(),
+            still_command: default_camera_still_command(),
+            video_command: default_camera_video_command(),
+            directory: default_camera_directory(),
+            max_files: default_camera_max_files(),
+            max_total_mb: default_camera_max_total_mb(),
         }
     }
 }
@@ -391,6 +453,26 @@ impl Config {
                 return Err("[audio] max_total_mb must be in 1..=4096".to_owned());
             }
         }
+        if self.camera.enabled {
+            if self.camera.device.trim().is_empty() {
+                return Err("[camera] device must not be empty while enabled".to_owned());
+            }
+            if self.camera.still_command.trim().is_empty() {
+                return Err("[camera] still_command must not be empty while enabled".to_owned());
+            }
+            if self.camera.video_command.trim().is_empty() {
+                return Err("[camera] video_command must not be empty while enabled".to_owned());
+            }
+            if !self.camera.directory.is_absolute() {
+                return Err("[camera] directory must be an absolute path".to_owned());
+            }
+            if !(1..=1_024).contains(&self.camera.max_files) {
+                return Err("[camera] max_files must be in 1..=1024".to_owned());
+            }
+            if !(1..=4_096).contains(&self.camera.max_total_mb) {
+                return Err("[camera] max_total_mb must be in 1..=4096".to_owned());
+            }
+        }
         if self.ui.name.trim().is_empty() {
             return Err("[ui] name must not be empty".to_owned());
         }
@@ -539,6 +621,47 @@ name = "XBOT bench"
         );
         let error = Config::parse(&text).unwrap_err();
         assert!(error.contains("[audio] directory"), "{error}");
+    }
+
+    #[test]
+    fn camera_is_off_until_configured() {
+        let config = Config::parse(sample()).unwrap();
+        assert!(!config.camera.enabled);
+        assert_eq!(config.camera.device, "0");
+        assert_eq!(config.camera.still_command, "rpicam-still");
+        assert_eq!(config.camera.video_command, "rpicam-vid");
+        assert_eq!(
+            config.camera.directory,
+            PathBuf::from("/var/lib/xbot/recordings/camera")
+        );
+    }
+
+    #[test]
+    fn an_enabled_camera_needs_commands_and_an_absolute_directory() {
+        let text = format!(
+            "{}\n[camera]\nenabled = true\nstill_command = \" \"\n",
+            sample()
+        );
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[camera] still_command"), "{error}");
+
+        let text = format!(
+            "{}\n[camera]\nenabled = true\nvideo_command = \" \"\n",
+            sample()
+        );
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[camera] video_command"), "{error}");
+
+        let text = format!(
+            "{}\n[camera]\nenabled = true\ndirectory = \"snapshots\"\n",
+            sample()
+        );
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[camera] directory"), "{error}");
+
+        let text = format!("{}\n[camera]\nenabled = true\nmax_files = 0\n", sample());
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[camera] max_files"), "{error}");
     }
 
     #[test]

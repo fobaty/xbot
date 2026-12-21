@@ -21,9 +21,10 @@ use xbot_record::Record;
 use crate::mapview::MapView;
 
 use crate::audio::Audio;
+use crate::camera::Camera;
 use crate::config::{
-    AudioConfig, GaugeConfig, LidarConfig, LoggingConfig, NavigationConfig, RecordingConfig,
-    SwdConfig,
+    AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, NavigationConfig,
+    RecordingConfig, SwdConfig,
 };
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::gauge;
@@ -369,7 +370,7 @@ impl LidarStatus {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 struct Inner {
     started: Instant,
     telemetry: Option<Telemetry>,
@@ -422,6 +423,9 @@ struct Inner {
     /// Per-counter deltas of the previous window. `None` until one full window
     /// has been observed: "changed" needs a baseline.
     previous_window_deltas: Option<[u32; 4]>,
+    /// Perception handle used to request bounded event snapshots. It never
+    /// participates in control decisions.
+    camera: Arc<Camera>,
 }
 
 impl Inner {
@@ -432,6 +436,7 @@ impl Inner {
         now: Instant,
         logger: Recorder,
         runs: RunLog,
+        camera: Arc<Camera>,
     ) -> Self {
         let mut inner = Self {
             started: now,
@@ -481,6 +486,7 @@ impl Inner {
             fault_window_started: None,
             window_start_counters: None,
             previous_window_deltas: None,
+            camera,
         };
         inner.record_event(now, "info", "mission service started");
         inner
@@ -505,8 +511,9 @@ impl Inner {
         self.events.push_back(EventEntry {
             at: now,
             level,
-            text,
+            text: text.clone(),
         });
+        self.camera.on_event(level, &text);
     }
 
     /// Classifies the current operating mode for events and journal samples.
@@ -1575,6 +1582,9 @@ pub struct MissionState {
     /// Capture-only microphone. Independent of the control path: the request
     /// path can save a clip, never a setpoint.
     pub audio: Arc<Audio>,
+    /// Read-only camera. Lazy: no child process exists until activation,
+    /// streaming or a snapshot request, and nothing here touches control.
+    pub camera: Arc<Camera>,
     password: String,
     name: String,
 }
@@ -1590,6 +1600,7 @@ pub struct ServiceOptions {
     pub device: String,
     pub lidar: LidarConfig,
     pub audio: AudioConfig,
+    pub camera: CameraConfig,
     pub navigation: NavigationConfig,
     pub logging: LoggingConfig,
     pub swd: SwdConfig,
@@ -1607,6 +1618,7 @@ impl ServiceOptions {
             device,
             lidar: LidarConfig::default(),
             audio: AudioConfig::default(),
+            camera: CameraConfig::default(),
             navigation: NavigationConfig::default(),
             logging: LoggingConfig::default(),
             swd: SwdConfig::default(),
@@ -1624,6 +1636,7 @@ impl MissionState {
             device,
             lidar,
             audio,
+            camera,
             navigation,
             logging,
             swd,
@@ -1643,6 +1656,12 @@ impl MissionState {
         } else {
             Audio::disabled()
         };
+        // Camera creation is lazy: it never spawns rpicam-* at startup.
+        let camera = if camera.enabled {
+            Camera::start(&camera)
+        } else {
+            Camera::disabled()
+        };
         let gauge = gauge::Monitor::new(gauge);
         let started = Instant::now();
         Arc::new(Self {
@@ -1653,6 +1672,7 @@ impl MissionState {
                 started,
                 logger.clone(),
                 runs.clone(),
+                camera.clone(),
             )),
             started,
             sessions: Mutex::new(HashMap::new()),
@@ -1662,6 +1682,7 @@ impl MissionState {
             swd,
             gauge,
             audio,
+            camera,
             password,
             name,
         })
@@ -2272,6 +2293,7 @@ mod tests {
             now,
             Recorder::disabled(),
             RunLog::disabled(),
+            Camera::disabled(),
         );
         inner.link.open = true;
         inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
@@ -2361,6 +2383,7 @@ mod tests {
             now,
             logger.clone(),
             RunLog::disabled(),
+            Camera::disabled(),
         );
         inner.link.open = true;
         inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
@@ -2422,6 +2445,7 @@ mod tests {
             now,
             Recorder::disabled(),
             RunLog::disabled(),
+            Camera::disabled(),
         );
 
         inner.update_detail(now, detail(None, 0));
@@ -2446,6 +2470,7 @@ mod tests {
             now,
             Recorder::disabled(),
             RunLog::disabled(),
+            Camera::disabled(),
         );
         inner.link.open = true;
         assert_eq!(inner.arm(now), Err(ControlError::TelemetryStale));
@@ -2623,6 +2648,7 @@ mod tests {
             now,
             Recorder::disabled(),
             RunLog::disabled(),
+            Camera::disabled(),
         );
         inner.link.open = true;
         inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));

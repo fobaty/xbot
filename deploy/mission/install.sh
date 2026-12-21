@@ -260,6 +260,13 @@ device = "/dev/xbot-lidar"
 enabled = true
 device = "plughw:CARD=xbotmic,DEV=0"
 
+[camera]
+enabled = false
+device = "0"
+still_command = "rpicam-still"
+video_command = "rpicam-vid"
+directory = "/var/lib/xbot/recordings/camera"
+
 [ui]
 name = "XBOT"
 

@@ -20,7 +20,7 @@ moment the page or the link is lost.
 | `/opt/xbot` | Installed `README.md` and the Wi-Fi manager's saved uplink |
 | `/var/lib/xbot/logs` | Rotating JSONL archive, created by `StateDirectory=xbot` |
 | `/var/lib/xbot/maps` | Saved occupancy maps for `[navigation]` |
-| `/var/lib/xbot/recordings` | Bounded microphone clips, plus the noise log CSV and event clips, created and pruned by the service |
+| `/var/lib/xbot/recordings` | Bounded microphone clips, camera snapshots, plus the noise log CSV and event clips, created and pruned by the service |
 | `/var/lib/xbot/tls` | Local CA, HTTPS leaf certificate and private keys, created on first start |
 
 The service binds `0.0.0.0:443` and terminates TLS itself. It runs on a local
@@ -61,6 +61,10 @@ invalidates the trust installed on every client.
   common ground. See [`docs/wiring.md`](../../docs/wiring.md).
 - `alsa-utils` when `[audio] enabled = true`: the service spawns `arecord`, and
   a missing binary shows as a capture error on the Settings card.
+- `rpicam-apps` when `[camera] enabled = true`: the service spawns
+  `rpicam-vid`/`rpicam-still`, and a missing binary shows as a capture error on
+  the Camera card. Enable CSI capture in the boot firmware if the image does
+  not already do so.
 - Wi-Fi country code if required by local regulation.
 
 ## Build on the workstation
@@ -229,6 +233,33 @@ with the Pi's local time, plus short WAV clips for loud events, capped at 12
 hours. The event threshold comes from `robot.toml [audio] noise_event_*` and
 also needs a rebuild. A service restart ends the running session, because the
 session name lives in memory; start the log after the last deploy of the day.
+
+## Camera
+
+The camera is disabled by default and no capture process ever starts at boot.
+`install.sh` writes a `[camera]` block with `enabled = false`:
+
+```toml
+[camera]
+enabled = false
+device = "0"
+still_command = "rpicam-still"
+video_command = "rpicam-vid"
+directory = "/var/lib/xbot/recordings/camera"
+```
+
+Fit a CSI camera (22-pin connector; 15-pin modules use the adapter cable),
+install `rpicam-apps`, then set `enabled = true` in `/etc/xbot/mission.toml`
+and restart `xbot-mission`. With it enabled, the Drive view's Camera card
+activates an MJPEG stream only on request and stops it when the card is
+stopped, the view is left, the page is hidden or logged out, or no viewer
+remains for the idle timeout. Manual snapshots and warn/error mission-event
+snapshots share `/var/lib/xbot/recordings/camera` and are pruned to
+`max_files` and `max_total_mb` (`256` and `128` unless overridden). Geometry,
+frame rate, JPEG quality, timeouts, advisory thresholds and the event cooldown
+come from `robot.toml [camera]` and need a rebuild to change. Advisory vision
+is a frame-difference cue only and never drives control or safety. No
+continuous recording runs. Details: [`docs/camera.md`](../../docs/camera.md).
 
 ## Network behaviour
 
@@ -492,6 +523,10 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |
 | Noise log running | One CSV row per second with the Pi's local time; a loud event adds a clip under `recordings/noise`, pruned separately from the request clips |
 | Service restart while logging | Earlier rows stay in the CSV, but the page loses the session name; start a new log |
+| Camera disabled | Both Camera cards show `disabled`; no `rpicam-*` process is spawned and the endpoints answer `503` |
+| Camera absent or capture fails with `[camera] enabled = true` | Camera card shows `error` with the `rpicam-*` stderr tail; telemetry, LiDAR and mission control are unaffected |
+| Camera stream active | Drive card shows live MJPEG, frame count and advisory state; stopping, leaving the view or closing the page kills `rpicam-vid` |
+| Mission warn/error event with camera enabled | One `event-*.jpg` plus `.json` sidecar is saved under `recordings/camera`, collapsed by the event cooldown and pruned by the quota |
 
 ## Limitations
 
@@ -527,5 +562,7 @@ Run with the wheels lifted and the pack disconnect within reach.
   `/var/lib/xbot/runs` (about 200 MB per hour with the LiDAR spinning). It is off
   by default: enable it for a mapping run and copy the file off the Pi with
   `scp` before it is deleted. The page shows a `REC` chip while it writes.
-- Camera, mission power switching and sleep/wake are not part of this
-  deployment.
+- Camera support is built into `xbot-mission` but requires `rpicam-apps` and a
+  fitted CSI camera; H.264/WebRTC, explicit bounded video recording and
+  on-hardware CPU/thermal verification are still pending. Mission power
+  switching and sleep/wake are not part of this deployment.

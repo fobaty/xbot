@@ -241,6 +241,31 @@ const ui = {
   clipsStatus: el("clips-status"),
   clipList: el("clip-list"),
   audioError: el("audio-error"),
+  cameraState: el("camera-state"),
+  cameraSummary: el("camera-summary"),
+  cameraStream: el("camera-stream"),
+  cameraPlaceholder: el("camera-placeholder"),
+  cameraToggle: el("camera-toggle"),
+  cameraSnapshot: el("camera-snapshot"),
+  cameraLastSnapshot: el("camera-last-snapshot"),
+  cameraActionStatus: el("camera-action-status"),
+  cameraAdvisory: el("camera-advisory"),
+  cameraDetail: el("camera-detail"),
+  cameraEventCount: el("camera-event-count"),
+  cameraError: el("camera-error"),
+  cameraSettingsState: el("camera-settings-state"),
+  cameraSettingsSummary: el("camera-settings-summary"),
+  cameraSettingsDevice: el("camera-settings-device"),
+  cameraSettingsFormat: el("camera-settings-format"),
+  cameraSettingsStream: el("camera-settings-stream"),
+  cameraSettingsAdvisory: el("camera-settings-advisory"),
+  cameraSettingsStorage: el("camera-settings-storage"),
+  cameraSettingsSnapshot: el("camera-settings-snapshot"),
+  cameraSettingsRefresh: el("camera-settings-refresh"),
+  cameraSettingsStatus: el("camera-settings-status"),
+  cameraSnapshotsStatus: el("camera-snapshots-status"),
+  cameraSnapshotList: el("camera-snapshot-list"),
+  cameraSettingsError: el("camera-settings-error"),
   noiseSummary: el("noise-summary"),
   noiseElapsed: el("noise-elapsed"),
   noiseRows: el("noise-rows"),
@@ -282,6 +307,7 @@ let clockTimer = null;
 let networkTimer = null;
 let gaugeTimer = null;
 let audioTimer = null;
+let cameraTimer = null;
 let logTimer = null;
 let snapshotAt = 0;
 let serverLost = false;
@@ -311,6 +337,16 @@ let gaugeChartFollow = true;
 // this flag so a second click cannot race the one-clip-at-a-time backend.
 let audioInFlight = false;
 let audioRecording = false;
+let cameraPollInFlight = false;
+let cameraBusy = false;
+let cameraSnapshotBusy = false;
+let cameraPreviewActive = false;
+let cameraSnapshotsInFlight = null;
+let cameraSnapshotsAgain = false;
+let cameraSnapshotsAt = 0;
+let cameraSnapshotsSignature = "";
+let cameraLastSnapshot = null;
+let cameraData = null;
 let noiseBusy = false;
 // The saved-clip library is fetched on demand and after mutations; a fetch
 // already in flight queues one more pass so a rename never shows stale rows.
@@ -460,11 +496,16 @@ function enterApp() {
   audioTimer = setInterval(() => {
     if (document.visibilityState === "visible" && settingsVisible()) refreshAudio();
   }, 500);
+  clearInterval(cameraTimer);
+  cameraTimer = setInterval(() => {
+    if (document.visibilityState === "visible") refreshCamera();
+  }, 1000);
   route();
   clearInterval(clientLinkTimer);
   clientLinkTimer = setInterval(refreshClientLink, CLIENT_LINK_POLL_MS);
   refreshClientLink();
   refreshGauge();
+  refreshCamera();
   poll();
 }
 
@@ -487,6 +528,8 @@ function showView(view) {
   ui.settings.textContent = settings ? "Drive" : "Settings";
   ui.settings.classList.toggle("to-drive", settings);
   if (settings) {
+    stopCameraPreview(true);
+    cameraSnapshotsAt = 0;
     controlActive = false;
     resetStick();
     layoutSettingsCards();
@@ -497,10 +540,13 @@ function showView(view) {
     refreshClips();
     refreshNoiseList();
     startImuGyroLoop();
+    refreshCamera();
+    refreshCameraSnapshots();
   } else {
     stopImuGyroLoop();
     redrawCanvases();
     if (logLive) refreshLogHistory();
+    refreshCamera();
   }
 }
 
@@ -509,10 +555,13 @@ function showLogin(message) {
   controlActive = false;
   resetStick();
   stopImuGyroLoop();
+  stopCameraPreview(true);
   clearInterval(pollTimer);
   clearInterval(tickTimer);
   clearInterval(networkTimer);
   clearInterval(gaugeTimer);
+  clearInterval(cameraTimer);
+  cameraTimer = null;
   clearInterval(clientLinkTimer);
   clientLinkTimer = null;
   clientSignal = null;
@@ -3627,6 +3676,7 @@ function bindEvents() {
   });
 
   ui.logout.addEventListener("click", async () => {
+    stopCameraPreview(true);
     try {
       await api("/api/logout", { method: "POST" });
     } catch (_) {
@@ -3736,14 +3786,37 @@ function bindEvents() {
   });
   window.addEventListener("resize", redrawCanvases);
   document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState !== "visible") resetStick();
-    else redrawCanvases();
+    if (document.visibilityState !== "visible") {
+      resetStick();
+      stopCameraPreview(true);
+    } else {
+      redrawCanvases();
+      refreshCamera();
+    }
   });
 
   ui.netScan.addEventListener("click", scanNetworks);
   ui.netConnect.addEventListener("click", connectNetwork);
   ui.swdRefresh.addEventListener("click", refreshSwd);
   ui.audioRecord.addEventListener("click", recordClip);
+  ui.cameraToggle.addEventListener("click", toggleCamera);
+  ui.cameraSnapshot.addEventListener("click", takeCameraSnapshot);
+  ui.cameraSettingsSnapshot.addEventListener("click", takeCameraSnapshot);
+  ui.cameraSettingsRefresh.addEventListener("click", refreshCameraSnapshots);
+  ui.cameraSnapshotList.addEventListener("click", handleCameraSnapshotAction);
+  ui.cameraStream.addEventListener("load", () => {
+    if (cameraPreviewActive) ui.cameraPlaceholder.classList.add("hidden");
+  });
+  ui.cameraStream.addEventListener("error", () => {
+    if (!cameraPreviewActive) return;
+    cameraPreviewActive = false;
+    ui.cameraStream.removeAttribute("src");
+    ui.cameraStream.classList.add("hidden");
+    ui.cameraPlaceholder.classList.remove("hidden");
+    ui.cameraActionStatus.textContent = "stream disconnected";
+    ui.cameraActionStatus.className = "muted small bad-text";
+    refreshCamera();
+  });
   ui.audioGain.addEventListener("input", () => {
     audioTuningDirty = true;
     updateAudioTuningOutputs();
@@ -4373,6 +4446,358 @@ function drawGaugeChart(data) {
     `${points.length} point${points.length === 1 ? "" : "s"} · ${formatDuration(bucket)} each · ` +
     `${clock(start)}–${clock(end)} · separate voltage and current panels`;
   ui.gaugeHistoryNote.className = "muted small";
+}
+
+// ----------------------------------------------------------------- camera
+
+function updateCameraSnapshotLink() {
+  if (!cameraLastSnapshot) {
+    ui.cameraLastSnapshot.classList.add("hidden");
+    return;
+  }
+  ui.cameraLastSnapshot.href = `/api/camera/snapshots/${encodeURIComponent(cameraLastSnapshot)}`;
+  ui.cameraLastSnapshot.textContent = `Last snapshot ${cameraLastSnapshot}`;
+  ui.cameraLastSnapshot.classList.remove("hidden");
+}
+
+function formatAdvisory(advisory) {
+  if (!advisory) return "idle";
+  const state = String(advisory.state || "idle").replace(/_/g, " ");
+  const parts = [state];
+  if (advisory.brightness != null) {
+    parts.push(`luma ${Number(advisory.brightness).toFixed(0)}`);
+  }
+  if (advisory.motion != null) {
+    parts.push(`delta ${Number(advisory.motion).toFixed(1)}`);
+  }
+  if (advisory.advisoryOnly) parts.push("advisory only");
+  return parts.join(" · ");
+}
+
+function startCameraPreview() {
+  cameraPreviewActive = true;
+  ui.cameraStream.src = `/api/camera/stream.mjpg?t=${Date.now()}`;
+  ui.cameraStream.classList.remove("hidden");
+  ui.cameraPlaceholder.classList.add("hidden");
+}
+
+function stopCameraPreview(deactivate) {
+  const wasActive = cameraPreviewActive;
+  cameraPreviewActive = false;
+  ui.cameraStream.removeAttribute("src");
+  ui.cameraStream.classList.add("hidden");
+  ui.cameraPlaceholder.classList.remove("hidden");
+  const backendActive = Boolean(cameraData && cameraData.activated);
+  if (deactivate && (wasActive || backendActive)) {
+    if (cameraData) cameraData.activated = false;
+    fetch("/api/camera/stop", {
+      method: "POST",
+      credentials: "same-origin",
+      keepalive: true,
+    }).catch(() => {});
+  }
+}
+
+async function refreshCamera() {
+  if (!loggedIn || cameraPollInFlight) return;
+  cameraPollInFlight = true;
+  try {
+    renderCamera(await api("/api/camera"));
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      stopCameraPreview(false);
+      ui.cameraState.textContent = "error";
+      ui.cameraState.className = "badge bad";
+      ui.cameraSettingsState.textContent = "error";
+      ui.cameraSettingsState.className = "badge bad";
+      ui.cameraError.textContent = error.message;
+      ui.cameraError.className = "muted small bad-text";
+      ui.cameraSettingsError.textContent = error.message;
+      ui.cameraSettingsError.className = "muted small bad-text";
+    }
+  } finally {
+    cameraPollInFlight = false;
+  }
+}
+
+function renderCamera(data) {
+  cameraData = data;
+  const enabled = Boolean(data.enabled);
+  const state = data.state || "disabled";
+  const label = state === "streaming" ? "streaming" : state;
+  const badgeClass =
+    "badge" +
+    (state === "streaming" ? " on" : state === "error" || state === "disabled" ? " bad" : "");
+  ui.cameraState.textContent = label;
+  ui.cameraState.className = badgeClass;
+  ui.cameraSettingsState.textContent = label;
+  ui.cameraSettingsState.className = badgeClass;
+
+  if (!enabled) {
+    ui.cameraSummary.textContent = "disabled in mission.toml [camera]";
+    ui.cameraPlaceholder.textContent = "Camera is disabled in mission.toml [camera].";
+    ui.cameraSettingsSummary.textContent = "disabled in mission.toml [camera]";
+  } else if (state === "streaming") {
+    ui.cameraSummary.textContent =
+      `device ${data.device} · ${data.width}×${data.height} @ ${data.fps} fps · ` +
+      `${data.viewers} viewer${data.viewers === 1 ? "" : "s"} · ${data.frames} frames`;
+    ui.cameraPlaceholder.textContent = "Waiting for the first frame…";
+    ui.cameraSettingsSummary.textContent =
+      `device ${data.device} · ${data.width}×${data.height} @ ${data.fps} fps · ` +
+      `${data.viewers} viewer${data.viewers === 1 ? "" : "s"} · ${data.frames} frames`;
+  } else if (state === "error") {
+    ui.cameraSummary.textContent = "capture process stopped with an error";
+    ui.cameraPlaceholder.textContent = "Camera error. Check the message below or reactivate.";
+    ui.cameraSettingsSummary.textContent = "capture process stopped with an error";
+  } else {
+    ui.cameraSummary.textContent =
+      `device ${data.device} · ${data.width}×${data.height} @ ${data.fps} fps · idle, nothing running`;
+    ui.cameraPlaceholder.textContent = cameraPreviewActive
+      ? "Waiting for the stream…"
+      : "Camera inactive. Activate it to start the live stream.";
+    ui.cameraSettingsSummary.textContent =
+      `device ${data.device} · ${data.width}×${data.height} @ ${data.fps} fps · idle, nothing running`;
+  }
+
+  if (cameraPreviewActive && (!enabled || state === "idle" || state === "error")) {
+    stopCameraPreview(false);
+  }
+  if (cameraPreviewActive && state === "streaming") {
+    ui.cameraPlaceholder.classList.add("hidden");
+  }
+
+  ui.cameraToggle.disabled = !enabled || cameraBusy;
+  ui.cameraToggle.textContent = cameraPreviewActive ? "Stop camera" : "Activate camera";
+  ui.cameraSnapshot.disabled = !enabled || cameraSnapshotBusy;
+  ui.cameraSettingsSnapshot.disabled = !enabled || cameraSnapshotBusy;
+  ui.cameraSettingsRefresh.disabled = !enabled || Boolean(cameraSnapshotsInFlight);
+  ui.cameraAdvisory.textContent = formatAdvisory(data.advisory);
+  ui.cameraAdvisory.title = "Advisory only: never feeds control or safety";
+  ui.cameraSettingsAdvisory.textContent = formatAdvisory(data.advisory);
+  const live = [];
+  if (data.frames) live.push(`${data.frames} frames`);
+  if (data.lastFrameAgeMs != null) live.push(`last ${formatUptime(data.lastFrameAgeMs)} ago`);
+  if (data.viewers) live.push(`${data.viewers} viewer${data.viewers === 1 ? "" : "s"}`);
+  ui.cameraDetail.textContent = live.length ? live.join(" · ") : "no frames";
+  ui.cameraSettingsDevice.textContent = enabled ? data.device || "--" : "disabled";
+  ui.cameraSettingsFormat.textContent =
+    `${data.width}×${data.height} @ ${data.fps} fps · JPEG q${data.quality}`;
+  ui.cameraSettingsStream.textContent =
+    `${state}${data.viewers ? ` · ${data.viewers} viewer${data.viewers === 1 ? "" : "s"}` : ""}`;
+  ui.cameraSettingsStorage.textContent = data.directory || "--";
+  const problems = [];
+  if (data.storageError) problems.push(`storage: ${data.storageError}`);
+  if (data.lastError) problems.push(data.lastError);
+  ui.cameraError.textContent = problems.join(" · ");
+  ui.cameraError.className = "muted small" + (problems.length ? " bad-text" : "");
+  ui.cameraSettingsError.textContent = problems.join(" · ");
+  ui.cameraSettingsError.className = "muted small" + (problems.length ? " bad-text" : "");
+  updateCameraSnapshotLink();
+
+  if (!enabled && cameraSnapshotsSignature !== "__disabled__") {
+    cameraSnapshotsSignature = "__disabled__";
+    ui.cameraSnapshotsStatus.textContent = "camera disabled";
+    ui.cameraSnapshotsStatus.className = "muted small";
+    ui.cameraSnapshotList.replaceChildren();
+    ui.cameraEventCount.textContent = "0";
+  } else if (
+    enabled &&
+    Date.now() - cameraSnapshotsAt >= 3000 &&
+    !cameraSnapshotsInFlight
+  ) {
+    refreshCameraSnapshots();
+  }
+}
+
+async function toggleCamera() {
+  if (!loggedIn || cameraBusy) return;
+  cameraBusy = true;
+  if (cameraData) renderCamera(cameraData);
+  ui.cameraActionStatus.textContent = cameraPreviewActive ? "stopping…" : "starting…";
+  ui.cameraActionStatus.className = "muted small warn-text";
+  try {
+    if (cameraPreviewActive) {
+      const data = await api("/api/camera/stop", { method: "POST" });
+      stopCameraPreview(false);
+      renderCamera(data);
+      ui.cameraActionStatus.textContent = "camera stopped";
+      ui.cameraActionStatus.className = "muted small";
+    } else {
+      const data = await api("/api/camera/start", { method: "POST" });
+      startCameraPreview();
+      renderCamera(data);
+      ui.cameraActionStatus.textContent = "camera activated";
+      ui.cameraActionStatus.className = "muted small good-text";
+    }
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.cameraActionStatus.textContent = error.message;
+      ui.cameraActionStatus.className = "muted small bad-text";
+    }
+  } finally {
+    cameraBusy = false;
+    if (cameraData) renderCamera(cameraData);
+  }
+}
+
+async function takeCameraSnapshot() {
+  if (!loggedIn || cameraSnapshotBusy) return;
+  cameraSnapshotBusy = true;
+  if (cameraData) renderCamera(cameraData);
+  const primary = settingsVisible() ? ui.cameraSettingsStatus : ui.cameraActionStatus;
+  const secondary = settingsVisible() ? ui.cameraActionStatus : ui.cameraSettingsStatus;
+  primary.textContent = "capturing…";
+  primary.className = "muted small warn-text";
+  secondary.textContent = "capturing…";
+  secondary.className = "muted small warn-text";
+  try {
+    const info = await api("/api/camera/snapshot", { method: "POST" });
+    cameraLastSnapshot = info.name;
+    updateCameraSnapshotLink();
+    const message = `saved ${info.kind} ${info.name} · ${formatBytes(Number(info.bytes) || 0)}`;
+    primary.textContent = message;
+    primary.className = "muted small good-text";
+    secondary.textContent = message;
+    secondary.className = "muted small good-text";
+    cameraSnapshotsAt = 0;
+    cameraSnapshotsSignature = "";
+    await refreshCameraSnapshots();
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      primary.textContent = error.message;
+      primary.className = "muted small bad-text";
+      secondary.textContent = error.message;
+      secondary.className = "muted small bad-text";
+    }
+  } finally {
+    cameraSnapshotBusy = false;
+    if (cameraData) renderCamera(cameraData);
+  }
+}
+
+async function refreshCameraSnapshots() {
+  if (!loggedIn) return;
+  if (cameraSnapshotsInFlight) {
+    cameraSnapshotsAgain = true;
+    return cameraSnapshotsInFlight;
+  }
+  cameraSnapshotsInFlight = (async () => {
+    try {
+      do {
+        cameraSnapshotsAgain = false;
+        renderCameraSnapshots(await api("/api/camera/snapshots"));
+        cameraSnapshotsAt = Date.now();
+      } while (cameraSnapshotsAgain);
+    } catch (error) {
+      cameraSnapshotsAt = Date.now();
+      if (error.message !== "unauthorized") {
+        ui.cameraSnapshotsStatus.textContent = error.message;
+        ui.cameraSnapshotsStatus.className = "muted small bad-text";
+      }
+    } finally {
+      cameraSnapshotsInFlight = null;
+      ui.cameraSettingsRefresh.disabled = !(cameraData && cameraData.enabled);
+    }
+  })();
+  return cameraSnapshotsInFlight;
+}
+
+function renderCameraSnapshots(list) {
+  const items = Array.isArray(list) ? list : [];
+  ui.cameraEventCount.textContent = String(items.length);
+  ui.cameraSnapshotsStatus.textContent = items.length
+    ? `${items.length} saved`
+    : "none saved";
+  ui.cameraSnapshotsStatus.className = "muted small";
+  const signature = items
+    .map((item) => `${item.name}:${item.event || ""}`)
+    .join("|");
+  if (signature === cameraSnapshotsSignature) return;
+  cameraSnapshotsSignature = signature;
+  const fragment = document.createDocumentFragment();
+  if (!items.length) {
+    const empty = document.createElement("p");
+    empty.className = "muted small";
+    empty.textContent = "No saved snapshots yet.";
+    fragment.append(empty);
+    ui.cameraSnapshotList.replaceChildren(fragment);
+    return;
+  }
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "clip-row camera-row";
+    row.dataset.name = item.name;
+
+    const main = document.createElement("div");
+    main.className = "camera-row-main";
+    const thumb = document.createElement("img");
+    thumb.className = "camera-thumb";
+    thumb.loading = "lazy";
+    thumb.alt = item.kind === "event" ? "Event snapshot" : "Snapshot";
+    thumb.src = `/api/camera/snapshots/${encodeURIComponent(item.name)}`;
+    const text = document.createElement("div");
+    text.className = "camera-row-text";
+    const title = document.createElement("b");
+    title.className = "clip-title";
+    const time = formatClipTime(item.createdMs);
+    title.textContent =
+      (item.kind === "event" ? "Event" : "Snapshot") + (time ? ` · ${time}` : "");
+    const meta = document.createElement("span");
+    meta.className = "muted small clip-meta";
+    meta.textContent = [
+      item.event || "",
+      formatBytes(Number(item.bytes) || 0),
+      item.name,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    text.append(title, meta);
+    main.append(thumb, text);
+
+    const actions = document.createElement("div");
+    actions.className = "clip-actions";
+    const view = document.createElement("a");
+    view.href = `/api/camera/snapshots/${encodeURIComponent(item.name)}`;
+    view.target = "_blank";
+    view.rel = "noopener";
+    view.textContent = "View";
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost small";
+    remove.dataset.action = "delete";
+    remove.textContent = "Delete";
+    actions.append(view, remove);
+    row.append(main, actions);
+    fragment.append(row);
+  }
+  ui.cameraSnapshotList.replaceChildren(fragment);
+}
+
+async function handleCameraSnapshotAction(event) {
+  const button = event.target.closest('button[data-action="delete"]');
+  if (!button || button.disabled) return;
+  const row = button.closest(".camera-row");
+  if (!row) return;
+  const name = row.dataset.name;
+  button.disabled = true;
+  try {
+    await api(`/api/camera/snapshots/${encodeURIComponent(name)}/delete`, {
+      method: "POST",
+    });
+    if (cameraLastSnapshot === name) {
+      cameraLastSnapshot = null;
+      updateCameraSnapshotLink();
+    }
+    cameraSnapshotsAt = 0;
+    cameraSnapshotsSignature = "";
+    await refreshCameraSnapshots();
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.cameraSettingsStatus.textContent = error.message;
+      ui.cameraSettingsStatus.className = "muted small bad-text";
+      button.disabled = false;
+    }
+  }
 }
 
 // ------------------------------------------------------------------ audio

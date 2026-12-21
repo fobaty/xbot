@@ -343,3 +343,34 @@ motor_hold_ms = 500
 # The mainboard enables its motors only while both inputs are near centre, so
 # every test starts with this much zero-command enable time.
 motor_settle_ms = 200
+
+[camera]
+# CSI camera on the mission computer. Read-only perception: nothing in this
+# path can arm, set a setpoint, feed the balance loop or hold authority. The
+# capture process only starts on an explicit stream or snapshot request.
+# MJPEG stream geometry and rate. 640x480 at 10 fps leaves the Zero 2 W room
+# for telemetry, LiDAR and navigation without thermal throttling.
+width = 640
+height = 480
+fps = 10
+# JPEG quality for the stream and still snapshots.
+quality = 75
+# A single still capture must finish inside this bound; the child is killed
+# when it expires.
+snapshot_timeout_ms = 4000
+# An idle live stream with no browser viewer stops after this long.
+stream_idle_ms = 15000
+# Advisory frame-difference heuristic. It samples the live MJPEG stream at
+# most this often, reduces each decoded frame to a grid of mean luma cells and
+# compares it with the previous sample. These numbers never touch control.
+advisory_interval_ms = 500
+advisory_grid = 16
+# Mean absolute cell difference above motion starts "motion"; above scene a
+# large change is reported as "scene_change". Brightness below dark_luma is
+# reported as "dark".
+motion_threshold = 6.0
+scene_threshold = 24.0
+dark_luma = 16.0
+# Mission warn/error events request one bounded event snapshot. A cooldown
+# collapses a burst of related events into one image.
+event_cooldown_ms = 5000

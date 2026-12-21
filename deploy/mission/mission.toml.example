@@ -45,6 +45,24 @@ directory = "/var/lib/xbot/recordings"
 max_files = 128
 max_total_mb = 64
 
+[camera]
+# CSI camera on the Zero 2 W CSI-2 connector (22-pin 0.5 mm; 15-pin modules
+# need the adapter cable). Read-only perception: nothing in this path arms,
+# sets a setpoint or feeds the balance loop. No capture process runs at
+# startup; it starts only when the operator opens the stream or takes a
+# snapshot. The service calls rpicam-vid and rpicam-still from rpicam-apps;
+# install that package and enable this section once the camera is fitted.
+enabled = false
+device = "0"
+still_command = "rpicam-still"
+video_command = "rpicam-vid"
+# Manual and event snapshots share this directory and are pruned to the newest
+# max_files and max_total_mb. Event snapshots are taken on warn/error mission
+# events with a cooldown from robot.toml [camera]; no continuous recording.
+directory = "/var/lib/xbot/recordings/camera"
+max_files = 256
+max_total_mb = 128
+
 [ui]
 name = "XBOT"
 

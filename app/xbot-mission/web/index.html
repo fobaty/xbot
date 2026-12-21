@@ -211,6 +211,39 @@
         <p id="nav-note" class="muted small">--</p>
       </section>
 
+      <section class="card camera-card" data-collapse="camera">
+        <div class="card-head">
+          <h2>Camera</h2>
+          <span id="camera-state" class="badge">--</span>
+        </div>
+        <p id="camera-summary" class="muted small">Camera is idle; no capture process runs until activated.</p>
+        <div class="camera-stage">
+          <img id="camera-stream" class="camera-stream hidden" alt="Live camera stream">
+          <div id="camera-placeholder" class="camera-placeholder muted small">
+            Camera inactive. Activate it to start the live stream.
+          </div>
+        </div>
+        <div class="home-controls camera-controls">
+          <button id="camera-toggle" class="primary" type="button">Activate camera</button>
+          <button id="camera-snapshot" class="ghost" type="button">Take snapshot</button>
+          <a id="camera-last-snapshot" class="hidden" href="#" target="_blank" rel="noopener">Last snapshot</a>
+          <span id="camera-action-status" class="muted small">--</span>
+        </div>
+        <div class="mb-rows camera-rows">
+          <div class="mb-row"><span>advisory vision</span><b id="camera-advisory">idle</b></div>
+          <div class="mb-row"><span>stream</span><b id="camera-detail">--</b></div>
+          <div class="mb-row"><span>saved snapshots</span><b id="camera-event-count">0</b></div>
+        </div>
+        <p id="camera-error" class="muted small bad-text"></p>
+        <p class="muted small hint">
+          Read-only perception: the camera never feeds the balance loop, arming
+          decision or a setpoint. Nothing starts at boot; activating opens the
+          MJPEG stream and stops it on deactivate, on leaving the view, or when
+          no viewer remains. Advisory vision is a frame-difference heuristic for
+          the operator, never a safety input.
+        </p>
+      </section>
+
       <section class="card log-card" data-collapse="log">
         <div class="card-head">
           <h2>Mission log</h2>
@@ -446,6 +479,41 @@
           The profile is restored at boot; redo the guide after any mechanical
           change. Calibration alone never arms the robot: ARM also needs home,
           fresh data and a still chassis.
+        </p>
+      </section>
+
+      <section class="card settings-card camera-settings-card" data-collapse="camera-settings">
+        <div class="card-head">
+          <h2>Camera snapshots</h2>
+          <span id="camera-settings-state" class="badge">--</span>
+        </div>
+        <p id="camera-settings-summary" class="muted small">Not checked yet.</p>
+        <div class="mb-rows">
+          <div class="mb-row"><span>device</span><b id="camera-settings-device">--</b></div>
+          <div class="mb-row"><span>format</span><b id="camera-settings-format">--</b></div>
+          <div class="mb-row"><span>stream</span><b id="camera-settings-stream">--</b></div>
+          <div class="mb-row"><span>advisory vision</span><b id="camera-settings-advisory">idle</b></div>
+          <div class="mb-row"><span>storage</span><b id="camera-settings-storage">--</b></div>
+        </div>
+        <div class="home-controls">
+          <button id="camera-settings-snapshot" class="ghost" type="button">Take snapshot</button>
+          <button id="camera-settings-refresh" class="ghost" type="button">Refresh list</button>
+          <span id="camera-settings-status" class="muted small">--</span>
+        </div>
+        <div class="clip-library">
+          <div class="sub-head">
+            <h3>Saved snapshots</h3>
+            <span id="camera-snapshots-status" class="muted small">--</span>
+          </div>
+          <div id="camera-snapshot-list" class="clip-list"></div>
+        </div>
+        <p id="camera-settings-error" class="muted small bad-text"></p>
+        <p class="muted small hint">
+          Manual and mission-event snapshots share the configured file and size
+          quota; the oldest files are pruned first. Event snapshots are taken on
+          warn/error events with a cooldown, and no continuous recording runs by
+          default. The live stream lives on the Drive view and stops when that
+          view is left.
         </p>
       </section>
 
