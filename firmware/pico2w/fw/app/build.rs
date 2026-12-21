@@ -376,12 +376,7 @@ fn main() {
         for key in angle_keys.iter().chain(speed_keys.iter()) {
             output.push_str(&format!("    {key}: {}f32,\n", number("control", key)));
         }
-        for key in [
-            "steering_gain",
-            "integral_limit",
-            "drive_ki",
-            "drive_integral_limit",
-        ] {
+        for key in ["steering_gain", "integral_limit"] {
             output.push_str(&format!("    {key}: {}f32,\n", number("control", key)));
         }
         for key in ["drive_tilt_limit_deg", "drive_speed_limit_rpm"] {
