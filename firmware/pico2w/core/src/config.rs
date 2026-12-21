@@ -295,6 +295,8 @@ mod tests {
                     max_valid_mm: 4000,
                     release_hold_ms: 300,
                     stale_ms: 200,
+                    reaction_ms: 100,
+                    brake_decel_mm_s2: 600,
                     zone_mask: 0x0FFF,
                 },
             },
@@ -391,6 +393,12 @@ mod tests {
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         let mut config = valid_config();
         config.tof.gate.stop_mm = 600;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.tof.gate.reaction_ms = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.tof.gate.brake_decel_mm_s2 = 0;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         let mut config = valid_config();
         config.links.tof_i2c_hz = 0;

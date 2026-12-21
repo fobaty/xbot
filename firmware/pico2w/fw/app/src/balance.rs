@@ -136,15 +136,15 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                         last_update_ms = Some(now);
                         let (throttle, steering) =
                             runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
-                        // The forward assist filters every authority equally:
-                        // radio, console and mission all pass through here. It
-                        // can only remove forward motion, never add any.
-                        let (throttle, steering) =
-                            runtime.gate_setpoint(&config, throttle, steering);
                         let measured_speed_rpm = runtime
                             .last_feedback
                             .map(|frame| frame.forward_speed_rpm())
                             .unwrap_or(0.0);
+                        // The forward assist filters every authority equally:
+                        // radio, console and mission all pass through here. It
+                        // can only remove forward motion, never add any.
+                        let (throttle, steering) =
+                            runtime.gate_setpoint(&config, throttle, steering, measured_speed_rpm);
                         let output = active.update_with_rate(
                             TiltSample {
                                 angle_rad: sample.pitch_rad,

@@ -409,7 +409,8 @@ without a fall. The measured distances and the cable caveat are in
 - [ ] Measure module `VIN` at 5.0 V and its LDO output and idle `SDA`/`SCL` at 3.3 V. Pico GPIO are not 5 V tolerant.
 - [ ] Wire `SDA` GP20, `SCL` GP21, `LPn` GP18 and a common ground; the boot log reports the detected variant and frames appear at the configured rate.
 - [ ] Confirm the 4×4 rows map top-of-frame to row 0 and that `zone_mask` excludes the floor row; adjust the mask if the mounting angle differs.
-- [ ] With wheels lifted, approach from the front: forward is removed at `stop_mm`, steering and reverse still respond, and forward returns after `clear_mm` holds for `release_hold_ms`.
+- [ ] With wheels lifted, approach from the front at standstill: forward is removed at `stop_mm`, steering and reverse still respond, and forward returns after `clear_mm` holds for `release_hold_ms`.
+- [ ] With the throttle-sign check complete, command full forward on the bench and approach a wall: verify the measured `forward_speed_rpm` sign matches motion, the gate removes forward before `stop_mm` by the configured lookahead, and the controller leans back and stops inside the margin.
 - [ ] Unplug the sensor while armed: the gate opens, the robot keeps balancing and reports a stale frame rather than a fault.
 - [ ] Only after the throttle sign check of `docs/getting-started.md` §9 and the T7 review, keep `[tof] enabled = true` for a powered run.
 

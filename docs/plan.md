@@ -368,7 +368,7 @@ unless the safety review decides otherwise.
 | T2 | Assign a dedicated Pico I2C bus and the exposed `LPn`; record in `wiring.md` before wiring | done | I2C0 on GP21 SCL / GP20 SDA, `LPn` on GP18, `INT` optional on GP19, all in one contiguous header block; BNO055 stays alone on I2C1 |
 | T3 | Bring the module up on the Pi with ST ULD: 4×4 and 8×8, real range, FoV, current, floor false positives | planned | Range, current, FoV and a floor-zone mask recommendation are recorded; module firmware version is logged |
 | T4 | Pico task: pinned pure-Rust `vl53-8x8` driver on I2C0, boot-time upload off the balance path, latest-value snapshot and retry logging | code complete, hardware unverified | Boot never waits for the sensor; 4×4 at the configured rate; I2C errors retry without touching the control loop; the balance-step timing is unchanged |
-| T5 | Host-tested obstacle gate in `xbot-core`: masked zones, enter/clear hysteresis, staleness; applied after arbitration and before the controller | done | Tests cover trigger, hysteresis, floor mask, invalid target status and a stale sensor; the gate zeroes the setpoint, never the bridges |
+| T5 | Host-tested obstacle gate in `xbot-core`: masked zones, speed-aware early braking, enter/clear hysteresis, staleness; applied after arbitration and before the controller | done | Tests cover trigger, speed lookahead, hysteresis, floor mask, invalid target status and a stale sensor; the gate zeroes the setpoint, never the bridges |
 | T6 | `TOF` mission frame `0x09` (4×4 distance and status) plus a dashboard tile; no `DETAIL` change | done | Golden tests on both sides; unknown-type hosts ignore it; the tile shows frame age and the blocked flag |
 | T7 | Safety review: trigger semantics, reverse escape, sensor-loss policy and radio interaction | in review | `safety.md` defines the gate; operator takeover and the pack-disconnect rule are unchanged; `[tof] enabled` stays one flip away |
 
@@ -447,7 +447,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D10 | Automation scripting | Declarative `log`/`wait`/`emit` first; Rhai behind capabilities next; WASM only for third-party code |
 | D11 | Automation authority | No autonomous arming and no direct device access; a future motion step proposes only inside an operator-held lease |
 | D12 | Task authoring | Structured UI form plus editable TOML; never a free-form shell or raw setpoint |
-| D13 | ToF gate while an obstacle is inside the stop distance | Implemented: clamp the forward component to zero, keep steering and allow reverse; release after `clear_mm` holds for `release_hold_ms`; stale or missing sensor opens the gate. Bench sign check remains |
+| D13 | ToF gate while an obstacle is inside the stop distance | Implemented: clamp the forward component to zero, keep steering and allow reverse; the stop distance starts earlier with measured forward speed (frame age, `reaction_ms`, braking distance) so the speed controller leans back and brakes; release after `clear_mm` holds for `release_hold_ms`; stale or missing sensor opens the gate. Bench sign and stopping-distance check remains |
 
 ## Out of scope for now
 

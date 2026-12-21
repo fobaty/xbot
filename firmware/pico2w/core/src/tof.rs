@@ -5,6 +5,11 @@
 //! The balance task runs it after arbitration and before the controller, so a
 //! radio, console and mission request are filtered equally.
 //!
+//! The trigger distance grows with measured forward speed: the gate starts
+//! removing the forward setpoint one reaction and braking lookahead early, so
+//! the speed controller can lean back and stop before the fixed `stop_mm`
+//! margin. It still only removes forward motion and never commands reverse.
+//!
 //! Sensor loss opens the gate: a missing obstacle sensor is a degraded assist,
 //! not a reason to disable a balancing robot. The caller reports the stale
 //! snapshot and decides whether motion stays allowed; the pack disconnect
@@ -42,7 +47,7 @@ impl Zone {
 /// Thresholds, validity window and forward-zone mask for [`ObstacleGate`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GateConfig {
-    /// Enter the block at or below this distance.
+    /// Enter the block at or below this distance when stationary.
     pub stop_mm: u16,
     /// Leave the block only at or above this distance.
     pub clear_mm: u16,
@@ -53,6 +58,10 @@ pub struct GateConfig {
     pub release_hold_ms: u32,
     /// A snapshot older than this opens the gate.
     pub stale_ms: u32,
+    /// Fixed latency budget added to the measured frame age, milliseconds.
+    pub reaction_ms: u32,
+    /// Planned braking deceleration used to size the lookahead, mm/s².
+    pub brake_decel_mm_s2: u32,
     /// Zone bits counted as forward. Zero is rejected.
     pub zone_mask: u64,
 }
@@ -66,11 +75,54 @@ impl GateConfig {
             || self.max_valid_mm > MAX_RANGE_MM
             || self.zone_mask == 0
             || self.stale_ms == 0
+            || self.reaction_ms == 0
+            || self.brake_decel_mm_s2 == 0
         {
             return Err(CoreError::InvalidConfiguration);
         }
         Ok(*self)
     }
+
+    /// Closest distance at which forward motion is removed for this speed.
+    ///
+    /// At standstill this is `stop_mm`. With measured forward speed `v` it adds
+    /// the distance covered during the frame age plus `reaction_ms`, and the
+    /// braking distance `v² / (2a)`. Reverse and non-finite speeds never widen
+    /// the zone, so a bad sign or missing feedback falls back to `stop_mm`.
+    pub fn approach_mm(
+        &self,
+        forward_speed_rpm: f32,
+        wheel_radius_m: f32,
+        frame_age_ms: u32,
+    ) -> u16 {
+        let speed_mm_s = forward_speed_mm_s(forward_speed_rpm, wheel_radius_m);
+        let latency_ms = self.reaction_ms.saturating_add(frame_age_ms);
+        let reaction_mm = speed_mm_s * latency_ms as f32 / 1000.0;
+        let brake_mm = speed_mm_s * speed_mm_s / (2.0 * self.brake_decel_mm_s2 as f32);
+        let total = f32::from(self.stop_mm) + reaction_mm + brake_mm;
+        if !total.is_finite() || total >= f32::from(u16::MAX) {
+            return u16::MAX;
+        }
+        let rounded = total as u16;
+        if total > f32::from(rounded) {
+            rounded.saturating_add(1)
+        } else {
+            rounded
+        }
+    }
+}
+
+/// Converts a measured forward wheel speed into non-negative millimetres per
+/// second. Invalid or reverse measurements collapse to zero.
+pub fn forward_speed_mm_s(forward_speed_rpm: f32, wheel_radius_m: f32) -> f32 {
+    if !forward_speed_rpm.is_finite()
+        || !wheel_radius_m.is_finite()
+        || forward_speed_rpm <= 0.0
+        || wheel_radius_m <= 0.0
+    {
+        return 0.0;
+    }
+    forward_speed_rpm / 60.0 * core::f32::consts::TAU * wheel_radius_m * 1000.0
 }
 
 /// Result of one gate update.
@@ -88,9 +140,10 @@ impl GateDecision {
     /// Applies the stop-only gate to an arbitrated setpoint.
     ///
     /// Positive throttle is forward. While blocked the forward component is
-    /// clamped to zero, but steering and reverse survive so the operator can
-    /// back out and rotate away from the obstacle. The bridges stay enabled:
-    /// cutting them mid-balance would drop the robot.
+    /// clamped to zero, which turns the speed controller's target into zero and
+    /// lets it lean back and brake; steering and reverse survive so the
+    /// operator can back out and rotate away from the obstacle. The bridges
+    /// stay enabled: cutting them mid-balance would drop the robot.
     pub fn limit_setpoint(self, throttle: f32, steer: f32) -> (f32, f32) {
         if self.blocked {
             (throttle.min(0.0), steer)
@@ -121,17 +174,20 @@ impl ObstacleGate {
         self.blocked
     }
 
-    /// Consumes one snapshot.
+    /// Consumes one snapshot with the measured forward wheel speed.
     ///
     /// `age_ms` is the age of the newest frame; `None` means no frame has
     /// arrived since boot. A stale or missing snapshot opens the gate and sets
-    /// the decision's `stale` flag.
+    /// the decision's `stale` flag. A fresh snapshot triggers earlier as the
+    /// forward speed grows, using [`GateConfig::approach_mm`].
     pub fn update(
         &mut self,
         frame: Option<&[Zone]>,
         age_ms: Option<u32>,
         now_ms: u32,
         config: &GateConfig,
+        forward_speed_rpm: f32,
+        wheel_radius_m: f32,
     ) -> GateDecision {
         let fresh = frame.filter(|_| age_ms.is_some_and(|age| age <= config.stale_ms));
         let Some(zones) = fresh else {
@@ -143,14 +199,17 @@ impl ObstacleGate {
                 stale: true,
             };
         };
+        let frame_age_ms = age_ms.unwrap_or(0);
+        let approach_mm = config.approach_mm(forward_speed_rpm, wheel_radius_m, frame_age_ms);
+        let release_mm = config.clear_mm.max(approach_mm);
 
         let nearest = nearest_zone(zones, config);
         match nearest {
-            Some(distance) if distance <= config.stop_mm => {
+            Some(distance) if distance <= approach_mm => {
                 self.blocked = true;
                 self.clear_since_ms = None;
             }
-            Some(distance) if distance >= config.clear_mm => {
+            Some(distance) if distance >= release_mm => {
                 self.start_release(now_ms, config);
             }
             Some(_) => {
@@ -207,9 +266,13 @@ mod tests {
             max_valid_mm: 4000,
             release_hold_ms: 200,
             stale_ms: 100,
+            reaction_ms: 100,
+            brake_decel_mm_s2: 600,
             zone_mask: 0xFFFF,
         }
     }
+
+    const WHEEL_RADIUS_M: f32 = 0.0825;
 
     fn zone(distance_mm: u16, status: u8) -> Zone {
         Zone {
@@ -224,11 +287,21 @@ mod tests {
         zones
     }
 
+    fn update_gate(
+        gate: &mut ObstacleGate,
+        frame: Option<&[Zone]>,
+        age_ms: Option<u32>,
+        now_ms: u32,
+        config: &GateConfig,
+    ) -> GateDecision {
+        gate.update(frame, age_ms, now_ms, config, 0.0, WHEEL_RADIUS_M)
+    }
+
     #[test]
     fn blocks_at_the_stop_distance_and_keeps_the_decision() {
         let config = config();
         let mut gate = ObstacleGate::new();
-        let decision = gate.update(Some(&frame(400)), Some(0), 1_000, &config);
+        let decision = update_gate(&mut gate, Some(&frame(400)), Some(0), 1_000, &config);
         assert!(decision.blocked);
         assert_eq!(decision.distance_mm, Some(400));
         assert!(!decision.stale);
@@ -240,16 +313,16 @@ mod tests {
     fn stays_blocked_inside_the_hysteresis_band_until_the_release_hold_elapses() {
         let config = config();
         let mut gate = ObstacleGate::new();
-        gate.update(Some(&frame(300)), Some(0), 1_000, &config);
+        update_gate(&mut gate, Some(&frame(300)), Some(0), 1_000, &config);
 
         // Inside stop..clear the earlier decision stands and no timer runs.
-        let decision = gate.update(Some(&frame(500)), Some(0), 1_010, &config);
+        let decision = update_gate(&mut gate, Some(&frame(500)), Some(0), 1_010, &config);
         assert!(decision.blocked);
-        let decision = gate.update(Some(&frame(700)), Some(0), 1_020, &config);
+        let decision = update_gate(&mut gate, Some(&frame(700)), Some(0), 1_020, &config);
         assert!(decision.blocked);
-        let decision = gate.update(Some(&frame(700)), Some(0), 1_219, &config);
+        let decision = update_gate(&mut gate, Some(&frame(700)), Some(0), 1_219, &config);
         assert!(decision.blocked);
-        let decision = gate.update(Some(&frame(700)), Some(0), 1_220, &config);
+        let decision = update_gate(&mut gate, Some(&frame(700)), Some(0), 1_220, &config);
         assert!(!decision.blocked);
     }
 
@@ -257,12 +330,12 @@ mod tests {
     fn a_zone_back_inside_stop_reblocks_immediately() {
         let config = config();
         let mut gate = ObstacleGate::new();
-        gate.update(Some(&frame(300)), Some(0), 1_000, &config);
-        gate.update(Some(&frame(700)), Some(0), 1_100, &config);
-        let released = gate.update(Some(&frame(700)), Some(0), 1_300, &config);
+        update_gate(&mut gate, Some(&frame(300)), Some(0), 1_000, &config);
+        update_gate(&mut gate, Some(&frame(700)), Some(0), 1_100, &config);
+        let released = update_gate(&mut gate, Some(&frame(700)), Some(0), 1_300, &config);
         assert!(!released.blocked);
 
-        let decision = gate.update(Some(&frame(399)), Some(0), 1_301, &config);
+        let decision = update_gate(&mut gate, Some(&frame(399)), Some(0), 1_301, &config);
         assert!(decision.blocked);
     }
 
@@ -270,14 +343,14 @@ mod tests {
     fn a_stale_or_missing_snapshot_opens_the_gate() {
         let config = config();
         let mut gate = ObstacleGate::new();
-        gate.update(Some(&frame(300)), Some(0), 1_000, &config);
+        update_gate(&mut gate, Some(&frame(300)), Some(0), 1_000, &config);
 
-        let stale = gate.update(Some(&frame(300)), Some(101), 1_010, &config);
+        let stale = update_gate(&mut gate, Some(&frame(300)), Some(101), 1_010, &config);
         assert!(!stale.blocked);
         assert!(stale.stale);
         assert_eq!(stale.distance_mm, None);
 
-        let missing = gate.update(None, None, 1_020, &config);
+        let missing = update_gate(&mut gate, None, None, 1_020, &config);
         assert!(!missing.blocked);
         assert!(missing.stale);
     }
@@ -292,7 +365,7 @@ mod tests {
         zones[8] = zone(MAX_RANGE_MM, 5);
         zones[9] = zone(100, 9);
         let mut gate = ObstacleGate::new();
-        let decision = gate.update(Some(&zones), Some(0), 1_000, &config);
+        let decision = update_gate(&mut gate, Some(&zones), Some(0), 1_000, &config);
         assert!(decision.blocked);
         assert_eq!(decision.distance_mm, Some(100));
     }
@@ -306,7 +379,7 @@ mod tests {
         let mut zones = frame(4000);
         zones[12] = zone(50, 5);
         let mut gate = ObstacleGate::new();
-        let decision = gate.update(Some(&zones), Some(0), 1_000, &config);
+        let decision = update_gate(&mut gate, Some(&zones), Some(0), 1_000, &config);
         assert!(!decision.blocked);
         assert_eq!(decision.distance_mm, Some(4000));
     }
@@ -316,7 +389,7 @@ mod tests {
         let config = config();
         let zones = [zone(100, 255); ZONES_4X4];
         let mut gate = ObstacleGate::new();
-        let decision = gate.update(Some(&zones), Some(0), 1_000, &config);
+        let decision = update_gate(&mut gate, Some(&zones), Some(0), 1_000, &config);
         assert!(!decision.blocked);
         assert_eq!(decision.distance_mm, None);
     }
@@ -325,7 +398,7 @@ mod tests {
     fn an_empty_frame_is_clear_and_fresh() {
         let config = config();
         let mut gate = ObstacleGate::new();
-        let decision = gate.update(Some(&[]), Some(0), 1_000, &config);
+        let decision = update_gate(&mut gate, Some(&[]), Some(0), 1_000, &config);
         assert!(!decision.blocked);
         assert_eq!(decision.distance_mm, None);
         assert!(!decision.stale);
@@ -344,6 +417,115 @@ mod tests {
             ..config
         };
         assert_eq!(nearest_zone(&zones, &mask), Some(100));
+    }
+
+    #[test]
+    fn high_speed_starts_braking_before_the_fixed_stop_distance() {
+        let config = config();
+        let approach = config.approach_mm(60.0, WHEEL_RADIUS_M, 0);
+        assert!(approach > 600, "approach {approach} must exceed stop_mm");
+        assert!(approach < 800, "approach {approach} is too wide");
+        assert_eq!(config.approach_mm(0.0, WHEEL_RADIUS_M, 0), 400);
+
+        let mut gate = ObstacleGate::new();
+        let clear = gate.update(
+            Some(&frame(approach + 1)),
+            Some(0),
+            1_000,
+            &config,
+            60.0,
+            WHEEL_RADIUS_M,
+        );
+        assert!(!clear.blocked);
+        let blocked = gate.update(
+            Some(&frame(approach)),
+            Some(0),
+            1_010,
+            &config,
+            60.0,
+            WHEEL_RADIUS_M,
+        );
+        assert!(blocked.blocked);
+        assert_eq!(blocked.limit_setpoint(0.8, 0.3), (0.0, 0.3));
+    }
+
+    #[test]
+    fn frame_age_and_speed_both_widen_the_approach_zone() {
+        let config = config();
+        let still = config.approach_mm(0.0, WHEEL_RADIUS_M, 0);
+        let fresh = config.approach_mm(60.0, WHEEL_RADIUS_M, 0);
+        let aged = config.approach_mm(60.0, WHEEL_RADIUS_M, 100);
+        assert_eq!(still, 400);
+        assert!(aged > fresh);
+    }
+
+    #[test]
+    fn reverse_and_invalid_speed_fall_back_to_the_stop_distance() {
+        let config = config();
+        assert_eq!(config.approach_mm(-60.0, WHEEL_RADIUS_M, 0), 400);
+        assert_eq!(config.approach_mm(f32::NAN, WHEEL_RADIUS_M, 0), 400);
+        assert_eq!(config.approach_mm(60.0, 0.0, 0), 400);
+        assert_eq!(config.approach_mm(60.0, f32::INFINITY, 0), 400);
+    }
+
+    #[test]
+    fn slowing_shrinks_the_release_distance() {
+        let config = config();
+        let approach = config.approach_mm(60.0, WHEEL_RADIUS_M, 0);
+        let between = approach - 20;
+        assert!(between > config.clear_mm && between < approach);
+
+        let mut gate = ObstacleGate::new();
+        let blocked = gate.update(
+            Some(&frame(300)),
+            Some(0),
+            1_000,
+            &config,
+            60.0,
+            WHEEL_RADIUS_M,
+        );
+        assert!(blocked.blocked);
+
+        // Still fast: the dynamic approach zone holds the block even past the
+        // release hold.
+        let still_fast = gate.update(
+            Some(&frame(between)),
+            Some(0),
+            1_500,
+            &config,
+            60.0,
+            WHEEL_RADIUS_M,
+        );
+        assert!(still_fast.blocked);
+
+        // Slowed: only clear_mm remains, so the release hold starts and ends.
+        let slowed = gate.update(
+            Some(&frame(between)),
+            Some(0),
+            1_600,
+            &config,
+            0.0,
+            WHEEL_RADIUS_M,
+        );
+        assert!(slowed.blocked);
+        let held = gate.update(
+            Some(&frame(between)),
+            Some(0),
+            1_799,
+            &config,
+            0.0,
+            WHEEL_RADIUS_M,
+        );
+        assert!(held.blocked);
+        let released = gate.update(
+            Some(&frame(between)),
+            Some(0),
+            1_800,
+            &config,
+            0.0,
+            WHEEL_RADIUS_M,
+        );
+        assert!(!released.blocked);
     }
 
     #[test]
@@ -372,6 +554,14 @@ mod tests {
             },
             GateConfig {
                 stale_ms: 0,
+                ..config()
+            },
+            GateConfig {
+                reaction_ms: 0,
+                ..config()
+            },
+            GateConfig {
+                brake_decel_mm_s2: 0,
                 ..config()
             },
         ] {
