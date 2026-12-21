@@ -58,21 +58,6 @@ impl Pid {
     /// The derivative is taken from the change in error. Use
     /// [`Pid::update_with_rate`] when a measured rate is available.
     pub fn update(&mut self, error: f32, dt_s: f32) -> Result<f32, CoreError> {
-        self.update_gated(error, dt_s, true)
-    }
-
-    /// Runs the same step as [`Pid::update`], optionally freezing the
-    /// integral term.
-    ///
-    /// The speed loop holds its integral while the operator drives and only
-    /// lets it trim near standstill, so a tether or a held stick cannot wind
-    /// it up into a stored lean.
-    pub fn update_gated(
-        &mut self,
-        error: f32,
-        dt_s: f32,
-        integrate: bool,
-    ) -> Result<f32, CoreError> {
         let error = checked(error)?;
         let dt = checked(dt_s)?;
         if dt <= 0.0 {
@@ -85,7 +70,7 @@ impl Pid {
         };
         self.previous_error = error;
         self.has_previous = true;
-        self.advance(error, derivative, dt, integrate)
+        self.advance(error, derivative, dt)
     }
 
     /// Advances the controller using an externally measured rate.
@@ -99,23 +84,15 @@ impl Pid {
         if dt <= 0.0 {
             return Err(CoreError::OutOfRange);
         }
-        self.advance(error, rate, dt, true)
+        self.advance(error, rate, dt)
     }
 
-    fn advance(
-        &mut self,
-        error: f32,
-        derivative: f32,
-        dt: f32,
-        integrate: bool,
-    ) -> Result<f32, CoreError> {
-        if integrate {
-            self.integral_term = clamp(
-                self.integral_term + self.ki * error * dt,
-                -self.integral_limit,
-                self.integral_limit,
-            )?;
-        }
+    fn advance(&mut self, error: f32, derivative: f32, dt: f32) -> Result<f32, CoreError> {
+        self.integral_term = clamp(
+            self.integral_term + self.ki * error * dt,
+            -self.integral_limit,
+            self.integral_limit,
+        )?;
         let raw = self.kp * error + self.integral_term + self.kd * derivative;
         clamp(raw, self.output_min, self.output_max)
     }
@@ -252,11 +229,7 @@ pub struct SpeedBalanceConfig {
     pub tilt_kd: f32,
     /// Tilt-reference fraction per rpm of speed error.
     pub speed_kp: f32,
-    /// Tilt-reference integral per rpm-second.
-    ///
-    /// Only advances with the throttle centred and the measured speed inside
-    /// the standstill trimming band, so it cancels a residual pitch-zero bias
-    /// instead of winding up against a tether or a held stick.
+    /// Tilt-reference integral term per rpm-second.
     pub speed_ki: f32,
     /// Tilt-reference fraction per rpm per second of speed change.
     pub speed_kd: f32,
@@ -400,14 +373,7 @@ impl SpeedBalanceController {
         self.previous_tilt_rad = Some(tilt_angle);
 
         let target_speed = throttle * self.drive_speed_limit_rpm;
-        let speed_error = target_speed - measured_speed;
-        // Trim only at standstill. While the operator drives, or the chassis is
-        // still decelerating from a cruise, the integral stays frozen so a
-        // tether or a held stick cannot store a lean. The band is a quarter of
-        // the drive cap, wide enough to include the creep a residual pitch bias
-        // produces at full speed_kp authority.
-        let trim_now = throttle == 0.0 && measured_speed.abs() <= self.drive_speed_limit_rpm * 0.25;
-        let lean_fraction = self.speed_pid.update_gated(speed_error, dt, trim_now)?;
+        let lean_fraction = self.speed_pid.update(target_speed - measured_speed, dt)?;
         let reference_deg = self.drive_tilt_limit_deg * lean_fraction;
         let tilt_deg = tilt_angle.to_degrees();
         let rate_deg_s = tilt_rate.to_degrees();
@@ -687,15 +653,15 @@ mod tests {
     }
 
     #[test]
-    fn speed_loop_full_stick_lean_stays_bounded_without_windup() {
-        // A sustained full-stick error must not wind the trim integral up and
-        // store a lean: with the stick off-centre the integral stays frozen.
+    fn speed_loop_full_stick_lean_stays_bounded_without_integral() {
+        // A P-only outer loop must hold the configured full-stick lean
+        // reference for a sustained error instead of winding up.
         let mut config = speed_config();
         config.tilt_kp = 0.1;
         config.tilt_ki = 0.0;
         config.tilt_kd = 0.0;
         config.speed_kp = 0.008;
-        config.speed_ki = 0.001;
+        config.speed_ki = 0.0;
         config.speed_kd = 0.0;
         config.drive_tilt_limit_deg = 10.0;
         config.drive_speed_limit_rpm = 60.0;
@@ -707,65 +673,6 @@ mod tests {
             let held = controller.update(0.0, 0.0, 1.0, 0.0, 0.01, 1.0).unwrap();
             assert!((held.left - expected).abs() < 1e-4, "{}", held.left);
         }
-    }
-
-    #[test]
-    fn speed_loop_trims_a_residual_pitch_bias_at_standstill() {
-        // With the stick centred, a slow forward drift is the equilibrium of
-        // the P-only loop against a pitch-zero bias. The bounded speed
-        // integral must build a correcting lean reference that removes it.
-        let mut config = speed_config();
-        config.tilt_kp = 1.0;
-        config.tilt_ki = 0.0;
-        config.tilt_kd = 0.0;
-        config.speed_kp = 0.008;
-        config.speed_ki = 0.002;
-        config.speed_kd = 0.0;
-        config.drive_tilt_limit_deg = 10.0;
-        config.drive_speed_limit_rpm = 60.0;
-        let mut controller = SpeedBalanceController::new(config).unwrap();
-
-        let first = controller.update(0.0, 5.0, 0.0, 0.0, 0.1, 1.0).unwrap();
-        let mut last = first;
-        for _ in 0..100 {
-            last = controller.update(0.0, 5.0, 0.0, 0.0, 0.1, 1.0).unwrap();
-        }
-        // Drift forward (error -5 rpm) accumulates a positive lean reference,
-        // so the tilt loop is asked to lean forward and speed the wheels up.
-        assert!(
-            last.left > first.left + 0.05,
-            "first {} last {}",
-            first.left,
-            last.left
-        );
-    }
-
-    #[test]
-    fn speed_loop_trim_integral_freezes_above_the_standstill_band() {
-        // Decelerating from a cruise must not bank a lean: above a quarter of
-        // the drive cap the integral does not advance even at zero throttle.
-        let mut config = speed_config();
-        config.tilt_kp = 1.0;
-        config.tilt_ki = 0.0;
-        config.tilt_kd = 0.0;
-        config.speed_kp = 0.008;
-        config.speed_ki = 0.002;
-        config.speed_kd = 0.0;
-        config.drive_tilt_limit_deg = 10.0;
-        config.drive_speed_limit_rpm = 60.0;
-        let mut controller = SpeedBalanceController::new(config).unwrap();
-
-        let first = controller.update(0.0, 30.0, 0.0, 0.0, 0.1, 1.0).unwrap();
-        let mut last = first;
-        for _ in 0..100 {
-            last = controller.update(0.0, 30.0, 0.0, 0.0, 0.1, 1.0).unwrap();
-        }
-        assert!(
-            (last.left - first.left).abs() < 1e-4,
-            "{} {}",
-            first.left,
-            last.left
-        );
     }
 
     #[test]

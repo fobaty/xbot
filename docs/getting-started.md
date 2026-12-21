@@ -19,8 +19,8 @@ command; the console joystick drives it forward, backward and in both turn
 directions without a fall. The radio is bound and drives the robot on the bench
 with the transmitter as the arming source; the transmitter failsafe is verified.
 The angle loop is a PI with `tilt_kd = 0.001`; the outer speed loop is
-proportional with a standstill-only trim integrator (`speed_kp = 0.008`,
-`speed_ki = 0.001`); §9 records why. A TI BQ34Z100-G1 pack gauge on Pi I2C1
+proportional (`speed_kp = 0.008`, `speed_ki = 0`); §9 records why. A TI
+BQ34Z100-G1 pack gauge on Pi I2C1
 (`0x55`) is configured for 10s2p and sealed; its divider and shunt are
 calibrated, and the mission service shows live voltage, current, SOC,
 temperature and flags in the header and Settings card, with a 12-hour history
@@ -366,9 +366,8 @@ the same cascade as the working hoverboard reference
 produces a common wheel-speed command, and an outer speed loop turns wheel-speed
 error into the tilt reference that the angle loop holds. Both loops are needed:
 a speed command proportional to tilt alone has no position stiffness, so the
-chassis would drift instead of settling. The outer loop is proportional plus a
-slow trim integrator that runs only with the stick centred near standstill;
-step 5 records why the integral is gated that way.
+chassis would drift instead of settling. The outer loop is proportional only;
+step 5 records why the integral is zero.
 
 1. **Record home.** Put the chassis on its wheels at its mechanical
    equilibrium — the stance where it would balance — and capture that angle.
@@ -434,21 +433,15 @@ step 5 records why the integral is gated that way.
    0.014 (and the later 0.004) limit-cycled the chassis at ~6 Hz, while 0.001
    damps the ~1.6 Hz sway the loop delay leaves behind: a settled 30 s hold
    holds 1.3 degrees rms and averages 19/1000 command, against 4.0 degrees and
-   44/1000 before. The outer loop uses `speed_kp = 0.008`,
-   `speed_ki = 0.001` and `speed_kd = 0`: the reference measures forward speed
-   as `(speedR - speedL)/20` and then normalises by 100, i.e. `v_rpm/1000`, so
-   the reference constants divide by 1000. A P-only loop settles at a steady
-   creep `v = bias / (speed_kp × drive_tilt_limit_deg) = 12.5 × bias rpm`
-   (1 degree of pitch-zero bias is about 11 cm/s), which is what made the robot
-   drift after ARM. The trim integral cancels that bias, but it only advances
-   with the throttle centred and the measured speed inside a quarter of
-   `drive_speed_limit_rpm`: while the operator drives, or the robot is still
-   decelerating from a cruise, it is frozen. An always-on integral wound up
-   against the tether and released a surge when the stick centred, and the
-   mainboard speed estimate is quantised to whole rpm; the gate and the
-   `integral_limit` bound both prevent that, and centring the stick still
-   commands the braking lean at once. `speed_limit = 0.5` bounds the command
-   to ten times
+   44/1000 before. The outer loop uses `speed_kp = 0.008` with `speed_ki = 0`
+   and `speed_kd = 0`: the reference measures forward speed as
+   `(speedR - speedL)/20` and then normalises by 100, i.e. `v_rpm/1000`, so the
+   reference constants divide by 1000. The loop is P-only on purpose: on the
+   tether the integral wound up while the cable held the robot back and released
+   the stored lean as a surge the moment the stick centred, and the mainboard
+   speed estimate is quantised to whole rpm. Without it the lean is bounded by
+   `speed_kp × drive_speed_limit_rpm` and centring the stick commands the
+   braking lean at once. `speed_limit = 0.5` bounds the command to ten times
    the modelled recovery authority while a gain is still being proven;
    `drive_tilt_limit_deg = 10.0` matches `MAX_ANGLE_CONTROL`. The angle loop
    advances once per `angle_period_ms = 10.0`, i.e. at the 100 Hz IMU rate, and
