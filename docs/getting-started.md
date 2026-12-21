@@ -31,7 +31,7 @@ explicit approval.
 The current frozen pair is `v0.03`; `v0.01` remains the first working pair for
 rollback and reproduction. Images, hashes and the exact flash procedure are in
 [`releases/`](../releases/README.md) and [`flashing.md`](flashing.md). `main`
-also carries the forward ToF assist (Pico I2C0, `TOF 0x09`, dashboard tile),
+also carries the forward ToF assist (Pico I2C0, `TOF_GRID 0x0E`, 8×8 dashboard tile),
 which is not part of a frozen release and whose physical bring-up is pending; it
 is optional, and an image built from `main` boots and drives exactly as `v0.03`
 with nothing attached. The BNO055 calibration profile is stored in a reserved

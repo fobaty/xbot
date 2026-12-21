@@ -64,6 +64,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/camera/stop", post(camera_stop))
         .route("/api/camera/stream.mjpg", get(camera_stream))
         .route("/api/camera/rotation", post(camera_rotation))
+        .route("/api/camera/events", post(camera_events))
         .route("/api/camera/snapshot", post(camera_snapshot))
         .route("/api/camera/snapshots", get(camera_snapshots))
         .route("/api/camera/snapshots/:name", get(camera_snapshot_file))
@@ -381,6 +382,12 @@ mod tests {
                 Json(CameraRotationRequest { rotation: 180 }),
             )
             .await,
+            camera_events(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(CameraEventsRequest { enabled: true }),
+            )
+            .await,
             camera_snapshot(State(state.clone()), HeaderMap::new()).await,
             camera_snapshots(State(state.clone()), HeaderMap::new()).await,
             camera_snapshot_file(
@@ -417,6 +424,7 @@ mod tests {
         let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(json["state"], "disabled");
         assert_eq!(json["enabled"], false);
+        assert_eq!(json["eventSnapshots"], false);
         assert_eq!(json["advisory"]["advisoryOnly"], true);
 
         for response in [
@@ -427,6 +435,12 @@ mod tests {
                 State(state.clone()),
                 session(),
                 Json(CameraRotationRequest { rotation: 180 }),
+            )
+            .await,
+            camera_events(
+                State(state.clone()),
+                session(),
+                Json(CameraEventsRequest { enabled: true }),
             )
             .await,
             camera_snapshot(State(state.clone()), session()).await,
@@ -980,6 +994,25 @@ async fn camera_rotation(
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
     match state.camera.set_rotation(request.rotation).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => camera_failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct CameraEventsRequest {
+    enabled: bool,
+}
+
+async fn camera_events(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<CameraEventsRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.camera.set_event_snapshots(request.enabled).await {
         Ok(status) => Json(status).into_response(),
         Err(error) => camera_failure(error),
     }

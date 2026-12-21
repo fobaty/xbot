@@ -179,18 +179,36 @@
           <span id="tof-state" class="badge">--</span>
         </div>
         <div class="tof-body">
-          <canvas id="tof-grid" width="180" height="180" aria-label="Forward 4x4 ToF grid"></canvas>
+          <div class="tof-visual">
+            <canvas id="tof-grid" width="320" height="320" aria-label="Forward 8x8 ToF grid"></canvas>
+            <div class="tof-legend" aria-hidden="true">
+              <div class="tof-scale">
+                <span>near</span>
+                <i></i>
+                <span>far</span>
+              </div>
+              <div class="tof-keys">
+                <span><i class="swatch masked"></i>masked</span>
+                <span><i class="swatch empty"></i>no target</span>
+                <span><i class="swatch block"></i>&le; stop</span>
+              </div>
+            </div>
+          </div>
           <div class="stats tof-stats">
             <div class="stat"><span>Nearest</span><b id="tof-nearest">--</b></div>
+            <div class="stat"><span>Valid zones</span><b id="tof-valid">--</b></div>
             <div class="stat"><span>Frame age</span><b id="tof-age">--</b></div>
             <div class="stat"><span>Gate</span><b id="tof-gate">--</b></div>
           </div>
         </div>
         <p class="muted small hint">
-          Top row is the upper edge of the frame; the bottom row is masked out
-          because it sees the floor. The assist only removes forward motion:
-          steering and reverse stay available, and losing the sensor opens the
-          gate rather than stopping the robot.
+          Forward 8&times;8 grid, top row at the upper edge. Each valid cell
+          shows its distance in mm and its sensor status code in the corner;
+          red outlines mark masked zones at or below the stop distance and the
+          blue outline marks the nearest masked zone. The bottom two rows are
+          masked because they see the floor. The assist only removes forward
+          motion: steering and reverse stay available, and losing the sensor
+          opens the gate rather than stopping the robot.
         </p>
       </section>
 
@@ -498,6 +516,10 @@
           <div class="mb-row"><span>advisory vision</span><b id="camera-settings-advisory">idle</b></div>
           <div class="mb-row"><span>storage</span><b id="camera-settings-storage">--</b></div>
         </div>
+        <label class="camera-event-toggle">
+          <input id="camera-settings-events" type="checkbox">
+          <span>Capture snapshots on warn/error events</span>
+        </label>
         <div class="home-controls">
           <button id="camera-settings-snapshot" class="ghost" type="button">Take snapshot</button>
           <button id="camera-settings-rotate" class="ghost" type="button">Rotate 180°</button>
@@ -513,11 +535,11 @@
         </div>
         <p id="camera-settings-error" class="muted small bad-text"></p>
         <p class="muted small hint">
-          Manual and mission-event snapshots share the configured file and size
-          quota; the oldest files are pruned first. Event snapshots are taken on
-          warn/error events with a cooldown, and no continuous recording runs by
-          default. The live stream lives on the Drive view and stops when that
-          view is left.
+          Manual and event snapshots share the configured file and size quota;
+          the oldest files are pruned first. Event snapshots stay off until
+          enabled above; when enabled, warn/error events take one image per
+          cooldown. No continuous recording runs by default. The live stream
+          lives on the Drive view and stops when that view is left.
         </p>
       </section>
 

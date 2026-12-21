@@ -11,20 +11,20 @@ use xbot_core::protocol::{
     decode_mission_block, encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM,
     MISSION_FLAG_DISARM, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD,
     TYPE_IMU_CALIBRATION, TYPE_RADIO, TYPE_RADIO_CHANNELS, TYPE_SETPOINT, TYPE_SLEEP,
-    TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF,
+    TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF_GRID,
 };
 use xbot_core::state::FaultCode;
-use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_4X4};
+use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_8X8};
 use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
     decode_home_command, decode_setpoint_payload, decode_sleep_command, encode_detail_payload,
     encode_home_base_payload, encode_home_payload, encode_imu_calibration_payload,
     encode_radio_channels_payload, encode_radio_payload, encode_sleep_payload,
-    encode_telemetry_payload, encode_tof_payload, DetailSnapshot, HomeBaseSnapshot, HomeCommand,
-    HomeSnapshot, ImuCalibrationSnapshot, RadioChannelsSnapshot, RadioSnapshot, TelemetrySnapshot,
-    TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
-    IMU_CALIBRATION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN, SLEEP_PAYLOAD_LEN,
-    TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
+    encode_telemetry_payload, encode_tof_grid_payload, DetailSnapshot, HomeBaseSnapshot,
+    HomeCommand, HomeSnapshot, ImuCalibrationSnapshot, RadioChannelsSnapshot, RadioSnapshot,
+    TelemetrySnapshot, TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN,
+    HOME_PAYLOAD_LEN, IMU_CALIBRATION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
+    SLEEP_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_GRID_CHUNKS, TOF_GRID_PAYLOAD_LEN,
 };
 
 use crate::shared::{HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
@@ -154,6 +154,9 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
     let mut home_sequence = 0u16;
     let mut home_base_sequence = 0u16;
     let mut tof_sequence = 0u16;
+    let mut tof_frame_id = 0u8;
+    let mut tof_chunk = 0u8;
+    let mut tof_latched: Option<TofSnapshot> = None;
     let mut sleep_sequence = 0u16;
     let mut imu_calibration_sequence = 0u16;
     let mut tick = 0u32;
@@ -276,7 +279,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                     [Zone {
                         distance_mm: MAX_RANGE_MM,
                         status: 255,
-                    }; ZONES_4X4],
+                    }; ZONES_8X8],
                 ),
             };
             let imu_calibration = match runtime.imu_calibration {
@@ -430,24 +433,37 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             }
         }
 
-        // The ToF grid is only useful while it is live; 10 Hz matches the
-        // detail cadence and leaves the 15 Hz sensor free to run faster.
-        if tick.is_multiple_of(5) {
-            let mut payload = [0u8; TOF_PAYLOAD_LEN];
-            if encode_tof_payload(&tof, &mut payload).is_err() {
-                continue;
+        // One ToF chunk per 20 ms tick carries all five chunks of an 8x8
+        // frame in 100 ms (10 Hz) without enlarging the 53-byte payload. The
+        // 15 Hz sensor is free to run faster than the dashboard consumes it,
+        // so latch one snapshot for all five chunks: every chunk of a frame id
+        // must repeat the same header and zones.
+        {
+            if tof_chunk == 0 {
+                tof_latched = Some(tof);
             }
-            let header = MissionHeader {
-                version: xbot_core::protocol::MISSION_VERSION,
-                kind: TYPE_TOF,
-                flags: 0,
-                seq: tof_sequence,
-                timestamp_us: Instant::now().as_micros() as u32,
-            };
-            let mut encoded = [0u8; ENCODED_CAPACITY];
-            if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
-                let _ = TELEMETRY_TX.try_send((encoded, length));
-                tof_sequence = tof_sequence.wrapping_add(1);
+            let tof_snapshot = tof_latched.unwrap_or(tof);
+            let mut payload = [0u8; TOF_GRID_PAYLOAD_LEN];
+            if encode_tof_grid_payload(&tof_snapshot, tof_frame_id, tof_chunk, &mut payload).is_ok()
+            {
+                let header = MissionHeader {
+                    version: xbot_core::protocol::MISSION_VERSION,
+                    kind: TYPE_TOF_GRID,
+                    flags: 0,
+                    seq: tof_sequence,
+                    timestamp_us: Instant::now().as_micros() as u32,
+                };
+                let mut encoded = [0u8; ENCODED_CAPACITY];
+                if let Ok(length) = encode_mission(&header, &payload, &mut encoded) {
+                    let _ = TELEMETRY_TX.try_send((encoded, length));
+                    tof_sequence = tof_sequence.wrapping_add(1);
+                }
+            }
+            if tof_chunk + 1 >= TOF_GRID_CHUNKS {
+                tof_chunk = 0;
+                tof_frame_id = tof_frame_id.wrapping_add(1);
+            } else {
+                tof_chunk += 1;
             }
         }
 

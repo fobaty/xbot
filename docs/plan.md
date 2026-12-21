@@ -247,7 +247,7 @@ measurement, not an assumption.
 |---|---|---|---|
 | C1 | Select the CSI camera and mount it rigidly with vibration isolation | planned | Part is owned and in `bom.md`; FOV and focus are recorded |
 | C2 | Capture and stream pipeline on Zero 2 W: hardware H.264/WebRTC with MJPEG fallback | partial: on-demand MJPEG via `rpicam-vid`/`rpicam-still` is implemented and host-tested with fake commands; hardware H.264/WebRTC and on-hardware 720p measurement pending | 720p at a usable frame rate with measured CPU and temperature |
-| C3 | Dashboard tile, snapshot and optional explicit recording with a storage cap | partial: Drive tile, manual/event snapshots, quota pruning, idle stop and advisory vision are implemented; automatic stream reconnect and explicit bounded recording pending | Stream reconnects; no recording by default; storage is bounded |
+| C3 | Dashboard tile, snapshot and optional explicit recording with a storage cap | partial: Drive tile, manual/opt-in event snapshots, quota pruning, idle stop and advisory vision are implemented; automatic stream reconnect and explicit bounded recording pending | Stream reconnects; no recording by default; event snapshots off until enabled; storage is bounded |
 | C4 | CPU/thermal/latency verification with the mission service and LiDAR running | planned | Camera does not starve telemetry or navigation; latency and throttle behaviour are recorded |
 
 Camera is read-only perception. It must never feed the balance loop or hold
@@ -353,9 +353,12 @@ Pi link is down. The final home is the Pico: radio control never traverses the
 mission computer, so a Pi-only sensor cannot protect a radio-driven robot. The
 Pi is a bring-up and dashboard consumer only.
 
-The shipped grid is 4×4: 16 zones with a status byte fit the frozen 53-byte
-mission payload exactly. 8×8 is a later option and needs a chunked frame; the
-gate already accepts 64-zone slices, so only the wire format would change.
+The shipped grid is 8×8: 64 zones travel as five 15-zone chunks in
+`TOF_GRID` (`0x0E`), one chunk per 20 ms tick, so a complete frame reaches the
+dashboard at 10 Hz while the sensor captures at up to its 15 Hz 8×8 maximum.
+The legacy 4×4 `TOF` frame (`0x09`) stays decodable for an older Pico image
+and expands to the 8×8 display grid. The gate already works on 64-zone
+slices.
 
 The sensor is an assist, not a safety-rated interlock. It may only remove
 forward motion; it never arms, never raises a speed limit and never replaces the
@@ -366,10 +369,10 @@ unless the safety review decides otherwise.
 |---|---|---|---|
 | T1 | Identify the received module: supply and I/O voltage, `LPn`/`PWR_EN`/`INT`, factory address `0x29`; record it in `hardware.md` and `bom.md` | partial | Photos show `VIN GND SCL SDA INT LPn` and a 5-pin LDO; measure the LDO output and idle SDA/SCL before the first 5 V feed |
 | T2 | Assign a dedicated Pico I2C bus and the exposed `LPn`; record in `wiring.md` before wiring | done | I2C0 on GP21 SCL / GP20 SDA, `LPn` on GP18, `INT` optional on GP19, all in one contiguous header block; BNO055 stays alone on I2C1 |
-| T3 | Bring the module up on the Pi with ST ULD: 4×4 and 8×8, real range, FoV, current, floor false positives | planned | Range, current, FoV and a floor-zone mask recommendation are recorded; module firmware version is logged |
-| T4 | Pico task: pinned pure-Rust `vl53-8x8` driver on I2C0, boot-time upload off the balance path, latest-value snapshot and retry logging | code complete, hardware unverified | Boot never waits for the sensor; 4×4 at the configured rate; I2C errors retry without touching the control loop; the balance-step timing is unchanged |
+| T3 | Bring the module up on the Pi with ST ULD: 8×8, real range, FoV, current, floor false positives | planned | Range, current, FoV and a floor-zone mask recommendation are recorded; module firmware version is logged |
+| T4 | Pico task: pinned pure-Rust `vl53-8x8` driver on I2C0, boot-time upload off the balance path, latest-value snapshot and retry logging | code complete, hardware unverified | Boot never waits for the sensor; 8×8 at the configured rate up to 15 Hz; I2C errors retry without touching the control loop; the balance-step timing is unchanged |
 | T5 | Host-tested obstacle gate in `xbot-core`: masked zones, enter/clear hysteresis, staleness; applied after arbitration and before the controller | done | Tests cover trigger, hysteresis, floor mask, invalid target status and a stale sensor; the gate zeroes the setpoint, never the bridges |
-| T6 | `TOF` mission frame `0x09` (4×4 distance and status) plus a dashboard tile; no `DETAIL` change | done | Golden tests on both sides; unknown-type hosts ignore it; the tile shows frame age and the blocked flag |
+| T6 | `TOF_GRID` mission frame `0x0E` (chunked 8×8 distance and status) plus an 8×8 dashboard tile; legacy `TOF 0x09` stays decodable; no `DETAIL` change | done | Golden tests on both sides; unknown-type hosts ignore it; the tile shows all 64 zones, frame age, nearest zone and the blocked flag |
 | T7 | Safety review: trigger semantics, reverse escape, sensor-loss policy and radio interaction | in review | `safety.md` defines the gate; operator takeover and the pack-disconnect rule are unchanged; `[tof] enabled` stays one flip away |
 
 T3 is a temporary bench step. It de-risks the module and the microcode upload but

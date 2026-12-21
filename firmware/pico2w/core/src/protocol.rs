@@ -34,6 +34,8 @@ pub const TYPE_SLEEP_CMD: u8 = 0x0B;
 pub const TYPE_SLEEP: u8 = 0x0C;
 /// BNO055 calibration levels and whether the active profile is saved in flash.
 pub const TYPE_IMU_CALIBRATION: u8 = 0x0D;
+/// Chunked 8×8 forward ToF snapshot and the gate decision.
+pub const TYPE_TOF_GRID: u8 = 0x0E;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.

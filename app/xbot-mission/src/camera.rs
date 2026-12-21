@@ -5,7 +5,7 @@
 //! process exists at startup. A stream process starts only when the operator
 //! activates streaming (or opens the stream URL) and stops on deactivate or
 //! when no viewer remains; a still process runs only for one snapshot request
-//! or a mission warn/error event.
+//! or, when explicitly enabled, a mission warn/error event.
 
 use std::io::ErrorKind;
 use std::path::Path;
@@ -59,6 +59,8 @@ pub struct CameraStatus {
     pub fps: u32,
     pub quality: u8,
     pub rotation: u16,
+    /// Whether mission warn/error events may capture snapshots. Default off.
+    pub event_snapshots: bool,
     pub directory: Option<String>,
     pub frames: u64,
     pub last_frame_age_ms: Option<u64>,
@@ -142,6 +144,7 @@ struct Inner {
     latest: StdRwLock<Option<LatestFrame>>,
     capture_lock: Mutex<()>,
     write_lock: Mutex<()>,
+    settings_lock: Mutex<()>,
     frames: AtomicU64,
     last_frame: StdMutex<Option<Instant>>,
     viewers: AtomicUsize,
@@ -156,6 +159,7 @@ struct Status {
     state: CameraState,
     activated: bool,
     rotation: u16,
+    event_snapshots: bool,
     last_error: Option<String>,
     storage_error: Option<String>,
     advisory_state: VisionState,
@@ -207,10 +211,10 @@ impl Camera {
         } else {
             CameraState::Disabled
         };
-        let rotation = if enabled {
-            load_rotation(&config.directory, config.rotation)
+        let (rotation, event_snapshots) = if enabled {
+            load_settings(&config.directory, config.rotation)
         } else {
-            config.rotation
+            (config.rotation, false)
         };
         Arc::new(Self {
             inner: Arc::new(Inner {
@@ -220,6 +224,7 @@ impl Camera {
                     state,
                     activated: false,
                     rotation,
+                    event_snapshots,
                     last_error: None,
                     storage_error: None,
                     advisory_state: VisionState::Idle,
@@ -232,6 +237,7 @@ impl Camera {
                 latest: StdRwLock::new(None),
                 capture_lock: Mutex::new(()),
                 write_lock: Mutex::new(()),
+                settings_lock: Mutex::new(()),
                 frames: AtomicU64::new(0),
                 last_frame: StdMutex::new(None),
                 viewers: AtomicUsize::new(0),
@@ -274,6 +280,7 @@ impl Camera {
             fps: CAMERA_FPS,
             quality: CAMERA_JPEG_QUALITY,
             rotation: status.rotation,
+            event_snapshots: status.event_snapshots,
             directory: inner
                 .enabled
                 .then(|| inner.config.directory.display().to_string()),
@@ -325,15 +332,25 @@ impl Camera {
                 "rotation must be 0 or 180 degrees".to_owned(),
             ));
         }
-        let current = read_std(&self.inner.status).rotation;
+        let _settings = self.inner.settings_lock.lock().await;
+        let (current, event_snapshots) = {
+            let status = read_std(&self.inner.status);
+            (status.rotation, status.event_snapshots)
+        };
         if current == rotation {
             return Ok(self.status());
         }
-        persist_rotation(&self.inner.config.directory, rotation)
-            .await
-            .map_err(|error| {
-                CameraError::Unavailable(format!("cannot save camera orientation: {error}"))
-            })?;
+        persist_settings(
+            &self.inner.config.directory,
+            CameraSettings {
+                rotation,
+                event_snapshots,
+            },
+        )
+        .await
+        .map_err(|error| {
+            CameraError::Unavailable(format!("cannot save camera orientation: {error}"))
+        })?;
         let was_active = {
             let mut status = write_std(&self.inner.status);
             status.rotation = rotation;
@@ -350,6 +367,39 @@ impl Camera {
                 }
             }
         }
+        Ok(self.status())
+    }
+
+    /// Enables or disables automatic event snapshots and persists the choice
+    /// next to the orientation. Off by default: events never capture until
+    /// the operator opts in.
+    pub async fn set_event_snapshots(
+        self: &Arc<Self>,
+        enabled: bool,
+    ) -> Result<CameraStatus, CameraError> {
+        if !self.inner.enabled {
+            return Err(CameraError::Disabled);
+        }
+        let _settings = self.inner.settings_lock.lock().await;
+        let (rotation, current) = {
+            let status = read_std(&self.inner.status);
+            (status.rotation, status.event_snapshots)
+        };
+        if current == enabled {
+            return Ok(self.status());
+        }
+        persist_settings(
+            &self.inner.config.directory,
+            CameraSettings {
+                rotation,
+                event_snapshots: enabled,
+            },
+        )
+        .await
+        .map_err(|error| {
+            CameraError::Unavailable(format!("cannot save camera event setting: {error}"))
+        })?;
+        write_std(&self.inner.status).event_snapshots = enabled;
         Ok(self.status())
     }
 
@@ -501,6 +551,9 @@ impl Camera {
     /// blocks the state lock; failures are logged and reported in status.
     pub fn on_event(self: &Arc<Self>, level: &str, text: &str) {
         if !self.inner.enabled || !matches!(level, "warn" | "error") {
+            return;
+        }
+        if !read_std(&self.inner.status).event_snapshots {
             return;
         }
         let now = Instant::now();
@@ -657,49 +710,57 @@ fn part(frame: &[u8]) -> Bytes {
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
-struct Orientation {
+struct CameraSettings {
     rotation: u16,
+    /// Older files contain only `rotation`; a missing flag keeps events off.
+    #[serde(default)]
+    event_snapshots: bool,
 }
 
-impl Orientation {
+impl CameraSettings {
     fn valid(self) -> bool {
         matches!(self.rotation, 0 | 180)
     }
 }
 
-fn load_rotation(directory: &Path, fallback: u16) -> u16 {
+fn load_settings(directory: &Path, fallback: u16) -> (u16, bool) {
     let path = directory.join(ORIENTATION_FILE);
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return fallback,
+        Err(error) if error.kind() == ErrorKind::NotFound => return (fallback, false),
         Err(error) => {
             log::warn!(
                 "cannot read {}: {error}; using rotation {fallback}",
                 path.display()
             );
-            return fallback;
+            return (fallback, false);
         }
     };
-    match serde_json::from_slice::<Orientation>(&bytes) {
-        Ok(orientation) if orientation.valid() => orientation.rotation,
-        Ok(orientation) => {
+    match serde_json::from_slice::<CameraSettings>(&bytes) {
+        Ok(settings) if settings.valid() => (settings.rotation, settings.event_snapshots),
+        Ok(settings) => {
             log::warn!(
                 "ignoring invalid camera rotation {} in {}",
-                orientation.rotation,
+                settings.rotation,
                 path.display()
             );
-            fallback
+            (fallback, false)
         }
         Err(error) => {
             log::warn!("ignoring invalid {}: {error}", path.display());
-            fallback
+            (fallback, false)
         }
     }
 }
 
-async fn persist_rotation(directory: &Path, rotation: u16) -> std::io::Result<()> {
+#[cfg(test)]
+fn load_rotation(directory: &Path, fallback: u16) -> u16 {
+    load_settings(directory, fallback).0
+}
+
+async fn persist_settings(directory: &Path, settings: CameraSettings) -> std::io::Result<()> {
     tokio::fs::create_dir_all(directory).await?;
-    let body = serde_json::to_vec(&Orientation { rotation }).map_err(std::io::Error::other)?;
+    let body = serde_json::to_vec(&settings).map_err(std::io::Error::other)?;
     let temp = directory.join(ORIENTATION_TEMP);
     tokio::fs::write(&temp, body).await?;
     tokio::fs::rename(&temp, directory.join(ORIENTATION_FILE)).await
@@ -1494,6 +1555,28 @@ EBAQEBD/3QAEAAL/2gAMAwEAAhEDEQA/APl+iiivcPHPqyiiiv5DP6kP/9D5fooor3Dxz6sooor+Qz+p
         drop(session);
         camera.deactivate().await.unwrap();
 
+        assert!(!camera.status().event_snapshots);
+        camera.on_event("warn", "obstacle detected");
+        camera.on_event("warn", "immediate follow-up");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert!(
+            !still_marker.exists(),
+            "event snapshots must stay off until explicitly enabled"
+        );
+        assert!(camera
+            .list_snapshots()
+            .await
+            .unwrap()
+            .iter()
+            .all(|item| item.kind != "event"));
+
+        let status = camera.set_event_snapshots(true).await.expect("enable");
+        assert!(status.event_snapshots);
+        assert!(load_settings(&output, 0).1);
+        let reopened = Camera::start(&config(&output, &still, &video));
+        assert!(reopened.status().event_snapshots);
+        drop(reopened);
+
         camera.on_event("warn", "obstacle detected");
         camera.on_event("warn", "immediate follow-up");
         let mut found = None;
@@ -1516,6 +1599,23 @@ EBAQEBD/3QAEAAL/2gAMAwEAAhEDEQA/APl+iiivcPHPqyiiiv5DP6kP/9D5fooor3Dxz6sooor+Qz+p
             .filter(|item| item.kind == "event")
             .count();
         assert_eq!(events, 1, "cooldown must collapse the burst");
+
+        let status = camera.set_event_snapshots(false).await.expect("disable");
+        assert!(!status.event_snapshots);
+        assert!(!load_settings(&output, 0).1);
+        camera.on_event("warn", "after disabling");
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(
+            camera
+                .list_snapshots()
+                .await
+                .unwrap()
+                .into_iter()
+                .filter(|item| item.kind == "event")
+                .count(),
+            1,
+            "disabling stops further event captures"
+        );
     }
 
     #[tokio::test]
@@ -1555,9 +1655,10 @@ EBAQEBD/3QAEAAL/2gAMAwEAAhEDEQA/APl+iiivcPHPqyiiiv5DP6kP/9D5fooor3Dxz6sooor+Qz+p
         let status = camera.set_rotation(180).await.expect("rotate");
         assert_eq!(status.rotation, 180);
         assert_eq!(load_rotation(&output, 0), 180);
-        let saved: Orientation =
+        let saved: CameraSettings =
             serde_json::from_slice(&std::fs::read(output.join(ORIENTATION_FILE)).unwrap()).unwrap();
         assert_eq!(saved.rotation, 180);
+        assert!(!saved.event_snapshots);
 
         let snapshot = camera.snapshot().await.expect("snapshot");
         assert!(snapshot.bytes > 0);

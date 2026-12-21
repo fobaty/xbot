@@ -150,7 +150,7 @@ balancing robot without forward authority. The gate runs after arbitration and
 before the controller, so it applies equally to console, radio and mission
 authority and can never add motion, raise a limit or arm the robot. `[tof]
 enabled = false` keeps the frame in telemetry but turns the clamp off entirely.
-The bottom grid row is masked because it sees the floor.
+The bottom two grid rows are masked by default because they see the floor; the mask lives in `[tof] zone_mask` and is adjusted after bench measurement.
 
 ## Watchdog chain
 

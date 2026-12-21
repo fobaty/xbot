@@ -130,6 +130,21 @@ fn main() {
         "pub const LIDAR_SCAN_STALE_MS: u64 = {lidar_stale}u64;\n"
     ));
 
+    // Forward ToF visualization and mask metadata. The Pico owns the gate; the
+    // page only displays the mask and thresholds the same robot.toml defines.
+    let tof_zone_mask: u64 = get("tof", "zone_mask").parse().unwrap_or_else(|_| {
+        panic!("robot.toml: [tof] zone_mask is not u64");
+    });
+    let tof_stop_mm = integer("tof", "stop_mm");
+    let tof_max_valid_mm = integer("tof", "max_valid_mm");
+    output.push_str(&format!(
+        "pub const TOF_ZONE_MASK: u64 = {tof_zone_mask}u64;\n"
+    ));
+    output.push_str(&format!("pub const TOF_STOP_MM: u16 = {tof_stop_mm}u16;\n"));
+    output.push_str(&format!(
+        "pub const TOF_MAX_VALID_MM: u16 = {tof_max_valid_mm}u16;\n"
+    ));
+
     // Audio capture is perception only. The rate is a robot number because the
     // same microphone will later feed the Pico wake path, and the VAD gate is
     // measured against the assembled chassis, not guessed in deployment.

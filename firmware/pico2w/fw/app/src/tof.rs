@@ -5,9 +5,9 @@
 //! frame, which opens the gate. The 84 KB microcode upload stays on I2C0 so it
 //! can never stall the 100 Hz BNO055 on I2C1.
 //!
-//! Ranging runs in 4x4 at the rate in `robot.toml`. 8x8 is intentionally not
-//! wired yet: a 64-zone snapshot would not fit the frozen 53-byte mission
-//! payload without chunking.
+//! Ranging runs in 8x8 at the rate in `robot.toml`; the mission link sends
+//! the 64-zone snapshot in five 53-byte chunks so the full grid reaches the
+//! dashboard without enlarging the frozen mission payload.
 
 use embassy_rp::gpio::Output;
 use embassy_rp::i2c::{Async, I2c as EmbassyI2c};
@@ -16,7 +16,7 @@ use embassy_time::{Duration, Timer};
 use vl53_8x8::sensor::Variant;
 use vl53_8x8::{RangingMode, Resolution, Sensor, TargetOrder};
 use xbot_core::config::RobotConfig;
-use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_4X4};
+use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_8X8};
 
 use crate::imu::AsyncDelay;
 use crate::shared::{now_ms, TofSample, TOF_SAMPLES};
@@ -61,7 +61,7 @@ pub async fn tof_task(i2c: TofI2c, lpn: Output<'static>, config: RobotConfig) ->
     }
 }
 
-/// Detects the variant, uploads the microcode and starts a 4x4 session.
+/// Detects the variant, uploads the microcode and starts an 8x8 session.
 ///
 /// Continuous mode keeps the VCSEL on for the whole frame: it has the best
 /// ambient immunity, and the sensor sits on a dedicated bus so the extra bus
@@ -70,7 +70,7 @@ async fn configure(sensor: &mut TofSensor, config: &RobotConfig) -> Result<Varia
     sensor.init().await.map_err(|_| ())?;
     let variant = sensor.variant();
     sensor
-        .set_resolution(Resolution::Res4x4)
+        .set_resolution(Resolution::Res8x8)
         .await
         .map_err(|_| ())?;
     // The nearest target is the one the stop gate must see; strongest would
@@ -98,7 +98,7 @@ async fn stream_frame(sensor: &mut TofSensor) -> Result<(), ()> {
     let mut zones = [Zone {
         distance_mm: MAX_RANGE_MM,
         status: 255,
-    }; ZONES_4X4];
+    }; ZONES_8X8];
     for (index, zone) in zones.iter_mut().enumerate() {
         // The driver reports negative distances for saturated zones and can
         // exceed the ULD code limit on a very strong return. The wire field is

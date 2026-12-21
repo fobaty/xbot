@@ -210,11 +210,12 @@ Message types:
 | `0x06` | HOME_CMD | capture mode or baseline restore requested by the host (1 byte), repeated over three control periods |
 | `0x07` | HOME | capture phase, progress, reject reason and the effective trim (7 bytes), sent at 10 Hz |
 | `0x08` | HOME_BASE | compiled `[control] pitch_trim_deg` baseline, sent at 10 Hz |
-| `0x09` | TOF | forward 4×4 distances, the gate decision and the frame age (53 bytes), sent at 10 Hz |
+| `0x09` | TOF | legacy forward 4×4 distances, the gate decision and the frame age (53 bytes), sent at 10 Hz |
 | `0x0A` | RADIO_CHANNELS | raw CRSF channels, decoded axes, the compiled `[radio]` map and receiver UART diagnostics (53 bytes), sent at 5 Hz |
 | `0x0B` | SLEEP_CMD | sleep mode requested by the host (1 byte: 0 awake, 1 sleep), repeated over three control periods |
 | `0x0C` | SLEEP | confirmed Pico sleep state (1 byte flags, bit 0 asleep), sent beside every TELEMETRY frame |
 | `0x0D` | IMU_CALIBRATION | BNO055 live calibration levels, flash profile saved/restored flags, and the status age (4 bytes), sent at 10 Hz |
+| `0x0E` | TOF_GRID | one 15-zone chunk of an 8×8 forward ToF frame with the gate decision and frame id (53 bytes), one chunk per 20 ms tick, full frame at 10 Hz |
 
 SETPOINT flags:
 
@@ -444,22 +445,46 @@ Restored profile with live accelerometer routine at level 1:
 07 34 FA 00
 ```
 
-TOF payload, offsets relative to the payload start. `flags` is the only field a
-host may use before checking the grid; the gate distance is the closest valid
-masked zone, so it never reports the floor row:
+TOF_GRID payload (`0x0E`), offsets relative to the payload start. An 8×8
+frame has 64 zones and does not fit the frozen 53-byte mission payload, so it
+travels as five chunks, one per 20 ms tick; a complete frame arrives every
+100 ms (10 Hz). The sensor captures at up to 15 Hz; `[tof] range_hz` caps it.
+`flags` is the only field a host may use before checking the grid; the gate
+distance is the closest valid masked zone, so it never reports the floor rows:
 
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 1 | flags: bit 0 snapshot present, bit 1 forward blocked, bit 2 fresh (inside `[tof] stale_ms`); other bits are reserved and must be zero. Fresh or blocked without present is invalid |
 | 1 | 2 | gate distance, `u16`, mm, `0xFFFF` when no masked zone is valid |
 | 3 | 2 | frame age, `u16`, ms, `0xFFFF` when no frame has arrived since boot |
-| 5 | 48 | 16 zones, row-major: distance `u16` little-endian in mm, then the ULD status byte. Row 0 is the top of the frame; zone index = row × 4 + column |
+| 5 | 1 | frame id, wraps 0..255 |
+| 6 | 1 | chunk index, 0..4 |
+| 7 | 1 | chunk count, must be 5 |
+| 8 | 45 | 15 zones, row-major: distance `u16` little-endian in mm, then the ULD status byte. Chunk `c` carries zones `c*15` through `c*15+14`; chunk 4 carries zones 60–63 and eleven zero padding slots |
 
-Zone status 5 is a valid target, 6 is valid with a phase wrap, 9 is valid with a
-low signal and 255 means no target. Every other value is not trustworthy and
-the gate ignores the zone. The bottom row (zones 12–15) is masked because it
-sees the floor. The payload is exactly 53 bytes, the frozen maximum, so an 8×8
-grid would need a chunked frame. Golden vector: present and fresh, nearest
+Every chunk of a frame repeats the same header. A host starts a fresh assembly
+when the frame id or any header field changes, ignores a duplicate chunk index,
+and publishes the frame only when all five chunk bits have arrived; a lost
+chunk therefore costs only that frame. Zone index = row × 8 + column and row 0
+is the top of the frame. Zone status 5 is a valid target, 6 is valid with a
+phase wrap, 9 is valid with a low signal and 255 means no target. Every other
+value is not trustworthy and the gate ignores the zone. The default
+`zone_mask` masks the bottom two rows (zones 48–63) because they see the floor.
+Golden vector: frame 42, chunk 0, present and fresh, not blocked, nearest
+1234 mm, age 67 ms, zone 0 at 1234 mm with status 5, zones 1–14 at 4000 mm
+with status 255:
+
+```
+05 D2 04 43 00  2A 00 05  D2 04 05  A0 0F FF  A0 0F FF  A0 0F FF
+A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
+A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
+```
+
+The legacy `TOF` type (`0x09`) keeps the same 5-byte header and carries 16
+4×4 zones at offset 5 in the same three-byte format (row 0 top, zone index =
+row × 4 + column), still exactly 53 bytes. The mission service decodes it and
+expands each 4×4 zone into its 2×2 block of the 8×8 dashboard grid so an older
+Pico image still renders. Its golden vector is present and fresh, nearest
 1234 mm, age 67 ms, zone 0 at 1234 mm with status 5, every other zone at
 4000 mm with status 255:
 
@@ -469,7 +494,7 @@ A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 ```
 
-A host that does not know type `0x05` through `0x0D` ignores it, so the frames
+A host that does not know type `0x05` through `0x0E` ignores it, so the frames
 are additive to the existing version 2 mission link.
 
 Losing authority is not a stop. When the last authority (console heartbeat,

@@ -256,9 +256,11 @@ activates an MJPEG stream only on request and stops it when the card is
 stopped, the view is left, the page is hidden or logged out, or no viewer
 remains for the idle timeout. The Rotate 180° button flips the image live and
 saves the choice in `.camera-orientation.json` under the camera directory.
-Manual snapshots and warn/error mission-event snapshots share
+Manual snapshots and opt-in warn/error mission-event snapshots share
 `/var/lib/xbot/recordings/camera` and are pruned to `max_files` and
-`max_total_mb` (`256` and `128` unless overridden). Geometry,
+`max_total_mb` (`256` and `128` unless overridden). Event snapshots stay off
+until enabled in the Settings Camera card; the choice persists in
+`.camera-orientation.json` next to the rotation. Geometry,
 frame rate, JPEG quality, timeouts, advisory thresholds and the event cooldown
 come from `robot.toml [camera]` and need a rebuild to change. Advisory vision
 is a frame-difference cue only and never drives control or safety. No
@@ -430,8 +432,9 @@ jq -c 'select(.state=="FAULT")' /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
   1 Hz; the page shows every frame. A new fault also produces a service event,
   so `jq -c 'select(.kind=="event")'` answers "why FAULT" without the Pico's
   own log ring.
-- The forward ToF snapshot (`TOF 0x09`) is decoded for the dashboard tile but is
-  not archived. It is live assist data, not a blackbox record; the gate and its
+- The forward ToF grid (`TOF_GRID 0x0E`, five 8×8 chunks per frame) is
+  reassembled for the dashboard tile but is not archived; the legacy 4×4
+  `TOF 0x09` frame is still decoded for an older Pico image. It is live assist data, not a blackbox record; the gate and its
   policy live on the Pico, under the same arbitration as every other setpoint.
 - The file rotates at `max_file_mb`; `max_files` archives are kept beside it.
   The writer never blocks the control loop: when its queue is full the record
@@ -477,9 +480,10 @@ The Pico image and the host binary are a matched pair for the DETAIL layout:
 a 30-byte DETAIL from an older Pico is rejected and the service reports
 "reflash the Pico". Flash the Pico first: the old firmware rejects the new
 `MISSION_FLAG_DISARM` bit as a CRC error, while the new firmware still accepts
-frames from an old service. `TOF 0x09` is additive: a host that does not know it
-ignores it, and a Pico with no sensor still sends an empty snapshot, so an older
-service only loses the tile.
+frames from an old service. `TOF_GRID 0x0E` is additive: a host that does not
+know it ignores it, and a Pico with no sensor still sends empty chunks, so an
+older service only loses the tile. The legacy `TOF 0x09` decoder remains for
+an older Pico image.
 
 ## Safety contract
 

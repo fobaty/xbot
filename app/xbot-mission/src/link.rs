@@ -14,13 +14,13 @@ use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
     decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION, TYPE_RADIO,
-    TYPE_RADIO_CHANNELS, TYPE_SLEEP, TYPE_TELEMETRY, TYPE_TOF,
+    TYPE_RADIO_CHANNELS, TYPE_SLEEP, TYPE_TELEMETRY, TYPE_TOF, TYPE_TOF_GRID,
 };
 
 use crate::protocol::{
     decode_detail, decode_home, decode_home_base, decode_imu_calibration, decode_radio,
-    decode_radio_channels, decode_sleep, decode_telemetry, decode_tof, encode_home_command,
-    encode_setpoint, encode_sleep_command,
+    decode_radio_channels, decode_sleep, decode_telemetry, decode_tof, decode_tof_grid_chunk,
+    encode_home_command, encode_setpoint, encode_sleep_command,
 };
 use crate::state::{MissionState, MISSION_BAUD, MISSION_CONTROL_PERIOD_MS};
 
@@ -174,6 +174,29 @@ async fn process_frame(frame: &[u8], state: &MissionState) {
                             .link_error(
                                 Instant::now(),
                                 "RADIO_CHANNELS frame rejected: reflash the Pico with this build"
+                                    .to_owned(),
+                            )
+                            .await;
+                    }
+                    state.crc_error().await;
+                }
+            }
+        }
+        Ok(decoded) if decoded.header.kind == TYPE_TOF_GRID => {
+            match decode_tof_grid_chunk(decoded.payload) {
+                Ok(chunk) => {
+                    if let Some(tof) = state.push_tof_chunk(chunk).await {
+                        let now = Instant::now();
+                        state.frame_received(now).await;
+                        state.update_tof(now, tof).await;
+                    }
+                }
+                Err(error) => {
+                    if error == CoreError::InvalidLength {
+                        state
+                            .link_error(
+                                Instant::now(),
+                                "TOF_GRID frame rejected: reflash the Pico with this build"
                                     .to_owned(),
                             )
                             .await;
@@ -338,12 +361,13 @@ mod tests {
     use crate::protocol::{
         HomeMode, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
         IMU_CALIBRATION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
-        TELEMETRY_PAYLOAD_LEN, TOF_PAYLOAD_LEN,
+        TELEMETRY_PAYLOAD_LEN, TOF_GRID_CHUNKS, TOF_GRID_PAYLOAD_LEN, TOF_GRID_ZONES_PER_CHUNK,
+        TOF_GRID_ZONE_LEN, TOF_GRID_ZONE_OFFSET, TOF_PAYLOAD_LEN,
     };
     use xbot_core::protocol::TYPE_HOME_CMD;
     use xbot_core::protocol::{
         encode_mission, MissionHeader, MISSION_VERSION, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION,
-        TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD,
+        TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TOF_GRID,
     };
 
     fn detail_payload() -> [u8; DETAIL_PAYLOAD_LEN] {
@@ -668,6 +692,71 @@ mod tests {
     async fn a_short_tof_frame_asks_for_a_reflash() {
         let state = state();
         process_frame(&block(TYPE_TOF, &[0u8; TOF_PAYLOAD_LEN - 1]), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.tof.is_none());
+        assert_eq!(snapshot.link.crc_errors, 1);
+        let text = snapshot.link.last_error.unwrap_or_default();
+        assert!(text.contains("reflash the Pico"), "{text}");
+    }
+
+    fn tof_grid_chunk_payload(frame_id: u8, chunk: u8) -> [u8; TOF_GRID_PAYLOAD_LEN] {
+        let mut payload = [0u8; TOF_GRID_PAYLOAD_LEN];
+        payload[0] = 0x07; // present | blocked | fresh
+        payload[1..3].copy_from_slice(&321u16.to_le_bytes());
+        payload[3..5].copy_from_slice(&67u16.to_le_bytes());
+        payload[5] = frame_id;
+        payload[6] = chunk;
+        payload[7] = TOF_GRID_CHUNKS;
+        for slot in 0..TOF_GRID_ZONES_PER_CHUNK {
+            let index = usize::from(chunk) * TOF_GRID_ZONES_PER_CHUNK + slot;
+            if index >= xbot_core::tof::ZONES_8X8 {
+                break;
+            }
+            let offset = TOF_GRID_ZONE_OFFSET + slot * TOF_GRID_ZONE_LEN;
+            let (distance, status): (u16, u8) = match index {
+                0 => (321, 5),
+                63 => (1800, 9),
+                _ => (4000, 255),
+            };
+            payload[offset..offset + 2].copy_from_slice(&distance.to_le_bytes());
+            payload[offset + 2] = status;
+        }
+        payload
+    }
+
+    #[tokio::test]
+    async fn a_chunked_tof_frame_reaches_the_snapshot_only_when_complete() {
+        let state = state();
+        for chunk in 0..TOF_GRID_CHUNKS - 1 {
+            process_frame(
+                &block(TYPE_TOF_GRID, &tof_grid_chunk_payload(9, chunk)),
+                &state,
+            )
+            .await;
+            assert!(state.snapshot(Instant::now()).await.tof.is_none());
+        }
+        process_frame(&block(TYPE_TOF_GRID, &tof_grid_chunk_payload(9, 4)), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        let tof = snapshot.tof.expect("reassembled tof frame");
+        assert!(tof.present && tof.fresh && tof.blocked);
+        assert_eq!(tof.nearest_mm, Some(321));
+        assert_eq!(tof.age_ms, 67);
+        assert_eq!(tof.zones[0].distance_mm, 321);
+        assert_eq!(tof.zones[0].status, 5);
+        assert_eq!(tof.zones[63].distance_mm, 1800);
+        assert_eq!(tof.zones[63].status, 9);
+        assert_eq!(snapshot.link.frames, 1);
+        assert_eq!(snapshot.link.crc_errors, 0);
+    }
+
+    #[tokio::test]
+    async fn a_short_tof_grid_chunk_asks_for_a_reflash() {
+        let state = state();
+        process_frame(
+            &block(TYPE_TOF_GRID, &[0u8; TOF_GRID_PAYLOAD_LEN - 1]),
+            &state,
+        )
+        .await;
         let snapshot = state.snapshot(Instant::now()).await;
         assert!(snapshot.tof.is_none());
         assert_eq!(snapshot.link.crc_errors, 1);

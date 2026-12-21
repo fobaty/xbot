@@ -125,7 +125,7 @@ impl IndicatorConfig {
 pub struct TofConfig {
     /// When false the gate is still evaluated for telemetry but never clamps.
     pub enabled: bool,
-    /// Frame rate in the 4×4 grid, 1..=60 Hz.
+    /// Frame rate in the 8×8 grid, 1..=15 Hz.
     pub range_hz: u8,
     pub gate: GateConfig,
 }
@@ -133,7 +133,7 @@ pub struct TofConfig {
 impl TofConfig {
     /// Rejects a configuration the gate cannot enforce consistently.
     pub fn validate(&self) -> Result<Self, CoreError> {
-        if !(1..=60).contains(&self.range_hz) {
+        if !(1..=15).contains(&self.range_hz) {
             return Err(CoreError::InvalidConfiguration);
         }
         self.gate.validate()?;
@@ -385,6 +385,9 @@ mod tests {
         assert_eq!(valid_config().validate(), Ok(()));
         let mut config = valid_config();
         config.tof.range_hz = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.tof.range_hz = 16;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         let mut config = valid_config();
         config.tof.gate.zone_mask = 0;

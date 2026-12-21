@@ -41,7 +41,7 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Radio TX (**added**) | 1 | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 ch | Operator input; optional arming source |
 | Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
-| ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O, I²C `0x29`, `VIN` from the fused LM2596HVS 5.0 V branch | Forward obstacle assist |
+| ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 8×8 mode chunked on the wire, 3.3 V I/O, I²C `0x29`, `VIN` from the fused LM2596HVS 5.0 V branch | Forward obstacle assist |
 | Microphone (**added**) | 1 | INMP441-class mono MEMS, I2S slave, 24-bit, 3.3 V, ~1.4 mA, `L/R` tied low | Voice capture and noise log on the mission computer; perception only, never control |
 | Indicator (**added**) | 1 | WS2812B-compatible smart LED, currently a single pixel, `VDD` from the fused 5.0 V branch through a silicon diode, GP6 data direct | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, orange fault pulse, amber low-pack tick, violet link-loss pulse; display-only |
 | DC-DC (**added**) | 1 | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module |
@@ -414,7 +414,7 @@ without a fall. The measured distances and the cable caveat are in
 - [ ] Power the Pico with the module unplugged: boot reaches `IDLE` and the dashboard shows `NO SENSOR`; there is no fault and no balance change.
 - [ ] Measure module `VIN` at 5.0 V and its LDO output and idle `SDA`/`SCL` at 3.3 V. Pico GPIO are not 5 V tolerant.
 - [ ] Wire `SDA` GP20, `SCL` GP21, `LPn` GP18 and a common ground; the boot log reports the detected variant and frames appear at the configured rate.
-- [ ] Confirm the 4×4 rows map top-of-frame to row 0 and that `zone_mask` excludes the floor row; adjust the mask if the mounting angle differs.
+- [ ] Confirm the 8×8 rows map top-of-frame to row 0 and that the default `zone_mask` excludes the two floor rows (48–63); adjust the mask if the mounting angle differs.
 - [ ] With wheels lifted, approach from the front: forward is removed at `stop_mm`, steering and reverse still respond, and forward returns after `clear_mm` holds for `release_hold_ms`.
 - [ ] Unplug the sensor while armed: the gate opens, the robot keeps balancing and reports a stale frame rather than a fault.
 - [ ] Only after the throttle sign check of `docs/getting-started.md` §9 and the T7 review, keep `[tof] enabled = true` for a powered run.

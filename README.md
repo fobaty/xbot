@@ -49,7 +49,7 @@ Added to the robot:
 | Radio transmitter | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 channels | Operator input; optional arming source |
 | Radio receiver | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF stream into Pico UART1 |
 | IMU | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate for the balance loop; 22-byte calibration profile saved in reserved Pico flash and restored across resets |
-| Forward ToF | ST VL53L5CX-class 8×8 multizone, 4×4 mode on the wire, 3.3 V I/O on I²C0 | Forward obstacle assist; optional, and an assist rather than a safety interlock |
+| Forward ToF | ST VL53L5CX-class 8×8 multizone, 8×8 mode chunked on the wire, 3.3 V I/O on I²C0 | Forward obstacle assist; optional, and an assist rather than a safety interlock |
 | Motion indicator | WS2812B-compatible smart LED, one pixel, `VDD` from 5.0 V through a silicon diode, GP6 data direct | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, plus fault/link/pack codes; display-only |
 | 360° LiDAR | LDROBOT STL-27L (D800) with CP2102 adapter, 921 600 8N1 | Scan source for mapping and waypoint navigation on the mission computer; perception only, never in the balance path |
 | DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module, indicator strip and LiDAR adapter; everything except the mainboard |
@@ -82,7 +82,7 @@ flowchart TB
     TX -->|"2.4 GHz · RC"| RX
     RX -->|"UART1 · CRSF"| PICO
     IMU -->|"I2C1"| PICO
-    TOF -->|"I2C0 · 4×4"| PICO
+    TOF -->|"I2C0 · 8×8"| PICO
     LIDAR -->|"USB · 921 600 8N1 scans"| PC
     GAUGE -.->|"I2C1 · monitor only"| PC
     PC -->|"PIO UART · setpoints, arm heartbeat, stop"| PICO

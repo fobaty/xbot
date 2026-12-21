@@ -19,7 +19,7 @@ use xbot_core::config::RobotConfig;
 use xbot_core::control::SpeedBalanceConfig;
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
-use xbot_core::tof::{ObstacleGate, Zone, ZONES_4X4};
+use xbot_core::tof::{ObstacleGate, Zone, ZONES_8X8};
 use xbot_core::units::{home_relative_pitch, radians_to_degrees, setpoint_axis};
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::console::LedOverride;
@@ -184,15 +184,16 @@ pub static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new
 /// Latest forward ToF grid. The balance task drains it before the gate update;
 /// a full channel means an older frame is superseded, which is intended.
 pub static TOF_SAMPLES: Channel<CriticalSectionRawMutex, TofSample, 4> = Channel::new();
-/// The producer may enqueue up to six frames in one tick (telemetry, detail,
-/// home, home baseline, ToF and radio), so the depth must exceed that burst or
-/// the trailing frames are discarded by `try_send` before the UART drains them.
-pub static TELEMETRY_TX: Channel<CriticalSectionRawMutex, ([u8; 128], usize), 8> = Channel::new();
+/// The producer may enqueue up to nine frames in one tick (telemetry, sleep,
+/// detail, home, home baseline, calibration, one ToF chunk, radio and radio
+/// channels), so the depth must exceed that burst or the trailing frames are
+/// discarded by `try_send` before the UART drains them.
+pub static TELEMETRY_TX: Channel<CriticalSectionRawMutex, ([u8; 128], usize), 16> = Channel::new();
 
-/// One converted 4×4 frame from the ToF task.
+/// One converted 8×8 frame from the ToF task.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TofSample {
-    pub zones: [Zone; ZONES_4X4],
+    pub zones: [Zone; ZONES_8X8],
     pub at_ms: u32,
 }
 
@@ -208,7 +209,7 @@ pub struct RuntimeState {
     pub last_feedback_ms: u32,
     /// Latest forward ToF grid, retained even while stale so the dashboard can
     /// show how old the last frame is.
-    pub tof_zones: Option<[Zone; ZONES_4X4]>,
+    pub tof_zones: Option<[Zone; ZONES_8X8]>,
     pub last_tof_ms: u32,
     /// Gate state from the last balance update; telemetry reports it so the
     /// page can distinguish "nothing in front" from "forward removed".

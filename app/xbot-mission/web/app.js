@@ -99,6 +99,7 @@ const ui = {
   tofState: el("tof-state"),
   tofGrid: el("tof-grid"),
   tofNearest: el("tof-nearest"),
+  tofValid: el("tof-valid"),
   tofAge: el("tof-age"),
   tofGate: el("tof-gate"),
   lidarState: el("lidar-state"),
@@ -261,6 +262,7 @@ const ui = {
   cameraSettingsFormat: el("camera-settings-format"),
   cameraSettingsStream: el("camera-settings-stream"),
   cameraSettingsRotation: el("camera-settings-rotation"),
+  cameraSettingsEvents: el("camera-settings-events"),
   cameraSettingsAdvisory: el("camera-settings-advisory"),
   cameraSettingsStorage: el("camera-settings-storage"),
   cameraSettingsSnapshot: el("camera-settings-snapshot"),
@@ -345,6 +347,7 @@ let cameraPollInFlight = false;
 let cameraBusy = false;
 let cameraRotationBusy = false;
 let cameraSnapshotBusy = false;
+let cameraEventsBusy = false;
 let cameraPreviewActive = false;
 let cameraSnapshotsInFlight = null;
 let cameraSnapshotsAgain = false;
@@ -1110,6 +1113,7 @@ function renderTof(tof) {
     ui.tofState.textContent = "NO SENSOR";
     ui.tofState.className = "badge";
     ui.tofNearest.textContent = "--";
+    ui.tofValid.textContent = "--";
     ui.tofAge.textContent = "--";
     ui.tofGate.textContent = "open";
     ui.tofGate.className = "";
@@ -1121,6 +1125,9 @@ function renderTof(tof) {
   ui.tofState.className = "badge" + (fresh ? " on" : " bad-text");
   ui.tofNearest.textContent =
     tof.nearestMm == null ? "clear" : `${Math.round(tof.nearestMm)} mm`;
+  const zones = Array.isArray(tof.zones) ? tof.zones : [];
+  const valid = zones.filter((zone) => zone && tofValidStatus(zone.status)).length;
+  ui.tofValid.textContent = `${valid} / ${zones.length || 64}`;
   ui.tofAge.textContent = `${tof.ageMs} ms`;
   ui.tofGate.textContent = tof.blocked ? "FORWARD BLOCKED" : "open";
   ui.tofGate.className = tof.blocked ? "bad-text" : "";
@@ -1368,11 +1375,25 @@ function navCanvasGoal(event) {
   sendGoal();
 }
 
+const TOF_GRID_SIZE = 8;
+const TOF_DEFAULT_ZONE_MASK = 281474976710655; // top six rows of an 8x8 grid
+
+function tofValidStatus(status) {
+  return status === 5 || status === 6 || status === 9;
+}
+
+function tofZoneMasked(mask, index) {
+  const value = Number.isSafeInteger(Number(mask))
+    ? BigInt(Number(mask))
+    : BigInt(TOF_DEFAULT_ZONE_MASK);
+  return (value & (1n << BigInt(index))) !== 0n;
+}
+
 function tofDistanceColor(distanceMm, maxMm) {
-  const fraction = clamp(distanceMm / maxMm, 0, 1);
-  // Red at the stop distance, amber in the hysteresis band, green when clear.
-  const hue = 0 + fraction * 130;
-  return `hsl(${hue.toFixed(0)} 68% 40%)`;
+  const fraction = clamp(distanceMm / Math.max(1, maxMm), 0, 1);
+  // Red near, amber through the hysteresis band, green when clear.
+  const hue = fraction * 140;
+  return `hsl(${hue.toFixed(0)} 65% 38%)`;
 }
 
 function drawTofGrid(tof, fresh) {
@@ -1381,38 +1402,94 @@ function drawTofGrid(tof, fresh) {
   const { ctx, width, height } = frame;
   ctx.clearRect(0, 0, width, height);
   const size = Math.min(width, height);
-  const cell = size / 4;
+  const cell = size / TOF_GRID_SIZE;
   const originX = (width - size) / 2;
   const originY = (height - size) / 2;
-  ctx.font = `${Math.max(8, Math.round(cell * 0.24))}px ui-monospace, monospace`;
-  ctx.textAlign = "center";
-  ctx.textBaseline = "middle";
-  for (let index = 0; index < 16; index += 1) {
-    const row = Math.floor(index / 4);
-    const column = index % 4;
+  const maxMm = Number(tof && tof.maxMm) || 4000;
+  const stopMm = Number(tof && tof.stopMm) || 400;
+  const zoneMask =
+    tof && tof.zoneMask != null ? tof.zoneMask : TOF_DEFAULT_ZONE_MASK;
+  const nearestMm = tof ? tof.nearestMm : null;
+  const distanceFont = Math.max(7, Math.min(11, Math.round(cell * 0.27)));
+  const statusFont = Math.max(6, Math.min(8, Math.round(cell * 0.2)));
+  ctx.save();
+  if (!fresh) ctx.globalAlpha = 0.45;
+  for (let index = 0; index < TOF_GRID_SIZE * TOF_GRID_SIZE; index += 1) {
+    const row = Math.floor(index / TOF_GRID_SIZE);
+    const column = index % TOF_GRID_SIZE;
     const x = originX + column * cell;
     const y = originY + row * cell;
-    const zone = tof ? tof.zones[index] : null;
-    const valid = zone && [5, 6, 9].includes(zone.status);
-    // Rows 0..2 are the forward mask; row 3 sees the floor and is never used.
-    const masked = row < 3;
+    const zone = tof && Array.isArray(tof.zones) ? tof.zones[index] : null;
+    const valid = zone && tofValidStatus(zone.status);
+    const masked = tofZoneMasked(zoneMask, index);
+    const pad = Math.max(1, cell * 0.04);
+    const rx = x + pad;
+    const ry = y + pad;
+    const rw = cell - pad * 2;
+    const rh = cell - pad * 2;
     ctx.fillStyle = valid
-      ? tofDistanceColor(zone.distanceMm, 4000)
+      ? tofDistanceColor(zone.distanceMm, maxMm)
       : masked
-        ? "#1a2430"
-        : "#111820";
-    ctx.globalAlpha = fresh ? 1 : 0.45;
-    ctx.fillRect(x + 1, y + 1, cell - 2, cell - 2);
-    ctx.globalAlpha = 1;
+        ? "#131b24"
+        : "#0e141b";
+    ctx.fillRect(rx, ry, rw, rh);
+    if (masked) {
+      // A subtle hatch marks the floor rows even when they carry a return.
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(rx, ry, rw, rh);
+      ctx.clip();
+      ctx.strokeStyle = valid ? "rgba(5, 8, 12, 0.3)" : "#26313d";
+      ctx.lineWidth = 1;
+      for (let offset = -rh; offset < rw; offset += 6) {
+        ctx.beginPath();
+        ctx.moveTo(rx + offset, ry + rh);
+        ctx.lineTo(rx + offset + rh, ry);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
     ctx.strokeStyle = "#0b0f14";
-    ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
-    ctx.fillStyle = valid ? "#f5f7fa" : "#5c6b7a";
-    ctx.fillText(
-      valid ? String(zone.distanceMm) : masked ? "--" : "floor",
-      x + cell / 2,
-      y + cell / 2,
-    );
+    ctx.lineWidth = 1;
+    ctx.strokeRect(rx, ry, rw, rh);
+    if (valid && masked && zone.distanceMm <= stopMm) {
+      ctx.strokeStyle = "#ff4d4d";
+      ctx.lineWidth = Math.max(1.5, cell * 0.06);
+      const inset = Math.max(2, cell * 0.07);
+      ctx.strokeRect(rx + inset, ry + inset, rw - inset * 2, rh - inset * 2);
+    }
+    if (
+      valid &&
+      masked &&
+      nearestMm != null &&
+      zone.distanceMm === nearestMm
+    ) {
+      ctx.strokeStyle = "#3fb6ff";
+      ctx.lineWidth = Math.max(1.5, cell * 0.06);
+      ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
+    }
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    if (valid) {
+      ctx.font = `${distanceFont}px ui-monospace, monospace`;
+      ctx.fillStyle = "#f5f7fa";
+      ctx.fillText(String(zone.distanceMm), x + cell / 2, y + cell / 2 + 1);
+      ctx.font = `${statusFont}px ui-monospace, monospace`;
+      ctx.fillStyle = "rgba(245, 247, 250, 0.65)";
+      ctx.textAlign = "left";
+      ctx.textBaseline = "top";
+      ctx.fillText(String(zone.status), rx + 2, ry + 1);
+    } else if (zone && zone.status !== 255) {
+      ctx.font = `${statusFont}px ui-monospace, monospace`;
+      ctx.fillStyle = "#8a99a8";
+      ctx.fillText(String(zone.status), x + cell / 2, y + cell / 2);
+    } else if (!masked) {
+      ctx.font = `${statusFont}px ui-monospace, monospace`;
+      ctx.fillStyle = "#46525e";
+      ctx.fillText("–", x + cell / 2, y + cell / 2);
+    }
   }
+  ctx.restore();
 }
 
 function renderHome(home, limits) {
@@ -3609,23 +3686,25 @@ function layoutSettingsCards() {
   const width = ui.settingsView.clientWidth;
   if (width <= 0) return;
   const columnTotal = settingsColumnCount(width);
-  let rebuilt = false;
-  if (columnTotal !== settingsColumnTotal || settingsCols.length !== columnTotal) {
-    const columns = Array.from({ length: columnTotal }, () => {
-      const column = document.createElement("div");
-      column.className = "settings-col";
-      return column;
-    });
-    // Place the cards in the new tracks first so their heights are measured at
-    // the width they will actually get, not at the previous breakpoint's width.
-    settingsCards.forEach((card, index) => {
-      columns[index % columnTotal].append(card);
-    });
-    ui.settingsView.replaceChildren(...columns);
-    settingsCols = columns;
-    settingsColumnTotal = columnTotal;
-    rebuilt = true;
+  // Repack only when the column count changes (initial layout or breakpoint),
+  // never when a card expands or collapses: moving a card between columns
+  // would shift the page under the operator while they are reading it.
+  if (columnTotal === settingsColumnTotal && settingsCols.length === columnTotal) {
+    return;
   }
+  const columns = Array.from({ length: columnTotal }, () => {
+    const column = document.createElement("div");
+    column.className = "settings-col";
+    return column;
+  });
+  // Place the cards in the new tracks first so their heights are measured at
+  // the width they will actually get, not at the previous breakpoint's width.
+  settingsCards.forEach((card, index) => {
+    columns[index % columnTotal].append(card);
+  });
+  ui.settingsView.replaceChildren(...columns);
+  settingsCols = columns;
+  settingsColumnTotal = columnTotal;
 
   const heights = settingsCards.map(
     (card) => card.getBoundingClientRect().height + SETTINGS_GAP_PX,
@@ -3637,7 +3716,7 @@ function layoutSettingsCards() {
       for (const card of column) settingsCols[index].append(card);
     });
   }
-  if (rebuilt && snapshot) redrawExpandedCard();
+  if (snapshot) redrawExpandedCard();
 }
 
 function scheduleSettingsLayout() {
@@ -3653,7 +3732,6 @@ function setupSettingsLayout() {
   if (typeof ResizeObserver === "function") {
     const observer = new ResizeObserver(scheduleSettingsLayout);
     observer.observe(ui.settingsView);
-    for (const card of settingsCards || []) observer.observe(card);
   }
   window.addEventListener("resize", scheduleSettingsLayout);
 }
@@ -3807,6 +3885,7 @@ function bindEvents() {
   ui.cameraRotate.addEventListener("click", flipCameraRotation);
   ui.cameraSettingsSnapshot.addEventListener("click", takeCameraSnapshot);
   ui.cameraSettingsRotate.addEventListener("click", flipCameraRotation);
+  ui.cameraSettingsEvents.addEventListener("change", toggleCameraEvents);
   ui.cameraSettingsRefresh.addEventListener("click", refreshCameraSnapshots);
   ui.cameraSnapshotList.addEventListener("click", handleCameraSnapshotAction);
   ui.cameraStream.addEventListener("load", () => {
@@ -4580,6 +4659,8 @@ function renderCamera(data) {
   ui.cameraRotate.disabled = !enabled || cameraRotationBusy;
   ui.cameraSettingsSnapshot.disabled = !enabled || cameraSnapshotBusy;
   ui.cameraSettingsRotate.disabled = !enabled || cameraRotationBusy;
+  ui.cameraSettingsEvents.disabled = !enabled || cameraEventsBusy;
+  ui.cameraSettingsEvents.checked = Boolean(data.eventSnapshots);
   ui.cameraSettingsRefresh.disabled = !enabled || Boolean(cameraSnapshotsInFlight);
   ui.cameraAdvisory.textContent = formatAdvisory(data.advisory);
   ui.cameraAdvisory.title = "Advisory only: never feeds control or safety";
@@ -4690,6 +4771,36 @@ async function flipCameraRotation() {
     }
   } finally {
     cameraRotationBusy = false;
+    if (cameraData) renderCamera(cameraData);
+  }
+}
+
+async function toggleCameraEvents() {
+  if (!loggedIn || cameraEventsBusy || !cameraData) return;
+  const enabled = ui.cameraSettingsEvents.checked;
+  cameraEventsBusy = true;
+  renderCamera(cameraData);
+  ui.cameraSettingsStatus.textContent = enabled
+    ? "enabling event snapshots…"
+    : "disabling event snapshots…";
+  ui.cameraSettingsStatus.className = "muted small warn-text";
+  try {
+    const data = await api("/api/camera/events", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    cameraData = data;
+    renderCamera(data);
+    const message = `event snapshots ${data.eventSnapshots ? "enabled" : "disabled"}`;
+    ui.cameraSettingsStatus.textContent = message;
+    ui.cameraSettingsStatus.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.cameraSettingsStatus.textContent = error.message;
+      ui.cameraSettingsStatus.className = "muted small bad-text";
+    }
+  } finally {
+    cameraEventsBusy = false;
     if (cameraData) renderCamera(cameraData);
   }
 }

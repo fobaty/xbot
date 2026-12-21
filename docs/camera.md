@@ -1,7 +1,7 @@
 # Camera — mission-computer CSI capture
 
 Read-only perception on the Raspberry Pi Zero 2 W: an on-demand live MJPEG
-stream, manual snapshots, bounded event snapshots and an advisory vision
+stream, manual snapshots, opt-in bounded event snapshots and an advisory vision
 heuristic. Nothing in this path arms the robot, sets a setpoint, feeds the
 balance loop or holds authority. Losing the camera leaves the robot exactly as
 safe as losing the dashboard.
@@ -74,8 +74,8 @@ and creates no directory. A child process exists only while:
   `/api/camera/stream.mjpg`);
 - a manual snapshot runs and no live stream is active (`rpicam-still`, bounded
   by `snapshot_timeout_ms`);
-- a mission `warn` or `error` event requests an event snapshot and no stream is
-  active.
+- event snapshots are explicitly enabled and a mission `warn` or `error` event
+  requests one while no stream is active.
 
 When a live stream is running, manual and event snapshots reuse the newest
 stream frame, so `rpicam-still` never competes with `rpicam-vid` for the CSI
@@ -84,9 +84,10 @@ device.
 Stopping is explicit and automatic:
 
 - `POST /api/camera/stop` kills the stream process and clears activation.
-- Changing rotation persists the choice and restarts an active stream so the
-  new orientation applies immediately; no process starts if the camera was
-  idle.
+- Changing rotation or the event-snapshot opt-in persists the choice in
+  `.camera-orientation.json`; changing rotation restarts an active stream so
+  the new orientation applies immediately, and no process starts if the camera
+  was idle.
 - The browser stops the stream and posts stop when leaving the Drive view,
   opening Settings, logging out, or hiding the tab; this releases the viewer
   slot so the partner process ends.
@@ -124,9 +125,13 @@ heuristic is an operator cue, never a safety input or obstacle detector.
 
 Manual snapshots are saved as `snap-<unix_ms>-<seq>.jpg`; event snapshots are
 saved as `event-<unix_ms>-<seq>.jpg` with a `.json` sidecar holding the event
-level and text. Mission warn/error events request one snapshot per
-`event_cooldown_ms`; info events and disabled cameras do nothing. Capture
-failures are logged and reported in status, never raised into the control path.
+level and text. Event snapshots are off by default and stay off until the
+operator enables them in Settings (`POST /api/camera/events`); the opt-in
+persists next to rotation in `.camera-orientation.json` and an older file
+without the flag keeps them off. When enabled, mission warn/error events
+request one snapshot per `event_cooldown_ms`; info events and disabled cameras
+do nothing. Capture failures are logged and reported in status, never raised
+into the control path.
 
 After each save the directory is pruned oldest-first to `max_files` and
 `max_total_mb`; a deleted snapshot removes its sidecar too. Snapshot names are
@@ -141,10 +146,11 @@ one. A disabled camera returns `503` on action routes while status still reports
 
 | Method | Path | Result |
 |---|---|---|
-| `GET` | `/api/camera` | Status: enabled, state, viewers, geometry, frames, errors, advisory |
+| `GET` | `/api/camera` | Status: enabled, state, viewers, geometry, rotation, eventSnapshots, frames, errors, advisory |
 | `POST` | `/api/camera/start` | Lazily starts the live stream process |
 | `POST` | `/api/camera/stop` | Stops the stream process |
 | `POST` | `/api/camera/rotation` | Sets persisted rotation (`0` or `180`), restarts active stream |
+| `POST` | `/api/camera/events` | Sets the persisted event-snapshot opt-in (`{"enabled": true|false}`), default off |
 | `GET` | `/api/camera/stream.mjpg` | Live `multipart/x-mixed-replace` MJPEG stream |
 | `POST` | `/api/camera/snapshot` | Captures and saves one snapshot, returns its info |
 | `GET` | `/api/camera/snapshots` | Bounded list of saved snapshots, newest first |
@@ -158,9 +164,9 @@ Navigation card in the top row: activate/stop button, live MJPEG image,
 snapshot button, rotate 180° button, last-snapshot link, orientation row,
 advisory state and error text. Navigation follows the sensor cards. The
 Settings view has a Camera snapshots card: status, format, stream state,
-orientation row and rotate button, advisory, storage directory, refresh,
-snapshot button and the snapshot/event library with thumbnail, event text, view
-and delete. Both views poll status; the snapshot list refreshes only while
+orientation row and rotate button, the event-snapshot opt-in checkbox,
+advisory, storage directory, refresh, snapshot button and the snapshot/event
+library with thumbnail, event text, view and delete. Both views poll status; the snapshot list refreshes only while
 Settings is open or after a save/delete. Rotating while the stream is live
 reconnects the preview to the restarted capture process.
 
@@ -168,9 +174,10 @@ reconnects the preview to the restarted capture process.
 
 Host tests cover config defaults and validation, lazy construction with fake
 commands, MJPEG framing and chunked input, stream activation/subscription and
-stop, rotation persistence, command flags and live restart, snapshots reusing
-a live frame, quota pruning, event snapshot cooldown, snapshot name validation,
-advisory classification and session auth on every camera route. Tests use a
+stop, rotation and event-opt-in persistence, command flags and live restart,
+snapshots reusing a live frame, quota pruning, default-off event snapshots and
+cooldown, snapshot name validation, advisory classification and session auth
+on every camera route. Tests use a
 fake executable script and an embedded JPEG fixture because no camera is
 present in the build environment.
 

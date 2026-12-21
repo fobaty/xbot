@@ -3,14 +3,14 @@
 //! Framing, COBS and CRC live in `xbot-core`; this module owns the mission
 //! payload layouts used by the Raspberry Pi service.
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
     encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM, MISSION_FLAG_DISARM,
     MISSION_VERSION, TYPE_HOME_CMD, TYPE_SETPOINT, TYPE_SLEEP_CMD,
 };
 use xbot_core::state::State;
-use xbot_core::tof::{MAX_RANGE_MM, ZONES_4X4};
+use xbot_core::tof::{MAX_RANGE_MM, ZONES_4X4, ZONES_8X8};
 
 pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const DETAIL_PAYLOAD_LEN: usize = 47;
@@ -20,7 +20,14 @@ pub const SLEEP_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
 pub const IMU_CALIBRATION_PAYLOAD_LEN: usize = 4;
+/// Legacy 4x4 TOF payload, kept decodable for an older Pico image.
 pub const TOF_PAYLOAD_LEN: usize = 53;
+/// Chunked 8x8 TOF payload: eight-byte header and 15 zones per chunk.
+pub const TOF_GRID_PAYLOAD_LEN: usize = 53;
+pub const TOF_GRID_ZONE_OFFSET: usize = 8;
+pub const TOF_GRID_ZONE_LEN: usize = 3;
+pub const TOF_GRID_ZONES_PER_CHUNK: usize = 15;
+pub const TOF_GRID_CHUNKS: u8 = 5;
 /// RADIO flag bit 0: a CRSF link statistics sample is present.
 const RADIO_LINK_PRESENT: u8 = 0x01;
 /// RADIO_CHANNELS flag bit 0: a raw RC frame sample is present.
@@ -591,9 +598,20 @@ pub struct TofZone {
     pub status: u8,
 }
 
-/// Decoded TOF payload: at most one 4×4 forward snapshot and the gate state
-/// the Pico actually applied. `present` means a frame exists; `fresh` says
-/// whether it is still inside the sensor timeout.
+/// Serializes the 64-zone array; serde's built-in array impls stop at 32.
+pub fn serialize_tof_zones<S>(
+    zones: &[TofZone; ZONES_8X8],
+    serializer: S,
+) -> Result<S::Ok, S::Error>
+where
+    S: Serializer,
+{
+    serializer.collect_seq(zones.iter())
+}
+
+/// Decoded TOF payload: one 8×8 forward snapshot and the gate state the Pico
+/// actually applied. `present` means a frame exists; `fresh` says whether it
+/// is still inside the sensor timeout.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TofFrame {
@@ -601,17 +619,38 @@ pub struct TofFrame {
     pub fresh: bool,
     pub blocked: bool,
     pub age_ms: Option<u16>,
-    /// Closest valid masked zone; the gate ignores the floor row.
+    /// Closest valid masked zone; the gate ignores the floor rows.
     pub nearest_mm: Option<u16>,
-    pub zones: [TofZone; ZONES_4X4],
+    #[serde(serialize_with = "serialize_tof_zones")]
+    pub zones: [TofZone; ZONES_8X8],
 }
 
-/// Decodes a TOF payload. Reserved flag bits and out-of-range distances are
-/// refused rather than silently displayed as clear space.
-pub fn decode_tof(payload: &[u8]) -> Result<TofFrame, CoreError> {
-    if payload.len() != TOF_PAYLOAD_LEN {
-        return Err(CoreError::InvalidLength);
-    }
+/// One chunk of a chunked 8×8 TOF frame. The header repeats on every chunk so
+/// a lost or reordered chunk is detected by frame id and chunk index.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TofGridChunk {
+    pub frame_id: u8,
+    pub chunk_index: u8,
+    pub chunk_count: u8,
+    pub present: bool,
+    pub fresh: bool,
+    pub blocked: bool,
+    pub age_ms: Option<u16>,
+    pub nearest_mm: Option<u16>,
+    /// Zones carried by this chunk, in row-major order starting at
+    /// `chunk_index * TOF_GRID_ZONES_PER_CHUNK`.
+    pub zones: [TofZone; TOF_GRID_ZONES_PER_CHUNK],
+}
+
+struct TofHeader {
+    present: bool,
+    fresh: bool,
+    blocked: bool,
+    age_ms: Option<u16>,
+    nearest_mm: Option<u16>,
+}
+
+fn parse_tof_header(payload: &[u8]) -> Result<TofHeader, CoreError> {
     if payload[0] & !(TOF_PRESENT | TOF_BLOCKED | TOF_FRESH) != 0 {
         return Err(CoreError::OutOfRange);
     }
@@ -623,19 +662,7 @@ pub fn decode_tof(payload: &[u8]) -> Result<TofFrame, CoreError> {
     }
     let nearest = u16::from_le_bytes([payload[1], payload[2]]);
     let age = u16::from_le_bytes([payload[3], payload[4]]);
-    let mut zones = [TofZone {
-        distance_mm: 0,
-        status: 0,
-    }; ZONES_4X4];
-    for (index, zone) in zones.iter_mut().enumerate() {
-        let offset = TOF_ZONE_OFFSET + index * TOF_ZONE_LEN;
-        zone.distance_mm = u16::from_le_bytes([payload[offset], payload[offset + 1]]);
-        zone.status = payload[offset + 2];
-        if zone.distance_mm > MAX_RANGE_MM {
-            return Err(CoreError::OutOfRange);
-        }
-    }
-    Ok(TofFrame {
+    Ok(TofHeader {
         present,
         fresh,
         blocked,
@@ -649,8 +676,170 @@ pub fn decode_tof(payload: &[u8]) -> Result<TofFrame, CoreError> {
         } else {
             None
         },
+    })
+}
+
+/// Decodes a legacy 4×4 TOF payload. Each 4×4 zone expands into its 2×2 block
+/// of the 8×8 display grid so an older Pico image still renders sensibly.
+pub fn decode_tof(payload: &[u8]) -> Result<TofFrame, CoreError> {
+    if payload.len() != TOF_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    let header = parse_tof_header(payload)?;
+    let mut zones = [TofZone {
+        distance_mm: 0,
+        status: 0,
+    }; ZONES_8X8];
+    for index in 0..ZONES_4X4 {
+        let offset = TOF_ZONE_OFFSET + index * TOF_ZONE_LEN;
+        let zone = TofZone {
+            distance_mm: u16::from_le_bytes([payload[offset], payload[offset + 1]]),
+            status: payload[offset + 2],
+        };
+        if zone.distance_mm > MAX_RANGE_MM {
+            return Err(CoreError::OutOfRange);
+        }
+        let row = index / 4;
+        let column = index % 4;
+        for (row_offset, column_offset) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+            zones[(row * 2 + row_offset) * 8 + column * 2 + column_offset] = zone;
+        }
+    }
+    Ok(TofFrame {
+        present: header.present,
+        fresh: header.fresh,
+        blocked: header.blocked,
+        age_ms: header.age_ms,
+        nearest_mm: header.nearest_mm,
         zones,
     })
+}
+
+/// Decodes one chunk of the chunked 8×8 TOF frame. Reserved flag bits,
+/// unknown chunk counts or indices and out-of-range distances are refused.
+pub fn decode_tof_grid_chunk(payload: &[u8]) -> Result<TofGridChunk, CoreError> {
+    if payload.len() != TOF_GRID_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    let header = parse_tof_header(payload)?;
+    let frame_id = payload[5];
+    let chunk_index = payload[6];
+    let chunk_count = payload[7];
+    if chunk_count != TOF_GRID_CHUNKS || usize::from(chunk_index) >= usize::from(TOF_GRID_CHUNKS) {
+        return Err(CoreError::OutOfRange);
+    }
+    let mut zones = [TofZone {
+        distance_mm: 0,
+        status: 0,
+    }; TOF_GRID_ZONES_PER_CHUNK];
+    let start = usize::from(chunk_index) * TOF_GRID_ZONES_PER_CHUNK;
+    for (slot, zone) in zones.iter_mut().enumerate() {
+        if start + slot >= ZONES_8X8 {
+            break;
+        }
+        let offset = TOF_GRID_ZONE_OFFSET + slot * TOF_GRID_ZONE_LEN;
+        zone.distance_mm = u16::from_le_bytes([payload[offset], payload[offset + 1]]);
+        zone.status = payload[offset + 2];
+        if zone.distance_mm > MAX_RANGE_MM {
+            return Err(CoreError::OutOfRange);
+        }
+    }
+    Ok(TofGridChunk {
+        frame_id,
+        chunk_index,
+        chunk_count,
+        present: header.present,
+        fresh: header.fresh,
+        blocked: header.blocked,
+        age_ms: header.age_ms,
+        nearest_mm: header.nearest_mm,
+        zones,
+    })
+}
+
+/// Reassembles the five chunks of an 8×8 TOF frame. A new frame id discards
+/// any incomplete previous frame, so one lost chunk only costs that frame.
+#[derive(Clone, Debug)]
+pub struct TofGridReassembler {
+    frame_id: Option<u8>,
+    mask: u8,
+    present: bool,
+    fresh: bool,
+    blocked: bool,
+    age_ms: Option<u16>,
+    nearest_mm: Option<u16>,
+    zones: [TofZone; ZONES_8X8],
+}
+
+impl Default for TofGridReassembler {
+    fn default() -> Self {
+        Self {
+            frame_id: None,
+            mask: 0,
+            present: false,
+            fresh: false,
+            blocked: false,
+            age_ms: None,
+            nearest_mm: None,
+            zones: [TofZone {
+                distance_mm: 0,
+                status: 0,
+            }; ZONES_8X8],
+        }
+    }
+}
+
+impl TofGridReassembler {
+    /// Adds one chunk. Returns the complete frame when every chunk of the
+    /// current frame id has arrived.
+    pub fn push(&mut self, chunk: TofGridChunk) -> Option<TofFrame> {
+        let header_matches = self.frame_id == Some(chunk.frame_id)
+            && self.present == chunk.present
+            && self.fresh == chunk.fresh
+            && self.blocked == chunk.blocked
+            && self.age_ms == chunk.age_ms
+            && self.nearest_mm == chunk.nearest_mm;
+        if !header_matches {
+            self.frame_id = Some(chunk.frame_id);
+            self.mask = 0;
+            self.present = chunk.present;
+            self.fresh = chunk.fresh;
+            self.blocked = chunk.blocked;
+            self.age_ms = chunk.age_ms;
+            self.nearest_mm = chunk.nearest_mm;
+            self.zones.fill(TofZone {
+                distance_mm: 0,
+                status: 0,
+            });
+        }
+        let bit = 1u8 << chunk.chunk_index;
+        if self.mask & bit != 0 {
+            return None;
+        }
+        let start = usize::from(chunk.chunk_index) * TOF_GRID_ZONES_PER_CHUNK;
+        for (slot, zone) in chunk.zones.iter().enumerate() {
+            let index = start + slot;
+            if index >= ZONES_8X8 {
+                break;
+            }
+            self.zones[index] = *zone;
+        }
+        self.mask |= bit;
+        if self.mask != (1u8 << TOF_GRID_CHUNKS) - 1 {
+            return None;
+        }
+        let frame = TofFrame {
+            present: self.present,
+            fresh: self.fresh,
+            blocked: self.blocked,
+            age_ms: self.age_ms,
+            nearest_mm: self.nearest_mm,
+            zones: self.zones,
+        };
+        self.frame_id = None;
+        self.mask = 0;
+        Some(frame)
+    }
 }
 
 /// Maps a wire fault index to its stable label. The order is `FaultCode` in
@@ -1374,8 +1563,8 @@ mod tests {
         assert_eq!(tof.zones[0].distance_mm, 321);
         assert_eq!(tof.zones[0].status, 5);
         assert!(matches!(tof.zones[0].status, 5 | 6 | 9));
-        assert_eq!(tof.zones[15].distance_mm, 4000);
-        assert!(!matches!(tof.zones[15].status, 5 | 6 | 9));
+        assert_eq!(tof.zones[63].distance_mm, 4000);
+        assert!(!matches!(tof.zones[63].status, 5 | 6 | 9));
     }
 
     #[test]
@@ -1405,6 +1594,139 @@ mod tests {
         payload[TOF_ZONE_OFFSET..TOF_ZONE_OFFSET + 2]
             .copy_from_slice(&(MAX_RANGE_MM + 1).to_le_bytes());
         assert_eq!(decode_tof(&payload), Err(CoreError::OutOfRange));
+    }
+
+    fn tof_grid_chunk_payload(frame_id: u8, chunk: u8) -> [u8; TOF_GRID_PAYLOAD_LEN] {
+        let mut payload = [0u8; TOF_GRID_PAYLOAD_LEN];
+        payload[0] = TOF_PRESENT | TOF_FRESH | TOF_BLOCKED;
+        payload[1..3].copy_from_slice(&321u16.to_le_bytes());
+        payload[3..5].copy_from_slice(&67u16.to_le_bytes());
+        payload[5] = frame_id;
+        payload[6] = chunk;
+        payload[7] = TOF_GRID_CHUNKS;
+        for slot in 0..TOF_GRID_ZONES_PER_CHUNK {
+            let index = usize::from(chunk) * TOF_GRID_ZONES_PER_CHUNK + slot;
+            if index >= ZONES_8X8 {
+                break;
+            }
+            let offset = TOF_GRID_ZONE_OFFSET + slot * TOF_GRID_ZONE_LEN;
+            let (distance, status): (u16, u8) = if index == 0 {
+                (321, 5)
+            } else if index == 63 {
+                (1800, 9)
+            } else {
+                (4000, 255)
+            };
+            payload[offset..offset + 2].copy_from_slice(&distance.to_le_bytes());
+            payload[offset + 2] = status;
+        }
+        payload
+    }
+
+    #[test]
+    fn tof_grid_chunks_decode_and_reassemble_all_64_zones() {
+        let first = decode_tof_grid_chunk(&tof_grid_chunk_payload(42, 0)).unwrap();
+        assert_eq!(
+            (first.frame_id, first.chunk_index, first.chunk_count),
+            (42, 0, 5)
+        );
+        assert!(first.present && first.fresh && first.blocked);
+        assert_eq!(first.age_ms, Some(67));
+        assert_eq!(first.nearest_mm, Some(321));
+        assert_eq!(first.zones[0].distance_mm, 321);
+        assert_eq!(first.zones[0].status, 5);
+
+        let last = decode_tof_grid_chunk(&tof_grid_chunk_payload(42, 4)).unwrap();
+        assert_eq!(last.zones[3].distance_mm, 1800);
+        assert_eq!(last.zones[3].status, 9);
+        assert_eq!(last.zones[4].distance_mm, 0);
+
+        let mut reassembler = TofGridReassembler::default();
+        for chunk in 0..TOF_GRID_CHUNKS {
+            let decoded = decode_tof_grid_chunk(&tof_grid_chunk_payload(42, chunk)).unwrap();
+            let frame = reassembler.push(decoded);
+            if chunk + 1 == TOF_GRID_CHUNKS {
+                let frame = frame.expect("all five chunks complete the frame");
+                assert!(frame.present && frame.fresh && frame.blocked);
+                assert_eq!(frame.nearest_mm, Some(321));
+                assert_eq!(frame.age_ms, Some(67));
+                assert_eq!(frame.zones[0].distance_mm, 321);
+                assert_eq!(frame.zones[0].status, 5);
+                assert_eq!(frame.zones[63].distance_mm, 1800);
+                assert_eq!(frame.zones[63].status, 9);
+                assert_eq!(frame.zones[15].distance_mm, 4000);
+                assert_eq!(frame.zones[15].status, 255);
+            } else {
+                assert!(frame.is_none(), "frame is incomplete after chunk {chunk}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_lost_tof_chunk_drops_only_that_frame() {
+        let mut reassembler = TofGridReassembler::default();
+        for chunk in [0u8, 1, 3, 4] {
+            let decoded = decode_tof_grid_chunk(&tof_grid_chunk_payload(7, chunk)).unwrap();
+            assert!(reassembler.push(decoded).is_none());
+        }
+        // The next frame id starts a fresh assembly instead of mixing grids.
+        for chunk in 0..TOF_GRID_CHUNKS {
+            let decoded = decode_tof_grid_chunk(&tof_grid_chunk_payload(8, chunk)).unwrap();
+            let frame = reassembler.push(decoded);
+            if chunk + 1 == TOF_GRID_CHUNKS {
+                assert!(frame.is_some());
+            } else {
+                assert!(frame.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_changed_header_restarts_the_partial_tof_frame() {
+        let mut reassembler = TofGridReassembler::default();
+        for chunk in [0u8, 1] {
+            let decoded = decode_tof_grid_chunk(&tof_grid_chunk_payload(3, chunk)).unwrap();
+            assert!(reassembler.push(decoded).is_none());
+        }
+        // A chunk with the same frame id but a different gate decision cannot
+        // belong to the partial frame; start over rather than mixing headers.
+        let changed_chunk = |chunk: u8| {
+            let mut payload = tof_grid_chunk_payload(3, chunk);
+            payload[0] = TOF_PRESENT | TOF_FRESH;
+            decode_tof_grid_chunk(&payload).unwrap()
+        };
+        assert!(reassembler.push(changed_chunk(2)).is_none());
+        for chunk in [3u8, 4, 0] {
+            assert!(reassembler.push(changed_chunk(chunk)).is_none());
+        }
+        let frame = reassembler
+            .push(changed_chunk(1))
+            .expect("fresh assembly completes");
+        assert!(!frame.blocked);
+    }
+
+    #[test]
+    fn tof_grid_rejects_bad_chunks() {
+        assert_eq!(
+            decode_tof_grid_chunk(&[0u8; TOF_GRID_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut payload = tof_grid_chunk_payload(1, 0);
+        payload[0] = 0x80;
+        assert_eq!(decode_tof_grid_chunk(&payload), Err(CoreError::OutOfRange));
+        let mut payload = tof_grid_chunk_payload(1, 0);
+        payload[0] = TOF_FRESH;
+        assert_eq!(decode_tof_grid_chunk(&payload), Err(CoreError::OutOfRange));
+        let mut payload = tof_grid_chunk_payload(1, 0);
+        payload[7] = 4;
+        assert_eq!(decode_tof_grid_chunk(&payload), Err(CoreError::OutOfRange));
+        let mut payload = tof_grid_chunk_payload(1, 0);
+        payload[6] = TOF_GRID_CHUNKS;
+        assert_eq!(decode_tof_grid_chunk(&payload), Err(CoreError::OutOfRange));
+        let mut payload = tof_grid_chunk_payload(1, 0);
+        payload[TOF_GRID_ZONE_OFFSET..TOF_GRID_ZONE_OFFSET + 2]
+            .copy_from_slice(&(MAX_RANGE_MM + 1).to_le_bytes());
+        assert_eq!(decode_tof_grid_chunk(&payload), Err(CoreError::OutOfRange));
     }
 
     #[test]

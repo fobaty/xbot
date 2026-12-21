@@ -175,8 +175,8 @@ fn main() {
     };
     let range_hz: u32 = tof_integer("range_hz");
     assert!(
-        (1..=60).contains(&range_hz),
-        "robot.toml: [tof] range_hz must be in 1..=60"
+        (1..=15).contains(&range_hz),
+        "robot.toml: [tof] range_hz must be in 1..=15 (8x8 maximum)"
     );
     let stop_mm: u32 = tof_integer("stop_mm");
     let clear_mm: u32 = tof_integer("clear_mm");

@@ -31,7 +31,8 @@ use crate::gauge;
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
     Detail, HomeBaseStatus, HomeMode, HomeStatus, ImuCalibration, RadioChannels, RadioLink,
-    Telemetry, TofFrame, TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
+    Telemetry, TofFrame, TofGridChunk, TofGridReassembler, TofZone, AUTHORITY_CONSOLE,
+    AUTHORITY_MISSION, AUTHORITY_RADIO,
 };
 use crate::record::{telemetry_decimation, Recorder, SampleFields};
 use crate::runlog::{RunInfo, RunLog};
@@ -1426,6 +1427,9 @@ impl Inner {
             blocked: tof.blocked,
             nearest_mm: tof.nearest_mm,
             zones: tof.zones,
+            zone_mask: TOF_ZONE_MASK,
+            stop_mm: TOF_STOP_MM,
+            max_mm: TOF_MAX_VALID_MM,
             age_ms: u64::from(tof.age_ms.unwrap_or(u16::MAX))
                 + self
                     .tof_at
@@ -1585,6 +1589,8 @@ pub struct MissionState {
     /// Read-only camera. Lazy: no child process exists until activation,
     /// streaming or a snapshot request, and nothing here touches control.
     pub camera: Arc<Camera>,
+    /// Incomplete 8×8 ToF chunks for the frame currently arriving on the link.
+    tof_reassembler: Mutex<TofGridReassembler>,
     password: String,
     name: String,
 }
@@ -1683,6 +1689,7 @@ impl MissionState {
             gauge,
             audio,
             camera,
+            tof_reassembler: Mutex::new(TofGridReassembler::default()),
             password,
             name,
         })
@@ -1848,6 +1855,12 @@ impl MissionState {
 
     pub async fn update_tof(&self, now: Instant, tof: TofFrame) {
         self.inner.write().await.update_tof(now, tof);
+    }
+
+    /// Adds one chunk of a chunked 8×8 TOF frame; returns the complete frame
+    /// once all five chunks of its frame id have arrived.
+    pub async fn push_tof_chunk(&self, chunk: TofGridChunk) -> Option<TofFrame> {
+        self.tof_reassembler.lock().await.push(chunk)
     }
 
     pub async fn update_home(&self, now: Instant, home: HomeStatus) {
@@ -2110,7 +2123,14 @@ pub struct TofInfo {
     pub fresh: bool,
     pub blocked: bool,
     pub nearest_mm: Option<u16>,
-    pub zones: [TofZone; xbot_core::tof::ZONES_4X4],
+    #[serde(serialize_with = "crate::protocol::serialize_tof_zones")]
+    pub zones: [TofZone; xbot_core::tof::ZONES_8X8],
+    /// Bit `index` is set when zone `index` is in the gate mask.
+    pub zone_mask: u64,
+    /// Forward gate stop threshold from `robot.toml`.
+    pub stop_mm: u16,
+    /// Sensor maximum valid range from `robot.toml`.
+    pub max_mm: u16,
     /// Frame age reported by the Pico plus the time since this service saw it.
     pub age_ms: u64,
 }

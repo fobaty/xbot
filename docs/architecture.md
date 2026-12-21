@@ -26,8 +26,9 @@ and the browser deadman; it proposes setpoints, requests mission arming and can
 ask for an explicit stop, and the Pico decides whether that request passes the
 shared safety gate.
 
-An optional forward VL53L5CX-class ToF lives on its own I2C0 bus. Its gate runs
-on the Pico after arbitration and before the controller, so it can withhold
+An optional forward VL53L5CX-class ToF lives on its own I2C0 bus and streams an
+8×8 grid to the mission service as five chunked frames per complete frame. Its
+gate runs on the Pico after arbitration and before the controller, so it can withhold
 forward motion under console, radio or mission authority alike. It is an
 assist, not a safety-rated interlock: it may only remove forward motion, never
 arm, raise a limit or disable balancing, and a missing or stale frame opens it.
