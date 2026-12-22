@@ -445,7 +445,10 @@ step 5 records why the integral is zero.
    the stored lean as a surge the moment the stick centred, and the mainboard
    speed estimate is quantised to whole rpm. Without it the lean is bounded by
    `speed_kp × drive_speed_limit_rpm` and centring the stick commands the
-   braking lean at once. `speed_limit = 0.5` bounds the command to ten times
+   braking lean at once. The speed error is clamped to ±`drive_speed_limit_rpm`
+   before the gain, so braking from full speed or reversing on the move asks
+   for the same 4.8° lean as a full-stick launch instead of nearly twice that.
+   `speed_limit = 0.5` bounds the command to ten times
    the modelled recovery authority while a gain is still being proven;
    `drive_tilt_limit_deg = 10.0` matches `MAX_ANGLE_CONTROL`. The angle loop
    advances once per `angle_period_ms = 10.0`, i.e. at the 100 Hz IMU rate, and

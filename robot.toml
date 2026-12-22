@@ -162,6 +162,9 @@ tilt_kd = 0.001
 # a compromise after the home trim was corrected: it calmed the settled sway
 # but cut reverse authority from ~0.5 to ~0.27 m/s. This bench run returns to
 # 0.008 for traction while testing the higher tilt_kp above.
+# The speed error is clamped to +/- drive_speed_limit_rpm before the gain so a
+# reverse command while rolling forward asks for the same lean as a full-stick
+# launch instead of nearly twice that (which made the chassis nose-dive).
 speed_kp = 0.008
 speed_ki = 0.0
 speed_kd = 0.0

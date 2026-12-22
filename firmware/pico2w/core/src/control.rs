@@ -409,7 +409,16 @@ impl SpeedBalanceController {
         self.applied_steering = steering;
 
         let target_speed = throttle * self.drive_speed_limit_rpm;
-        let lean_fraction = self.speed_pid.update(target_speed - measured_speed, dt)?;
+        // Bound the error to a full-stick start-from-rest error so braking or
+        // reversing at speed cannot ask for more lean than a launch. Without
+        // the bound a reverse command while rolling forward at full speed
+        // doubles the reference (up to ~9.6 degrees) and the chassis dips.
+        let speed_error = clamp(
+            target_speed - measured_speed,
+            -self.drive_speed_limit_rpm,
+            self.drive_speed_limit_rpm,
+        )?;
+        let lean_fraction = self.speed_pid.update(speed_error, dt)?;
         let reference_deg = self.drive_tilt_limit_deg * lean_fraction;
         let tilt_deg = tilt_angle.to_degrees();
         let rate_deg_s = tilt_rate.to_degrees();
@@ -739,6 +748,35 @@ mod tests {
             .update(0.0, 200.0, 0.0, 0.0, 0.005, 1.0)
             .unwrap();
         assert!(output.left > 0.0 && output.right > 0.0);
+    }
+
+    #[test]
+    fn reversal_lean_is_bounded_by_a_full_stick_launch() {
+        // A reverse command while still rolling forward must not ask for more
+        // lean than the same stick from rest: the speed error is clamped to
+        // one full-stick span instead of current speed plus target speed.
+        let mut config = speed_config();
+        config.tilt_kp = 0.1;
+        config.tilt_ki = 0.0;
+        config.tilt_kd = 0.0;
+        config.speed_kp = 0.008;
+        config.speed_ki = 0.0;
+        config.speed_kd = 0.0;
+        config.drive_tilt_limit_deg = 10.0;
+        config.drive_speed_limit_rpm = 60.0;
+        config.setpoint_slew_per_s = 0.0;
+        let mut controller = SpeedBalanceController::new(config).unwrap();
+        let launch_lean = 0.1 * 0.008 * 60.0 * 10.0;
+
+        let braking = controller.update(0.0, 45.0, -1.0, 0.0, 0.01, 10.0).unwrap();
+        assert!(
+            (braking.left - launch_lean).abs() < 1e-4,
+            "{}",
+            braking.left
+        );
+
+        let launch = controller.update(0.0, 0.0, -1.0, 0.0, 0.01, 10.0).unwrap();
+        assert!((launch.left - launch_lean).abs() < 1e-4, "{}", launch.left);
     }
 
     #[test]
