@@ -424,10 +424,11 @@ step 5 records why the integral is zero.
      degrees with its sign into `[control] pitch_trim_deg`, rebuild and reflash.
      At the same stance pitch must now read `0.000`.
 
-   A captured value is RAM only and is replaced by `robot.toml` on reboot. If
-   the stance reads `0.000` but the sign is wrong, the value or sign is wrong,
-   not the sensor. Every later angle, including the tilt guard, is relative to
-   this home.
+   A captured value is RAM only and is replaced by `robot.toml` on reboot; the
+   compiled baseline is restored immediately and auto-home captures the current
+   stance again on the next ARM. If the stance reads `0.000` but the sign is
+   wrong, the value or sign is wrong, not the sensor. Every later angle,
+   including the tilt guard, is relative to this home.
 2. **Check the pitch sign and the rate axis.** Tilt the chassis by hand toward
    the direction you intend as forward and watch
    `TELEM IMU <roll> <pitch> <heading> <gyro_x> <gyro_y> <gyro_z>`. Pitch must
@@ -554,9 +555,11 @@ full trial record, rejected settings and the recovery/resync steps are in
 
 Bench record 2026-12-21: the Pico was flashed over SWD with the rolled-back
 control baseline (`tilt_kp = 0.012`, `speed_kp = 0.01`, `drive_speed_limit_rpm =
-40`, ToF gate disabled). Next bench step: run `Manual home calibration` in
-Settings → IMU calibration (BNO055) on the reassembled chassis, then check the
-armed hold and stick response.
+40`, ToF gate disabled). That step was completed on 2026-12-22 after the
+reassembly and BNO055 recalibration: `pitch_trim_deg` was written as `0.81`,
+the 60 rpm working image with restored auto-home and `arm_tilt_limit_deg = 5.0`
+was flashed, and the chassis held and drove forward and reverse on the floor;
+the record is in [`docs/tuning-log.md`](tuning-log.md).
 
 The bench record so far, on the rope with the tether short: a settled hold keeps
 the chassis inside 1.3° rms and averages 19/1000 command. With the speed loop
@@ -586,3 +589,6 @@ heartbeat lapse.
 | Gauge I2C device and address | `mission.toml [gauge]`; register, Data Flash and calibration facts in `docs/bq34z100.md` |
 | Hardware identity and inventory | `docs/hardware.md`, `docs/bom.md` |
 | Fork branch, snapshot hashes and refresh | `firmware/stm32f103/SOURCES.md` |
+| Home trim baseline / per-session trim | `robot.toml [control] pitch_trim_deg` (persists in the image) and auto-home in Pico RAM after each ARM; see [`docs/tuning-log.md`](tuning-log.md#persistence-across-power-loss-pi-reboot-and-pico-flash-2026-12-22) |
+| BNO055 calibration profile | Last 4 KiB Pico flash sector; survives reset, power loss and SWD image flash; recalibrate after mechanical change |
+| Mission config, service and ToF overlay settings | `/etc/xbot/mission.toml`, systemd `xbot-mission.service`, `/var/lib/xbot/ui-settings.json`; verified after reboot/flash in [`docs/tuning-log.md`](tuning-log.md#persistence-across-power-loss-pi-reboot-and-pico-flash-2026-12-22) |

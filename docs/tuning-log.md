@@ -28,8 +28,9 @@ disconnect within reach for bench work.
 | ToF movement gate | disabled (`[tof] enabled = false`) |
 
 The six gains, the 60 rpm speed limit, the 5° arm window and the coarse home
-baseline are baked into the Pico image and the mission service; no runtime
-`TUNE` override is needed. The verified image for this working point is
+baseline are baked into the Pico image; the mission service embeds the same six
+gains and `drive_speed_limit_rpm` from `robot.toml`. No runtime `TUNE` override
+is needed. The verified image for this working point is
 `firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw`,
 sha256 `f32f51260b17f26f1555df5576ccc9fdfdbb76bb5e551e9c205436d14f41854e`,
 flashed over SWD with write and verify success. Mission service version is
@@ -45,6 +46,32 @@ residual, while reverse sway dropped well below the earlier tuned point. A
 gentle ~1.15 Hz standstill sway (pitch roughly ±5–7°) remains; there is still
 headroom to investigate more speed/power, but no higher limit has been tried or
 approved yet.
+
+## Persistence across power loss, Pi reboot and Pico flash (2026-12-22)
+
+| State | Owner and storage | Survives | Notes |
+|---|---|---|---|
+| Gains, limits, `arm_tilt_limit_deg = 5.0`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; an image built from `robot.toml` at `e3f39ad` has these values. |
+| Per-session home trim | Pico RAM only; auto-home runs once after every accepted ARM | Does not persist by design | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (the verified ride captured `−0.75°`). This adapts to floor slope and stance, which a fixed trim cannot. |
+| BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
+| Mission service | `/usr/local/bin/xbot-mission` 0.1.50, `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `driveSpeedLimitRpm = 60.0` was confirmed from `/api/state`; mission code is unchanged since `2e7cb79`. |
+| Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
+| Runtime `TUNE` | Pico RAM only | Not persistent by design | Live `/api/state` confirmed `bench.tune = null`; no experiment depends on it. |
+
+A Pico reset or power loss clears any runtime `TUNE` override and restores the
+compiled values from `robot.toml`; the BNO055 profile restores from flash; the
+compiled `0.81°` baseline returns and the next ARM captures the actual
+equilibrium again. The mission Pi keeps its service configuration and
+`/var/lib/xbot` state across a reboot; only `/tmp` is wiped (recording tools in
+the checklist below must be copied again).
+
+To verify after a reset, Pi reboot or reflash: check `systemctl is-enabled
+xbot-mission` and `is-active`, read `/var/lib/xbot/ui-settings.json`, then read
+`/api/state` and confirm `IDLE` disarmed, `home.baselineTrimDeg = 0.81`,
+`imuCalibration.profileSaved = true`, `bench.tune = null`,
+`limits.driveSpeedLimitRpm = 60.0` and ToF `present/fresh`. After the robot is
+armed on the floor, `home.phase` should go `capturing → applied` and
+`home.trimDeg` should update from `0.81`; `baselineTrimDeg` must stay `0.81`.
 
 ## Problems and rejected experiments
 
@@ -175,9 +202,9 @@ never reflash or deploy while armed.
    PY'
    ```
 
-   Expected for the fixed working point: `IDLE`, `armed False`, all six tune
-   values equal to the table above, limit `60.0`, version `0.1.49`, and no
-   active fault.
+   Expected for the fixed working point: `IDLE`, `armed False`, `bench.tune`
+   empty, limit `60.0`, version `0.1.50`, `home.baselineTrimDeg = 0.81`,
+   `imuCalibration.profileSaved = true`, and no active fault.
 
 2. **Runtime `TUNE` drifted from the compiled image.** A Pico reboot clears any
    runtime override; a runtime override can also be left from an experiment.

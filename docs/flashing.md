@@ -283,6 +283,14 @@ The script writes the image, verifies flash against the file, and resets into it
 `--device PATH` selects another spidev node. A measured run at 1000 kHz on a Pi
 Zero 2 W wrote 174592 bytes in 6.7 s and verified them at 434 KiB/s.
 
+The image is capped at 4092 KiB by `memory.x`; OpenOCD erases only the sectors
+covered by the ELF, so the last 4 KiB sector holding the BNO055 calibration
+profile is preserved across an SWD reflash. A whole-chip erase clears it and
+requires recalibration. After the reset, `/api/state` should still show
+`imuCalibration.profileSaved = true`, `home.baselineTrimDeg = 0.81` and
+`bench.tune = null`; the per-session home trim will be captured again at the
+next ARM.
+
 The `verify_image` line of the log is the verification; this path produces no
 read-back file. For a frozen release the ELF hash in
 [`releases/pico2w/v0.03/SHA256SUMS`](../releases/pico2w/v0.03/SHA256SUMS) must
@@ -446,7 +454,10 @@ Record:
 - image SHA-256;
 - host tool versions;
 - any deviation from this procedure;
-- the first console result (`PING`, `STATUS`, `TELEM ALL`, fault counters).
+- the first console result (`PING`, `STATUS`, `TELEM ALL`, fault counters);
+- persistence check from `/api/state`: `imuCalibration.profileSaved = true`,
+  `home.baselineTrimDeg = 0.81`, `bench.tune = null`, and the mission service
+  still active with `/var/lib/xbot/ui-settings.json` loaded.
 
 Do not arm or drive until the checks in
 [`getting-started.md`](getting-started.md) and

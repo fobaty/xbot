@@ -323,6 +323,13 @@ matching profile keeps backing the accelerometer if the live level later falls
 below 3. When no verified profile is restored, the firmware writes the current
 profile to flash as soon as live accelerometer and gyro reach level 3.
 
+The reserved sector is outside the image range capped by `memory.x`, and the
+SWD writer (`deploy/swd/flash-pico.sh`) erases only sectors covered by the
+firmware image, so a normal Pico reflash preserves the calibrated profile as
+well as a reset or power cycle. A whole-chip erase, flashing an image that
+ignores `memory.x`, or a mechanical change needs a fresh calibration. The live
+status after the 2026-12-22 calibration reports `profileSaved = true`.
+
 The `Settings → IMU calibration (BNO055)` card reads the same `CALIB_STAT`
 levels from the `IMU_CALIBRATION` frame and guides the two required levels:
 hold the chassis still until the gyro reaches 3/3, then turn it through six
@@ -398,7 +405,7 @@ within reach. The full command sequence is in
 - [x] STM32F103 is built and flashed from the fetched fork tree `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
 - [x] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
 - [x] Pico is flashed over SWD from the Raspberry Pi and verified against flash (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
-- [x] BNO055 calibration profile survives a Pico reset: the restored profile reports `ready=true`, `profileSaved=true` and `profileRestored=true` while live `CALIB_STAT` accelerometer remains below 3/3.
+- [x] BNO055 calibration profile survives a Pico reset and SWD reflash: the restored profile reports `ready=true`, `profileSaved=true` and `profileRestored=true` while live `CALIB_STAT` accelerometer remains below 3/3; the reserved sector is outside the 4092 KiB image cap.
 - [x] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.
 - [x] Radio is bound on the same ELRS major version; channel map and arm gate calibrated from the channel monitor, and `[radio]` in `robot.toml` updated.
 - [x] Transmitter failsafe, drive directions and neutral braking verified on lifted wheels (`plan.md` R5).

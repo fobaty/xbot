@@ -45,7 +45,9 @@ accelerometer and gyro both reach level 3, the firmware compares the active
 profile with the flash record, keeps the restored fallback when they match, and
 writes only changed offsets over the record while clearing the fallback. A new
 profile is also written to flash when live accelerometer and gyro are both
-ready and no verified profile was restored.
+ready and no verified profile was restored. SWD image flashes preserve the
+sector because `memory.x` keeps the firmware below it; only a whole-chip erase
+or a mechanical change requires recalibration.
 
 ## Arming authorities
 
@@ -67,11 +69,10 @@ Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
 full scale and the pitch rate below 8 °/s, so it records the stance the
 controller already balances with almost no correction; fewer than 10 such
 samples or a standard deviation above 3.0° is a rejection. Every accepted arm
-runs one automatic auto capture
-after `arm_settle_ms`, so the effective trim updates while balancing without
-waiting on a heartbeat or a web click. Neither mode overrides the tilt limit,
-and an arm, disarm, tilt cutoff, E-stop or watchdog event cancels a capture in
-progress.
+runs one automatic auto capture after `arm_settle_ms`, so the effective trim
+updates while balancing without waiting on a heartbeat or a web click. Neither
+mode overrides the tilt limit, and an arm, disarm, tilt cutoff, E-stop or
+watchdog event cancels a capture in progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command
@@ -224,7 +225,9 @@ indicator code timings are patterns, not limits, so they stay fixed in
 - Console arming is the bench path. The radio arm switch and the web mission
   authority are equivalent paths: both need `[control]` gains, a home pitch
   (compiled or captured) and fresh sensors, and the page also needs the explicit
-  ARM click. A captured home is RAM only and is lost on reboot. Every run
+  ARM click. A captured home is RAM only and is lost on reboot, but the
+  compiled `robot.toml` baseline returns and auto-home captures the current
+  stance again after the next ARM. Every run
   starts with `[control] speed_limit` well below full authority. Each session
   begins with `[control] arm_settle_ms` of zero wheel command, because the
   mainboard enables its bridges only while both commands are below 50 units.
