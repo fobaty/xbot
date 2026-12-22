@@ -12,9 +12,11 @@ moment the page or the link is lost.
 | `/usr/local/bin/xbot-mission` | Rust web service and mission-link transport |
 | `/usr/local/bin/xbot-map` | Offline mapping pass: one recorded run in, one map file out |
 | `/usr/local/lib/xbot/wifi_hotspot_manager.sh` | Wi-Fi manager: joins a saved uplink and serves the concurrent access point |
+| `/usr/local/lib/xbot/network_debug.sh` | Opt-in network diagnostic sampler writing persistent samples to `/var/log/xbot/net-debug.log` |
 | `/etc/systemd/system/xbot-mission.service` | Web service unit |
 | `/etc/systemd/system/xbot-wifi.service` | Network manager unit |
 | `/etc/systemd/system/xbot-wifi-watchdog.service` | Samples the uplink every 10 s and starts the hotspot after 60 s without one |
+| `/etc/systemd/system/xbot-net-debug.service` | Optional network diagnostic sampler; disabled until started explicitly |
 | `/etc/xbot/mission.toml` | Bind address, web password, serial devices, logging (0600) |
 | `/etc/xbot/network.conf` | AP SSID/password and gateway (0600) |
 | `/opt/xbot` | Installed `README.md` and the Wi-Fi manager's saved uplink |
@@ -346,6 +348,24 @@ and leaves the result in place. `xbot-wifi-watchdog.service` then samples the
 uplink every 10 s and serves the hotspot after 60 s without one, but only when
 no access point is already active. Restart `xbot-wifi` after changing the
 configuration or after moving the robot to another router.
+
+When a link drops or the page stalls, start the network sampler for a bounded
+window:
+
+```sh
+sudo systemctl enable --now xbot-net-debug
+# reproduce the problem, then read the persistent log:
+sudo tail -f /var/log/xbot/net-debug.log
+sudo systemctl disable --now xbot-net-debug
+```
+
+It records a sample every 2 s to `/var/log/xbot/net-debug.log` (rotated at 2 MiB,
+three old files) with the boot id, uptime, mission PID, `wlan0`/`uap0` link
+state, station power save, gateway ping, AP client count and neighbours,
+interface byte/error counters, board temperature/voltage/throttle bits and
+`vcgencmd get_rsts`, plus new kernel Wi-Fi/power messages. The file survives a
+reboot, so the last sample before a reset shows whether the link dropped while
+the board stayed up or the Pi restarted.
 
 ## Service operations
 

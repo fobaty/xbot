@@ -207,12 +207,14 @@ install -d -m 0755 "${MAPS_DIR}"
 install -m 0755 "${BINARY}" /usr/local/bin/xbot-mission
 install -m 0755 "${MAP_BINARY}" /usr/local/bin/xbot-map
 install -m 0755 "${SOURCE_DIR}/wifi_hotspot_manager.sh" "${LIB_DIR}/wifi_hotspot_manager.sh"
+install -m 0755 "${SOURCE_DIR}/network_debug.sh" "${LIB_DIR}/network_debug.sh"
 if [[ -f ${SOURCE_DIR}/README.md ]]; then
   install -m 0644 "${SOURCE_DIR}/README.md" "${DATA_DIR}/README.md"
 fi
 install -m 0644 "${SOURCE_DIR}/xbot-mission.service" "${SYSTEMD_DIR}/xbot-mission.service"
 install -m 0644 "${SOURCE_DIR}/xbot-wifi.service" "${SYSTEMD_DIR}/xbot-wifi.service"
 install -m 0644 "${SOURCE_DIR}/xbot-wifi-watchdog.service" "${SYSTEMD_DIR}/xbot-wifi-watchdog.service"
+install -m 0644 "${SOURCE_DIR}/xbot-net-debug.service" "${SYSTEMD_DIR}/xbot-net-debug.service"
 
 write_network_config() {
   local mac suffix

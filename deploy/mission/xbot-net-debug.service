@@ -1,0 +1,14 @@
+[Unit]
+Description=XBOT network diagnostic sampler
+After=NetworkManager.service xbot-wifi.service
+Wants=NetworkManager.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/lib/xbot/network_debug.sh --interval 2
+Restart=always
+RestartSec=2
+LogsDirectory=xbot
+
+[Install]
+WantedBy=multi-user.target
