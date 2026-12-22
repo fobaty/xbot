@@ -136,11 +136,17 @@ fn main() {
         panic!("robot.toml: [tof] zone_mask is not u64");
     });
     let tof_stop_mm = integer("tof", "stop_mm");
+    let tof_clear_mm = integer("tof", "clear_mm");
     let tof_max_valid_mm = integer("tof", "max_valid_mm");
+    let tof_enabled = boolean("tof", "enabled");
     output.push_str(&format!(
         "pub const TOF_ZONE_MASK: u64 = {tof_zone_mask}u64;\n"
     ));
+    output.push_str(&format!("pub const TOF_ENABLED: bool = {tof_enabled};\n"));
     output.push_str(&format!("pub const TOF_STOP_MM: u16 = {tof_stop_mm}u16;\n"));
+    output.push_str(&format!(
+        "pub const TOF_CLEAR_MM: u16 = {tof_clear_mm}u16;\n"
+    ));
     output.push_str(&format!(
         "pub const TOF_MAX_VALID_MM: u16 = {tof_max_valid_mm}u16;\n"
     ));
@@ -380,6 +386,45 @@ fn main() {
         "pub const DRIVE_SPEED_LIMIT_RPM: f32 = {}f32;\n",
         finite("control", "drive_speed_limit_rpm")
     ));
+    let speed_limit = finite("control", "speed_limit");
+    assert!(
+        speed_limit > 0.0 && speed_limit <= 1.0,
+        "robot.toml: [control] speed_limit must be in (0, 1]"
+    );
+    output.push_str(&format!(
+        "pub const BALANCE_SPEED_LIMIT: f32 = {speed_limit}f32;\n"
+    ));
+    let arm_settle = integer("control", "arm_settle_ms");
+    assert!(
+        arm_settle > 0,
+        "robot.toml: [control] arm_settle_ms must be positive"
+    );
+    output.push_str(&format!(
+        "pub const BALANCE_SETTLE_MS: u32 = {arm_settle}u32;\n"
+    ));
+    output.push_str(&format!(
+        "pub const ARM_STILL_RATE_DEG_S: f32 = {}f32;\n",
+        finite("control", "arm_still_rate_deg_s")
+    ));
+    output.push_str(&format!(
+        "pub const ARM_TILT_LIMIT_DEG: f32 = {}f32;\n",
+        finite("control", "arm_tilt_limit_deg")
+    ));
+    output.push_str(&format!(
+        "pub const INTEGRAL_LIMIT: f32 = {}f32;\n",
+        finite("control", "integral_limit")
+    ));
+    output.push_str(&format!(
+        "pub const DRIVE_TILT_LIMIT_DEG: f32 = {}f32;\n",
+        finite("control", "drive_tilt_limit_deg")
+    ));
+    match maybe("control", "pitch_trim_deg") {
+        Some(_) => output.push_str(&format!(
+            "pub const PITCH_TRIM_DEG: Option<f32> = Some({}f32);\n",
+            finite("control", "pitch_trim_deg")
+        )),
+        None => output.push_str("pub const PITCH_TRIM_DEG: Option<f32> = None;\n"),
+    }
     // The follower works in metres per second; the mission link carries the
     // firmware's normalised axes. Both conversions need the differential gain,
     // so it comes from the same file the firmware reads.

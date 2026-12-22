@@ -349,6 +349,49 @@
     </main>
 
     <main id="settings-view" class="settings-view hidden">
+      <section class="card settings-card tuning-card" data-collapse="tuning">
+        <div class="card-head">
+          <h2>Tuned working point</h2>
+          <span id="tuning-head-summary" class="head-summary muted small">--</span>
+          <span id="tuning-state" class="badge">--</span>
+        </div>
+        <p id="tuning-summary" class="muted small">Waiting for the mission service.</p>
+        <div class="sub-head"><h3>Balance gains</h3></div>
+        <div class="mb-rows">
+          <div class="mb-row"><span>tilt Kp / Ki / Kd</span><b id="tuning-tilt-gains">--</b></div>
+          <div class="mb-row"><span>speed Kp / Ki / Kd</span><b id="tuning-speed-gains">--</b></div>
+          <div class="mb-row"><span>runtime TUNE</span><b id="tuning-tune-active">compiled</b></div>
+        </div>
+        <div class="sub-head"><h3>Limits and guards</h3></div>
+        <div class="mb-rows">
+          <div class="mb-row"><span>drive speed limit</span><b id="tuning-drive-speed">--</b></div>
+          <div class="mb-row"><span>drive tilt limit</span><b id="tuning-drive-tilt">--</b></div>
+          <div class="mb-row"><span>recovery speed limit</span><b id="tuning-speed-limit">--</b></div>
+          <div class="mb-row"><span>integral limit</span><b id="tuning-integral-limit">--</b></div>
+          <div class="mb-row"><span>arm tilt / rate</span><b id="tuning-arm-gate">--</b></div>
+          <div class="mb-row"><span>arm settle</span><b id="tuning-arm-settle">--</b></div>
+          <div class="mb-row"><span>ToF movement gate</span><b id="tuning-tof-gate">--</b></div>
+        </div>
+        <div class="sub-head"><h3>Home and IMU calibration</h3></div>
+        <div class="mb-rows">
+          <div class="mb-row"><span>active trim (RAM)</span><b id="tuning-home-trim">--</b></div>
+          <div class="mb-row"><span>robot.toml trim</span><b id="tuning-home-baseline">--</b></div>
+          <div class="mb-row"><span>auto home state</span><b id="tuning-home-state">--</b></div>
+          <div class="mb-row"><span>BNO055 profile</span><b id="tuning-imu-profile">--</b></div>
+          <div class="mb-row"><span>live calibration</span><b id="tuning-imu-levels">--</b></div>
+        </div>
+        <p class="muted small hint">
+          Compiled from <code>robot.toml</code> into the Pico image and this
+          service. Gains, limits, the pitch baseline and the BNO055 profile
+          (reserved last flash sector) survive reset, power loss and SWD
+          reflash. Auto-home trim and runtime TUNE are RAM only: auto-home
+          recaptures the stance after each ARM, TUNE returns to the compiled
+          gains. Pi settings and the ToF overlay live under
+          <code>/var/lib/xbot</code>. Build the Pico image and this service from
+          the same <code>robot.toml</code> so both sides stay in sync.
+        </p>
+      </section>
+
       <section class="card settings-card network-card" data-collapse="network">
         <div class="card-head">
           <h2>Network</h2>

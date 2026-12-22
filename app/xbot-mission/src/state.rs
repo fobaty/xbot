@@ -1571,14 +1571,7 @@ impl Inner {
             motor_age_ms: demand
                 .map(|demand| now.saturating_duration_since(demand.at).as_millis() as u64),
             tune: self.control.bench_tune_active,
-            defaults: BenchGains {
-                tilt_kp: BENCH_DEFAULT_TILT_KP,
-                tilt_ki: BENCH_DEFAULT_TILT_KI,
-                tilt_kd: BENCH_DEFAULT_TILT_KD,
-                speed_kp: BENCH_DEFAULT_SPEED_KP,
-                speed_ki: BENCH_DEFAULT_SPEED_KI,
-                speed_kd: BENCH_DEFAULT_SPEED_KD,
-            },
+            defaults: compiled_gains(),
             speed_limit: BENCH_SPEED_LIMIT,
             hold_ms: BENCH_HOLD_MS,
             settle_ms: BENCH_SETTLE_MS,
@@ -1779,6 +1772,20 @@ impl Inner {
                 deadband_fraction: MISSION_DEADBAND_FRACTION,
                 telemetry_timeout_ms: MISSION_TELEMETRY_TIMEOUT_MS,
                 command_timeout_ms: COMMAND_TIMEOUT_MS.round() as u64,
+            },
+            tuning: TuningInfo {
+                gains: compiled_gains(),
+                arm_still_rate_deg_s: ARM_STILL_RATE_DEG_S,
+                arm_tilt_limit_deg: ARM_TILT_LIMIT_DEG,
+                arm_settle_ms: BALANCE_SETTLE_MS,
+                integral_limit: INTEGRAL_LIMIT,
+                drive_speed_limit_rpm: DRIVE_SPEED_LIMIT_RPM,
+                drive_tilt_limit_deg: DRIVE_TILT_LIMIT_DEG,
+                speed_limit: BALANCE_SPEED_LIMIT,
+                pitch_trim_deg: PITCH_TRIM_DEG,
+                tof_gate_enabled: TOF_ENABLED,
+                tof_stop_mm: TOF_STOP_MM,
+                tof_clear_mm: TOF_CLEAR_MM,
             },
             events: self
                 .events
@@ -2324,6 +2331,19 @@ fn random_token() -> String {
     token
 }
 
+/// Compiled `[control]` gains shared by the bench card and the tuned working
+/// point card, so both read the same robot.toml values.
+fn compiled_gains() -> BenchGains {
+    BenchGains {
+        tilt_kp: BENCH_DEFAULT_TILT_KP,
+        tilt_ki: BENCH_DEFAULT_TILT_KI,
+        tilt_kd: BENCH_DEFAULT_TILT_KD,
+        speed_kp: BENCH_DEFAULT_SPEED_KP,
+        speed_ki: BENCH_DEFAULT_SPEED_KI,
+        speed_kd: BENCH_DEFAULT_SPEED_KD,
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
@@ -2348,6 +2368,8 @@ pub struct Snapshot {
     pub detail_age_ms: u64,
     pub control: ControlInfo,
     pub limits: LimitInfo,
+    /// Tuned working point compiled from `robot.toml` and shown in Settings.
+    pub tuning: TuningInfo,
     pub bench: Option<BenchInfo>,
     pub events: Vec<EventInfo>,
     pub logging: LoggingInfo,
@@ -2533,6 +2555,26 @@ pub struct LimitInfo {
     pub telemetry_timeout_ms: u64,
     /// The Pico refuses an arm when mainboard feedback is older than this.
     pub command_timeout_ms: u64,
+}
+
+/// Tuned working point and guard values compiled from `robot.toml`.
+/// Auto-home refinements and runtime `TUNE` overrides are session-local and
+/// reported through `home` and `bench.tune` instead.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TuningInfo {
+    pub gains: BenchGains,
+    pub arm_still_rate_deg_s: f32,
+    pub arm_tilt_limit_deg: f32,
+    pub arm_settle_ms: u32,
+    pub integral_limit: f32,
+    pub drive_speed_limit_rpm: f32,
+    pub drive_tilt_limit_deg: f32,
+    pub speed_limit: f32,
+    pub pitch_trim_deg: Option<f32>,
+    pub tof_gate_enabled: bool,
+    pub tof_stop_mm: u16,
+    pub tof_clear_mm: u16,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -3375,6 +3417,11 @@ mod tests {
         assert_eq!(snapshot.server.name, "XBOT");
         assert_eq!(snapshot.telemetry.unwrap().state_name, "IDLE");
         assert!(!snapshot.control.armed);
+        assert_eq!(snapshot.tuning.gains, compiled_gains());
+        assert_eq!(snapshot.tuning.arm_tilt_limit_deg, ARM_TILT_LIMIT_DEG);
+        assert_eq!(snapshot.tuning.speed_limit, BALANCE_SPEED_LIMIT);
+        assert_eq!(snapshot.tuning.pitch_trim_deg, PITCH_TRIM_DEG);
+        assert_eq!(snapshot.tuning.tof_gate_enabled, TOF_ENABLED);
     }
 
     #[test]

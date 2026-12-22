@@ -61,6 +61,24 @@ const ui = {
   arm: el("arm"),
   disarm: el("disarm"),
   rejection: el("rejection"),
+  tuningState: el("tuning-state"),
+  tuningHeadSummary: el("tuning-head-summary"),
+  tuningSummary: el("tuning-summary"),
+  tuningTiltGains: el("tuning-tilt-gains"),
+  tuningSpeedGains: el("tuning-speed-gains"),
+  tuningTuneActive: el("tuning-tune-active"),
+  tuningDriveSpeed: el("tuning-drive-speed"),
+  tuningDriveTilt: el("tuning-drive-tilt"),
+  tuningSpeedLimit: el("tuning-speed-limit"),
+  tuningIntegralLimit: el("tuning-integral-limit"),
+  tuningArmGate: el("tuning-arm-gate"),
+  tuningArmSettle: el("tuning-arm-settle"),
+  tuningTofGate: el("tuning-tof-gate"),
+  tuningHomeTrim: el("tuning-home-trim"),
+  tuningHomeBaseline: el("tuning-home-baseline"),
+  tuningHomeState: el("tuning-home-state"),
+  tuningImuProfile: el("tuning-imu-profile"),
+  tuningImuLevels: el("tuning-imu-levels"),
   homeCalibrate: el("home-calibrate"),
   homeRestore: el("home-restore"),
   homeStatus: el("home-status"),
@@ -1208,6 +1226,133 @@ function renderBench() {
 
 // ---------------------------------------------------------------- rendering
 
+function tuningNumber(value, digits = 6) {
+  if (typeof value !== "number" || !Number.isFinite(value)) return "--";
+  return String(Number(value.toFixed(digits)));
+}
+
+function tuningTriplet(gains, keys) {
+  if (!gains) return "--";
+  return keys.map((key) => tuningNumber(gains[key])).join(" / ");
+}
+
+function renderTuning() {
+  if (!snapshot) return;
+  const tuning = snapshot.tuning;
+  const limits = snapshot.limits;
+  const drift = snapshotDrift();
+  const fields = [
+    ui.tuningTiltGains,
+    ui.tuningSpeedGains,
+    ui.tuningTuneActive,
+    ui.tuningDriveSpeed,
+    ui.tuningDriveTilt,
+    ui.tuningSpeedLimit,
+    ui.tuningIntegralLimit,
+    ui.tuningArmGate,
+    ui.tuningArmSettle,
+    ui.tuningTofGate,
+    ui.tuningHomeTrim,
+    ui.tuningHomeBaseline,
+    ui.tuningHomeState,
+    ui.tuningImuProfile,
+    ui.tuningImuLevels,
+  ];
+  if (!tuning) {
+    ui.tuningState.textContent = "--";
+    ui.tuningState.className = "badge";
+    ui.tuningHeadSummary.textContent = "--";
+    ui.tuningSummary.textContent =
+      "Tuned parameters are unavailable on this service build; redeploy xbot-mission.";
+    for (const field of fields) field.textContent = "--";
+    return;
+  }
+  const tune = snapshot.bench ? snapshot.bench.tune : null;
+  let badge = "COMPILED";
+  let badgeClass = "badge on";
+  if (serverLost) {
+    badge = "STALE";
+    badgeClass = "badge bad";
+  } else if (tune) {
+    badge = "TUNE";
+    badgeClass = "badge warn";
+  }
+  const tilt = tuningTriplet(tuning.gains, ["tiltKp", "tiltKi", "tiltKd"]);
+  const speed = tuningTriplet(tuning.gains, ["speedKp", "speedKi", "speedKd"]);
+  ui.tuningState.textContent = badge;
+  ui.tuningState.className = badgeClass;
+  ui.tuningHeadSummary.textContent = `tilt ${tilt}`;
+  ui.tuningSummary.textContent =
+    `Compiled from robot.toml · ${tune ? "runtime TUNE active for the next ARM" : "no runtime TUNE override"}.`;
+
+  ui.tuningTiltGains.textContent = tilt;
+  ui.tuningSpeedGains.textContent = speed;
+  ui.tuningTuneActive.textContent = tune ? formatBenchGains(tune) : "compiled (no override)";
+  ui.tuningDriveSpeed.textContent = `${tuningNumber(tuning.driveSpeedLimitRpm, 1)} rpm`;
+  ui.tuningDriveTilt.textContent = `${tuningNumber(tuning.driveTiltLimitDeg, 1)}°`;
+  const speedLimit = Number(tuning.speedLimit);
+  ui.tuningSpeedLimit.textContent = Number.isFinite(speedLimit)
+    ? `${tuningNumber(speedLimit, 3)} (${Math.round(speedLimit * 100)}%)`
+    : "--";
+  ui.tuningIntegralLimit.textContent = tuningNumber(tuning.integralLimit, 3);
+  ui.tuningArmGate.textContent =
+    `${tuningNumber(tuning.armTiltLimitDeg, 1)}° / ${tuningNumber(tuning.armStillRateDegS, 1)}°/s`;
+  ui.tuningArmSettle.textContent = `${tuning.armSettleMs} ms`;
+  ui.tuningTofGate.textContent =
+    `${tuning.tofGateEnabled ? "enabled" : "disabled"} · ` +
+    `stop ${tuning.tofStopMm} / clear ${tuning.tofClearMm} mm`;
+
+  const home = snapshot.home;
+  const angle = (value) =>
+    value == null ? "--" : `${signed(value, 2)}°`;
+  ui.tuningHomeTrim.textContent = home ? angle(home.trimDeg) : "--";
+  const baseline =
+    home && home.baselineKnown ? home.baselineTrimDeg : tuning.pitchTrimDeg;
+  ui.tuningHomeBaseline.textContent =
+    home && home.baselineKnown && home.baselineTrimDeg == null
+      ? "none"
+      : angle(baseline);
+  let homeState = "--";
+  if (home) {
+    const capturing =
+      home.phase === 1 &&
+      home.ageMs + drift <= limits.telemetryTimeoutMs * 2;
+    if (home.phase === 3) {
+      homeState = `${home.modeLabel} rejected: ${home.rejectLabel}`;
+    } else if (capturing) {
+      homeState = `${home.modeLabel} ${home.progress}%`;
+    } else {
+      homeState = `${home.phaseLabel} · ${home.modeLabel}`;
+    }
+  }
+  ui.tuningHomeState.textContent = homeState;
+
+  const frameAge =
+    snapshot.imuCalibrationFrameAgeMs == null
+      ? null
+      : snapshot.imuCalibrationFrameAgeMs + drift;
+  const imuFresh =
+    frameAge != null && frameAge <= limits.telemetryTimeoutMs * 2;
+  const calibration = imuFresh ? snapshot.imuCalibration : null;
+  if (frameAge == null) {
+    ui.tuningImuProfile.textContent = "--";
+    ui.tuningImuLevels.textContent = "--";
+  } else if (!imuFresh) {
+    ui.tuningImuProfile.textContent = "stale";
+    ui.tuningImuLevels.textContent = "--";
+  } else if (!calibration) {
+    ui.tuningImuProfile.textContent = "no read";
+    ui.tuningImuLevels.textContent = "--";
+  } else {
+    ui.tuningImuProfile.textContent = calibration.profileSaved
+      ? `saved${calibration.profileRestored ? " · restored" : ""}`
+      : "not saved";
+    ui.tuningImuLevels.textContent =
+      `gyro ${calibration.gyro}/3 · accel ${calibration.accel}/3 · ` +
+      `sys ${calibration.sys}/3 · mag ${calibration.mag}/3`;
+  }
+}
+
 function render() {
   if (!snapshot) return;
   const { server, link, telemetry, detail, control, limits } = snapshot;
@@ -1331,6 +1476,7 @@ function render() {
   renderHome(snapshot.home, limits);
   renderImuCalibration();
   renderBench();
+  renderTuning();
 
   // The mission stops reporting a layout mismatch once a frame decodes again,
   // so the line must disappear then; otherwise it outlives the condition it
