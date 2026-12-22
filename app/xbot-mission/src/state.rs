@@ -1782,6 +1782,11 @@ impl Inner {
                 drive_speed_limit_rpm: DRIVE_SPEED_LIMIT_RPM,
                 drive_tilt_limit_deg: DRIVE_TILT_LIMIT_DEG,
                 speed_limit: BALANCE_SPEED_LIMIT,
+                steering_gain: STEERING_GAIN,
+                mainboard_rpm_per_command: MAINBOARD_RPM_PER_COMMAND,
+                wheel_speed_limit_rpm: WHEEL_SPEED_LIMIT_RPM,
+                tilt_limit_deg: TILT_LIMIT_DEG,
+                deadband_fraction: MISSION_DEADBAND_FRACTION,
                 pitch_trim_deg: PITCH_TRIM_DEG,
                 tof_gate_enabled: TOF_ENABLED,
                 tof_stop_mm: TOF_STOP_MM,
@@ -2571,6 +2576,11 @@ pub struct TuningInfo {
     pub drive_speed_limit_rpm: f32,
     pub drive_tilt_limit_deg: f32,
     pub speed_limit: f32,
+    pub steering_gain: f64,
+    pub mainboard_rpm_per_command: f64,
+    pub wheel_speed_limit_rpm: f32,
+    pub tilt_limit_deg: f32,
+    pub deadband_fraction: f32,
     pub pitch_trim_deg: Option<f32>,
     pub tof_gate_enabled: bool,
     pub tof_stop_mm: u16,
@@ -3420,6 +3430,8 @@ mod tests {
         assert_eq!(snapshot.tuning.gains, compiled_gains());
         assert_eq!(snapshot.tuning.arm_tilt_limit_deg, ARM_TILT_LIMIT_DEG);
         assert_eq!(snapshot.tuning.speed_limit, BALANCE_SPEED_LIMIT);
+        assert_eq!(snapshot.tuning.steering_gain, STEERING_GAIN);
+        assert_eq!(snapshot.tuning.wheel_speed_limit_rpm, WHEEL_SPEED_LIMIT_RPM);
         assert_eq!(snapshot.tuning.pitch_trim_deg, PITCH_TRIM_DEG);
         assert_eq!(snapshot.tuning.tof_gate_enabled, TOF_ENABLED);
     }

@@ -71,6 +71,10 @@ const ui = {
   tuningDriveTilt: el("tuning-drive-tilt"),
   tuningSpeedLimit: el("tuning-speed-limit"),
   tuningIntegralLimit: el("tuning-integral-limit"),
+  tuningSteeringGain: el("tuning-steering-gain"),
+  tuningMainboardScale: el("tuning-mainboard-scale"),
+  tuningWheelTiltLimits: el("tuning-wheel-tilt-limits"),
+  tuningDeadband: el("tuning-deadband"),
   tuningArmGate: el("tuning-arm-gate"),
   tuningArmSettle: el("tuning-arm-settle"),
   tuningTofGate: el("tuning-tof-gate"),
@@ -1249,6 +1253,10 @@ function renderTuning() {
     ui.tuningDriveTilt,
     ui.tuningSpeedLimit,
     ui.tuningIntegralLimit,
+    ui.tuningSteeringGain,
+    ui.tuningMainboardScale,
+    ui.tuningWheelTiltLimits,
+    ui.tuningDeadband,
     ui.tuningArmGate,
     ui.tuningArmSettle,
     ui.tuningTofGate,
@@ -1295,6 +1303,13 @@ function renderTuning() {
     ? `${tuningNumber(speedLimit, 3)} (${Math.round(speedLimit * 100)}%)`
     : "--";
   ui.tuningIntegralLimit.textContent = tuningNumber(tuning.integralLimit, 3);
+  ui.tuningSteeringGain.textContent = tuningNumber(tuning.steeringGain, 3);
+  ui.tuningMainboardScale.textContent =
+    `${tuningNumber(tuning.mainboardRpmPerCommand, 0)} rpm/unit`;
+  ui.tuningWheelTiltLimits.textContent =
+    `${tuningNumber(tuning.wheelSpeedLimitRpm, 0)} rpm / ` +
+    `${tuningNumber(tuning.tiltLimitDeg, 1)}°`;
+  ui.tuningDeadband.textContent = tuningNumber(tuning.deadbandFraction, 3);
   ui.tuningArmGate.textContent =
     `${tuningNumber(tuning.armTiltLimitDeg, 1)}° / ${tuningNumber(tuning.armStillRateDegS, 1)}°/s`;
   ui.tuningArmSettle.textContent = `${tuning.armSettleMs} ms`;
