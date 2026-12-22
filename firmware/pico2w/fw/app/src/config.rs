@@ -49,6 +49,7 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
             arm_settle_ms: BALANCE_SETTLE_MS,
             pitch_trim_deg: PITCH_TRIM_DEG,
             arm_still_rate_deg_s: ARM_STILL_RATE_DEG_S,
+            arm_tilt_limit_deg: ARM_TILT_LIMIT_DEG,
         },
         links: LinkConfig {
             radio_baud: RADIO_BAUD,

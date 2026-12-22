@@ -169,7 +169,7 @@ mod tests {
     fn the_robot_scale_is_usable() {
         let scale = WheelScale::from_robot();
         assert!(scale.valid());
-        // 60 rpm at a 82.5 mm wheel is about 0.52 m/s.
-        assert!((scale.max_forward_mps - 0.518).abs() < 0.001);
+        // 80 rpm at a 82.5 mm wheel is about 0.69 m/s.
+        assert!((scale.max_forward_mps - 0.691).abs() < 0.001);
     }
 }

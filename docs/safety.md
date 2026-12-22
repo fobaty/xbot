@@ -33,8 +33,9 @@ accelerometer must be either live at level 3 or supplied by the verified flash
 profile restored at boot (live accelerometer level below 3); the home-relative
 pitch rate must be inside `[control] arm_still_rate_deg_s` (so setting the
 chassis down or pushing it is refused); IMU and mainboard data must be fresh;
-and the tilt must be inside `tilt_limit_deg`. A refusal reports the specific
-rejection code (12 for incomplete IMU calibration, 13 for chassis motion) and
+and the tilt must be inside `arm_tilt_limit_deg`. A refusal reports the specific
+rejection code (8 for excessive lean, 12 for incomplete IMU calibration, 13 for
+chassis motion) and
 leaves the robot disarmed. The 22-byte BNO055 calibration profile is stored in
 the last 4 KiB sector of Pico flash, checked by readback when restored at boot,
 and ignored when missing, corrupt or non-matching so the sensor calibrates
@@ -79,7 +80,7 @@ into positive feedback. Do those checks before the first armed run.
 - **Console** — `ARM` over USB. Accepted only in `IDLE`, with `OPERATOR ON`,
   fresh IMU and mainboard data, a calibrated BNO055, a still chassis (pitch
   rate inside `[control] arm_still_rate_deg_s`), and a tilt inside
-  `tilt_limit_deg`. It is a
+  `arm_tilt_limit_deg`. It is a
   deadman: the console repeats `ARM` at 10 Hz and the firmware disarms after
   `console_arm_timeout_ms` without one. `DISARM`, `OPERATOR OFF`, a USB
   disconnect, a critical fault or `E_STOP` stop it immediately.

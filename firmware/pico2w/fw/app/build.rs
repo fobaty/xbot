@@ -284,6 +284,10 @@ fn main() {
     output.push_str(&format!(
         "pub const ARM_STILL_RATE_DEG_S: f32 = {arm_still_rate}f32;\n"
     ));
+    let arm_tilt_limit = number("control", "arm_tilt_limit_deg");
+    output.push_str(&format!(
+        "pub const ARM_TILT_LIMIT_DEG: f32 = {arm_tilt_limit}f32;\n"
+    ));
     // The equilibrium pitch is optional: an absent key means "never measured",
     // which keeps arming refused instead of silently assuming a level sensor.
     match sections

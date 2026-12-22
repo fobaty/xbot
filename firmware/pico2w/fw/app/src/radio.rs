@@ -267,7 +267,7 @@ fn update_arming(runtime: &mut RuntimeState, arm_request: bool, config: &RobotCo
             if check_start(
                 &evidence,
                 config.timing.command_timeout_ms as u32,
-                config.limits.tilt_limit_deg,
+                config.control.arm_tilt_limit_deg,
                 config.control.arm_still_rate_deg_s,
             )
             .is_ok()

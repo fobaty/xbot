@@ -81,6 +81,8 @@ pub struct ControlConfig {
     /// Pitch rate above which arming is refused because the chassis is moving,
     /// in degrees per second.
     pub arm_still_rate_deg_s: f32,
+    /// Home-relative pitch above which arming is refused, in degrees.
+    pub arm_tilt_limit_deg: f32,
 }
 
 /// Link rates from `robot.toml`.
@@ -217,6 +219,10 @@ impl RobotConfig {
             return Err(CoreError::InvalidConfiguration);
         }
         positive(self.control.arm_still_rate_deg_s)?;
+        positive(self.control.arm_tilt_limit_deg)?;
+        if self.control.arm_tilt_limit_deg >= limits.tilt_limit_deg {
+            return Err(CoreError::InvalidConfiguration);
+        }
         if let Some(trim) = self.control.pitch_trim_deg {
             // The trim is signed, so only finiteness is checked here.
             if !trim.is_finite() {
@@ -278,6 +284,7 @@ mod tests {
                 arm_settle_ms: 300,
                 pitch_trim_deg: Some(0.0),
                 arm_still_rate_deg_s: 15.0,
+                arm_tilt_limit_deg: 3.0,
             },
             links: LinkConfig {
                 radio_baud: 420_000,
@@ -363,6 +370,17 @@ mod tests {
         config.control.arm_still_rate_deg_s = 0.0;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         config.control.arm_still_rate_deg_s = f32::NAN;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn arm_tilt_limit_must_be_positive_and_below_the_tilt_guard() {
+        let mut config = valid_config();
+        config.control.arm_tilt_limit_deg = 0.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        config.control.arm_tilt_limit_deg = f32::NAN;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        config.control.arm_tilt_limit_deg = config.limits.tilt_limit_deg;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
     }
 

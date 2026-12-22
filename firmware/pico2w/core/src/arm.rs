@@ -182,6 +182,34 @@ mod tests {
     }
 
     #[test]
+    fn arming_while_leaning_is_refused_below_the_tilt_guard() {
+        // The first arm after the settle window in the bench capture started
+        // at +4.3 deg, tipped to +6.1 deg during the zero-wheel window and
+        // lurched forward on the first correction.
+        let leaning = ArmEvidence {
+            tilt_deg: 4.31,
+            ..evidence()
+        };
+        assert_eq!(
+            check_start(&leaning, 100, 3.0, 15.0),
+            Err(ArmRejection::TiltLimit)
+        );
+        let backward = ArmEvidence {
+            tilt_deg: -3.1,
+            ..evidence()
+        };
+        assert_eq!(
+            check_start(&backward, 100, 3.0, 15.0),
+            Err(ArmRejection::TiltLimit)
+        );
+        let upright = ArmEvidence {
+            tilt_deg: -2.9,
+            ..evidence()
+        };
+        assert_eq!(check_start(&upright, 100, 3.0, 15.0), Ok(()));
+    }
+
+    #[test]
     fn every_missing_precondition_is_named() {
         let cases = [
             (

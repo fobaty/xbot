@@ -703,7 +703,7 @@ impl RuntimeState {
         check_start(
             &evidence,
             config.timing.console_arm_timeout_ms as u32,
-            config.limits.tilt_limit_deg,
+            config.control.arm_tilt_limit_deg,
             config.control.arm_still_rate_deg_s,
         )?;
         self.console_armed = true;
@@ -800,7 +800,7 @@ impl RuntimeState {
         check_start(
             &evidence,
             config.timing.mission_authority_window_ms as u32,
-            config.limits.tilt_limit_deg,
+            config.control.arm_tilt_limit_deg,
             config.control.arm_still_rate_deg_s,
         )?;
         self.mission_armed = true;

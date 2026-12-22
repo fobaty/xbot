@@ -633,7 +633,8 @@ firmware is `IDLE`, `[control]` gains are present, `[control] pitch_trim_deg`
 records the measured equilibrium, `OPERATOR ON` is active, IMU and mainboard
 data are fresher than `command_timeout_ms`, the BNO055 reports accelerometer
 and gyro calibration level 3, the home-relative pitch rate is within
-`[control] arm_still_rate_deg_s`, and the chassis is inside `tilt_limit_deg`.
+`[control] arm_still_rate_deg_s`, and the chassis is inside
+`[control] arm_tilt_limit_deg` (3° from home).
 The console, mission and radio arm paths share this self-check. Every later
 `ARM` is a heartbeat that refreshes `console_arm_timeout_ms` (300 ms); a gap,
 `DISARM`, `OPERATOR OFF`, a lost USB link, leaving `BALANCE`/`DAMPING` for
