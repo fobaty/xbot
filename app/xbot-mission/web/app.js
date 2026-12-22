@@ -105,7 +105,6 @@ const ui = {
   imuSysValue: el("imu-sys-value"),
   imuMagValue: el("imu-mag-value"),
   imuProgressBar: el("imu-progress-bar"),
-  imuHeadSummary: el("imu-head-summary"),
   imuProgress: el("imu-progress"),
   imuGuide: el("imu-guide"),
   imuSteps: el("imu-steps"),
@@ -221,7 +220,6 @@ const ui = {
   profiles: el("profiles"),
   profilesStatus: el("profiles-status"),
   benchState: el("bench-state"),
-  benchHeadSummary: el("bench-head-summary"),
   benchSummary: el("bench-summary"),
   benchMotorStatus: el("bench-motor-status"),
   benchSpeedLimit: el("bench-speed-limit"),
@@ -243,13 +241,11 @@ const ui = {
   benchTuneMessage: el("bench-tune-message"),
   benchError: el("bench-error"),
   swdState: el("swd-state"),
-  swdHeadSummary: el("swd-head-summary"),
   swdSummary: el("swd-summary"),
   swdTargets: el("swd-targets"),
   swdCore: el("swd-core"),
   swdFlash: el("swd-flash"),
   mbState: el("mb-state"),
-  mbHeadSummary: el("mb-head-summary"),
   mbStatus: el("mb-status"),
   mbFeedback: el("mb-feedback"),
   mbBoard: el("mb-board"),
@@ -257,7 +253,6 @@ const ui = {
   mbPosition: el("mb-position"),
   mbPose: el("mb-pose"),
   radioState: el("radio-state"),
-  radioHeadSummary: el("radio-head-summary"),
   radioSummary: el("radio-summary"),
   radioLink: el("radio-link"),
   radioMap: el("radio-map"),
@@ -270,7 +265,6 @@ const ui = {
   swdStatus: el("swd-status"),
   swdRefresh: el("swd-refresh"),
   gaugeState: el("gauge-state"),
-  gaugeHeadSummary: el("gauge-head-summary"),
   gaugeSummary: el("gauge-summary"),
   gaugeVoltage: el("gauge-voltage"),
   gaugeCurrent: el("gauge-current"),
@@ -294,7 +288,6 @@ const ui = {
   gaugeHistoryStatus: el("gauge-history-status"),
   gaugeHistoryNote: el("gauge-history-note"),
   audioState: el("audio-state"),
-  audioHeadSummary: el("audio-head-summary"),
   audioSummary: el("audio-summary"),
   audioDevice: el("audio-device"),
   audioLevelText: el("audio-level-text"),
@@ -322,7 +315,6 @@ const ui = {
   cameraPlaceholder: el("camera-placeholder"),
   cameraToggle: el("camera-toggle"),
   cameraSnapshot: el("camera-snapshot"),
-  cameraRotate: el("camera-rotate"),
   cameraRotation: el("camera-rotation"),
   cameraLastSnapshot: el("camera-last-snapshot"),
   cameraActionStatus: el("camera-action-status"),
@@ -331,7 +323,6 @@ const ui = {
   cameraEventCount: el("camera-event-count"),
   cameraError: el("camera-error"),
   cameraSettingsState: el("camera-settings-state"),
-  cameraSettingsHeadSummary: el("camera-settings-head-summary"),
   cameraSettingsSummary: el("camera-settings-summary"),
   cameraSettingsDevice: el("camera-settings-device"),
   cameraSettingsFormat: el("camera-settings-format"),
@@ -647,7 +638,7 @@ function showView(view) {
   ui.settings.textContent = settings ? "Drive" : "Settings";
   ui.settings.classList.toggle("to-drive", settings);
   if (settings) {
-    stopCameraPreview(true);
+    stopCameraPreview(false);
     cameraSnapshotsAt = 0;
     controlActive = false;
     resetStick();
@@ -1174,7 +1165,6 @@ function renderBench() {
   if (!bench) {
     ui.benchState.textContent = "--";
     ui.benchState.className = "badge";
-    ui.benchHeadSummary.textContent = "--";
     ui.benchSummary.textContent = "Bench control is unavailable on this service build.";
     ui.benchMotorHold.disabled = true;
     ui.benchTuneApply.disabled = true;
@@ -1200,7 +1190,6 @@ function renderBench() {
         : "LOCKED";
   ui.benchState.className =
     "badge" + (active || tune ? " warn" : allowed ? " on" : "");
-  ui.benchHeadSummary.textContent = ui.benchState.textContent;
   const throttle = Number(bench.motorActive ? bench.motorThrottle : ui.benchThrottle.value) || 0;
   const steer = Number(bench.motorActive ? bench.motorSteer : ui.benchSteer.value) || 0;
   if (active) {
@@ -1523,7 +1512,6 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
     // statistics row can still be useful, so keep it readable.
     ui.radioState.textContent = "--";
     ui.radioState.className = "badge";
-    ui.radioHeadSummary.textContent = "--";
     ui.radioSummary.textContent = "Waiting for a RADIO_CHANNELS frame.";
     ui.radioSummary.className = "muted small";
     ui.radioLink.textContent = link
@@ -1581,7 +1569,6 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
         "Check the 420000 baud rate and the RX/TX pins; binding is still required.";
       ui.radioSummary.className = "muted small bad-text";
     }
-    ui.radioHeadSummary.textContent = ui.radioState.textContent;
     ui.radioAxes.textContent = "--";
     ui.radioArm.textContent = "--";
     drawRadioChannels(channels, false);
@@ -1591,7 +1578,6 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
   const fresh = !telemetryStale && channels.ageMs <= RADIO_STALE_MS;
   ui.radioState.textContent = fresh ? "LIVE" : "STALE";
   ui.radioState.className = "badge" + (fresh ? " on" : " bad");
-  ui.radioHeadSummary.textContent = ui.radioState.textContent;
   // The arm gate is the switch plus the launch interlock: the right stick must
   // be centred on both axes, or a raised switch is refused until it is lowered
   // and raised again.
@@ -2261,7 +2247,6 @@ function renderImuCalibration() {
   }
   ui.imuState.textContent = badge;
   ui.imuState.className = badgeClass;
-  ui.imuHeadSummary.textContent = badge;
 
   if (!hasFrame) {
     ui.imuSummary.textContent = "Waiting for the Pico IMU_CALIBRATION frame.";
@@ -2745,7 +2730,6 @@ function renderMainboard(detail, telemetry, limits, fresh, odometry) {
   if (!detail) {
     ui.mbState.textContent = "--";
     ui.mbState.className = "badge";
-    ui.mbHeadSummary.textContent = "--";
     ui.mbStatus.textContent = "Waiting for a Pico detail frame.";
     ui.mbStatus.className = "muted small";
     for (const element of [ui.mbFeedback, ui.mbBoard, ui.mbBattery, ui.mbPosition, ui.mbPose]) {
@@ -2795,7 +2779,6 @@ function renderMainboard(detail, telemetry, limits, fresh, odometry) {
     ui.mbStatus.textContent = sentence;
     ui.mbStatus.className = "small muted";
   }
-  ui.mbHeadSummary.textContent = ui.mbState.textContent;
 
   const lost = detail.mainboardLinkLostCount;
   ui.mbFeedback.textContent =
@@ -4740,7 +4723,7 @@ function bindEvents() {
     if (document.visibilityState !== "visible") {
       releaseBenchMotor({ forceOff: true });
       resetStick();
-      stopCameraPreview(true);
+      stopCameraPreview(false);
     } else {
       redrawCanvases();
       refreshCamera();
@@ -4783,7 +4766,6 @@ function bindEvents() {
   ui.audioRecord.addEventListener("click", recordClip);
   ui.cameraToggle.addEventListener("click", toggleCamera);
   ui.cameraSnapshot.addEventListener("click", takeCameraSnapshot);
-  ui.cameraRotate.addEventListener("click", flipCameraRotation);
   ui.cameraSettingsSnapshot.addEventListener("click", takeCameraSnapshot);
   ui.cameraSettingsRotate.addEventListener("click", flipCameraRotation);
   ui.cameraSettingsEvents.addEventListener("change", toggleCameraEvents);
@@ -5089,7 +5071,6 @@ function setSwdBadge(state) {
   ui.swdState.textContent = state === "ok" ? "ok" : state === "error" ? "error" : "--";
   ui.swdState.className =
     "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
-  ui.swdHeadSummary.textContent = ui.swdState.textContent;
 }
 
 // ------------------------------------------------------------------ gauge
@@ -5103,7 +5084,6 @@ async function refreshGauge() {
     if (error.message !== "unauthorized") {
       setGaugeBadge("error");
       ui.gaugeSummary.textContent = "battery gauge unavailable";
-      ui.gaugeHeadSummary.textContent = "--";
       clearGaugeReadings();
       clearPackReadout();
       ui.gaugeError.textContent = error.message;
@@ -5153,15 +5133,13 @@ function renderGauge(data) {
     setGaugeBadge("error");
     clearGaugeReadings();
     clearPackReadout();
-    ui.gaugeHeadSummary.textContent = "--";
     ui.gaugeError.textContent = data.error || "no gauge response";
     ui.gaugeError.className = "muted small bad-text";
     return;
   }
 
-  setGaugeBadge("ok");
   const readings = data.readings;
-  ui.gaugeHeadSummary.textContent = `${readings.stateOfChargePercent} %`;
+  setGaugeBadge("ok", `${readings.stateOfChargePercent} %`);
   renderPackReadout(readings);
   const signed = (value) => `${value > 0 ? "+" : ""}${value} mA`;
   ui.gaugeVoltage.textContent = `${(readings.voltageMv / 1000).toFixed(2)} V (${readings.voltageMv} mV)`;
@@ -5194,8 +5172,9 @@ function clearGaugeReadings() {
   }
 }
 
-function setGaugeBadge(state) {
-  ui.gaugeState.textContent = state === "ok" ? "ok" : state === "error" ? "error" : "--";
+function setGaugeBadge(state, label) {
+  ui.gaugeState.textContent =
+    label || (state === "ok" ? "ok" : state === "error" ? "error" : "--");
   ui.gaugeState.className =
     "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
 }
@@ -5558,7 +5537,6 @@ async function refreshCamera() {
       ui.cameraState.className = "badge bad";
       ui.cameraSettingsState.textContent = "error";
       ui.cameraSettingsState.className = "badge bad";
-      ui.cameraSettingsHeadSummary.textContent = "error";
       ui.cameraError.textContent = error.message;
       ui.cameraError.className = "muted small bad-text";
       ui.cameraSettingsError.textContent = error.message;
@@ -5581,7 +5559,6 @@ function renderCamera(data) {
   ui.cameraState.className = badgeClass;
   ui.cameraSettingsState.textContent = label;
   ui.cameraSettingsState.className = badgeClass;
-  ui.cameraSettingsHeadSummary.textContent = enabled ? state : "disabled";
 
   if (!enabled) {
     ui.cameraSummary.textContent = "disabled in mission.toml [camera]";
@@ -5609,6 +5586,18 @@ function renderCamera(data) {
       `device ${data.device} · ${data.width}×${data.height} @ ${data.fps} fps · idle, nothing running`;
   }
 
+  // A reload or brief tab switch detaches the old viewer without posting stop;
+  // reattach as soon as the still-active backend reports a live stream.
+  if (
+    !cameraPreviewActive &&
+    !settingsVisible() &&
+    document.visibilityState === "visible" &&
+    enabled &&
+    data.activated &&
+    state === "streaming"
+  ) {
+    startCameraPreview();
+  }
   if (cameraPreviewActive && (!enabled || state === "idle" || state === "error")) {
     stopCameraPreview(false);
   }
@@ -5622,7 +5611,6 @@ function renderCamera(data) {
   ui.cameraToggle.disabled = !enabled || cameraBusy;
   ui.cameraToggle.textContent = cameraPreviewActive ? "Stop camera" : "Activate camera";
   ui.cameraSnapshot.disabled = !enabled || cameraSnapshotBusy;
-  ui.cameraRotate.disabled = !enabled || cameraRotationBusy;
   ui.cameraSettingsSnapshot.disabled = !enabled || cameraSnapshotBusy;
   ui.cameraSettingsRotate.disabled = !enabled || cameraRotationBusy;
   ui.cameraSettingsEvents.disabled = !enabled || cameraEventsBusy;
@@ -5950,7 +5938,6 @@ async function refreshAudio() {
     if (error.message !== "unauthorized") {
       ui.audioState.textContent = "error";
       ui.audioState.className = "badge bad";
-      ui.audioHeadSummary.textContent = "error";
       ui.audioSummary.textContent = "audio status unavailable";
       ui.audioError.textContent = error.message;
       ui.audioError.className = "muted small bad-text";
@@ -5964,7 +5951,6 @@ function renderAudio(data) {
   const state = data.state || "unknown";
   const stateLabel = state === "no_signal" ? "no mic" : state;
   ui.audioState.textContent = stateLabel;
-  ui.audioHeadSummary.textContent = stateLabel;
   ui.audioState.className =
     "badge" +
     (state === "listening"
@@ -6849,7 +6835,7 @@ async function refreshInterfaces() {
     ui.netSummary.className =
       "net-summary small " +
       (data.wifi && data.wifi.signal != null ? signalClass(data.wifi.signal) : "");
-    ui.netHeadSummary.textContent = networkHeadSummary(data, interfaces);
+    renderNetworkHeadSummary(networkHeadParts(data, interfaces));
 
     const fragment = document.createDocumentFragment();
     for (const iface of interfaces) {
@@ -6889,42 +6875,65 @@ async function refreshInterfaces() {
   }
 }
 
-function networkHeadSummary(data, interfaces) {
+function networkHeadParts(data, interfaces) {
   const wifi = data.wifi;
   const apIface = interfaces.find((iface) => iface.name === data.apInterface);
   const primary = (data.clients || [])[0];
-  const parts = [];
+  const channel =
+    apIface && apIface.channel != null
+      ? apIface.channel
+      : wifi && wifi.channel != null
+        ? wifi.channel
+        : null;
+  const signalPart = (signal) => ({
+    text: `${signal}% signal`,
+    className: signalClass(signal) || "good-text",
+  });
   if (primary) {
-    const label = primary.hostname || primary.ip || primary.mac;
-    const channel =
-      apIface && apIface.channel != null
-        ? apIface.channel
-        : wifi && wifi.channel != null
-          ? wifi.channel
-          : null;
-    parts.push(label);
-    if (channel != null) parts.push(`ch ${channel}`);
-    if (primary.signalPercent != null) parts.push(`${primary.signalPercent}% signal`);
-  } else if (wifi) {
-    if (wifi.ssid) parts.push(wifi.ssid);
-    if (wifi.channel != null) parts.push(`ch ${wifi.channel}`);
-    if (wifi.signal != null) parts.push(`${wifi.signal}% signal`);
-  }
-  const head = parts.join(" · ");
-  if (wifi && wifi.mode === "station") {
-    const uplinkParts = [wifi.ssid || "Wi-Fi"];
-    if (wifi.signal != null && (!primary || primary.signalPercent !== wifi.signal)) {
-      uplinkParts.push(`${wifi.signal}% signal`);
+    const parts = [];
+    if (channel != null) parts.push({ text: `ch ${channel}` });
+    if (wifi && wifi.mode === "station") {
+      parts.push({
+        text: `uplink ${wifi.ssid || "Wi-Fi"}`,
+        className: "accent-text",
+      });
+      if (wifi.signal != null) parts.push(signalPart(wifi.signal));
     }
-    const uplink = `uplink ${uplinkParts.join(" · ")}`;
-    return head ? `${head} · ${uplink}` : uplink;
+    if (parts.length) return parts;
   }
-  if (head) return head;
+  if (wifi) {
+    const label = wifi.ssid || (wifi.mode === "station" ? "Wi-Fi" : "access point");
+    const parts = [
+      {
+        text: wifi.mode === "station" ? `uplink ${label}` : label,
+        className: "accent-text",
+      },
+    ];
+    if (wifi.channel != null) parts.push({ text: `ch ${wifi.channel}` });
+    if (wifi.signal != null) parts.push(signalPart(wifi.signal));
+    return parts;
+  }
   const ethernet = interfaces.find(
     (iface) => iface.name.startsWith("eth") && iface.ipv4,
   );
-  if (ethernet) return `Ethernet ${ethernet.ipv4}`;
-  return data.error || "no active network";
+  if (ethernet) return [{ text: `Ethernet ${ethernet.ipv4}` }];
+  return [{ text: data.error || "no active network" }];
+}
+
+function renderNetworkHeadSummary(parts) {
+  const fragment = document.createDocumentFragment();
+  parts.forEach((part, index) => {
+    if (index) {
+      const separator = document.createElement("span");
+      separator.textContent = " · ";
+      fragment.append(separator);
+    }
+    const value = document.createElement("span");
+    value.textContent = part.text;
+    if (part.className) value.className = part.className;
+    fragment.append(value);
+  });
+  ui.netHeadSummary.replaceChildren(fragment);
 }
 
 function wifiSummary(wifi) {

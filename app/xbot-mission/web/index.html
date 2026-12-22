@@ -143,7 +143,12 @@
           <h2>Camera &amp; ToF</h2>
           <span id="camera-state" class="badge">--</span>
         </div>
-        <p id="camera-summary" class="muted small">Camera is idle; no capture process runs until activated.</p>
+        <div class="home-controls camera-controls">
+          <button id="camera-toggle" class="primary" type="button">Activate camera</button>
+          <button id="camera-snapshot" class="ghost" type="button">Take snapshot</button>
+          <a id="camera-last-snapshot" class="hidden" href="#" target="_blank" rel="noopener">Last snapshot</a>
+          <span id="camera-action-status" class="muted small">--</span>
+        </div>
         <div class="camera-stage">
           <img id="camera-stream" class="camera-stream hidden" alt="Live camera stream">
           <div id="camera-placeholder" class="camera-placeholder muted small">
@@ -207,25 +212,19 @@
             <span id="tof-overlay-status" class="muted small">saved on the mission computer</span>
           </div>
         </details>
-        <div class="home-controls camera-controls">
-          <button id="camera-toggle" class="primary" type="button">Activate camera</button>
-          <button id="camera-snapshot" class="ghost" type="button">Take snapshot</button>
-          <button id="camera-rotate" class="ghost" type="button">Rotate 180°</button>
-          <a id="camera-last-snapshot" class="hidden" href="#" target="_blank" rel="noopener">Last snapshot</a>
-          <span id="camera-action-status" class="muted small">--</span>
-        </div>
         <div class="mb-rows camera-rows">
           <div class="mb-row"><span>orientation</span><b id="camera-rotation">0°</b></div>
           <div class="mb-row"><span>advisory vision</span><b id="camera-advisory">idle</b></div>
           <div class="mb-row"><span>stream</span><b id="camera-detail">--</b></div>
           <div class="mb-row"><span>saved snapshots</span><b id="camera-event-count">0</b></div>
         </div>
+        <p id="camera-summary" class="muted small">Camera is idle; no capture process runs until activated.</p>
         <p id="camera-error" class="muted small bad-text"></p>
         <p class="muted small hint">
           Read-only perception: the camera never feeds the balance loop, arming
           decision or a setpoint. Nothing starts at boot; activating opens the
-          MJPEG stream and stops it on deactivate, on leaving the view, or when
-          no viewer remains. Advisory vision is a frame-difference heuristic for
+          MJPEG stream and stops it on deactivate or when no viewer remains
+          after the idle grace. Advisory vision is a frame-difference heuristic for
           the operator, never a safety input. The forward 8&times;8 ToF overlay
           is drawn in the canonical robot frame (top row at the upper edge);
           Flip 180&deg; mirrors it when the sensor is mounted the other way
@@ -440,7 +439,6 @@
       <section class="card settings-card gauge-card" data-collapse="gauge">
         <div class="card-head">
           <h2>Battery gauge (BQ34Z100-G1)</h2>
-          <span id="gauge-head-summary" class="head-summary muted small">--</span>
           <span id="gauge-state" class="badge">--</span>
         </div>
         <p id="gauge-summary" class="muted small">Not checked yet.</p>
@@ -503,7 +501,6 @@
       <section class="card settings-card imu-card" data-collapse="imu">
         <div class="card-head">
           <h2>IMU calibration (BNO055)</h2>
-          <span id="imu-head-summary" class="head-summary muted small">--</span>
           <span id="imu-state" class="badge">--</span>
         </div>
         <p id="imu-summary" class="muted small">Waiting for the Pico IMU_CALIBRATION frame.</p>
@@ -589,8 +586,7 @@
 
       <section class="card settings-card camera-settings-card" data-collapse="camera-settings">
         <div class="card-head">
-          <h2>Camera snapshots</h2>
-          <span id="camera-settings-head-summary" class="head-summary muted small">--</span>
+          <h2>Camera snapshots &amp; ToF</h2>
           <span id="camera-settings-state" class="badge">--</span>
         </div>
         <p id="camera-settings-summary" class="muted small">Not checked yet.</p>
@@ -636,7 +632,6 @@
       <section class="card settings-card audio-card" data-collapse="audio">
         <div class="card-head">
           <h2>Audio (I2S)</h2>
-          <span id="audio-head-summary" class="head-summary muted small">--</span>
           <span id="audio-state" class="badge">--</span>
         </div>
         <p id="audio-summary" class="muted small">Waiting for the capture task.</p>
@@ -749,7 +744,6 @@
       <section class="card settings-card radio-card" data-collapse="radio">
         <div class="card-head">
           <h2>Radio (CRSF)</h2>
-          <span id="radio-head-summary" class="head-summary muted small">--</span>
           <span id="radio-state" class="badge">--</span>
         </div>
         <p id="radio-summary" class="muted small">Waiting for a RADIO_CHANNELS frame.</p>
@@ -780,7 +774,6 @@
       <section class="card settings-card mb-card" data-collapse="motor">
         <div class="card-head">
           <h2>Motor (STM32)</h2>
-          <span id="mb-head-summary" class="head-summary muted small">--</span>
           <span id="mb-state" class="badge">--</span>
         </div>
         <p id="mb-status" class="muted small">Waiting for a Pico detail frame.</p>
@@ -804,7 +797,6 @@
       <section class="card settings-card bench-card" data-collapse="bench">
         <div class="card-head">
           <h2>Bench (open-loop / TUNE)</h2>
-          <span id="bench-head-summary" class="head-summary muted small">--</span>
           <span id="bench-state" class="badge">--</span>
         </div>
         <p id="bench-summary" class="muted small">Waiting for the mission service.</p>
@@ -894,7 +886,6 @@
       <section class="card settings-card swd-card" data-collapse="swd">
         <div class="card-head">
           <h2>Hub SWD (Pico2w)</h2>
-          <span id="swd-head-summary" class="head-summary muted small">--</span>
           <span id="swd-state" class="badge">--</span>
         </div>
         <p id="swd-summary" class="muted small">Not checked yet.</p>

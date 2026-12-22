@@ -658,6 +658,7 @@ input:focus, select:focus, button:focus-visible {
 .bad-text { color: var(--bad); }
 .good-text { color: var(--good); }
 .warn-text { color: var(--warn); }
+.accent-text { color: var(--accent); }
 
 .settings-card {
   align-content: start;

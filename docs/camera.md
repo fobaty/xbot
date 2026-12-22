@@ -88,9 +88,11 @@ Stopping is explicit and automatic:
   `.camera-orientation.json`; changing rotation restarts an active stream so
   the new orientation applies immediately, and no process starts if the camera
   was idle.
-- The browser stops the stream and posts stop when leaving the Drive view,
-  opening Settings, logging out, or hiding the tab; this releases the viewer
-  slot so the partner process ends.
+- The browser detaches its stream viewer and posts stop when logging out; a
+  reload, Settings visit or hidden tab only releases the viewer slot, so the
+  supervisor ends the process after `stream_idle_ms` unless a viewer returns.
+- Returning to the Drive view while the backend is still active reattaches the
+  live preview automatically.
 - With no viewer for `stream_idle_ms` the supervisor kills the process itself.
 - If the capture process exits with an error the status moves to `error` with a
   truncated stderr tail; telemetry and mission control are unaffected.
@@ -160,10 +162,10 @@ one. A disabled camera returns `503` on action routes while status still reports
 ## 7. Dashboard and Settings
 
 The Drive view places the Camera card beside the joystick, replacing the
-Navigation card in the top row: activate/stop button, live MJPEG image,
-snapshot button, rotate 180° button, last-snapshot link, orientation row,
-advisory state and error text. Navigation follows the sensor cards. The
-Settings view has a Camera snapshots card: status, format, stream state,
+Navigation card in the top row: activate/stop and snapshot buttons at the top,
+live MJPEG image, ToF overlay, last-snapshot link, orientation, advisory state,
+stream detail and error text. Navigation follows the sensor cards. The
+Settings view has a Camera snapshots & ToF card: status, format, stream state,
 orientation row and rotate button, the event-snapshot opt-in checkbox,
 advisory, storage directory, refresh, snapshot button and the snapshot/event
 library with thumbnail, event text, view and delete. Both views poll status; the snapshot list refreshes only while

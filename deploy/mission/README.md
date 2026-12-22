@@ -256,9 +256,11 @@ Fit a CSI camera (22-pin connector; 15-pin modules use the adapter cable),
 install `rpicam-apps`, then set `enabled = true` in `/etc/xbot/mission.toml`
 and restart `xbot-mission`. With it enabled, the Drive view's Camera card
 activates an MJPEG stream only on request and stops it when the card is
-stopped, the view is left, the page is hidden or logged out, or no viewer
-remains for the idle timeout. The Rotate 180° button flips the image live and
-saves the choice in `.camera-orientation.json` under the camera directory.
+stopped, logged out, or no viewer remains for the idle timeout. A reload,
+Settings visit or brief hidden tab detaches the viewer and reattaches
+automatically while the stream is still active. The Rotate 180° button in
+Settings flips the image live and saves the choice in
+`.camera-orientation.json` under the camera directory.
 Manual snapshots and opt-in warn/error mission-event snapshots share
 `/var/lib/xbot/recordings/camera` and are pruned to `max_files` and
 `max_total_mb` (`256` and `128` unless overridden). Event snapshots stay off
@@ -561,7 +563,7 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Service restart while logging | Earlier rows stay in the CSV, but the page loses the session name; start a new log |
 | Camera disabled | Both Camera cards show `disabled`; no `rpicam-*` process is spawned and the endpoints answer `503` |
 | Camera absent or capture fails with `[camera] enabled = true` | Camera card shows `error` with the `rpicam-*` stderr tail; telemetry, LiDAR and mission control are unaffected |
-| Camera stream active | Drive card shows live MJPEG, frame count and advisory state; stopping, leaving the view or closing the page kills `rpicam-vid` |
+| Camera stream active | Drive card shows live MJPEG, frame count and advisory state; stopping, logging out or the idle timeout with no viewer kills `rpicam-vid`; a reload reattaches to the active stream |
 | Mission warn/error event with camera enabled | One `event-*.jpg` plus `.json` sidecar is saved under `recordings/camera`, collapsed by the event cooldown and pruned by the quota |
 
 ## Limitations
