@@ -6,6 +6,9 @@
 
 const TICK_MS = 50;
 const POLL_MS = 250;
+// The bench motor demand is a deadman: the page refreshes it at 10 Hz while the
+// hold control is down and releases it on every loss of pointer, focus or view.
+const BENCH_REFRESH_MS = 100;
 // Keyboard keys ramp like the desktop console; steering stops short of full
 // stick so a held turn stays controllable.
 const KEYBOARD_THROTTLE_RAMP_PER_S = 1.5;
@@ -173,6 +176,27 @@ const ui = {
   apClientsCount: el("ap-clients-count"),
   profiles: el("profiles"),
   profilesStatus: el("profiles-status"),
+  benchState: el("bench-state"),
+  benchSummary: el("bench-summary"),
+  benchMotorStatus: el("bench-motor-status"),
+  benchSpeedLimit: el("bench-speed-limit"),
+  benchHoldSettle: el("bench-hold-settle"),
+  benchTuneActive: el("bench-tune-active"),
+  benchThrottle: el("bench-throttle"),
+  benchSteer: el("bench-steer"),
+  benchMotorHold: el("bench-motor-hold"),
+  benchMotorOff: el("bench-motor-off"),
+  benchMotorMessage: el("bench-motor-message"),
+  benchTiltKp: el("bench-tilt-kp"),
+  benchTiltKi: el("bench-tilt-ki"),
+  benchTiltKd: el("bench-tilt-kd"),
+  benchSpeedKp: el("bench-speed-kp"),
+  benchSpeedKi: el("bench-speed-ki"),
+  benchSpeedKd: el("bench-speed-kd"),
+  benchTuneApply: el("bench-tune-apply"),
+  benchTuneRestore: el("bench-tune-restore"),
+  benchTuneMessage: el("bench-tune-message"),
+  benchError: el("bench-error"),
   swdState: el("swd-state"),
   swdSummary: el("swd-summary"),
   swdTargets: el("swd-targets"),
@@ -368,6 +392,15 @@ let audioTuningDirty = false;
 let audioTuningBusy = false;
 let audioDeviceEnabled = false;
 const audioDefaults = { gainDb: 0, vadDbfs: -45 };
+// Bench motor requests are serialized so a motion refresh already in flight
+// always completes before the release OFF request reaches the service.
+let benchMotorHeld = false;
+let benchMotorTimer = null;
+let benchMotorInFlight = false;
+let benchMotorChain = Promise.resolve();
+let benchTuneDirty = false;
+let benchTuneBusy = false;
+let benchTuneKey = "";
 // The noise chart redraws from a downsampled timeline. Fetch it only when the
 // row count moves, and keep the view pinned to the newest row unless the
 // operator scrolled back into the session.
@@ -451,7 +484,9 @@ async function api(path, options = {}) {
     ...options,
   });
   if (response.status === 401) {
-    showLogin("Session expired; sign in again.");
+    // A rejected login is not an expired session: resetting the form there
+    // would clear the field while the operator is still typing.
+    if (path !== "/api/login") showLogin("Session expired; sign in again.");
     throw new Error("unauthorized");
   }
   if (response.status === 204) return null;
@@ -555,6 +590,7 @@ function showView(view) {
     refreshCamera();
     refreshCameraSnapshots();
   } else {
+    releaseBenchMotor({ forceOff: true });
     stopImuGyroLoop();
     layoutDriveCards();
     redrawCanvases();
@@ -565,6 +601,7 @@ function showView(view) {
 
 function showLogin(message) {
   loggedIn = false;
+  cancelBenchMotorLocal();
   controlActive = false;
   resetStick();
   stopImuGyroLoop();
@@ -662,6 +699,7 @@ function isTransportError(error) {
 // ------------------------------------------------------------------ actions
 
 async function arm() {
+  releaseBenchMotor({ forceOff: true });
   // A held stick must not become a live command the instant authority lands.
   resetStick();
   try {
@@ -686,6 +724,7 @@ async function arm() {
 }
 
 async function disarm() {
+  releaseBenchMotor({ forceOff: true });
   controlActive = false;
   resetStick();
   try {
@@ -697,6 +736,7 @@ async function disarm() {
 }
 
 async function stop() {
+  releaseBenchMotor({ forceOff: true });
   controlActive = false;
   resetStick();
   try {
@@ -710,6 +750,7 @@ async function stop() {
 // Sleep is a Pico-side mode, not a browser preference: the request is sent and
 // the chip only turns solid once a SLEEP frame confirms it.
 async function toggleSleep() {
+  releaseBenchMotor({ forceOff: true });
   const sleep = (snapshot && snapshot.sleep) || { active: false, requested: false };
   const engaged = sleep.active || sleep.requested;
   controlActive = false;
@@ -782,6 +823,333 @@ async function restoreHome() {
   } catch (error) {
     if (error.message !== "unauthorized") ui.homeStatus.textContent = error.message;
   }
+}
+
+// --------------------------------------------------------------------- bench
+
+function benchTuneFields() {
+  return [
+    ["tiltKp", ui.benchTiltKp, "Tilt Kp"],
+    ["tiltKi", ui.benchTiltKi, "Tilt Ki"],
+    ["tiltKd", ui.benchTiltKd, "Tilt Kd"],
+    ["speedKp", ui.benchSpeedKp, "Speed Kp"],
+    ["speedKi", ui.benchSpeedKi, "Speed Ki"],
+    ["speedKd", ui.benchSpeedKd, "Speed Kd"],
+  ];
+}
+
+function setBenchError(message) {
+  ui.benchError.textContent = message || "";
+}
+
+function fillBenchTune(gains) {
+  if (!gains) return;
+  for (const [key, input] of benchTuneFields()) {
+    const value = Number(gains[key]);
+    if (Number.isFinite(value)) input.value = String(value);
+  }
+  benchTuneKey = JSON.stringify(gains);
+}
+
+function formatBenchGains(gains) {
+  return [
+    gains.tiltKp,
+    gains.tiltKi,
+    gains.tiltKd,
+    " / ",
+    gains.speedKp,
+    gains.speedKi,
+    gains.speedKd,
+  ]
+    .map((value) => (typeof value === "number" ? String(Number(value.toFixed(6))) : value))
+    .join(" ");
+}
+
+function benchMotorAllowed() {
+  if (!snapshot || serverLost || !loggedIn) return false;
+  if (!snapshot.link || !snapshot.link.open) return false;
+  const telemetry = snapshot.telemetry;
+  if (!telemetry || telemetryAge(telemetry) > snapshot.limits.telemetryTimeoutMs) return false;
+  if (telemetry.state !== 2) return false;
+  const authority = telemetry.authority || {};
+  if (authority.console || authority.radio || authority.mission) return false;
+  const control = snapshot.control || {};
+  if (control.armed || control.armRequested) return false;
+  const sleep = snapshot.sleep || {};
+  if (sleep.active || sleep.requested) return false;
+  return true;
+}
+
+function readBenchNumber(input, min, max, label) {
+  const raw = input.value.trim();
+  const value = Number(raw);
+  if (raw === "" || !Number.isFinite(value) || value < min || value > max) {
+    setBenchError(`${label} must be a finite number in ${min}..${max}`);
+    input.focus();
+    return null;
+  }
+  return value;
+}
+
+function benchAxes() {
+  const throttle = readBenchNumber(ui.benchThrottle, -1, 1, "Throttle");
+  if (throttle === null) return null;
+  const steer = readBenchNumber(ui.benchSteer, -1, 1, "Steer");
+  if (steer === null) return null;
+  return { throttle, steer };
+}
+
+function benchTuneValues() {
+  const gains = {};
+  for (const [key, input, label] of benchTuneFields()) {
+    const value = readBenchNumber(input, 0, 1, label);
+    if (value === null) return null;
+    gains[key] = value;
+  }
+  return gains;
+}
+
+function stopBenchMotorTimer() {
+  if (benchMotorTimer) {
+    clearInterval(benchMotorTimer);
+    benchMotorTimer = null;
+  }
+}
+
+function setBenchHoldingUi(held) {
+  ui.benchMotorHold.classList.toggle("holding", held);
+  ui.benchMotorHold.setAttribute("aria-pressed", String(held));
+}
+
+function benchMotorEnqueue(action) {
+  const next = benchMotorChain.then(action, action);
+  benchMotorChain = next.then(
+    () => undefined,
+    () => undefined,
+  );
+  return next;
+}
+
+function queueBenchMotorOff() {
+  if (!loggedIn) return Promise.resolve(null);
+  return benchMotorEnqueue(() =>
+    api("/api/bench/motor/off", { method: "POST" }),
+  )
+    .then((next) => {
+      if (next) {
+        setSnapshot(next);
+        if (!benchMotorHeld) render();
+      }
+      return next;
+    })
+    .catch((error) => {
+      if (error.message !== "unauthorized") setBenchError(error.message);
+      return null;
+    });
+}
+
+function cancelBenchMotorLocal() {
+  benchMotorHeld = false;
+  stopBenchMotorTimer();
+  setBenchHoldingUi(false);
+}
+
+function releaseBenchMotor(options = {}) {
+  const { forceOff = false } = options;
+  const wasHeld = benchMotorHeld;
+  cancelBenchMotorLocal();
+  if (!loggedIn) return;
+  if (!wasHeld) {
+    if (forceOff) queueBenchMotorOff();
+    return;
+  }
+  ui.benchMotorMessage.textContent = "released";
+  ui.benchMotorMessage.className = "muted small";
+  queueBenchMotorOff();
+}
+
+async function benchMotorTick() {
+  if (!benchMotorHeld || !loggedIn) return;
+  const axes = benchAxes();
+  if (!axes) {
+    releaseBenchMotor({ forceOff: true });
+    return;
+  }
+  if (benchMotorInFlight) return;
+  benchMotorInFlight = true;
+  try {
+    await benchMotorEnqueue(() =>
+      api("/api/bench/motor", {
+        method: "POST",
+        body: JSON.stringify(axes),
+      }),
+    );
+    if (benchMotorHeld) {
+      ui.benchMotorMessage.textContent = `holding ${signed(axes.throttle, 2)} / ${signed(axes.steer, 2)}`;
+      ui.benchMotorMessage.className = "muted small warn-text";
+    }
+  } catch (error) {
+    cancelBenchMotorLocal();
+    if (error.message !== "unauthorized") setBenchError(error.message);
+    queueBenchMotorOff();
+  } finally {
+    benchMotorInFlight = false;
+  }
+}
+
+function startBenchMotorHold(event) {
+  if (event) {
+    if (event.type === "pointerdown") {
+      if (event.pointerType === "mouse" && event.button !== 0) return;
+      event.preventDefault();
+      try {
+        ui.benchMotorHold.setPointerCapture(event.pointerId);
+      } catch (_) {
+        // Pointer capture is a best-effort guarantee; global release handlers
+        // still clear the demand if the pointer leaves the page.
+      }
+    } else if (event.type === "keydown") {
+      if (event.repeat) return;
+      if (event.key !== " " && event.key !== "Enter") return;
+      event.preventDefault();
+    }
+  }
+  if (benchMotorHeld) return;
+  if (!benchMotorAllowed()) {
+    setBenchError("bench motor requires fresh IDLE telemetry, disarmed and awake");
+    return;
+  }
+  const axes = benchAxes();
+  if (!axes) return;
+  setBenchError("");
+  benchMotorHeld = true;
+  setBenchHoldingUi(true);
+  ui.benchMotorMessage.textContent = "holding…";
+  ui.benchMotorMessage.className = "muted small warn-text";
+  benchMotorTick();
+  benchMotorTimer = setInterval(benchMotorTick, BENCH_REFRESH_MS);
+}
+
+async function applyBenchTune() {
+  if (!loggedIn || benchTuneBusy) return;
+  if (!benchMotorAllowed()) {
+    setBenchError("bench tune requires fresh IDLE telemetry, disarmed and awake");
+    return;
+  }
+  const gains = benchTuneValues();
+  if (!gains) return;
+  setBenchError("");
+  benchTuneBusy = true;
+  renderBench();
+  ui.benchTuneMessage.textContent = "applying…";
+  ui.benchTuneMessage.className = "muted small warn-text";
+  try {
+    const next = await api("/api/bench/tune", {
+      method: "POST",
+      body: JSON.stringify(gains),
+    });
+    setSnapshot(next);
+    benchTuneDirty = false;
+    benchTuneKey = "";
+    ui.benchTuneMessage.textContent = "sent; takes effect at next ARM";
+    ui.benchTuneMessage.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.benchTuneMessage.textContent = "rejected";
+      ui.benchTuneMessage.className = "muted small bad-text";
+      setBenchError(error.message);
+    }
+  } finally {
+    benchTuneBusy = false;
+    render();
+  }
+}
+
+async function restoreBenchTune() {
+  if (!loggedIn || benchTuneBusy) return;
+  setBenchError("");
+  benchTuneBusy = true;
+  renderBench();
+  ui.benchTuneMessage.textContent = "restoring…";
+  ui.benchTuneMessage.className = "muted small warn-text";
+  try {
+    const next = await api("/api/bench/tune/off", { method: "POST" });
+    setSnapshot(next);
+    benchTuneDirty = false;
+    const defaults = next.bench && next.bench.defaults;
+    if (defaults) fillBenchTune(defaults);
+    benchTuneKey = "";
+    ui.benchTuneMessage.textContent = "compiled gains restored for next ARM";
+    ui.benchTuneMessage.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.benchTuneMessage.textContent = "rejected";
+      ui.benchTuneMessage.className = "muted small bad-text";
+      setBenchError(error.message);
+    }
+  } finally {
+    benchTuneBusy = false;
+    render();
+  }
+}
+
+function renderBench() {
+  if (!snapshot) return;
+  const bench = snapshot.bench;
+  const allowed = benchMotorAllowed();
+  if (!bench) {
+    ui.benchState.textContent = "--";
+    ui.benchState.className = "badge";
+    ui.benchSummary.textContent = "Bench control is unavailable on this service build.";
+    ui.benchMotorHold.disabled = true;
+    ui.benchTuneApply.disabled = true;
+    ui.benchTuneRestore.disabled = true;
+    return;
+  }
+  if (benchMotorHeld && !allowed) releaseBenchMotor({ forceOff: true });
+  if (!benchTuneDirty && !benchTuneBusy) {
+    const source = bench.tune || bench.defaults;
+    if (source) {
+      const key = JSON.stringify(source);
+      if (key !== benchTuneKey) fillBenchTune(source);
+    }
+  }
+  const active = benchMotorHeld || bench.motorActive;
+  const tune = bench.tune;
+  ui.benchState.textContent = active
+    ? "MOTOR"
+    : tune
+      ? "TUNE"
+      : allowed
+        ? "READY"
+        : "LOCKED";
+  ui.benchState.className =
+    "badge" + (active || tune ? " warn" : allowed ? " on" : "");
+  const throttle = Number(bench.motorActive ? bench.motorThrottle : ui.benchThrottle.value) || 0;
+  const steer = Number(bench.motorActive ? bench.motorSteer : ui.benchSteer.value) || 0;
+  if (active) {
+    const age =
+      bench.motorActive && bench.motorAgeMs != null
+        ? `service ${bench.motorAgeMs} ms`
+        : "holding";
+    ui.benchSummary.textContent = `Open-loop demand throttle ${signed(throttle, 2)} steer ${signed(steer, 2)}.`;
+    ui.benchMotorStatus.textContent = `${signed(throttle, 2)} / ${signed(steer, 2)} · ${age}`;
+  } else if (tune) {
+    ui.benchSummary.textContent = "TUNE override installed; it applies at the next ARM.";
+    ui.benchMotorStatus.textContent = "idle";
+  } else {
+    ui.benchSummary.textContent = allowed
+      ? "Motor idle; compiled gains."
+      : "Motor and TUNE need fresh IDLE telemetry, disarmed and awake.";
+    ui.benchMotorStatus.textContent = "idle";
+  }
+  const limit = Number(bench.speedLimit) || 0;
+  ui.benchSpeedLimit.textContent = `±${limit.toFixed(2)} (${(limit * 100).toFixed(0)}%)`;
+  ui.benchHoldSettle.textContent = `${bench.holdMs} / ${bench.settleMs} ms`;
+  ui.benchTuneActive.textContent = tune ? formatBenchGains(tune) : "compiled";
+  ui.benchMotorHold.disabled = !allowed && !benchMotorHeld;
+  ui.benchTuneApply.disabled = !allowed || benchTuneBusy;
+  ui.benchTuneRestore.disabled = benchTuneBusy;
 }
 
 // ---------------------------------------------------------------- rendering
@@ -908,6 +1276,7 @@ function render() {
   renderAlert();
   renderHome(snapshot.home, limits);
   renderImuCalibration();
+  renderBench();
 
   // The mission stops reporting a layout mismatch once a frame decodes again,
   // so the line must disappear then; otherwise it outlives the condition it
@@ -3792,6 +4161,8 @@ function bindEvents() {
 
   ui.logout.addEventListener("click", async () => {
     stopCameraPreview(true);
+    releaseBenchMotor({ forceOff: true });
+    await benchMotorChain;
     try {
       await api("/api/logout", { method: "POST" });
     } catch (_) {
@@ -3897,11 +4268,13 @@ function bindEvents() {
     }
   });
   window.addEventListener("blur", () => {
+    releaseBenchMotor({ forceOff: true });
     resetStick();
   });
   window.addEventListener("resize", redrawCanvases);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState !== "visible") {
+      releaseBenchMotor({ forceOff: true });
       resetStick();
       stopCameraPreview(true);
     } else {
@@ -3910,9 +4283,38 @@ function bindEvents() {
     }
   });
 
+  window.addEventListener("pagehide", () => {
+    if (!benchMotorHeld) return;
+    benchMotorHeld = false;
+    stopBenchMotorTimer();
+    setBenchHoldingUi(false);
+    fetch("/api/bench/motor/off", {
+      method: "POST",
+      credentials: "same-origin",
+      keepalive: true,
+    }).catch(() => {});
+  });
   ui.netScan.addEventListener("click", scanNetworks);
   ui.netConnect.addEventListener("click", connectNetwork);
   ui.swdRefresh.addEventListener("click", refreshSwd);
+  ui.benchMotorHold.addEventListener("pointerdown", startBenchMotorHold);
+  ui.benchMotorHold.addEventListener("pointerup", () => releaseBenchMotor());
+  ui.benchMotorHold.addEventListener("pointercancel", () => releaseBenchMotor());
+  ui.benchMotorHold.addEventListener("lostpointercapture", () => releaseBenchMotor());
+  ui.benchMotorHold.addEventListener("keydown", startBenchMotorHold);
+  ui.benchMotorHold.addEventListener("keyup", (event) => {
+    if (event.key === " " || event.key === "Enter") releaseBenchMotor();
+  });
+  ui.benchMotorHold.addEventListener("blur", () => releaseBenchMotor());
+  ui.benchMotorHold.addEventListener("contextmenu", (event) => event.preventDefault());
+  ui.benchMotorOff.addEventListener("click", () => releaseBenchMotor({ forceOff: true }));
+  ui.benchTuneApply.addEventListener("click", applyBenchTune);
+  ui.benchTuneRestore.addEventListener("click", restoreBenchTune);
+  for (const [, input] of benchTuneFields()) {
+    input.addEventListener("input", () => {
+      benchTuneDirty = true;
+    });
+  }
   ui.audioRecord.addEventListener("click", recordClip);
   ui.cameraToggle.addEventListener("click", toggleCamera);
   ui.cameraSnapshot.addEventListener("click", takeCameraSnapshot);

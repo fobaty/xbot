@@ -20,7 +20,8 @@ use xbot_core::protocol::{
 use crate::protocol::{
     decode_detail, decode_home, decode_home_base, decode_imu_calibration, decode_radio,
     decode_radio_channels, decode_sleep, decode_telemetry, decode_tof, decode_tof_grid_chunk,
-    encode_home_command, encode_setpoint, encode_sleep_command,
+    encode_bench_motor_command, encode_bench_tune_command, encode_home_command, encode_setpoint,
+    encode_sleep_command,
 };
 use crate::state::{MissionState, MISSION_BAUD, MISSION_CONTROL_PERIOD_MS};
 
@@ -305,6 +306,8 @@ where
     let mut sequence = 0u16;
     let mut home_sequence = 0u16;
     let mut sleep_sequence = 0u16;
+    let mut bench_motor_sequence = 0u16;
+    let mut bench_tune_sequence = 0u16;
     loop {
         ticker.tick().await;
         let now = Instant::now();
@@ -348,6 +351,36 @@ where
                     sleep_sequence = sleep_sequence.wrapping_add(1);
                 }
                 Err(error) => log::error!("cannot encode sleep command: {error}"),
+            }
+        }
+        // Bench commands follow the setpoint for the same reason: authority
+        // release and stop always reach the wire before a bench request.
+        if let Some(command) = state.take_bench_tune_command().await {
+            match encode_bench_tune_command(
+                bench_tune_sequence,
+                timestamp_us,
+                command,
+                &mut encoded,
+            ) {
+                Ok(length) => {
+                    writer.write_all(&encoded[..length]).await?;
+                    bench_tune_sequence = bench_tune_sequence.wrapping_add(1);
+                }
+                Err(error) => log::error!("cannot encode bench tune command: {error}"),
+            }
+        }
+        if let Some(command) = state.take_bench_motor_command(now).await {
+            match encode_bench_motor_command(
+                bench_motor_sequence,
+                timestamp_us,
+                command,
+                &mut encoded,
+            ) {
+                Ok(length) => {
+                    writer.write_all(&encoded[..length]).await?;
+                    bench_motor_sequence = bench_motor_sequence.wrapping_add(1);
+                }
+                Err(error) => log::error!("cannot encode bench motor command: {error}"),
             }
         }
         writer.flush().await?;
@@ -909,6 +942,72 @@ mod tests {
         assert_eq!(commands.len(), 3, "home command must repeat: {commands:?}");
         assert!(commands.iter().all(|payload| payload == &[0]));
         assert!(state.take_home_command().await.is_none());
+        handle.abort();
+    }
+
+    #[tokio::test]
+    async fn bench_motor_and_tune_commands_reach_the_wire() {
+        let state = state();
+        state.link_opened(Instant::now()).await;
+        feed_telemetry(&state, 2, 0).await;
+        let gains = crate::protocol::BenchGains {
+            tilt_kp: 0.012,
+            tilt_ki: 0.06,
+            tilt_kd: 0.0005,
+            speed_kp: 0.01,
+            speed_ki: 0.0,
+            speed_kd: 0.0,
+        };
+        state
+            .request_bench_tune(Instant::now(), gains)
+            .await
+            .unwrap();
+        state
+            .request_bench_motor(Instant::now(), 0.25, 0.0)
+            .await
+            .unwrap();
+
+        let (mut reader, writer) = tokio::io::duplex(64 * 1024);
+        let writer_state = state.clone();
+        let handle = tokio::spawn(async move { write_loop(writer, writer_state).await });
+        let mut raw = Vec::new();
+        let mut buffer = [0u8; 4096];
+        let _ = tokio::time::timeout(Duration::from_millis(260), async {
+            loop {
+                match reader.read(&mut buffer).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => raw.extend_from_slice(&buffer[..count]),
+                }
+            }
+        })
+        .await;
+        let mut kinds = Vec::new();
+        let mut tune_apply = 0;
+        let mut motor_apply = 0;
+        for chunk in raw
+            .split(|byte| *byte == 0)
+            .filter(|chunk| !chunk.is_empty())
+        {
+            let mut encoded = chunk.to_vec();
+            encoded.push(0);
+            let mut scratch = [0u8; SCRATCH_CAPACITY];
+            if let Ok(decoded) = decode_mission(&encoded, &mut scratch) {
+                kinds.push(decoded.header.kind);
+                if decoded.header.kind == xbot_core::protocol::TYPE_BENCH_TUNE_CMD
+                    && decoded.payload.len() == 25
+                    && decoded.payload[0] == 1
+                {
+                    tune_apply += 1;
+                }
+                if decoded.header.kind == xbot_core::protocol::TYPE_BENCH_MOTOR_CMD
+                    && decoded.payload == [1, 250, 0, 0, 0]
+                {
+                    motor_apply += 1;
+                }
+            }
+        }
+        assert_eq!(tune_apply, 3, "tune must repeat three frames: {kinds:?}");
+        assert!(motor_apply >= 2, "held demand must refresh: {kinds:?}");
         handle.abort();
     }
 }

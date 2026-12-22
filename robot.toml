@@ -69,7 +69,9 @@ wheel_radius_m = 0.0825
 
 [links]
 radio_baud = 420000
-mission_baud = 460800
+# 460800 lost about 5 % of mission SETPOINT frames under load; 230400 halves
+# the PIO RX byte rate and keeps the divider error under 0.5 %.
+mission_baud = 230400
 # LiDAR adapter (CP2102). The sensor's one-way stream fills about 92 % of this
 # line, so the rate is fixed by the vendor and is not a tuning knob.
 lidar_baud = 921600
@@ -121,21 +123,24 @@ telemetry_period_ms = 500
 #
 # for command = kp*pitch + ki*integral(pitch). Stability therefore needs
 # V*ki > g, where V is the wheel speed at command 1.0 (400 rpm ~ 3.45 m/s), so
-# ki > g/V ~ 2.8 /rad/s ~ 0.05 per degree. 0.06 gives ~20 % margin; the
-# reference's 0.0014 was far below the threshold, which is why every armed hold
-# fell. kp sets the damping of that same pair and stays near the reference.
-# Bench test: raise 0.012 -> 0.016 to see whether extra inner-loop damping
-# quiets the residual sway.
-tilt_kp = 0.016
-tilt_ki = 0.06
+# ki > g/V ~ 2.8 /rad/s ~ 0.05 per degree. 0.07 gives ~40 % margin; the
+# 2026-12-22 bench run showed 0.06 left low-speed ~5.5 Hz pitch/speed chatter.
+# The reference's 0.0014 was far below the threshold, which is why every armed
+# hold fell. kp sets the damping of that same pair and stays near the reference.
+# Rolled back to the pre-2026-12-19 control baseline: 0.016 was an unvalidated
+# bench test and made the residual sway worse.
+tilt_kp = 0.012
+tilt_ki = 0.07
 # Small derivative term. On a velocity-source plant a pitch-rate gain adds a
 # command proportional to angular speed, i.e. it *reduces* the effective
 # stiffness (the (h + V*kd) denominator above), so the reference 0.014 and the
 # later 0.004 both limit-cycled the chassis at ~6 Hz and shook the battery mount
-# off. A value two orders below that does the opposite: it damps the residual
-# ~1.6 Hz sway left by the angle-loop delay. Bench: 0.001 cut the held pitch rms
-# from 3.98 to 2.14 degrees without touching the command ceiling.
-tilt_kd = 0.001
+# off. A value two orders below that damps the residual ~1.6 Hz sway left by
+# the angle-loop delay. Bench 2026-12-22 with tilt_ki = 0.07: 0.00025 let the
+# chassis swing like a pendulum (+/-20 deg at 1.6 Hz) even at zero throttle;
+# 0.0005 still swayed on reverse and at standstill; 0.0006 held straight
+# forward and reverse while keeping the low-speed chatter down.
+tilt_kd = 0.0006
 # Outer speed loop. The angle loop holds the lean; this loop turns wheel-speed
 # error into that lean reference, which is what gives the robot a speed
 # equilibrium. Units: the reference measures forward speed as (speedR - speedL)/20
@@ -149,16 +154,11 @@ tilt_kd = 0.001
 # forward instead of stopping. The mainboard speed estimate is also quantised to
 # whole rpm, so the integral was chasing steps. Without it the lean reference is
 # bounded by kp * drive_speed_limit_rpm, cannot build up over time, and the
-# release immediately commands the braking lean. The small-signal gain per rpm
-# is `speed_kp * drive_tilt_limit_deg` (0.06 deg/rpm here); the full-stick lean
-# is `speed_kp * drive_speed_limit_rpm * drive_tilt_limit_deg` (4.8 deg). The
-# bench capture with throttle held at zero still rolled and reversed at
-# 0.008/60, so the error gain was lowered to 0.006 and the target raised to
-# 80 rpm to keep the full-stick and reversal lean unchanged. The speed error is clamped to +/- drive_speed_limit_rpm before
-# the gain so a reverse command while rolling forward asks for the same lean as
-# a full-stick launch instead of nearly twice that (which made the chassis
-# nose-dive).
-speed_kp = 0.006
+# release immediately commands the braking lean. 0.01 gives a 4 degree
+# reference at full stick: 1.5 s moved the chassis 21 cm with the wheel peaking
+# at 48 rpm, and the release braked it back to walking pace without a fall.
+# Rolled back together with the 0.006/80 rpm and slew-limit experiments.
+speed_kp = 0.01
 speed_ki = 0.0
 speed_kd = 0.0
 # Pitch rate above which an arm request is refused because the chassis is
@@ -173,15 +173,13 @@ arm_still_rate_deg_s = 15.0
 # first correction becomes a lurch. Three degrees accepts a robot held upright
 # and refuses an arm made while setting it down or leaning on purpose.
 arm_tilt_limit_deg = 3.0
-# Wheel speed requested at full throttle. 60 rpm was about 0.52 m/s at the
-# wheel; 80 rpm raises the target to keep the 4.8 deg full-stick lean with the
-# lower 0.006 gain. The cap sets how hard the stick can push.
-drive_speed_limit_rpm = 80.0
-# Maximum change of the throttle and steering axes per second, in normalised
-# stick units. A full-stick step now ramps over 0.25 s instead of hitting the
-# speed loop as a discontinuity, while steady stick positions keep the same
-# lean authority. Zero disables the smoothing.
-setpoint_slew_per_s = 4.0
+# Wheel speed requested at full throttle. 60 rpm is about 0.52 m/s at the
+# wheel (bench test 2026-12-22: 40 rpm held only about 0.15-0.20 m/s against
+# floor drag). The cap sets how hard the stick can push: a full-stick error
+# turns into speed_kp * 60 = 0.6 of the lean range, i.e. 6 degrees. At the
+# earlier 20 rpm with speed_kp = 0.0015 that was 0.3 degrees, below the
+# residual sway, so a full stick barely moved the chassis.
+drive_speed_limit_rpm = 60.0
 # Caps the normalised wheel-speed command, independent of the speed loop. This
 # is recovery authority, not travel speed: the speed loop sets travel from
 # `drive_speed_limit_rpm`, but catching a lean needs several times that at the

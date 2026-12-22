@@ -440,6 +440,46 @@ fn main() {
         telemetry_timeout.round() as u64
     ));
 
+    // Bench limits are compiled from the same table as the Pico so the page
+    // shows what the firmware will enforce, never a separately guessed number.
+    let bench_limit = finite("bench", "motor_speed_limit");
+    assert!(
+        bench_limit > 0.0 && bench_limit <= 1.0,
+        "robot.toml: [bench] motor_speed_limit must be in (0, 1]"
+    );
+    output.push_str(&format!(
+        "pub const BENCH_SPEED_LIMIT: f32 = {bench_limit}f32;\n"
+    ));
+    let bench_hold = integer("bench", "motor_hold_ms");
+    let bench_settle = integer("bench", "motor_settle_ms");
+    assert!(
+        bench_settle > 0 && bench_settle <= bench_hold,
+        "robot.toml: [bench] motor_settle_ms must be in 1..=motor_hold_ms"
+    );
+    output.push_str(&format!(
+        "pub const BENCH_HOLD_MS: u64 = {}u64;\n",
+        bench_hold
+    ));
+    output.push_str(&format!(
+        "pub const BENCH_SETTLE_MS: u64 = {}u64;\n",
+        bench_settle
+    ));
+    for (constant, key) in [
+        ("BENCH_DEFAULT_TILT_KP", "tilt_kp"),
+        ("BENCH_DEFAULT_TILT_KI", "tilt_ki"),
+        ("BENCH_DEFAULT_TILT_KD", "tilt_kd"),
+        ("BENCH_DEFAULT_SPEED_KP", "speed_kp"),
+        ("BENCH_DEFAULT_SPEED_KI", "speed_ki"),
+        ("BENCH_DEFAULT_SPEED_KD", "speed_kd"),
+    ] {
+        let value = finite("control", key);
+        assert!(
+            (0.0..=1.0).contains(&value),
+            "robot.toml: [control] {key} must be in 0..=1"
+        );
+        output.push_str(&format!("pub const {constant}: f32 = {value}f32;\n"));
+    }
+
     let frame_period = finite("time", "console_telemetry_period_ms");
     assert!(
         frame_period > 0.0,

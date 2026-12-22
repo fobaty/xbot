@@ -216,6 +216,8 @@ Message types:
 | `0x0C` | SLEEP | confirmed Pico sleep state (1 byte flags, bit 0 asleep), sent beside every TELEMETRY frame |
 | `0x0D` | IMU_CALIBRATION | BNO055 live calibration levels, flash profile saved/restored flags, and the status age (4 bytes), sent at 10 Hz |
 | `0x0E` | TOF_GRID | one 15-zone chunk of an 8×8 forward ToF frame with the gate decision and frame id (53 bytes), one chunk per 20 ms tick, full frame at 10 Hz |
+| `0x0F` | BENCH_MOTOR_CMD | open-loop bench motor request (5 bytes): op `0` off / `1` apply, throttle and steer `i16` little-endian -1000..1000; off requires the remaining bytes to be zero |
+| `0x10` | BENCH_TUNE_CMD | bench balance-gain override (25 bytes): op `0` off / `1` apply, then six `f32` little-endian gains `tilt_kp`, `tilt_ki`, `tilt_kd`, `speed_kp`, `speed_ki`, `speed_kd` in finitely bounded `0..=1`; off requires the remaining bytes to be zero |
 
 SETPOINT flags:
 
@@ -354,8 +356,9 @@ capture runs while balancing and averages only the samples where both wheel
 commands stay below 5 % of full scale and the pitch rate stays below 8 °/s, so
 the recorded angle is the stance the controller is already balancing with
 almost no correction. A window with fewer than 10 such samples is rejected.
-After every arm enters `BALANCE`, the effective trim stays unchanged; the
-firmware no longer requests an auto capture when `arm_settle_ms` ends.
+After every arm enters `BALANCE`, the firmware requests one auto capture as
+soon as `arm_settle_ms` ends; heartbeat and repeated ARM frames never restart
+it.
 
 HOME_BASE payload:
 
@@ -494,7 +497,7 @@ A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 ```
 
-A host that does not know type `0x05` through `0x0E` ignores it, so the frames
+A host that does not know type `0x05` through `0x10` ignores it, so the frames
 are additive to the existing version 2 mission link.
 
 Losing authority is not a stop. When the last authority (console heartbeat,
@@ -535,6 +538,36 @@ the "newer than the last" rule applies only inside a session: a frame that
 arrives after the authority window has elapsed with no accepted frame starts a
 new session and is accepted at any sequence. Inside the window the sequence must
 still advance, which keeps duplicated or reordered arm frames out.
+
+### Mission bench commands
+
+`BENCH_MOTOR_CMD` and `BENCH_TUNE_CMD` mirror the USB console `MOTOR` and
+`TUNE` commands over the authenticated mission link. The mission service is the
+consent evidence for these frames; the Pico still accepts them only in `IDLE`,
+awake, with valid payloads and the same range checks. `BENCH_MOTOR_CMD` also
+requires fresh IMU and mainboard samples and pitch inside `tilt_limit_deg`, and
+its demand must be refreshed within `[bench] motor_hold_ms` or the drivers are
+disabled. `BENCH_TUNE_CMD` only installs the six-gain override for the next ARM;
+it leaves the current armed controller untouched and `TUNE OFF` (or a Pico
+reboot) restores the compiled gains. Invalid payloads, range errors and
+non-finite gains are rejected and counted as CRC failures, like other malformed
+mission frames. Mission `STOP`, leaving `IDLE` and sleep clear the bench motor
+demand; a mission link loss clears the service demand and the Pico times it out.
+
+The mission service exposes the same commands behind the web session cookie:
+
+| Request | Body | Effect |
+|---|---|---|
+| `POST /api/bench/motor` | `{"throttle": f32, "steer": f32}` in `-1..=1` | Refresh the open-loop demand; requires fresh telemetry in `IDLE` with no authority, then emits `BENCH_MOTOR_CMD` every 50 ms control period; returns `204` |
+| `POST /api/bench/motor/off` | none | Drop the demand, emit a bounded `BENCH_MOTOR_CMD` off burst, and return the snapshot |
+| `POST /api/bench/tune` | `tiltKp`, `tiltKi`, `tiltKd`, `speedKp`, `speedKi`, `speedKd` in `0..=1` | Validate and queue a `BENCH_TUNE_CMD` apply repeated over three control periods; return the snapshot |
+| `POST /api/bench/tune/off` | none | Queue three `BENCH_TUNE_CMD` off frames and return the snapshot |
+
+The Settings **Bench** card refreshes the motor demand at 10 Hz only while its
+hold control is down and releases it on pointer release, blur, hidden view,
+navigation away, STOP, disarm, sleep or logout. The service also expires a
+demand whose last refresh is older than `[bench] motor_hold_ms`, queues an off
+burst, and clears it on leaving `IDLE`, authority, sleep or link loss.
 
 Golden vector (version 2, SETPOINT, flags 0, seq 1, timestamp 0, empty payload):
 
@@ -656,9 +689,10 @@ is not cancelled by an idle transmitter while the console holds authority.
 Every balance session starts with both wheel commands held at zero for
 `[control] arm_settle_ms`: the mainboard enables its bridges only while both
 commanded speeds are below 50 units, so moving straight from `IDLE` to a live
-command would leave the motors disabled. The firmware does not request an auto
-home capture when the settle ends. Leaving `BALANCE` clears the controller
-state so a later session cannot inherit accumulated integral.
+command would leave the motors disabled. As soon as the settle ends, the
+firmware requests one auto home capture for that armed session. Leaving
+`BALANCE` clears the controller state so a later session cannot inherit
+accumulated integral.
 
 `MOTOR` is a bench-only open-loop test, not arming: it is refused unless the
 firmware is `IDLE`, operator consent is on, an IMU sample newer than

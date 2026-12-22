@@ -6,7 +6,7 @@ fact owner. Pins, bytes, numbers and safety rules stay in the files listed in
 [Where settings live](#where-settings-live) and in the repository
 [single-source-of-truth table](../README.md#single-source-of-truth).
 
-**Current state (updated 2026-12-19).** The robot balances and drives on the
+**Current state (updated 2026-12-22).** The robot balances and drives on the
 bench. The STM32F103 tree builds, is flashed and read-back-verified, and runs the
 patched `SPD_MODE` build with tank steering; its serial link, wheel feedback and
 non-blocking enable cue all work on the bench. The Pico `core/` and `fw/codec/`
@@ -14,12 +14,17 @@ host tests are green, `xbot-fw` cross-builds, and the ELF was written over SWD
 and verified against flash. The console smoke test passes:
 `PING`, `STATUS`, every telemetry section and the arm rejections. Console arming
 is implemented, and each session starts with `arm_settle_ms` of zero wheel
-command. A settled hold keeps the chassis inside 1.3° rms and averages 19/1000
-command; the console joystick drives it forward, backward and in both turn
-directions without a fall. The radio is bound and drives the robot on the bench
-with the transmitter as the arming source; the transmitter failsafe is verified.
-The angle loop is a PI with `tilt_kd = 0.001`; the outer speed loop is
-proportional (`speed_kp = 0.006`, `speed_ki = 0`); §9 records why. A TI
+command; the earlier settled-hold bench point kept the chassis inside 1.3° rms
+and averaged 19/1000 command. The console joystick drives it forward, backward
+and in both turn directions without a fall. The radio is bound and drives the
+robot on the bench with the transmitter as the arming source; the transmitter
+failsafe is verified. The 2026-12-22 60 rpm point drives stably forward and
+reverse on smooth linoleum/laminate, with a gentle ~1.15 Hz standstill sway
+remaining; see [`docs/tuning-log.md`](tuning-log.md) for the trial record and
+resync checklist. The angle loop is a PI with `tilt_kd = 0.0006`; the outer
+speed loop is proportional (`speed_kp = 0.01`, `speed_ki = 0`), rolled back to
+the pre-19.12 baseline after the 0.006/80 rpm, slew-limit and speed-error-clamp
+experiments made the chassis jerk; §9 records why. A TI
 BQ34Z100-G1 pack gauge on Pi I2C1
 (`0x55`) is configured for 10s2p and sealed; its divider and shunt are
 calibrated, and the mission service shows live voltage, current, SOC,
@@ -77,6 +82,7 @@ in [`firmware/stm32f103/SOURCES.md`](../firmware/stm32f103/SOURCES.md).
 - [`docs/safety.md`](safety.md) — state machine, watchdog chain, fault severity, bench rules.
 - [`docs/wiring.md`](wiring.md) — every pin, cable, pad and voltage; both donor sideboards stay disconnected.
 - [`docs/hardware.md` §10](hardware.md#10-bench-checklist) — the bench checklist, in the order it must be done.
+- [`docs/tuning-log.md`](tuning-log.md) — control-gain history, rejected experiments, fixed working point and resynchronisation steps after a reboot/flash/deploy.
 
 Non-negotiables: wheels lifted, the pack disconnect within reach, no second
 ground path through USB, no powered run without explicit approval. Arming needs
@@ -246,6 +252,24 @@ This is an open-loop check of wiring, direction and feedback, not arming: it
 never runs the balance controller and never energises the motors outside
 `IDLE`.
 
+### Mission web bench (Raspberry Pi)
+
+The same `MOTOR` and `TUNE` functions are available without USB in the web
+Settings **Bench** card, over the mission UART and the authenticated mission
+service. The card shows the compiled bench speed limit, hold/settle times and
+the six compiled `[control]` defaults. Enter throttle and steer in `-1..1` and
+hold **Hold to run**; the page refreshes the open-loop demand at 10 Hz only
+while the control is down and sends **MOTOR OFF** on release, blur, hidden
+view, leaving Settings, STOP, disarm, sleep or logout. The Pico still enforces
+IDLE-only, fresh IMU/mainboard, tilt limit, settle time and hold timeout, and
+never feeds the demand into the balance controller.
+
+For `TUNE`, edit the six gain fields, press **Apply gains**, and arm; the gains
+apply at the next ARM and stay until **Restore compiled** or a Pico reboot.
+The service repeats each change over three 50 ms control periods and logs it.
+The mission protocol frames, payloads and endpoints are owned by
+[`docs/protocol.md`](protocol.md#mission-bench-commands).
+
 ### Console arm (bench, before the radio)
 
 Once `[control]` carries gains and a home pitch is recorded — compiled in
@@ -384,12 +408,12 @@ step 5 records why the integral is zero.
      `Calibrate manual home`. The card shows the current trim, the compiled
      `robot.toml` baseline and their deviation; the captured value lasts until
      the Pico reboots.
-   - **Automatic capture after ARM is disabled.** Arming leaves the effective
-     trim unchanged, so request manual home again or restore the compiled
-     baseline if it is wrong. An explicit auto capture request while balancing
-     still averages only the passes with less than 5 % wheel correction and a
-     slow pitch rate, and rejects a window with fewer than 10 such samples. It
-     cannot replace manual home when the compiled trim is far off.
+   - **Web console, auto.** There is no mode selector: after every accepted arm
+     enters `BALANCE`, the firmware waits for `arm_settle_ms` and requests one
+     automatic capture for that session. It averages only the passes with less
+     than 5 % wheel correction and a slow pitch rate, and rejects a window with
+     fewer than 10 such samples. This fine-tunes a working home; it cannot
+     replace manual home when the compiled trim is far off.
    - **Back to the compiled value.** Press `Restore robot.toml trim` under
      `Manual home calibration` while in `IDLE` with the motors off. This drops
      the RAM capture without a reboot, which is the quickest way out of a bad
@@ -433,12 +457,14 @@ step 5 records why the integral is zero.
    command. The angle loop is therefore a PI, not a PID: stability requires
    `V·tilt_ki > g`, with `V` the wheel speed at full command (~3.45 m/s at
    400 rpm), so `tilt_ki` must exceed about `0.05` per degree. `[control]`
-   carries `tilt_kp = 0.012`, `tilt_ki = 0.06`, `tilt_kd = 0.001`; a pitch-rate
+   carries `tilt_kp = 0.012`, `tilt_ki = 0.07`, `tilt_kd = 0.0006`; a pitch-rate
    gain divides the effective stiffness by `1 + V·tilt_kd/h` and the reference
-   0.014 (and the later 0.004) limit-cycled the chassis at ~6 Hz, while 0.001
-   damps the ~1.6 Hz sway the loop delay leaves behind: a settled 30 s hold
-   holds 1.3 degrees rms and averages 19/1000 command, against 4.0 degrees and
-   44/1000 before. The outer loop uses `speed_kp = 0.006` with `speed_ki = 0`
+   0.014 (and the later 0.004) limit-cycled the chassis at ~6 Hz. Bench runs on
+   2026-12-22 showed `tilt_ki = 0.07` reduced the low-speed ~5.5 Hz
+   pitch/speed chatter left by 0.06, and `tilt_kd = 0.0006` damped the residual
+   ~1.6 Hz sway: 0.0005 still swayed on reverse and at standstill, while
+   0.00025 swung the chassis ±20° at 1.6 Hz even at zero throttle. The outer
+   loop uses `speed_kp = 0.01` with `speed_ki = 0`
    and `speed_kd = 0`: the reference measures forward speed as
    `(speedR - speedL)/20` and then normalises by 100, i.e. `v_rpm/1000`, so the
    reference constants divide by 1000. The loop is P-only on purpose: on the
@@ -446,9 +472,10 @@ step 5 records why the integral is zero.
    the stored lean as a surge the moment the stick centred, and the mainboard
    speed estimate is quantised to whole rpm. Without it the lean is bounded by
    `speed_kp × drive_speed_limit_rpm` and centring the stick commands the
-   braking lean at once. The speed error is clamped to ±`drive_speed_limit_rpm`
-   before the gain, so braking from full speed or reversing on the move asks
-   for the same 4.8° lean as a full-stick launch instead of nearly twice that.
+   braking lean at once. The 19–21.12 experiments (speed gain/cap changes,
+   carpet/standstill integrals, slew limiting and speed-error clamping) were
+   rolled back on 2026-12-21 to this baseline after persistent jerking; the
+   ToF gate is disabled for the bench runs.
    `speed_limit = 0.5` bounds the command to ten times
    the modelled recovery authority while a gain is still being proven;
    `drive_tilt_limit_deg = 10.0` matches `MAX_ANGLE_CONTROL`. The angle loop
@@ -458,10 +485,7 @@ step 5 records why the integral is zero.
    decimated hold fall in under a second. Raising `speed_kp` to 0.015 at the
    60 rpm cap made the outer loop hunt at full speed: the 9° full-stick demand
    was still being tracked by the angle loop when the speed error reversed, so
-   the wheel command surged forward and back. 0.006 keeps a 4.8° full-stick
-   authority with 80 rpm, slightly above the proven 4°, and lowers the
-   small-signal gain to 0.06° per rpm for phase margin; a zero-stick bench run
-   at 0.008/60 rolled and reversed with no stick input.
+   the wheel command surged forward and back.
    The first ARM in one bench run was accepted at +4.3° lean; the zero-wheel
    settle window let it tip to +6.1° before the loop started, and the first
    correction was a forward lurch. Arming now requires the chassis within
@@ -492,9 +516,9 @@ step 5 records why the integral is zero.
 It is recovery authority, not travel speed: the cap has to exceed what catching
 a lean needs, but it is also what bounds the loop's own excitation, so a run that
 pins the command should lower it rather than raise it. `[control]
-drive_speed_limit_rpm = 80.0` caps the requested speed at full stick (about
-0.69 m/s). The cap is also the drive gain: a full-stick error becomes
-`speed_kp × 80 = 0.48` of the lean range, i.e. 4.8°, so a smaller cap or gain
+drive_speed_limit_rpm = 60.0` caps the requested speed at full stick (about
+0.52 m/s). The cap is also the drive gain: a full-stick error becomes
+`speed_kp × 60 = 0.6` of the lean range, i.e. 6°, so a smaller cap or gain
 leaves the demand under the residual sway and the stick appears dead.
 The reference `MAX_ANGLE_CONTROL` was 10°; this robot uses
 `drive_tilt_limit_deg = 10.0`.
@@ -508,6 +532,22 @@ changed. Close the remaining items in
 The optional forward ToF has its own bring-up in
 [§10.3](hardware.md#103-forward-tof-bring-up); finish the throttle-sign check in
 §9 before trusting its gate in a powered run.
+
+Bench record 2026-12-22: after the 40 rpm cap held only about 0.15-0.20 m/s at
+full stick against floor drag, `drive_speed_limit_rpm` was raised to 60 and
+mission `0.1.49` was deployed. Matched-speed runs exposed ~5.5 Hz pitch/speed
+chatter at low speed (~14 rpm) and ~1.6 Hz sway. The final fixed point is
+`tilt_kp = 0.012`, `tilt_ki = 0.07`, `tilt_kd = 0.0006`, `speed_kp = 0.01`,
+`speed_ki = speed_kd = 0`; it is baked into `robot.toml` and the flashed Pico
+image and drove stably forward and reverse on smooth linoleum/laminate. The
+full trial record, rejected settings and the recovery/resync steps are in
+[`docs/tuning-log.md`](tuning-log.md).
+
+Bench record 2026-12-21: the Pico was flashed over SWD with the rolled-back
+control baseline (`tilt_kp = 0.012`, `speed_kp = 0.01`, `drive_speed_limit_rpm =
+40`, ToF gate disabled). Next bench step: run `Manual home calibration` in
+Settings → IMU calibration (BNO055) on the reassembled chassis, then check the
+armed hold and stick response.
 
 The bench record so far, on the rope with the tether short: a settled hold keeps
 the chassis inside 1.3° rms and averages 19/1000 command. With the speed loop

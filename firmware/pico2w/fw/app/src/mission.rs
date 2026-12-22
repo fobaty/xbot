@@ -9,25 +9,27 @@ use embassy_time::{Duration, Instant, Timer};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{
     decode_mission_block, encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM,
-    MISSION_FLAG_DISARM, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD,
-    TYPE_IMU_CALIBRATION, TYPE_RADIO, TYPE_RADIO_CHANNELS, TYPE_SETPOINT, TYPE_SLEEP,
-    TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF_GRID,
+    MISSION_FLAG_DISARM, TYPE_BENCH_MOTOR_CMD, TYPE_BENCH_TUNE_CMD, TYPE_DETAIL, TYPE_HOME,
+    TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_IMU_CALIBRATION, TYPE_RADIO, TYPE_RADIO_CHANNELS,
+    TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF_GRID,
 };
 use xbot_core::state::FaultCode;
 use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_8X8};
 use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
-    decode_home_command, decode_setpoint_payload, decode_sleep_command, encode_detail_payload,
-    encode_home_base_payload, encode_home_payload, encode_imu_calibration_payload,
-    encode_radio_channels_payload, encode_radio_payload, encode_sleep_payload,
-    encode_telemetry_payload, encode_tof_grid_payload, DetailSnapshot, HomeBaseSnapshot,
-    HomeCommand, HomeSnapshot, ImuCalibrationSnapshot, RadioChannelsSnapshot, RadioSnapshot,
-    TelemetrySnapshot, TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN,
-    HOME_PAYLOAD_LEN, IMU_CALIBRATION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN,
-    SLEEP_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_GRID_CHUNKS, TOF_GRID_PAYLOAD_LEN,
+    decode_bench_motor_command, decode_bench_tune_command, decode_home_command,
+    decode_setpoint_payload, decode_sleep_command, encode_detail_payload, encode_home_base_payload,
+    encode_home_payload, encode_imu_calibration_payload, encode_radio_channels_payload,
+    encode_radio_payload, encode_sleep_payload, encode_telemetry_payload, encode_tof_grid_payload,
+    BenchMotorCommand, BenchTuneCommand, DetailSnapshot, HomeBaseSnapshot, HomeCommand,
+    HomeSnapshot, ImuCalibrationSnapshot, RadioChannelsSnapshot, RadioSnapshot, TelemetrySnapshot,
+    TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
+    IMU_CALIBRATION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN, SLEEP_PAYLOAD_LEN,
+    TELEMETRY_PAYLOAD_LEN, TOF_GRID_CHUNKS, TOF_GRID_PAYLOAD_LEN,
 };
 
 use crate::shared::{HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
+use crate::{xinfo, xwarn};
 
 const ENCODED_CAPACITY: usize = 128;
 const SCRATCH_CAPACITY: usize = 64;
@@ -111,6 +113,74 @@ pub async fn mission_rx(
                             }
                             Ok(false) => {
                                 RUNTIME.lock().await.exit_sleep();
+                            }
+                            Err(_) => {
+                                RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                            }
+                        }
+                    }
+                    Ok(frame) if frame.header.kind == TYPE_BENCH_MOTOR_CMD => {
+                        match decode_bench_motor_command(frame.payload) {
+                            Ok(BenchMotorCommand::Apply { throttle, steer }) => {
+                                let outcome = {
+                                    let mut runtime = RUNTIME.lock().await;
+                                    // The authenticated mission service is the
+                                    // same trusted authority path as mission ARM;
+                                    // the Pico still enforces IDLE, fresh sensors,
+                                    // tilt limit and the hold timeout.
+                                    runtime.accept_motor_test(throttle, steer, true, &config)
+                                };
+                                match outcome {
+                                    Ok(()) => xinfo!("mission bench motor {} {}", throttle, steer),
+                                    Err(rejection) => {
+                                        xwarn!("mission bench motor rejected: {:?}", rejection);
+                                    }
+                                }
+                            }
+                            Ok(BenchMotorCommand::Off) => {
+                                RUNTIME.lock().await.clear_motor_test();
+                                xinfo!("mission bench motor stopped");
+                            }
+                            Err(_) => {
+                                RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);
+                            }
+                        }
+                    }
+                    Ok(frame) if frame.header.kind == TYPE_BENCH_TUNE_CMD => {
+                        match decode_bench_tune_command(frame.payload) {
+                            Ok(BenchTuneCommand::Apply(gains)) => {
+                                let outcome = {
+                                    let mut runtime = RUNTIME.lock().await;
+                                    runtime.accept_tune(
+                                        gains.tilt_kp,
+                                        gains.tilt_ki,
+                                        gains.tilt_kd,
+                                        gains.speed_kp,
+                                        gains.speed_ki,
+                                        gains.speed_kd,
+                                        true,
+                                    )
+                                };
+                                match outcome {
+                                    Ok(()) => {
+                                        xinfo!(
+                                            "mission tune {} {} {} / {} {} {}",
+                                            gains.tilt_kp,
+                                            gains.tilt_ki,
+                                            gains.tilt_kd,
+                                            gains.speed_kp,
+                                            gains.speed_ki,
+                                            gains.speed_kd
+                                        );
+                                    }
+                                    Err(rejection) => {
+                                        xwarn!("mission tune rejected: {:?}", rejection);
+                                    }
+                                }
+                            }
+                            Ok(BenchTuneCommand::Off) => {
+                                RUNTIME.lock().await.clear_tune();
+                                xinfo!("mission tune cleared");
                             }
                             Err(_) => {
                                 RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);

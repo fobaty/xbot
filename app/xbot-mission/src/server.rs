@@ -23,7 +23,7 @@ use serde::{Deserialize, Serialize};
 use crate::audio::AudioError;
 use crate::camera::{Camera, CameraError};
 use crate::network;
-use crate::protocol::HomeMode;
+use crate::protocol::{BenchGains, HomeMode};
 use crate::state::{ControlError, MissionState};
 use crate::swd;
 use crate::tls::TlsPaths;
@@ -78,6 +78,10 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/home/calibrate", post(calibrate_home))
         .route("/api/home/restore", post(restore_home))
         .route("/api/stop", post(stop))
+        .route("/api/bench/motor", post(bench_motor))
+        .route("/api/bench/motor/off", post(bench_motor_off))
+        .route("/api/bench/tune", post(bench_tune))
+        .route("/api/bench/tune/off", post(bench_tune_off))
         .route("/api/tick", post(tick))
         .route("/api/nav/goal", post(nav_goal))
         .route("/api/nav/stop", post(nav_stop))
@@ -1261,6 +1265,81 @@ async fn restore_home(State(state): State<Arc<MissionState>>, headers: HeaderMap
     }
 }
 
+#[derive(Deserialize)]
+struct BenchMotorRequest {
+    throttle: f32,
+    steer: f32,
+}
+
+/// Refreshes the open-loop bench demand. The page repeats this at 10 Hz while
+/// the hold button is down; the Pico expires the demand after its own timeout,
+/// so a dropped connection or tab never leaves the wheels driven.
+async fn bench_motor(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<BenchMotorRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state
+        .request_bench_motor(Instant::now(), request.throttle, request.steer)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => api_error(status_for(error), error.message()),
+    }
+}
+
+async fn bench_motor_off(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    state.clear_bench_motor(Instant::now()).await;
+    Json(state.snapshot(Instant::now()).await).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct BenchTuneRequest {
+    tilt_kp: f32,
+    tilt_ki: f32,
+    tilt_kd: f32,
+    speed_kp: f32,
+    speed_ki: f32,
+    speed_kd: f32,
+}
+
+async fn bench_tune(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<BenchTuneRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    let gains = BenchGains {
+        tilt_kp: request.tilt_kp,
+        tilt_ki: request.tilt_ki,
+        tilt_kd: request.tilt_kd,
+        speed_kp: request.speed_kp,
+        speed_ki: request.speed_ki,
+        speed_kd: request.speed_kd,
+    };
+    match state.request_bench_tune(Instant::now(), gains).await {
+        Ok(()) => Json(state.snapshot(Instant::now()).await).into_response(),
+        Err(error) => api_error(status_for(error), error.message()),
+    }
+}
+
+async fn bench_tune_off(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    state.clear_bench_tune(Instant::now()).await;
+    Json(state.snapshot(Instant::now()).await).into_response()
+}
+
 async fn stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
     if !authenticated(&state, &headers).await {
         return api_error(StatusCode::UNAUTHORIZED, "login required");
@@ -1487,8 +1566,11 @@ fn status_for(error: ControlError) -> StatusCode {
         | ControlError::NavigationActive
         | ControlError::NavigationIdle
         | ControlError::Sleeping
-        | ControlError::NotStill => StatusCode::CONFLICT,
-        ControlError::OutOfRange => StatusCode::BAD_REQUEST,
+        | ControlError::NotStill
+        | ControlError::BenchNotIdle => StatusCode::CONFLICT,
+        ControlError::OutOfRange
+        | ControlError::BenchOutOfRange
+        | ControlError::BenchInvalidGains => StatusCode::BAD_REQUEST,
         ControlError::NavigationOff => StatusCode::NOT_IMPLEMENTED,
     }
 }
@@ -1543,4 +1625,58 @@ pub async fn bind(
         .handle(handle)
         .serve(router(state).into_make_service_with_connect_info::<SocketAddr>())
         .await
+}
+
+#[cfg(test)]
+mod bench_tests {
+    use super::*;
+    use crate::state::ServiceOptions;
+
+    fn state() -> Arc<MissionState> {
+        MissionState::new(ServiceOptions {
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        })
+    }
+
+    #[tokio::test]
+    async fn bench_endpoints_need_a_session() {
+        let state = state();
+        let unauthorized = [
+            bench_motor(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(BenchMotorRequest {
+                    throttle: 0.1,
+                    steer: 0.0,
+                }),
+            )
+            .await,
+            bench_motor_off(State(state.clone()), HeaderMap::new()).await,
+            bench_tune(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(BenchTuneRequest {
+                    tilt_kp: 0.012,
+                    tilt_ki: 0.06,
+                    tilt_kd: 0.001,
+                    speed_kp: 0.01,
+                    speed_ki: 0.0,
+                    speed_kd: 0.0,
+                }),
+            )
+            .await,
+            bench_tune_off(State(state.clone()), HeaderMap::new()).await,
+        ];
+        for response in unauthorized {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+    }
 }

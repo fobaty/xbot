@@ -15,16 +15,16 @@ use embassy_usb::class::cdc_acm::CdcAcmClass;
 use embassy_usb::driver::EndpointError;
 use heapless::{String, Vec as HeaplessVec};
 use xbot_core::config::RobotConfig;
-use xbot_core::control::{SpeedBalanceConfig, SpeedBalanceController};
 use xbot_core::error::CoreError;
 use xbot_core::state::State;
 use xbot_fw_codec::console::{
     parse_console, ConsoleCommand, LedOverride, SECTION_CORE, SECTION_IMU, SECTION_MB,
 };
 
-use crate::config::{gains_present, BALANCE_CONFIG};
+use crate::config::gains_present;
 use crate::shared::{
-    now_ms, with_logs, LogRing, MotorRejection, SetpointRejection, LOG_CAPACITY, RUNTIME,
+    now_ms, with_logs, LogRing, MotorRejection, SetpointRejection, TuneRejection, LOG_CAPACITY,
+    RUNTIME,
 };
 use crate::{xdebug, xerror, xinfo, xwarn};
 use xbot_core::arm::ArmRejection;
@@ -330,10 +330,11 @@ async fn handle_line(
             let _ = answer.push_str(led_override_label(override_colour));
         }
         Ok(ConsoleCommand::Motor { throttle, steer }) => {
-            let outcome = RUNTIME
-                .lock()
-                .await
-                .accept_motor_test(throttle, steer, config);
+            let outcome = {
+                let mut runtime = RUNTIME.lock().await;
+                let consent = runtime.operator_enabled;
+                runtime.accept_motor_test(throttle, steer, consent, config)
+            };
             match outcome {
                 Ok(()) => {
                     xinfo!("bench motor demand {} {}", throttle, steer);
@@ -362,45 +363,31 @@ async fn handle_line(
             speed_ki,
             speed_kd,
         }) => {
-            let mut runtime = RUNTIME.lock().await;
-            if !runtime.operator_enabled {
-                drop(runtime);
-                xwarn!("console tune rejected: no operator consent");
-                let _ = answer.push_str("REJECTED: operator consent required");
-            } else if let Some(base) = runtime.tune.or(BALANCE_CONFIG) {
-                let gains = SpeedBalanceConfig {
-                    tilt_kp,
-                    tilt_ki,
-                    tilt_kd,
-                    speed_kp,
-                    speed_ki,
-                    speed_kd,
-                    ..base
-                };
-                match SpeedBalanceController::new(gains) {
-                    Ok(_) => {
-                        runtime.set_tune(gains);
-                        drop(runtime);
-                        xinfo!(
-                            "console tune {} {} {} / {} {} {}",
-                            tilt_kp,
-                            tilt_ki,
-                            tilt_kd,
-                            speed_kp,
-                            speed_ki,
-                            speed_kd
-                        );
-                        let _ = answer.push_str("OK");
-                    }
-                    Err(_) => {
-                        drop(runtime);
-                        xwarn!("console tune rejected: invalid gains");
-                        let _ = answer.push_str("REJECTED: invalid gains");
-                    }
+            let outcome = {
+                let mut runtime = RUNTIME.lock().await;
+                let consent = runtime.operator_enabled;
+                runtime.accept_tune(
+                    tilt_kp, tilt_ki, tilt_kd, speed_kp, speed_ki, speed_kd, consent,
+                )
+            };
+            match outcome {
+                Ok(()) => {
+                    xinfo!(
+                        "console tune {} {} {} / {} {} {}",
+                        tilt_kp,
+                        tilt_ki,
+                        tilt_kd,
+                        speed_kp,
+                        speed_ki,
+                        speed_kd
+                    );
+                    let _ = answer.push_str("OK");
                 }
-            } else {
-                drop(runtime);
-                let _ = answer.push_str("REJECTED: no compiled gains");
+                Err(rejection) => {
+                    xwarn!("console tune rejected: {}", tune_rejection(rejection));
+                    let _ = answer.push_str("REJECTED: ");
+                    let _ = answer.push_str(tune_rejection(rejection));
+                }
             }
         }
         Ok(ConsoleCommand::TuneOff) => {
@@ -624,11 +611,23 @@ fn led_override_label(override_colour: Option<LedOverride>) -> &'static str {
 fn motor_rejection(rejection: MotorRejection) -> &'static str {
     match rejection {
         MotorRejection::NotIdle => "bench motor test requires IDLE",
+        MotorRejection::Sleeping => "sleep mode is active",
         MotorRejection::NoConsent => "operator consent required",
         MotorRejection::ImuStale => "imu data stale",
         MotorRejection::TiltLimit => "tilt outside bench limit",
         MotorRejection::MainboardStale => "mainboard data stale",
         MotorRejection::OutOfRange => "motor demand must be within -1..=1",
+    }
+}
+
+/// Console reply text for a refused bench gain override.
+fn tune_rejection(rejection: TuneRejection) -> &'static str {
+    match rejection {
+        TuneRejection::NotIdle => "bench tune requires IDLE",
+        TuneRejection::Sleeping => "sleep mode is active",
+        TuneRejection::NoConsent => "operator consent required",
+        TuneRejection::GainsAbsent => "no compiled gains",
+        TuneRejection::InvalidGains => "invalid gains",
     }
 }
 

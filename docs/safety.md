@@ -66,11 +66,11 @@ Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
 `BALANCE` and keeps only the samples where both wheel commands stay below 5 % of
 full scale and the pitch rate below 8 °/s, so it records the stance the
 controller already balances with almost no correction; fewer than 10 such
-samples is a rejection. Arming does not start an automatic capture, so the
-effective trim stays at the last manual capture or compiled baseline until the
-operator requests one. Neither mode overrides the tilt
-limit, and an arm, disarm, tilt cutoff, E-stop or watchdog event cancels a
-capture in progress.
+samples is a rejection. Every accepted arm runs one automatic auto capture
+after `arm_settle_ms`, so the effective trim updates while balancing without
+waiting on a heartbeat or a web click. Neither mode overrides the tilt limit,
+and an arm, disarm, tilt cutoff, E-stop or watchdog event cancels a capture in
+progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command
@@ -230,11 +230,16 @@ indicator code timings are patterns, not limits, so they stay fixed in
 - A console-armed run keeps USB attached for the heartbeat, so it must not add a
   second ground path: use a USB isolator or a battery-powered host with no
   charger connected.
-- The open-loop `MOTOR` test is the only way the console energises the motors
-  while disarmed. It runs only in `IDLE`, only with `OPERATOR ON`, holds for at
-  most `motor_hold_ms` without a refresh, stops on `MOTOR OFF`/`OPERATOR
-  OFF`/leaving `IDLE`/disconnect, and its demand is capped by `[bench]
-  motor_speed_limit`. It never feeds the balance controller.
+- The open-loop `MOTOR` test is the only way the console or the mission web
+  page energises the motors while disarmed. It runs only in `IDLE`, only with
+  console `OPERATOR ON` or an authenticated mission session, holds for at most
+  `motor_hold_ms` without a refresh, stops on `MOTOR OFF`/`OPERATOR
+  OFF`/leaving `IDLE`/disconnect/link loss, and its demand is capped by
+  `[bench] motor_speed_limit`. The mission page's hold control is a deadman:
+  it releases on pointer loss, blur, hidden view or navigation away. `TUNE`
+  only replaces the six balance gains for the next ARM and takes effect only
+  in `IDLE`; it does not bypass any arm guard. Neither test feeds the balance
+  controller while disarmed.
 - Connect or disconnect the XR1 only with the robot powered down. Hot-plugging
   the receiver glitches the STM32 link: an observed plug with the robot armed
   produced a `mainboard_link_lost` gap, latched `FAULT` and dropped the SWD

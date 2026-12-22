@@ -36,6 +36,10 @@ pub const TYPE_SLEEP: u8 = 0x0C;
 pub const TYPE_IMU_CALIBRATION: u8 = 0x0D;
 /// Chunked 8×8 forward ToF snapshot and the gate decision.
 pub const TYPE_TOF_GRID: u8 = 0x0E;
+/// Host request to run or stop the open-loop bench motor test.
+pub const TYPE_BENCH_MOTOR_CMD: u8 = 0x0F;
+/// Host request to install or clear the bench gain override.
+pub const TYPE_BENCH_TUNE_CMD: u8 = 0x10;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.

@@ -263,6 +263,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | Document | Contents |
 |---|---|
 | [`docs/getting-started.md`](docs/getting-started.md) | Tools, current status, bring-up runbook |
+| [`docs/tuning-log.md`](docs/tuning-log.md) | Control tuning history, rejected trials, fixed gains and resync steps |
 | [`docs/hardware.md`](docs/hardware.md) | Donor hardware, added parts, interfaces, bench checklist |
 | [`docs/wiring.md`](docs/wiring.md) | Single cross-board pin/cable table |
 | [`docs/bom.md`](docs/bom.md) | Part counts and owned parts |

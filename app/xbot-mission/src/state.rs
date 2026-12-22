@@ -30,9 +30,9 @@ use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::gauge;
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
-    Detail, HomeBaseStatus, HomeMode, HomeStatus, ImuCalibration, RadioChannels, RadioLink,
-    Telemetry, TofFrame, TofGridChunk, TofGridReassembler, TofZone, AUTHORITY_CONSOLE,
-    AUTHORITY_MISSION, AUTHORITY_RADIO,
+    BenchGains, BenchMotorCommand, BenchTuneCommand, Detail, HomeBaseStatus, HomeMode, HomeStatus,
+    ImuCalibration, RadioChannels, RadioLink, Telemetry, TofFrame, TofGridChunk,
+    TofGridReassembler, TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
 };
 use crate::record::{telemetry_decimation, Recorder, SampleFields};
 use crate::runlog::{RunInfo, RunLog};
@@ -54,6 +54,12 @@ const HOME_COMMAND_REPEAT: u8 = 3;
 /// Sleep commands repeat like a home command: one lost frame must not leave
 /// the page and the Pico disagreeing about whether the robot is awake.
 const SLEEP_COMMAND_REPEAT: u8 = 3;
+/// A released bench motor demand and a tune command repeat a few times so one
+/// lost UART frame cannot leave the Pico holding the old demand or gains.
+const BENCH_COMMAND_REPEAT: u8 = 3;
+/// The page refreshes a held bench demand at 10 Hz; stop repeating well before
+/// the Pico's own hold timeout would drop it so the service controls release.
+const BENCH_REFRESH_TIMEOUT: Duration = Duration::from_millis(BENCH_HOLD_MS);
 /// A sleep request that is not confirmed within this window is treated as
 /// failed, so a Pico reboot cannot leave the page waiting forever.
 const SLEEP_CONFIRM_GRACE: Duration = Duration::from_secs(2);
@@ -95,6 +101,12 @@ pub enum ControlError {
     Sleeping,
     /// Sleep was requested while the chassis still balances or holds authority.
     NotStill,
+    /// The bench test requires IDLE with no arm authority.
+    BenchNotIdle,
+    /// A bench motor demand was outside -1..=1 or not finite.
+    BenchOutOfRange,
+    /// A bench gain set was outside 0..=1 or not finite.
+    BenchInvalidGains,
 }
 
 impl ControlError {
@@ -111,6 +123,9 @@ impl ControlError {
             Self::NavigationIdle => "no navigation goal is engaged",
             Self::Sleeping => "robot is asleep; wake it before arming",
             Self::NotStill => "sleep requires a disarmed, still robot",
+            Self::BenchNotIdle => "bench test requires IDLE with no arm authority",
+            Self::BenchOutOfRange => "bench demand must be within -1..=1",
+            Self::BenchInvalidGains => "bench gains must be finite and within 0..=1",
         }
     }
 }
@@ -142,6 +157,13 @@ struct LinkStatus {
 }
 
 #[derive(Clone, Copy, Debug)]
+struct BenchDemand {
+    throttle: f32,
+    steer: f32,
+    at: Instant,
+}
+
+#[derive(Clone, Copy, Debug)]
 struct ControlState {
     throttle: f32,
     steer: f32,
@@ -169,6 +191,14 @@ struct ControlState {
     /// Sleep state requested by the page, repeated like a home command.
     sleep_request: Option<bool>,
     sleep_repeat: u8,
+    /// Bench open-loop demand refreshed by the page; `None` unless held.
+    bench_motor: Option<BenchDemand>,
+    /// Pending BENCH_MOTOR_OFF frames after release, expiry or a state change.
+    bench_motor_off: u8,
+    /// Pending tune command repeated like a home request.
+    bench_tune_pending: Option<(BenchTuneCommand, u8)>,
+    /// Last tune override requested from the page, for the settings card.
+    bench_tune_active: Option<BenchGains>,
     /// Accepted ticks and the widest gap between them since this ARM. The
     /// browser cannot report a gap it never saw because the request aborted
     /// before reaching the Pi, so the server keeps its own copy for the page.
@@ -222,6 +252,10 @@ impl ControlState {
             home_repeat: 0,
             sleep_request: None,
             sleep_repeat: 0,
+            bench_motor: None,
+            bench_motor_off: 0,
+            bench_tune_pending: None,
+            bench_tune_active: None,
             ticks: 0,
             tick_gap_max_ms: 0,
         }
@@ -305,6 +339,70 @@ impl ControlState {
     fn clear_sleep_request(&mut self) {
         self.sleep_request = None;
         self.sleep_repeat = 0;
+    }
+
+    fn request_bench_motor(&mut self, now: Instant, throttle: f32, steer: f32) {
+        self.bench_motor = Some(BenchDemand {
+            throttle,
+            steer,
+            at: now,
+        });
+        self.bench_motor_off = 0;
+    }
+
+    /// Drops a live demand and schedules the bounded OFF burst. A demand that
+    /// was already absent does not queue redundant frames.
+    fn clear_bench_motor(&mut self) {
+        if self.bench_motor.take().is_some() {
+            self.bench_motor_off = BENCH_COMMAND_REPEAT;
+        }
+    }
+
+    fn next_bench_motor(&mut self, now: Instant) -> Option<BenchMotorCommand> {
+        if let Some(demand) = self.bench_motor {
+            if now.saturating_duration_since(demand.at) <= BENCH_REFRESH_TIMEOUT {
+                return Some(BenchMotorCommand::Apply {
+                    throttle: demand.throttle,
+                    steer: demand.steer,
+                });
+            }
+            self.bench_motor = None;
+            self.bench_motor_off = BENCH_COMMAND_REPEAT;
+        }
+        if self.bench_motor_off > 0 {
+            self.bench_motor_off -= 1;
+            return Some(BenchMotorCommand::Off);
+        }
+        None
+    }
+
+    fn request_bench_tune(&mut self, command: BenchTuneCommand) {
+        self.bench_tune_pending = Some((command, BENCH_COMMAND_REPEAT));
+        if let BenchTuneCommand::Apply(gains) = command {
+            self.bench_tune_active = Some(gains);
+        } else {
+            self.bench_tune_active = None;
+        }
+    }
+
+    fn next_bench_tune(&mut self) -> Option<BenchTuneCommand> {
+        let (command, repeat) = self.bench_tune_pending?;
+        if repeat == 0 {
+            self.bench_tune_pending = None;
+            return None;
+        }
+        if repeat == 1 {
+            self.bench_tune_pending = None;
+        } else {
+            self.bench_tune_pending = Some((command, repeat - 1));
+        }
+        Some(command)
+    }
+
+    fn clear_bench_requests(&mut self) {
+        self.bench_motor = None;
+        self.bench_motor_off = 0;
+        self.bench_tune_pending = None;
     }
 }
 
@@ -728,6 +826,7 @@ impl Inner {
                 return Err(ControlError::NotStill);
             }
             if !self.sleep_active(now) {
+                self.control.clear_bench_motor();
                 self.disarm(now);
                 self.control.request_sleep(true);
                 self.sleep_requested_at = Some(now);
@@ -751,12 +850,121 @@ impl Inner {
         self.control.next_sleep_command()
     }
 
+    /// Validates a bench demand from the authenticated mission service. The
+    /// Pico re-checks the same guards; this refuses early so the page never
+    /// shows a hold that the robot will reject.
+    fn request_bench_motor(
+        &mut self,
+        now: Instant,
+        throttle: f32,
+        steer: f32,
+    ) -> Result<(), ControlError> {
+        if !self.link.open {
+            return Err(ControlError::LinkDown);
+        }
+        if self.sleep_active(now) {
+            return Err(ControlError::Sleeping);
+        }
+        if !self.telemetry_fresh(now) {
+            return Err(ControlError::TelemetryStale);
+        }
+        let idle = self.telemetry.is_some_and(|telemetry| {
+            telemetry.state == State::Idle.tag()
+                && telemetry.authority == 0
+                && !telemetry.mission_armed()
+        });
+        if !idle || self.control.arm_requested || self.control.disarm_pending {
+            return Err(ControlError::BenchNotIdle);
+        }
+        if !throttle.is_finite()
+            || !steer.is_finite()
+            || !(-1.0..=1.0).contains(&throttle)
+            || !(-1.0..=1.0).contains(&steer)
+        {
+            return Err(ControlError::BenchOutOfRange);
+        }
+        let starting = self.control.bench_motor.is_none();
+        self.control.request_bench_motor(now, throttle, steer);
+        if starting {
+            self.record_event(
+                now,
+                "warn",
+                format!("bench motor demand throttle {throttle:+.2}, steer {steer:+.2}"),
+            );
+        }
+        Ok(())
+    }
+
+    fn clear_bench_motor(&mut self) {
+        self.control.clear_bench_motor();
+    }
+
+    fn take_bench_motor_command(&mut self, now: Instant) -> Option<BenchMotorCommand> {
+        let had_demand = self.control.bench_motor.is_some();
+        let command = self.control.next_bench_motor(now);
+        if had_demand
+            && self.control.bench_motor.is_none()
+            && matches!(command, Some(BenchMotorCommand::Off))
+        {
+            self.record_event(now, "warn", "bench motor demand expired or released");
+        }
+        command
+    }
+
+    /// Installs a bench gain override. Tune changes take effect at the next
+    /// arm; the Pico keeps the current session's controller untouched and
+    /// rejects the frame outside IDLE.
+    fn request_bench_tune(&mut self, now: Instant, gains: BenchGains) -> Result<(), ControlError> {
+        if gains.validate().is_err() {
+            return Err(ControlError::BenchInvalidGains);
+        }
+        if !self.link.open {
+            return Err(ControlError::LinkDown);
+        }
+        if self.sleep_active(now) {
+            return Err(ControlError::Sleeping);
+        }
+        if !self.telemetry_fresh(now) {
+            return Err(ControlError::TelemetryStale);
+        }
+        let idle = self.telemetry.is_some_and(|telemetry| {
+            telemetry.state == State::Idle.tag()
+                && telemetry.authority == 0
+                && !telemetry.mission_armed()
+        });
+        if !idle || self.control.arm_requested || self.control.disarm_pending {
+            return Err(ControlError::BenchNotIdle);
+        }
+        self.control
+            .request_bench_tune(BenchTuneCommand::Apply(gains));
+        let values = gains.values();
+        self.record_event(
+            now,
+            "warn",
+            format!(
+                "bench tune tilt {} {} {} / speed {} {} {} (next ARM)",
+                values[0], values[1], values[2], values[3], values[4], values[5]
+            ),
+        );
+        Ok(())
+    }
+
+    fn clear_bench_tune(&mut self, now: Instant) {
+        self.control.request_bench_tune(BenchTuneCommand::Off);
+        self.record_event(now, "info", "bench tune cleared: compiled gains restored");
+    }
+
+    fn take_bench_tune_command(&mut self) -> Option<BenchTuneCommand> {
+        self.control.next_bench_tune()
+    }
+
     fn update_sleep(&mut self, now: Instant, sleeping: bool) {
         let previous = self.sleep_confirmed.map(|(sleeping, _)| sleeping);
         self.sleep_confirmed = Some((sleeping, now));
         if sleeping {
             // Confirmed entry satisfies the page's request; the wake frame is
             // still on the wire and must not be repeated.
+            self.control.clear_bench_motor();
             self.sleep_requested_at = None;
             if previous != Some(true) {
                 self.release_arm(now, "Pico entered sleep: web arm released");
@@ -781,6 +989,7 @@ impl Inner {
     }
 
     fn disarm(&mut self, now: Instant) {
+        self.control.clear_bench_motor();
         self.control.arm_requested = false;
         self.control.arm_requested_at = None;
         self.control.last_tick_at = None;
@@ -793,6 +1002,7 @@ impl Inner {
     }
 
     fn stop(&mut self, now: Instant) {
+        self.control.clear_bench_motor();
         self.control.arm_requested = false;
         self.control.arm_requested_at = None;
         self.control.last_tick_at = None;
@@ -1066,6 +1276,9 @@ impl Inner {
             );
         }
         self.update_fault_window(now, telemetry.faults);
+        if telemetry.state != State::Idle.tag() || telemetry.authority != 0 {
+            self.control.clear_bench_motor();
+        }
         let now_armed = telemetry.mission_armed();
         if self.mission_was_armed && !now_armed {
             // A drop we did not ask for: the mission still held the heartbeat,
@@ -1345,6 +1558,32 @@ impl Inner {
         }
     }
 
+    fn bench_snapshot(&self, now: Instant) -> BenchInfo {
+        let demand = self
+            .control
+            .bench_motor
+            .filter(|demand| now.saturating_duration_since(demand.at) <= BENCH_REFRESH_TIMEOUT);
+        BenchInfo {
+            motor_active: demand.is_some(),
+            motor_throttle: demand.map_or(0.0, |demand| demand.throttle),
+            motor_steer: demand.map_or(0.0, |demand| demand.steer),
+            motor_age_ms: demand
+                .map(|demand| now.saturating_duration_since(demand.at).as_millis() as u64),
+            tune: self.control.bench_tune_active,
+            defaults: BenchGains {
+                tilt_kp: BENCH_DEFAULT_TILT_KP,
+                tilt_ki: BENCH_DEFAULT_TILT_KI,
+                tilt_kd: BENCH_DEFAULT_TILT_KD,
+                speed_kp: BENCH_DEFAULT_SPEED_KP,
+                speed_ki: BENCH_DEFAULT_SPEED_KI,
+                speed_kd: BENCH_DEFAULT_SPEED_KD,
+            },
+            speed_limit: BENCH_SPEED_LIMIT,
+            hold_ms: BENCH_HOLD_MS,
+            settle_ms: BENCH_SETTLE_MS,
+        }
+    }
+
     fn snapshot(&self, now: Instant, name: &str) -> Snapshot {
         let telemetry = self.telemetry.map(|telemetry| TelemetryInfo {
             state: telemetry.state,
@@ -1551,6 +1790,7 @@ impl Inner {
                     text: event.text.clone(),
                 })
                 .collect(),
+            bench: Some(self.bench_snapshot(now)),
             logging: LoggingInfo {
                 enabled: self.logger.enabled(),
                 directory: self
@@ -1746,6 +1986,46 @@ impl MissionState {
 
     pub async fn take_sleep_command(&self) -> Option<bool> {
         self.inner.write().await.take_sleep_command()
+    }
+
+    pub async fn request_bench_motor(
+        &self,
+        now: Instant,
+        throttle: f32,
+        steer: f32,
+    ) -> Result<(), ControlError> {
+        self.inner
+            .write()
+            .await
+            .request_bench_motor(now, throttle, steer)
+    }
+
+    pub async fn clear_bench_motor(&self, now: Instant) {
+        let mut inner = self.inner.write().await;
+        if inner.control.bench_motor.is_some() {
+            inner.record_event(now, "warn", "bench motor demand released");
+        }
+        inner.clear_bench_motor();
+    }
+
+    pub async fn take_bench_motor_command(&self, now: Instant) -> Option<BenchMotorCommand> {
+        self.inner.write().await.take_bench_motor_command(now)
+    }
+
+    pub async fn request_bench_tune(
+        &self,
+        now: Instant,
+        gains: BenchGains,
+    ) -> Result<(), ControlError> {
+        self.inner.write().await.request_bench_tune(now, gains)
+    }
+
+    pub async fn clear_bench_tune(&self, now: Instant) {
+        self.inner.write().await.clear_bench_tune(now);
+    }
+
+    pub async fn take_bench_tune_command(&self) -> Option<BenchTuneCommand> {
+        self.inner.write().await.take_bench_tune_command()
     }
 
     pub async fn update_sleep(&self, now: Instant, sleeping: bool) {
@@ -1961,6 +2241,7 @@ impl MissionState {
         inner.link.last_error = Some(reason.to_owned());
         inner.stop_latched = true;
         inner.control.clear_home_request();
+        inner.control.clear_bench_requests();
         inner.release_arm(now, "mission link lost: ARM latched off");
         inner.record_event(now, "error", format!("mission link lost: {reason}"));
     }
@@ -2062,6 +2343,7 @@ pub struct Snapshot {
     pub detail_age_ms: u64,
     pub control: ControlInfo,
     pub limits: LimitInfo,
+    pub bench: Option<BenchInfo>,
     pub events: Vec<EventInfo>,
     pub logging: LoggingInfo,
 }
@@ -2270,6 +2552,25 @@ pub struct NavigationInfo {
     pub steps: u64,
     pub holds: u64,
     pub scan_stamp_ms: Option<u64>,
+}
+
+/// Bench motor and tune status shown by the settings card. The demand is
+/// service-side intent; the Pico independently enforces IDLE, sensors, tilt
+/// and the hold timeout.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BenchInfo {
+    pub motor_active: bool,
+    pub motor_throttle: f32,
+    pub motor_steer: f32,
+    pub motor_age_ms: Option<u64>,
+    /// Bench gain override currently requested from the Pico, if any.
+    pub tune: Option<BenchGains>,
+    /// Compiled `[control]` gains, so the page can show and restore them.
+    pub defaults: BenchGains,
+    pub speed_limit: f32,
+    pub hold_ms: u64,
+    pub settle_ms: u64,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -3069,5 +3370,119 @@ mod tests {
         assert_eq!(snapshot.server.name, "XBOT");
         assert_eq!(snapshot.telemetry.unwrap().state_name, "IDLE");
         assert!(!snapshot.control.armed);
+    }
+
+    #[test]
+    fn bench_motor_requires_idle_and_expires_into_an_off_burst() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        assert_eq!(
+            inner.request_bench_motor(now, 0.2, 0.0),
+            Err(ControlError::BenchNotIdle)
+        );
+        inner.update_telemetry(now, telemetry(2, 0, 0));
+        inner.request_bench_motor(now, 0.2, -0.1).unwrap();
+        let snapshot = inner.snapshot(now + Duration::from_millis(10), "XBOT");
+        let bench = snapshot.bench.expect("bench status");
+        assert!(bench.motor_active);
+        assert_eq!(bench.motor_throttle, 0.2);
+        assert_eq!(bench.motor_steer, -0.1);
+        assert_eq!(bench.speed_limit, BENCH_SPEED_LIMIT);
+        assert_eq!(bench.hold_ms, BENCH_HOLD_MS);
+        assert_eq!(bench.settle_ms, BENCH_SETTLE_MS);
+        assert_eq!(
+            inner.take_bench_motor_command(now),
+            Some(BenchMotorCommand::Apply {
+                throttle: 0.2,
+                steer: -0.1
+            })
+        );
+
+        let expired = now + Duration::from_millis(BENCH_HOLD_MS + 1);
+        for _ in 0..BENCH_COMMAND_REPEAT {
+            assert_eq!(
+                inner.take_bench_motor_command(expired),
+                Some(BenchMotorCommand::Off)
+            );
+        }
+        assert_eq!(inner.take_bench_motor_command(expired), None);
+        assert!(!inner.snapshot(expired, "XBOT").bench.unwrap().motor_active);
+
+        // STOP clears a held demand and still queues the bounded OFF burst.
+        inner.update_telemetry(expired, telemetry(2, 0, 0));
+        inner
+            .request_bench_motor(expired, 0.3, 0.0)
+            .expect("fresh IDLE telemetry");
+        inner.stop(expired);
+        assert_eq!(
+            inner.take_bench_motor_command(expired),
+            Some(BenchMotorCommand::Off)
+        );
+    }
+
+    #[test]
+    fn bench_motor_clears_when_state_leaves_idle() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.update_telemetry(now, telemetry(2, 0, 0));
+        inner.request_bench_motor(now, 0.5, 0.0).unwrap();
+        inner.update_telemetry(now, telemetry(3, 0, 0));
+        assert!(!inner.snapshot(now, "XBOT").bench.unwrap().motor_active);
+        assert_eq!(
+            inner.take_bench_motor_command(now),
+            Some(BenchMotorCommand::Off)
+        );
+    }
+
+    #[test]
+    fn bench_tune_validates_and_repeats_three_frames() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.update_telemetry(now, telemetry(2, 0, 0));
+        let gains = BenchGains {
+            tilt_kp: 0.012,
+            tilt_ki: 0.06,
+            tilt_kd: 0.0005,
+            speed_kp: 0.01,
+            speed_ki: 0.0,
+            speed_kd: 0.0,
+        };
+        inner.request_bench_tune(now, gains).unwrap();
+        assert_eq!(inner.snapshot(now, "XBOT").bench.unwrap().tune, Some(gains));
+        for _ in 0..3 {
+            assert_eq!(
+                inner.take_bench_tune_command(),
+                Some(BenchTuneCommand::Apply(gains))
+            );
+        }
+        assert_eq!(inner.take_bench_tune_command(), None);
+        let invalid = BenchGains {
+            tilt_kp: f32::NAN,
+            ..gains
+        };
+        assert_eq!(
+            inner.request_bench_tune(now, invalid),
+            Err(ControlError::BenchInvalidGains)
+        );
+        let out_of_range = BenchGains {
+            speed_kp: 1.5,
+            ..gains
+        };
+        assert_eq!(
+            inner.request_bench_tune(now, out_of_range),
+            Err(ControlError::BenchInvalidGains)
+        );
+        inner.update_telemetry(now, telemetry(3, 0, 0));
+        assert_eq!(
+            inner.request_bench_tune(now, gains),
+            Err(ControlError::BenchNotIdle)
+        );
+
+        inner.clear_bench_tune(now);
+        assert!(inner.snapshot(now, "XBOT").bench.unwrap().tune.is_none());
+        for _ in 0..3 {
+            assert_eq!(inner.take_bench_tune_command(), Some(BenchTuneCommand::Off));
+        }
+        assert_eq!(inner.take_bench_tune_command(), None);
     }
 }

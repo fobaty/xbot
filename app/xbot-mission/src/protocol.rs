@@ -7,7 +7,8 @@ use serde::{Deserialize, Serialize, Serializer};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
     encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM, MISSION_FLAG_DISARM,
-    MISSION_VERSION, TYPE_HOME_CMD, TYPE_SETPOINT, TYPE_SLEEP_CMD,
+    MISSION_VERSION, TYPE_BENCH_MOTOR_CMD, TYPE_BENCH_TUNE_CMD, TYPE_HOME_CMD, TYPE_SETPOINT,
+    TYPE_SLEEP_CMD,
 };
 use xbot_core::state::State;
 use xbot_core::tof::{MAX_RANGE_MM, ZONES_4X4, ZONES_8X8};
@@ -16,6 +17,12 @@ pub const TELEMETRY_PAYLOAD_LEN: usize = 17;
 pub const DETAIL_PAYLOAD_LEN: usize = 47;
 pub const RADIO_PAYLOAD_LEN: usize = 10;
 pub const RADIO_CHANNELS_PAYLOAD_LEN: usize = 53;
+pub const BENCH_MOTOR_CMD_PAYLOAD_LEN: usize = 5;
+pub const BENCH_TUNE_CMD_PAYLOAD_LEN: usize = 25;
+pub const BENCH_MOTOR_OFF: u8 = 0;
+pub const BENCH_MOTOR_APPLY: u8 = 1;
+pub const BENCH_TUNE_OFF: u8 = 0;
+pub const BENCH_TUNE_APPLY: u8 = 1;
 pub const SLEEP_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
@@ -313,6 +320,121 @@ pub fn encode_sleep_command(
         timestamp_us,
     };
     encode_mission(&header, &[u8::from(sleeping)], output)
+}
+
+/// Six bench-tunable balance gains carried by BENCH_TUNE_CMD and the web UI.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BenchGains {
+    pub tilt_kp: f32,
+    pub tilt_ki: f32,
+    pub tilt_kd: f32,
+    pub speed_kp: f32,
+    pub speed_ki: f32,
+    pub speed_kd: f32,
+}
+
+impl BenchGains {
+    /// Checks every axis against the same range the USB console accepts.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        for value in [
+            self.tilt_kp,
+            self.tilt_ki,
+            self.tilt_kd,
+            self.speed_kp,
+            self.speed_ki,
+            self.speed_kd,
+        ] {
+            if !value.is_finite() {
+                return Err(CoreError::NonFiniteValue);
+            }
+            if !(0.0..=1.0).contains(&value) {
+                return Err(CoreError::OutOfRange);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn values(&self) -> [f32; 6] {
+        [
+            self.tilt_kp,
+            self.tilt_ki,
+            self.tilt_kd,
+            self.speed_kp,
+            self.speed_ki,
+            self.speed_kd,
+        ]
+    }
+}
+
+/// Request carried by BENCH_MOTOR_CMD.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BenchMotorCommand {
+    Off,
+    Apply { throttle: f32, steer: f32 },
+}
+
+/// Request carried by BENCH_TUNE_CMD.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BenchTuneCommand {
+    Off,
+    Apply(BenchGains),
+}
+
+/// Encodes an open-loop bench motor request. The Pico re-validates IDLE,
+/// sensor freshness, tilt and the hold timeout before energising anything.
+pub fn encode_bench_motor_command(
+    sequence: u16,
+    timestamp_us: u32,
+    command: BenchMotorCommand,
+    output: &mut [u8],
+) -> Result<usize, CoreError> {
+    let mut payload = [0u8; BENCH_MOTOR_CMD_PAYLOAD_LEN];
+    match command {
+        BenchMotorCommand::Off => payload[0] = BENCH_MOTOR_OFF,
+        BenchMotorCommand::Apply { throttle, steer } => {
+            payload[0] = BENCH_MOTOR_APPLY;
+            payload[1..3].copy_from_slice(&quantise(throttle)?.to_le_bytes());
+            payload[3..5].copy_from_slice(&quantise(steer)?.to_le_bytes());
+        }
+    }
+    let header = MissionHeader {
+        version: MISSION_VERSION,
+        kind: TYPE_BENCH_MOTOR_CMD,
+        flags: 0,
+        seq: sequence,
+        timestamp_us,
+    };
+    encode_mission(&header, &payload, output)
+}
+
+/// Encodes a bench gain override or its clear request.
+pub fn encode_bench_tune_command(
+    sequence: u16,
+    timestamp_us: u32,
+    command: BenchTuneCommand,
+    output: &mut [u8],
+) -> Result<usize, CoreError> {
+    let mut payload = [0u8; BENCH_TUNE_CMD_PAYLOAD_LEN];
+    match command {
+        BenchTuneCommand::Off => payload[0] = BENCH_TUNE_OFF,
+        BenchTuneCommand::Apply(gains) => {
+            gains.validate()?;
+            payload[0] = BENCH_TUNE_APPLY;
+            for (index, value) in gains.values().iter().enumerate() {
+                let offset = 1 + index * 4;
+                payload[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+            }
+        }
+    }
+    let header = MissionHeader {
+        version: MISSION_VERSION,
+        kind: TYPE_BENCH_TUNE_CMD,
+        flags: 0,
+        seq: sequence,
+        timestamp_us,
+    };
+    encode_mission(&header, &payload, output)
 }
 
 /// Decodes the confirmed Pico sleep state. Reserved bits are rejected so a
@@ -1844,5 +1966,88 @@ mod tests {
                 "{payload:02x?}"
             );
         }
+    }
+
+    #[test]
+    fn bench_motor_frame_carries_quantised_axes() {
+        let mut output = [0u8; 128];
+        let length = encode_bench_motor_command(
+            3,
+            100,
+            BenchMotorCommand::Apply {
+                throttle: 0.5,
+                steer: -0.25,
+            },
+            &mut output,
+        )
+        .unwrap();
+        let mut scratch = [0u8; 64];
+        let frame = xbot_core::protocol::decode_mission(&output[..length], &mut scratch).unwrap();
+        assert_eq!(frame.header.kind, TYPE_BENCH_MOTOR_CMD);
+        assert_eq!(frame.header.version, MISSION_VERSION);
+        assert_eq!(frame.payload, &[1, 0xF4, 0x01, 0x06, 0xFF]);
+        assert_eq!(frame.payload.len(), BENCH_MOTOR_CMD_PAYLOAD_LEN);
+        let off = encode_bench_motor_command(4, 100, BenchMotorCommand::Off, &mut output).unwrap();
+        let frame = xbot_core::protocol::decode_mission(&output[..off], &mut scratch).unwrap();
+        assert_eq!(frame.payload, &[0, 0, 0, 0, 0]);
+        assert_eq!(
+            encode_bench_motor_command(
+                0,
+                0,
+                BenchMotorCommand::Apply {
+                    throttle: 1.1,
+                    steer: 0.0
+                },
+                &mut output
+            ),
+            Err(CoreError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn bench_tune_frame_carries_six_validated_gains() {
+        let gains = BenchGains {
+            tilt_kp: 0.012,
+            tilt_ki: 0.06,
+            tilt_kd: 0.0005,
+            speed_kp: 0.01,
+            speed_ki: 0.0,
+            speed_kd: 0.0,
+        };
+        let mut output = [0u8; 128];
+        let length =
+            encode_bench_tune_command(7, 200, BenchTuneCommand::Apply(gains), &mut output).unwrap();
+        let mut scratch = [0u8; 64];
+        let frame = xbot_core::protocol::decode_mission(&output[..length], &mut scratch).unwrap();
+        assert_eq!(frame.header.kind, TYPE_BENCH_TUNE_CMD);
+        assert_eq!(frame.payload.len(), BENCH_TUNE_CMD_PAYLOAD_LEN);
+        assert_eq!(frame.payload[0], BENCH_TUNE_APPLY);
+        let values = gains.values();
+        for (index, value) in values.iter().enumerate() {
+            let offset = 1 + index * 4;
+            assert_eq!(
+                f32::from_le_bytes(frame.payload[offset..offset + 4].try_into().unwrap()),
+                *value
+            );
+        }
+        let off = encode_bench_tune_command(8, 200, BenchTuneCommand::Off, &mut output).unwrap();
+        let frame = xbot_core::protocol::decode_mission(&output[..off], &mut scratch).unwrap();
+        assert_eq!(frame.payload, &[0u8; BENCH_TUNE_CMD_PAYLOAD_LEN]);
+        let bad = BenchGains {
+            tilt_kp: 1.5,
+            ..gains
+        };
+        assert_eq!(
+            encode_bench_tune_command(9, 200, BenchTuneCommand::Apply(bad), &mut output),
+            Err(CoreError::OutOfRange)
+        );
+        let nan = BenchGains {
+            speed_kp: f32::NAN,
+            ..gains
+        };
+        assert_eq!(
+            encode_bench_tune_command(10, 200, BenchTuneCommand::Apply(nan), &mut output),
+            Err(CoreError::NonFiniteValue)
+        );
     }
 }

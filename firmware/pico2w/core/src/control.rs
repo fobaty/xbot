@@ -241,11 +241,6 @@ pub struct SpeedBalanceConfig {
     pub drive_tilt_limit_deg: f32,
     /// Wheel speed requested at full throttle, in rpm.
     pub drive_speed_limit_rpm: f32,
-    /// Maximum change of the throttle and steering setpoints per second.
-    ///
-    /// Bounds the response to a stick step without reducing steady-state
-    /// authority. Zero disables smoothing.
-    pub setpoint_slew_per_s: f32,
 }
 
 /// One tilt measurement: the fused angle and the rate that pairs with it.
@@ -268,9 +263,6 @@ pub struct SpeedBalanceController {
     steering_gain: f32,
     drive_tilt_limit_deg: f32,
     drive_speed_limit_rpm: f32,
-    setpoint_slew_per_s: f32,
-    applied_throttle: f32,
-    applied_steering: f32,
 }
 
 impl SpeedBalanceController {
@@ -278,10 +270,6 @@ impl SpeedBalanceController {
     pub fn new(config: SpeedBalanceConfig) -> Result<Self, CoreError> {
         let drive_speed_limit_rpm = checked(config.drive_speed_limit_rpm)?;
         if drive_speed_limit_rpm <= 0.0 {
-            return Err(CoreError::InvalidConfiguration);
-        }
-        let setpoint_slew_per_s = checked(config.setpoint_slew_per_s)?;
-        if setpoint_slew_per_s < 0.0 {
             return Err(CoreError::InvalidConfiguration);
         }
         Ok(Self {
@@ -305,9 +293,6 @@ impl SpeedBalanceController {
             steering_gain: checked(config.steering_gain)?,
             drive_tilt_limit_deg: checked(config.drive_tilt_limit_deg)?,
             drive_speed_limit_rpm,
-            setpoint_slew_per_s,
-            applied_throttle: 0.0,
-            applied_steering: 0.0,
         })
     }
 
@@ -378,8 +363,8 @@ impl SpeedBalanceController {
         let tilt_angle = checked(tilt.angle_rad)?;
         let tilt_rate = checked(tilt.rate_rad_s)?;
         let measured_speed = checked(measured_speed_rpm)?;
-        let throttle_target = setpoint_axis(throttle)?;
-        let steering_target = setpoint_axis(steering)?;
+        let throttle = setpoint_axis(throttle)?;
+        let steering = setpoint_axis(steering)?;
         let limit = checked(command_limit)?;
         let dt = checked(dt_s)?;
         if limit < 0.0 || dt <= 0.0 {
@@ -387,38 +372,8 @@ impl SpeedBalanceController {
         }
         self.previous_tilt_rad = Some(tilt_angle);
 
-        let throttle = if self.setpoint_slew_per_s > 0.0 {
-            slew_setpoint(
-                self.applied_throttle,
-                throttle_target,
-                self.setpoint_slew_per_s * dt,
-            )
-        } else {
-            throttle_target
-        };
-        let steering = if self.setpoint_slew_per_s > 0.0 {
-            slew_setpoint(
-                self.applied_steering,
-                steering_target,
-                self.setpoint_slew_per_s * dt,
-            )
-        } else {
-            steering_target
-        };
-        self.applied_throttle = throttle;
-        self.applied_steering = steering;
-
         let target_speed = throttle * self.drive_speed_limit_rpm;
-        // Bound the error to a full-stick start-from-rest error so braking or
-        // reversing at speed cannot ask for more lean than a launch. Without
-        // the bound a reverse command while rolling forward at full speed
-        // doubles the reference (up to ~9.6 degrees) and the chassis dips.
-        let speed_error = clamp(
-            target_speed - measured_speed,
-            -self.drive_speed_limit_rpm,
-            self.drive_speed_limit_rpm,
-        )?;
-        let lean_fraction = self.speed_pid.update(speed_error, dt)?;
+        let lean_fraction = self.speed_pid.update(target_speed - measured_speed, dt)?;
         let reference_deg = self.drive_tilt_limit_deg * lean_fraction;
         let tilt_deg = tilt_angle.to_degrees();
         let rate_deg_s = tilt_rate.to_degrees();
@@ -437,19 +392,6 @@ impl SpeedBalanceController {
         self.angle_pid.reset();
         self.speed_pid.reset();
         self.previous_tilt_rad = None;
-        self.applied_throttle = 0.0;
-        self.applied_steering = 0.0;
-    }
-}
-
-fn slew_setpoint(current: f32, target: f32, max_step: f32) -> f32 {
-    let delta = target - current;
-    if delta > max_step {
-        current + max_step
-    } else if delta < -max_step {
-        current - max_step
-    } else {
-        target
     }
 }
 
@@ -482,7 +424,6 @@ mod tests {
             integral_limit: 0.5,
             drive_tilt_limit_deg: 6.0,
             drive_speed_limit_rpm: 60.0,
-            setpoint_slew_per_s: 0.0,
         }
     }
 
@@ -712,29 +653,6 @@ mod tests {
     }
 
     #[test]
-    fn speed_loop_full_stick_lean_stays_bounded_without_integral() {
-        // A P-only outer loop must hold the configured full-stick lean
-        // reference for a sustained error instead of winding up.
-        let mut config = speed_config();
-        config.tilt_kp = 0.1;
-        config.tilt_ki = 0.0;
-        config.tilt_kd = 0.0;
-        config.speed_kp = 0.008;
-        config.speed_ki = 0.0;
-        config.speed_kd = 0.0;
-        config.drive_tilt_limit_deg = 10.0;
-        config.drive_speed_limit_rpm = 60.0;
-        let mut controller = SpeedBalanceController::new(config).unwrap();
-        let expected = -0.1 * (0.008 * 60.0 * 10.0);
-        let first = controller.update(0.0, 0.0, 1.0, 0.0, 0.01, 1.0).unwrap();
-        assert!((first.left - expected).abs() < 1e-4, "{}", first.left);
-        for _ in 0..500 {
-            let held = controller.update(0.0, 0.0, 1.0, 0.0, 0.01, 1.0).unwrap();
-            assert!((held.left - expected).abs() < 1e-4, "{}", held.left);
-        }
-    }
-
-    #[test]
     fn speed_loop_leans_when_wheels_are_slow() {
         let output = speed_controller()
             .update(0.0, 0.0, 1.0, 0.0, 0.005, 1.0)
@@ -751,35 +669,6 @@ mod tests {
     }
 
     #[test]
-    fn reversal_lean_is_bounded_by_a_full_stick_launch() {
-        // A reverse command while still rolling forward must not ask for more
-        // lean than the same stick from rest: the speed error is clamped to
-        // one full-stick span instead of current speed plus target speed.
-        let mut config = speed_config();
-        config.tilt_kp = 0.1;
-        config.tilt_ki = 0.0;
-        config.tilt_kd = 0.0;
-        config.speed_kp = 0.008;
-        config.speed_ki = 0.0;
-        config.speed_kd = 0.0;
-        config.drive_tilt_limit_deg = 10.0;
-        config.drive_speed_limit_rpm = 60.0;
-        config.setpoint_slew_per_s = 0.0;
-        let mut controller = SpeedBalanceController::new(config).unwrap();
-        let launch_lean = 0.1 * 0.008 * 60.0 * 10.0;
-
-        let braking = controller.update(0.0, 45.0, -1.0, 0.0, 0.01, 10.0).unwrap();
-        assert!(
-            (braking.left - launch_lean).abs() < 1e-4,
-            "{}",
-            braking.left
-        );
-
-        let launch = controller.update(0.0, 0.0, -1.0, 0.0, 0.01, 10.0).unwrap();
-        assert!((launch.left - launch_lean).abs() < 1e-4, "{}", launch.left);
-    }
-
-    #[test]
     fn zero_drive_speed_limit_is_rejected() {
         assert!(matches!(
             SpeedBalanceController::new(SpeedBalanceConfig {
@@ -788,59 +677,6 @@ mod tests {
             }),
             Err(CoreError::InvalidConfiguration)
         ));
-    }
-
-    #[test]
-    fn negative_setpoint_slew_is_rejected() {
-        assert!(matches!(
-            SpeedBalanceController::new(SpeedBalanceConfig {
-                setpoint_slew_per_s: -1.0,
-                ..speed_config()
-            }),
-            Err(CoreError::InvalidConfiguration)
-        ));
-    }
-
-    #[test]
-    fn setpoint_slew_ramps_throttle_and_steering_then_resets() {
-        let mut config = speed_config();
-        config.tilt_kp = 0.1;
-        config.tilt_ki = 0.0;
-        config.tilt_kd = 0.0;
-        config.speed_kp = 0.008;
-        config.speed_ki = 0.0;
-        config.speed_kd = 0.0;
-        config.drive_tilt_limit_deg = 10.0;
-        config.drive_speed_limit_rpm = 60.0;
-        config.setpoint_slew_per_s = 4.0;
-        let mut controller = SpeedBalanceController::new(config).unwrap();
-
-        // At 0.1 s only 0.4 of the full-stick step has been applied: the
-        // common command is 40 % of full throttle and the differential 40 %
-        // of full steering.
-        let first = controller.update(0.0, 0.0, 1.0, 1.0, 0.1, 1.0).unwrap();
-        let full_common = -0.1 * (0.008 * 60.0 * 10.0);
-        let full_differential = 0.3;
-        assert!((first.left - (0.4 * (full_common + full_differential))).abs() < 1e-5);
-        assert!((first.right - (0.4 * (full_common - full_differential))).abs() < 1e-5);
-
-        let second = controller.update(0.0, 0.0, 1.0, 1.0, 0.1, 1.0).unwrap();
-        assert!((second.left - (0.8 * (full_common + full_differential))).abs() < 1e-5);
-
-        let third = controller.update(0.0, 0.0, 1.0, 1.0, 0.1, 1.0).unwrap();
-        assert!((third.left - (full_common + full_differential)).abs() < 1e-5);
-
-        // Centring the stick ramps both axes back down at the same rate.
-        let release = controller.update(0.0, 0.0, 0.0, 0.0, 0.1, 1.0).unwrap();
-        assert!((release.left - (0.6 * (full_common + full_differential))).abs() < 1e-5);
-        assert!((release.right - (0.6 * (full_common - full_differential))).abs() < 1e-5);
-
-        // Reset drops the applied stick state, so the next step starts from
-        // zero instead of resuming the previous ramp.
-        controller.reset();
-        let after_reset = controller.update(0.0, 0.0, 1.0, 1.0, 0.1, 1.0).unwrap();
-        assert!((after_reset.left - (0.4 * (full_common + full_differential))).abs() < 1e-5);
-        assert!((after_reset.right - (0.4 * (full_common - full_differential))).abs() < 1e-5);
     }
 
     #[test]

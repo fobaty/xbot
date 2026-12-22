@@ -16,7 +16,7 @@ use xbot_core::arm::{check_start, heartbeat_expired, ArmEvidence, ArmRejection};
 use xbot_core::bench::{self, MotorDemand, MotorOutput};
 use xbot_core::calibration::{HomeCalibration, HomeMode, HomePhase, HomeReject, HomeSample};
 use xbot_core::config::RobotConfig;
-use xbot_core::control::SpeedBalanceConfig;
+use xbot_core::control::{SpeedBalanceConfig, SpeedBalanceController};
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
 use xbot_core::tof::{ObstacleGate, Zone, ZONES_8X8};
@@ -62,11 +62,13 @@ pub enum SetpointRejection {
     OutOfRange,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
 /// Why a bench motor demand was refused, so the console can answer precisely.
 pub enum MotorRejection {
     /// The state machine is not `IDLE`.
     NotIdle,
+    /// Sleep mode holds every output off.
+    Sleeping,
     /// `OPERATOR ON` has not been sent.
     NoConsent,
     /// No fresh IMU sample to check the tilt guard.
@@ -77,6 +79,21 @@ pub enum MotorRejection {
     MainboardStale,
     /// An axis was outside the normalised range or not finite.
     OutOfRange,
+}
+
+/// Why a bench gain override was refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, defmt::Format)]
+pub enum TuneRejection {
+    /// The balance loop must be disarmed so the next arm starts cleanly.
+    NotIdle,
+    /// Sleep mode holds every output off.
+    Sleeping,
+    /// The caller does not hold operator consent.
+    NoConsent,
+    /// `robot.toml` carries no compiled balance gains.
+    GainsAbsent,
+    /// A gain was outside `0..=1` or not a finite controller input.
+    InvalidGains,
 }
 
 #[derive(Clone, Debug)]
@@ -435,6 +452,53 @@ impl RuntimeState {
     /// Installs a bench gain override; it takes effect at the next arm.
     pub fn set_tune(&mut self, config: SpeedBalanceConfig) {
         self.tune = Some(config);
+    }
+
+    /// Validates and installs a bench override for the next armed session.
+    /// Consent is passed by the caller so both the USB console and the
+    /// authenticated mission link share the same state and gain checks.
+    #[allow(clippy::too_many_arguments)]
+    pub fn accept_tune(
+        &mut self,
+        tilt_kp: f32,
+        tilt_ki: f32,
+        tilt_kd: f32,
+        speed_kp: f32,
+        speed_ki: f32,
+        speed_kd: f32,
+        consent: bool,
+    ) -> Result<(), TuneRejection> {
+        if self.sleeping {
+            return Err(TuneRejection::Sleeping);
+        }
+        if self.state != State::Idle {
+            return Err(TuneRejection::NotIdle);
+        }
+        if !consent {
+            return Err(TuneRejection::NoConsent);
+        }
+        let base = self
+            .tune
+            .or(crate::config::BALANCE_CONFIG)
+            .ok_or(TuneRejection::GainsAbsent)?;
+        if [tilt_kp, tilt_ki, tilt_kd, speed_kp, speed_ki, speed_kd]
+            .iter()
+            .any(|value| !value.is_finite() || !(0.0..=1.0).contains(value))
+        {
+            return Err(TuneRejection::InvalidGains);
+        }
+        let gains = SpeedBalanceConfig {
+            tilt_kp,
+            tilt_ki,
+            tilt_kd,
+            speed_kp,
+            speed_ki,
+            speed_kd,
+            ..base
+        };
+        SpeedBalanceController::new(gains).map_err(|_| TuneRejection::InvalidGains)?;
+        self.set_tune(gains);
+        Ok(())
     }
 
     /// Drops the bench override and returns to the compiled gains.
@@ -907,12 +971,16 @@ impl RuntimeState {
         &mut self,
         throttle: f32,
         steer: f32,
+        consent: bool,
         config: &RobotConfig,
     ) -> Result<(), MotorRejection> {
-        if self.state != State::Idle {
+        if self.sleeping {
+            return Err(MotorRejection::Sleeping);
+        }
+        if self.state != State::Idle || self.armed() {
             return Err(MotorRejection::NotIdle);
         }
-        if !self.operator_enabled {
+        if !consent {
             return Err(MotorRejection::NoConsent);
         }
         let now = now_ms();
@@ -1050,6 +1118,7 @@ impl RuntimeState {
         }
         if arm == MissionArm::Stop {
             self.mission_setpoint = None;
+            self.motor_demand = None;
             self.mission_arm_rejection = None;
             self.release_mission_arm();
             self.stop_if_no_authority();

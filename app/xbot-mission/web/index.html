@@ -708,6 +708,95 @@
         </p>
       </section>
 
+      <section class="card settings-card bench-card" data-collapse="bench">
+        <div class="card-head">
+          <h2>Bench (open-loop / TUNE)</h2>
+          <span id="bench-state" class="badge">--</span>
+        </div>
+        <p id="bench-summary" class="muted small">Waiting for the mission service.</p>
+        <p class="bench-warning">
+          Wheels lifted and battery pack disconnect within reach before using
+          this card. The robot must be IDLE, disarmed and awake; the Pico still
+          enforces its own IDLE, sensor, tilt and hold-timeout guards.
+        </p>
+        <div class="mb-rows">
+          <div class="mb-row"><span>motor</span><b id="bench-motor-status">idle</b></div>
+          <div class="mb-row"><span>speed limit</span><b id="bench-speed-limit">--</b></div>
+          <div class="mb-row"><span>hold / settle</span><b id="bench-hold-settle">--</b></div>
+          <div class="mb-row"><span>tune</span><b id="bench-tune-active">compiled</b></div>
+        </div>
+        <div class="bench-section">
+          <h3>Open-loop motor</h3>
+          <p class="muted small">
+            Normalised axes -1..1; the Pico scales them by the compiled bench
+            limit and adds the settle time before the wheels turn. The demand
+            refreshes at 10 Hz only while the hold control is pressed and is
+            released on release, stop, blur or link loss.
+          </p>
+          <div class="bench-axes">
+            <label class="bench-field">
+              <span>Throttle</span>
+              <input id="bench-throttle" type="number" min="-1" max="1" step="0.01" value="0" inputmode="decimal">
+            </label>
+            <label class="bench-field">
+              <span>Steer</span>
+              <input id="bench-steer" type="number" min="-1" max="1" step="0.01" value="0" inputmode="decimal">
+            </label>
+          </div>
+          <div class="home-controls">
+            <button id="bench-motor-hold" class="ghost" type="button" aria-pressed="false">Hold to run</button>
+            <button id="bench-motor-off" class="ghost" type="button">MOTOR OFF</button>
+            <span id="bench-motor-message" class="muted small">--</span>
+          </div>
+        </div>
+        <div class="bench-section">
+          <h3>Balance gains (TUNE, next ARM)</h3>
+          <p class="muted small">
+            Six balance gains in 0..1, sent while IDLE. They apply at the next
+            ARM and stay active until cleared or the Pico reboots.
+          </p>
+          <div class="bench-gains">
+            <label class="bench-field">
+              <span>Tilt Kp</span>
+              <input id="bench-tilt-kp" type="number" min="0" max="1" step="any" inputmode="decimal">
+            </label>
+            <label class="bench-field">
+              <span>Tilt Ki</span>
+              <input id="bench-tilt-ki" type="number" min="0" max="1" step="any" inputmode="decimal">
+            </label>
+            <label class="bench-field">
+              <span>Tilt Kd</span>
+              <input id="bench-tilt-kd" type="number" min="0" max="1" step="any" inputmode="decimal">
+            </label>
+            <label class="bench-field">
+              <span>Speed Kp</span>
+              <input id="bench-speed-kp" type="number" min="0" max="1" step="any" inputmode="decimal">
+            </label>
+            <label class="bench-field">
+              <span>Speed Ki</span>
+              <input id="bench-speed-ki" type="number" min="0" max="1" step="any" inputmode="decimal">
+            </label>
+            <label class="bench-field">
+              <span>Speed Kd</span>
+              <input id="bench-speed-kd" type="number" min="0" max="1" step="any" inputmode="decimal">
+            </label>
+          </div>
+          <div class="home-controls">
+            <button id="bench-tune-apply" class="ghost" type="button">Apply gains</button>
+            <button id="bench-tune-restore" class="ghost" type="button">Restore compiled</button>
+            <span id="bench-tune-message" class="muted small">--</span>
+          </div>
+        </div>
+        <p id="bench-error" class="muted small bad-text"></p>
+        <p class="muted small hint">
+          Same safety envelope as the USB console bench commands: only in IDLE
+          with no arm authority, fresh IMU and mainboard feedback, and tilt inside
+          the bench limit. Limits and default gains are compiled from
+          <code>robot.toml</code>; the Pico ignores a stale motor demand after its
+          hold timeout.
+        </p>
+      </section>
+
       <section class="card settings-card swd-card" data-collapse="swd">
         <div class="card-head">
           <h2>Hub SWD (Pico2w)</h2>

@@ -20,6 +20,10 @@ pub const RADIO_PAYLOAD_LEN: usize = 10;
 pub const RADIO_CHANNELS_PAYLOAD_LEN: usize = 53;
 pub const HOME_CMD_PAYLOAD_LEN: usize = 1;
 pub const SLEEP_CMD_PAYLOAD_LEN: usize = 1;
+/// BENCH_MOTOR_CMD: op byte plus little-endian `i16` throttle and steer.
+pub const BENCH_MOTOR_CMD_PAYLOAD_LEN: usize = 5;
+/// BENCH_TUNE_CMD: op byte plus six little-endian `f32` gains.
+pub const BENCH_TUNE_CMD_PAYLOAD_LEN: usize = 25;
 pub const SLEEP_PAYLOAD_LEN: usize = 1;
 pub const HOME_PAYLOAD_LEN: usize = 7;
 pub const HOME_BASE_PAYLOAD_LEN: usize = 3;
@@ -61,6 +65,14 @@ pub const HOME_BASE_TRIM_PRESENT: u8 = 0x01;
 pub const HOME_CMD_RESTORE: u8 = 2;
 /// SLEEP flag bit 0: the Pico is holding sleep mode.
 pub const SLEEP_STATE_ACTIVE: u8 = 0x01;
+/// BENCH_MOTOR_CMD op byte: stop the open-loop bench demand.
+pub const BENCH_MOTOR_OFF: u8 = 0;
+/// BENCH_MOTOR_CMD op byte: apply or refresh the open-loop bench demand.
+pub const BENCH_MOTOR_APPLY: u8 = 1;
+/// BENCH_TUNE_CMD op byte: clear the bench gain override.
+pub const BENCH_TUNE_OFF: u8 = 0;
+/// BENCH_TUNE_CMD op byte: install the bench gain override.
+pub const BENCH_TUNE_APPLY: u8 = 1;
 /// IMU_CALIBRATION flag bit 0: a BNO055 calibration status read exists.
 pub const IMU_CALIBRATION_PRESENT: u8 = 0x01;
 /// IMU_CALIBRATION flag bit 1: the active ready calibration is saved in flash.
@@ -119,6 +131,99 @@ pub fn decode_sleep_command(payload: &[u8]) -> Result<bool, CoreError> {
     match payload[0] {
         0 => Ok(false),
         1 => Ok(true),
+        _ => Err(CoreError::OutOfRange),
+    }
+}
+
+/// BENCH_MOTOR_CMD: an explicit off request or a normalised bench demand.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BenchMotorCommand {
+    Off,
+    Apply { throttle: f32, steer: f32 },
+}
+
+fn bench_axis(bytes: [u8; 2]) -> Result<f32, CoreError> {
+    let raw = i16::from_le_bytes(bytes);
+    if !(-1000..=1000).contains(&raw) {
+        return Err(CoreError::OutOfRange);
+    }
+    xbot_core::units::setpoint_axis(f32::from(raw) / COMMAND_SCALE)
+}
+
+/// BENCH_MOTOR_CMD payload per `docs/protocol.md`. The off request must carry
+/// zero axes so a truncation or bit flip cannot look like a valid stop.
+pub fn decode_bench_motor_command(payload: &[u8]) -> Result<BenchMotorCommand, CoreError> {
+    if payload.len() != BENCH_MOTOR_CMD_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    if payload[1..].iter().any(|&byte| byte != 0) && payload[0] == BENCH_MOTOR_OFF {
+        return Err(CoreError::OutOfRange);
+    }
+    match payload[0] {
+        BENCH_MOTOR_OFF => Ok(BenchMotorCommand::Off),
+        BENCH_MOTOR_APPLY => Ok(BenchMotorCommand::Apply {
+            throttle: bench_axis([payload[1], payload[2]])?,
+            steer: bench_axis([payload[3], payload[4]])?,
+        }),
+        _ => Err(CoreError::OutOfRange),
+    }
+}
+
+/// Six bench-tunable balance gains carried by BENCH_TUNE_CMD.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct BenchTuneGains {
+    pub tilt_kp: f32,
+    pub tilt_ki: f32,
+    pub tilt_kd: f32,
+    pub speed_kp: f32,
+    pub speed_ki: f32,
+    pub speed_kd: f32,
+}
+
+/// BENCH_TUNE_CMD: clear the override or install a validated six-gain set.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum BenchTuneCommand {
+    Off,
+    Apply(BenchTuneGains),
+}
+
+fn bench_gain(bytes: [u8; 4]) -> Result<f32, CoreError> {
+    let value = checked(f32::from_le_bytes(bytes))?;
+    if !(0.0..=1.0).contains(&value) {
+        return Err(CoreError::OutOfRange);
+    }
+    Ok(value)
+}
+
+/// BENCH_TUNE_CMD payload per `docs/protocol.md`. The clear request carries
+/// zeroes in the gain slots so a corrupt op byte cannot leave stale values.
+pub fn decode_bench_tune_command(payload: &[u8]) -> Result<BenchTuneCommand, CoreError> {
+    if payload.len() != BENCH_TUNE_CMD_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    match payload[0] {
+        BENCH_TUNE_OFF => {
+            if payload[1..].iter().any(|&byte| byte != 0) {
+                return Err(CoreError::OutOfRange);
+            }
+            Ok(BenchTuneCommand::Off)
+        }
+        BENCH_TUNE_APPLY => {
+            let mut gains = [0u8; 24];
+            gains.copy_from_slice(&payload[1..]);
+            let mut chunks = gains.as_chunks::<4>().0.iter();
+            let mut next = || -> Result<f32, CoreError> {
+                bench_gain(*chunks.next().ok_or(CoreError::InvalidLength)?)
+            };
+            Ok(BenchTuneCommand::Apply(BenchTuneGains {
+                tilt_kp: next()?,
+                tilt_ki: next()?,
+                tilt_kd: next()?,
+                speed_kp: next()?,
+                speed_ki: next()?,
+                speed_kd: next()?,
+            }))
+        }
         _ => Err(CoreError::OutOfRange),
     }
 }
@@ -1340,6 +1445,110 @@ mod tests {
             assert_eq!(
                 encode_imu_calibration_payload(&snapshot, &mut output),
                 Err(CoreError::OutOfRange)
+            );
+        }
+    }
+
+    #[test]
+    fn bench_motor_command_decodes_apply_and_off() {
+        let mut payload = [0u8; BENCH_MOTOR_CMD_PAYLOAD_LEN];
+        payload[0] = BENCH_MOTOR_APPLY;
+        payload[1..3].copy_from_slice(&500i16.to_le_bytes());
+        payload[3..5].copy_from_slice(&(-250i16).to_le_bytes());
+        assert_eq!(
+            decode_bench_motor_command(&payload),
+            Ok(BenchMotorCommand::Apply {
+                throttle: 0.5,
+                steer: -0.25
+            })
+        );
+
+        let off = [BENCH_MOTOR_OFF, 0, 0, 0, 0];
+        assert_eq!(decode_bench_motor_command(&off), Ok(BenchMotorCommand::Off));
+        assert_eq!(
+            decode_bench_motor_command(&off[..4]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut bad_off = off;
+        bad_off[1] = 1;
+        assert_eq!(
+            decode_bench_motor_command(&bad_off),
+            Err(CoreError::OutOfRange)
+        );
+        let mut bad_op = off;
+        bad_op[0] = 2;
+        assert_eq!(
+            decode_bench_motor_command(&bad_op),
+            Err(CoreError::OutOfRange)
+        );
+        let mut beyond = off;
+        beyond[0] = BENCH_MOTOR_APPLY;
+        beyond[1..3].copy_from_slice(&1001i16.to_le_bytes());
+        assert_eq!(
+            decode_bench_motor_command(&beyond),
+            Err(CoreError::OutOfRange)
+        );
+    }
+
+    #[test]
+    fn bench_tune_command_decodes_apply_and_off() {
+        let gains = BenchTuneGains {
+            tilt_kp: 0.012,
+            tilt_ki: 0.06,
+            tilt_kd: 0.0005,
+            speed_kp: 0.01,
+            speed_ki: 0.0,
+            speed_kd: 0.0,
+        };
+        let values = [
+            gains.tilt_kp,
+            gains.tilt_ki,
+            gains.tilt_kd,
+            gains.speed_kp,
+            gains.speed_ki,
+            gains.speed_kd,
+        ];
+        let mut payload = [0u8; BENCH_TUNE_CMD_PAYLOAD_LEN];
+        payload[0] = BENCH_TUNE_APPLY;
+        for (index, value) in values.iter().enumerate() {
+            let offset = 1 + index * 4;
+            payload[offset..offset + 4].copy_from_slice(&value.to_le_bytes());
+        }
+        assert_eq!(
+            decode_bench_tune_command(&payload),
+            Ok(BenchTuneCommand::Apply(gains))
+        );
+
+        let off = [0u8; BENCH_TUNE_CMD_PAYLOAD_LEN];
+        assert_eq!(decode_bench_tune_command(&off), Ok(BenchTuneCommand::Off));
+        assert_eq!(
+            decode_bench_tune_command(&off[..24]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut bad_off = off;
+        bad_off[24] = 1;
+        assert_eq!(
+            decode_bench_tune_command(&bad_off),
+            Err(CoreError::OutOfRange)
+        );
+        let mut bad_op = off;
+        bad_op[0] = 2;
+        assert_eq!(
+            decode_bench_tune_command(&bad_op),
+            Err(CoreError::OutOfRange)
+        );
+        for (bad, expected) in [
+            (f32::NAN, CoreError::NonFiniteValue),
+            (f32::INFINITY, CoreError::NonFiniteValue),
+            (-0.1, CoreError::OutOfRange),
+            (1.1, CoreError::OutOfRange),
+        ] {
+            let mut invalid = payload;
+            invalid[5..9].copy_from_slice(&bad.to_le_bytes());
+            assert_eq!(
+                decode_bench_tune_command(&invalid),
+                Err(expected),
+                "gain {bad} must be refused"
             );
         }
     }
