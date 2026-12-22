@@ -239,6 +239,11 @@ stop_mm = 400
 clear_mm = 600
 min_valid_mm = 50
 max_valid_mm = 4000
+# Rotate raw 8x8 sensor indices 180 degrees into the robot canonical frame:
+# row 0 is the top/front of the frame and bit 0 is the top-left zone. Set false
+# when the sensor is mounted upright relative to the chassis; the dashboard
+# "Flip 180 deg" view toggle mirrors the overlay independently.
+flip_180 = true
 # The masked zones must stay clear this long before forward motion returns.
 release_hold_ms = 300
 # At 15 Hz a frame is 67 ms old; three missed frames mean the assist is gone.

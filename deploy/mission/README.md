@@ -24,6 +24,7 @@ moment the page or the link is lost.
 | `/var/lib/xbot/maps` | Saved occupancy maps for `[navigation]` |
 | `/var/lib/xbot/recordings` | Bounded microphone clips, camera snapshots, plus the noise log CSV and event clips, created and pruned by the service |
 | `/var/lib/xbot/tls` | Local CA, HTTPS leaf certificate and private keys, created on first start |
+| `/var/lib/xbot/ui-settings.json` | Shared ToF overlay switches, 180° flip and camera alignment, created on first change |
 
 The service binds `0.0.0.0:443` and terminates TLS itself. It runs on a local
 AP or a trusted bench LAN; do not expose the port to the internet.
@@ -266,7 +267,13 @@ until enabled in the Settings Camera card; the choice persists in
 frame rate, JPEG quality, timeouts, advisory thresholds and the event cooldown
 come from `robot.toml [camera]` and need a rebuild to change. Advisory vision
 is a frame-difference cue only and never drives control or safety. No
-continuous recording runs. Details: [`docs/camera.md`](../../docs/camera.md).
+continuous recording runs. The Camera & ToF card's overlay switch, floor
+filter, 180° flip and alignment sliders are saved on the mission computer in
+`[ui] settings_file` (`/var/lib/xbot/ui-settings.json`) so every browser sees
+the same view; they survive service restarts, browser changes and Pico
+reflashes, and deleting that file resets them to defaults. The firmware
+orientation remains `robot.toml [tof] flip_180`.
+Details: [`docs/camera.md`](../../docs/camera.md).
 
 ## Network behaviour
 
@@ -457,8 +464,10 @@ jq -c 'select(.state=="FAULT")' /var/lib/xbot/logs/xbot-mission.jsonl | tail -20
   `TOF 0x09` frame is still decoded for an older Pico image. It is live assist data, not a blackbox record; the gate and its
   policy live on the Pico, under the same arbitration as every other setpoint.
 - The file rotates at `max_file_mb`; `max_files` archives are kept beside it.
-  The writer never blocks the control loop: when its queue is full the record
-  is counted in `logging.dropped` and visible in `/api/state`.
+  Defaults are 64 MiB × 32 (about 2 GiB of retained multi-day history); tune
+  both against free SD space. The writer never blocks the control loop: when
+  its queue is full the record is counted in `logging.dropped` and visible in
+  `/api/state`.
 - `kind=="sample"` is the unified 1 Hz journal row. It carries the classified
   `mode` (`idle`, `balance`, `navigation`, `damping`, `sleep`, `fault`,
   `e-stop`, `shutdown`, `boot`, `self-test` or `offline`), the sample interval
@@ -579,7 +588,8 @@ Run with the wheels lifted and the pack disconnect within reach.
   `install.sh`; the service opens it when `[lidar] enabled = true` and retries
   with backoff. An absent sensor only affects the LiDAR tile.
 - The BQ34Z100-G1 gauge is a monitor read for the header and Settings card, the
-  12-hour history (persisted at `[gauge] history_file`, default
+  configured multi-day history (`[gauge] history_days`, default 30 days,
+  persisted at `[gauge] history_file`, default
   `/var/lib/xbot/gauge-history.csv`) and the journal's energy totals; the
   control loop and the CRSF telemetry still use the Pico/mainboard battery
   path. The 5 mΩ shunt is fitted

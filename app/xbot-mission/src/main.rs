@@ -22,6 +22,7 @@ mod server;
 mod state;
 mod swd;
 mod tls;
+mod ui_settings;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -121,6 +122,11 @@ fn main() -> ExitCode {
         if let Some(directory) = state.logs.directory() {
             log::info!("logging to {}", directory.display());
         }
+        state.ui_settings.open(&config.ui.settings_file);
+        log::info!(
+            "UI display settings persist to {}",
+            config.ui.settings_file.display()
+        );
         if state.gauge.enabled() {
             state.gauge.open_history(&config.gauge.history_file);
             log::info!(

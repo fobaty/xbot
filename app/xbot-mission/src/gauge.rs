@@ -35,13 +35,16 @@ const REG_CURRENT: u8 = 0x10;
 /// bounded ring, so a long browsing session cannot grow memory.
 const HISTORY_INTERVAL: Duration = Duration::from_secs(5);
 const HISTORY_MIN_SPACING_MS: u64 = 1_000;
-const HISTORY_WINDOW_MS: u64 = 12 * 60 * 60 * 1_000;
 const HISTORY_POINT_MAX: usize = 900;
 const HISTORY_HEADER: &str = "ms,voltage_mv,current_ma";
 /// Rewrite the append-only file after this many appends so points outside the
-/// 12-hour window leave the disk as well as the ring. At the 5 s sampler rate
-/// that is one compaction per 12 hours.
+/// retention window leave the disk as well as the ring. At the 5 s sampler
+/// rate that is one compaction per 12 hours.
 const HISTORY_COMPACT_AFTER: usize = 8_640;
+
+fn retention_window_ms(days: u32) -> u64 {
+    u64::from(days) * 24 * 60 * 60 * 1_000
+}
 
 const FLAG_NAMES: [(u16, &str); 13] = [
     (1 << 0, "DSG"),
@@ -151,7 +154,7 @@ impl Monitor {
             Ok(text) => {
                 for line in text.lines() {
                     if let Some(point) = parse_history_line(line) {
-                        if point.ms >= now.saturating_sub(HISTORY_WINDOW_MS) {
+                        if point.ms >= now.saturating_sub(self.retention_window_ms()) {
                             merged.push(point);
                         }
                     }
@@ -222,6 +225,10 @@ impl Monitor {
         self.config.enabled
     }
 
+    fn retention_window_ms(&self) -> u64 {
+        retention_window_ms(self.config.history_days)
+    }
+
     /// Reads the gauge once and records a history point when the read worked.
     pub async fn snapshot(&self) -> Snapshot {
         let snapshot = snapshot(&self.config).await;
@@ -249,7 +256,7 @@ impl Monitor {
                 return;
             }
         }
-        let cutoff = ms.saturating_sub(HISTORY_WINDOW_MS);
+        let cutoff = ms.saturating_sub(retention_window_ms(self.config.history_days));
         while samples.front().is_some_and(|sample| sample.ms < cutoff) {
             samples.pop_front();
         }
@@ -726,11 +733,33 @@ mod tests {
         assert!((history.bucket_seconds - 0.5).abs() < 0.01);
 
         let old = 2_000;
-        let fresh = old + HISTORY_WINDOW_MS + 1;
+        let fresh = old + retention_window_ms(monitor.config.history_days) + 1;
         monitor.record(fresh, &reading);
         let history = monitor.history();
-        assert_eq!(history.samples, 1, "points older than 12 h are dropped");
+        assert_eq!(
+            history.samples, 1,
+            "points older than the window are dropped"
+        );
         assert_eq!(history.points[0].ms, fresh);
+    }
+
+    #[test]
+    fn gauge_history_retains_the_configured_days() {
+        let monitor = Monitor::new(GaugeConfig {
+            history_days: 3,
+            ..Default::default()
+        });
+        let reading = readings(40_000, -1_000);
+        let window = retention_window_ms(3);
+        let now = 10 * window;
+        monitor.record(now - window - 1, &reading);
+        monitor.record(now - window / 2, &reading);
+        let history = monitor.history();
+        assert_eq!(history.samples, 2);
+        monitor.record(now, &reading);
+        let history = monitor.history();
+        assert_eq!(history.samples, 2);
+        assert_eq!(history.points.first().unwrap().ms, now - window / 2);
     }
 
     #[test]
@@ -763,7 +792,7 @@ mod tests {
             now_millis()
         ));
         let now = now_millis();
-        let old = now - HISTORY_WINDOW_MS - 60_000;
+        let old = now - retention_window_ms(30) - 60_000;
         let first = now - 120_000;
         let second = now - 60_000;
         fs::write(

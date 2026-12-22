@@ -60,6 +60,7 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
         tof: TofConfig {
             enabled: TOF_ENABLED,
             range_hz: TOF_RANGE_HZ,
+            flip_180: TOF_FLIP_180,
             gate: GateConfig {
                 stop_mm: TOF_STOP_MM,
                 clear_mm: TOF_CLEAR_MM,

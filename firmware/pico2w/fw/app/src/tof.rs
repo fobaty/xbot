@@ -16,7 +16,7 @@ use embassy_time::{Duration, Timer};
 use vl53_8x8::sensor::Variant;
 use vl53_8x8::{RangingMode, Resolution, Sensor, TargetOrder};
 use xbot_core::config::RobotConfig;
-use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_8X8};
+use xbot_core::tof::{canonical_index_8x8, Zone, MAX_RANGE_MM, ZONES_8X8};
 
 use crate::imu::AsyncDelay;
 use crate::shared::{now_ms, TofSample, TOF_SAMPLES};
@@ -49,7 +49,7 @@ pub async fn tof_task(i2c: TofI2c, lpn: Output<'static>, config: RobotConfig) ->
         }
 
         loop {
-            if stream_frame(&mut sensor).await.is_err() {
+            if stream_frame(&mut sensor, config.tof.flip_180).await.is_err() {
                 // Stop before init so the next call cannot inherit a ranging
                 // session; the gate already opened because no frame arrives.
                 xwarn!("tof: frame read failed; re-initialising");
@@ -92,21 +92,26 @@ async fn configure(sensor: &mut TofSensor, config: &RobotConfig) -> Result<Varia
 }
 
 /// Reads one frame and publishes it as the latest-value snapshot.
-async fn stream_frame(sensor: &mut TofSensor) -> Result<(), ()> {
+async fn stream_frame(sensor: &mut TofSensor, flip_180: bool) -> Result<(), ()> {
     sensor.poll_data_ready().await.map_err(|_| ())?;
     let data = sensor.get_ranging_data().await.map_err(|_| ())?;
     let mut zones = [Zone {
         distance_mm: MAX_RANGE_MM,
         status: 255,
     }; ZONES_8X8];
-    for (index, zone) in zones.iter_mut().enumerate() {
+    for (canonical, zone) in zones.iter_mut().enumerate() {
         // The driver reports negative distances for saturated zones and can
         // exceed the ULD code limit on a very strong return. The wire field is
         // an unsigned millimetre code, so clamp both ends: the status byte, not
         // an invented distance, carries the "no target" meaning.
-        let distance = data.distance_mm[index].clamp(0, MAX_RANGE_MM as i16);
+        let raw_index = if flip_180 {
+            canonical_index_8x8(canonical)
+        } else {
+            canonical
+        };
+        let distance = data.distance_mm[raw_index].clamp(0, MAX_RANGE_MM as i16);
         zone.distance_mm = distance as u16;
-        zone.status = data.target_status[index];
+        zone.status = data.target_status[raw_index];
     }
     let _ = TOF_SAMPLES.try_send(TofSample {
         zones,

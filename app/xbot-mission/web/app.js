@@ -19,6 +19,12 @@ const KEYBOARD_STEER_LIMIT = 0.6;
 const RADIO_STALE_MS = 3000;
 const CLIENT_LINK_POLL_MS = 5000;
 const COLLAPSED_CARDS_KEY = "xbot.mission.collapsedCards";
+// Legacy browser-local keys; migrated to the mission computer once and removed.
+const LEGACY_TOF_OVERLAY_KEY = "xbot.mission.tofOverlay";
+const LEGACY_TOF_FILTER_KEY = "xbot.mission.tofFilter";
+const LEGACY_TOF_FLIP_KEY = "xbot.mission.tofFlip";
+const LEGACY_TOF_ALIGNMENT_KEY = "xbot.mission.tofAlignment";
+const DEFAULT_TOF_ALIGNMENT = Object.freeze({ x: 0, y: 0, scaleX: 100, scaleY: 100 });
 const DISMISSED_ALERT_KEY = "xbot.mission.dismissedAlert";
 // Falls back to the desktop console's value until the first snapshot arrives.
 const DEFAULT_DEADBAND = 0.06;
@@ -77,6 +83,7 @@ const ui = {
   imuSysValue: el("imu-sys-value"),
   imuMagValue: el("imu-mag-value"),
   imuProgressBar: el("imu-progress-bar"),
+  imuHeadSummary: el("imu-head-summary"),
   imuProgress: el("imu-progress"),
   imuGuide: el("imu-guide"),
   imuSteps: el("imu-steps"),
@@ -105,6 +112,20 @@ const ui = {
   tofValid: el("tof-valid"),
   tofAge: el("tof-age"),
   tofGate: el("tof-gate"),
+  tofOverlayToggle: el("camera-tof-overlay"),
+  tofFlipToggle: el("camera-tof-flip"),
+  tofFilterToggle: el("camera-tof-filter"),
+  tofCalSummary: el("tof-cal-summary"),
+  tofCalX: el("tof-cal-x"),
+  tofCalY: el("tof-cal-y"),
+  tofCalScaleX: el("tof-cal-scale-x"),
+  tofCalScaleY: el("tof-cal-scale-y"),
+  tofCalXValue: el("tof-cal-x-value"),
+  tofCalYValue: el("tof-cal-y-value"),
+  tofCalScaleXValue: el("tof-cal-scale-x-value"),
+  tofCalScaleYValue: el("tof-cal-scale-y-value"),
+  tofCalReset: el("tof-cal-reset"),
+  tofOverlayStatus: el("tof-overlay-status"),
   lidarState: el("lidar-state"),
   lidarAge: el("lidar-age"),
   lidarCoverage: el("lidar-coverage"),
@@ -166,6 +187,7 @@ const ui = {
   logEventsStatus: el("log-events-status"),
   interfaces: el("interfaces"),
   netSummary: el("net-summary"),
+  netHeadSummary: el("net-head-summary"),
   netList: el("net-list"),
   netScan: el("net-scan"),
   netSsid: el("net-ssid"),
@@ -177,6 +199,7 @@ const ui = {
   profiles: el("profiles"),
   profilesStatus: el("profiles-status"),
   benchState: el("bench-state"),
+  benchHeadSummary: el("bench-head-summary"),
   benchSummary: el("bench-summary"),
   benchMotorStatus: el("bench-motor-status"),
   benchSpeedLimit: el("bench-speed-limit"),
@@ -198,11 +221,13 @@ const ui = {
   benchTuneMessage: el("bench-tune-message"),
   benchError: el("bench-error"),
   swdState: el("swd-state"),
+  swdHeadSummary: el("swd-head-summary"),
   swdSummary: el("swd-summary"),
   swdTargets: el("swd-targets"),
   swdCore: el("swd-core"),
   swdFlash: el("swd-flash"),
   mbState: el("mb-state"),
+  mbHeadSummary: el("mb-head-summary"),
   mbStatus: el("mb-status"),
   mbFeedback: el("mb-feedback"),
   mbBoard: el("mb-board"),
@@ -210,6 +235,7 @@ const ui = {
   mbPosition: el("mb-position"),
   mbPose: el("mb-pose"),
   radioState: el("radio-state"),
+  radioHeadSummary: el("radio-head-summary"),
   radioSummary: el("radio-summary"),
   radioLink: el("radio-link"),
   radioMap: el("radio-map"),
@@ -222,6 +248,7 @@ const ui = {
   swdStatus: el("swd-status"),
   swdRefresh: el("swd-refresh"),
   gaugeState: el("gauge-state"),
+  gaugeHeadSummary: el("gauge-head-summary"),
   gaugeSummary: el("gauge-summary"),
   gaugeVoltage: el("gauge-voltage"),
   gaugeCurrent: el("gauge-current"),
@@ -245,6 +272,7 @@ const ui = {
   gaugeHistoryStatus: el("gauge-history-status"),
   gaugeHistoryNote: el("gauge-history-note"),
   audioState: el("audio-state"),
+  audioHeadSummary: el("audio-head-summary"),
   audioSummary: el("audio-summary"),
   audioDevice: el("audio-device"),
   audioLevelText: el("audio-level-text"),
@@ -281,12 +309,14 @@ const ui = {
   cameraEventCount: el("camera-event-count"),
   cameraError: el("camera-error"),
   cameraSettingsState: el("camera-settings-state"),
+  cameraSettingsHeadSummary: el("camera-settings-head-summary"),
   cameraSettingsSummary: el("camera-settings-summary"),
   cameraSettingsDevice: el("camera-settings-device"),
   cameraSettingsFormat: el("camera-settings-format"),
   cameraSettingsStream: el("camera-settings-stream"),
   cameraSettingsRotation: el("camera-settings-rotation"),
   cameraSettingsEvents: el("camera-settings-events"),
+  cameraSettingsTofFlip: el("camera-settings-tof-flip"),
   cameraSettingsAdvisory: el("camera-settings-advisory"),
   cameraSettingsStorage: el("camera-settings-storage"),
   cameraSettingsSnapshot: el("camera-settings-snapshot"),
@@ -437,6 +467,22 @@ let logChartFollow = true;
 // The most recent warning or error event, kept so the banner can explain why
 // control stopped without the operator digging through the live log.
 let lastStop = null;
+// The ToF overlay is drawn over the live camera image. Its switches and
+// calibration are stored on the mission computer so every browser sees the
+// same overlay; the gate itself runs on the Pico regardless of what is drawn.
+let tofOverlayEnabled = true;
+let tofFloorFilter = true;
+let tofFlipped = false;
+let tofAlignment = { ...DEFAULT_TOF_ALIGNMENT };
+let tofSettingsLoaded = false;
+let tofSettingsInFlight = false;
+let tofSettingsAt = 0;
+let tofSettingsDirty = false;
+let tofSettingsRevision = 0;
+let tofSaveTimer = null;
+let tofSaveInFlight = false;
+let tofSaveQueued = false;
+let lastTofFrame = { tof: null, fresh: false };
 // Dismissal is tied to the exact stop reason, not to the banner. The live log
 // replays its tail after a reload, so a dismissed lease expiry would otherwise
 // come back as if it had just happened.
@@ -545,7 +591,10 @@ function enterApp() {
   }, 500);
   clearInterval(cameraTimer);
   cameraTimer = setInterval(() => {
-    if (document.visibilityState === "visible") refreshCamera();
+    if (document.visibilityState === "visible") {
+      refreshCamera();
+      refreshTofOverlaySettings();
+    }
   }, 1000);
   route();
   clearInterval(clientLinkTimer);
@@ -553,6 +602,7 @@ function enterApp() {
   refreshClientLink();
   refreshGauge();
   refreshCamera();
+  refreshTofOverlaySettings(true);
   poll();
 }
 
@@ -612,6 +662,8 @@ function showLogin(message) {
   clearInterval(gaugeTimer);
   clearInterval(cameraTimer);
   cameraTimer = null;
+  window.clearTimeout(tofSaveTimer);
+  tofSaveTimer = null;
   clearInterval(clientLinkTimer);
   clientLinkTimer = null;
   clientSignal = null;
@@ -1100,6 +1152,7 @@ function renderBench() {
   if (!bench) {
     ui.benchState.textContent = "--";
     ui.benchState.className = "badge";
+    ui.benchHeadSummary.textContent = "--";
     ui.benchSummary.textContent = "Bench control is unavailable on this service build.";
     ui.benchMotorHold.disabled = true;
     ui.benchTuneApply.disabled = true;
@@ -1125,6 +1178,7 @@ function renderBench() {
         : "LOCKED";
   ui.benchState.className =
     "badge" + (active || tune ? " warn" : allowed ? " on" : "");
+  ui.benchHeadSummary.textContent = ui.benchState.textContent;
   const throttle = Number(bench.motorActive ? bench.motorThrottle : ui.benchThrottle.value) || 0;
   const steer = Number(bench.motorActive ? bench.motorSteer : ui.benchSteer.value) || 0;
   if (active) {
@@ -1308,6 +1362,7 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
     // statistics row can still be useful, so keep it readable.
     ui.radioState.textContent = "--";
     ui.radioState.className = "badge";
+    ui.radioHeadSummary.textContent = "--";
     ui.radioSummary.textContent = "Waiting for a RADIO_CHANNELS frame.";
     ui.radioSummary.className = "muted small";
     ui.radioLink.textContent = link
@@ -1365,6 +1420,7 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
         "Check the 420000 baud rate and the RX/TX pins; binding is still required.";
       ui.radioSummary.className = "muted small bad-text";
     }
+    ui.radioHeadSummary.textContent = ui.radioState.textContent;
     ui.radioAxes.textContent = "--";
     ui.radioArm.textContent = "--";
     drawRadioChannels(channels, false);
@@ -1374,6 +1430,7 @@ function renderRadio(link, channels, detail, limits, telemetryStale) {
   const fresh = !telemetryStale && channels.ageMs <= RADIO_STALE_MS;
   ui.radioState.textContent = fresh ? "LIVE" : "STALE";
   ui.radioState.className = "badge" + (fresh ? " on" : " bad");
+  ui.radioHeadSummary.textContent = ui.radioState.textContent;
   // The arm gate is the switch plus the launch interlock: the right stick must
   // be centred on both axes, or a raised switch is refused until it is lowered
   // and raised again.
@@ -1484,6 +1541,7 @@ function drawRadioChannels(channels, fresh) {
 
 function renderTof(tof) {
   if (!tof || !tof.present) {
+    lastTofFrame = { tof: null, fresh: false };
     ui.tofState.textContent = "NO SENSOR";
     ui.tofState.className = "badge";
     ui.tofNearest.textContent = "--";
@@ -1494,7 +1552,8 @@ function renderTof(tof) {
     drawTofGrid(null, false);
     return;
   }
-  const fresh = tof.fresh && tof.ageMs < 60000;
+  const fresh = Boolean(tof.fresh && tof.ageMs < 60000);
+  lastTofFrame = { tof, fresh };
   ui.tofState.textContent = fresh ? "RANGING" : "STALE";
   ui.tofState.className = "badge" + (fresh ? " on" : " bad-text");
   ui.tofNearest.textContent =
@@ -1756,7 +1815,9 @@ function tofValidStatus(status) {
   return status === 5 || status === 6 || status === 9;
 }
 
-function tofZoneMasked(mask, index) {
+// A set bit is a zone counted by the forward gate; the cleared floor rows are
+// still reported by the sensor but are filtered out of the gate decision.
+function tofZoneActive(mask, index) {
   const value = Number.isSafeInteger(Number(mask))
     ? BigInt(Number(mask))
     : BigInt(TOF_DEFAULT_ZONE_MASK);
@@ -1767,100 +1828,128 @@ function tofDistanceColor(distanceMm, maxMm) {
   const fraction = clamp(distanceMm / Math.max(1, maxMm), 0, 1);
   // Red near, amber through the hysteresis band, green when clear.
   const hue = fraction * 140;
-  return `hsl(${hue.toFixed(0)} 65% 38%)`;
+  return `hsl(${hue.toFixed(0)} 65% 55%)`;
 }
 
+function cameraImageRect(width, height) {
+  const img = ui.cameraStream;
+  if (
+    img.classList.contains("hidden") ||
+    !img.naturalWidth ||
+    !img.naturalHeight
+  ) {
+    return { x: 0, y: 0, width, height };
+  }
+  const imageAspect = img.naturalWidth / img.naturalHeight;
+  const stageAspect = width / height;
+  if (imageAspect > stageAspect) {
+    const drawHeight = width / imageAspect;
+    return { x: 0, y: (height - drawHeight) / 2, width, height: drawHeight };
+  }
+  const drawWidth = height * imageAspect;
+  return { x: (width - drawWidth) / 2, y: 0, width: drawWidth, height };
+}
+
+// Draws distance as proximity-coloured points over the camera image instead
+// of a separate numeric table: a point cloud reads as an obstacle silhouette
+// while driving, and only the nearest or stopping zone carries a distance label.
 function drawTofGrid(tof, fresh) {
   const frame = canvasFrame(ui.tofGrid);
   if (!frame) return;
   const { ctx, width, height } = frame;
   ctx.clearRect(0, 0, width, height);
-  const size = Math.min(width, height);
-  const cell = size / TOF_GRID_SIZE;
-  const originX = (width - size) / 2;
-  const originY = (height - size) / 2;
-  const maxMm = Number(tof && tof.maxMm) || 4000;
-  const stopMm = Number(tof && tof.stopMm) || 400;
+  if (!tofOverlayEnabled) return;
+  if (!tof || !tof.present) return;
+  const rect = cameraImageRect(width, height);
+  // Calibration is expressed in fractions of the fitted camera image: the
+  // scale is anchored at the image centre, then the offset moves the grid.
+  const gridWidth = rect.width * (tofAlignment.scaleX / 100);
+  const gridHeight = rect.height * (tofAlignment.scaleY / 100);
+  const gridX =
+    rect.x + (rect.width - gridWidth) / 2 + rect.width * (tofAlignment.x / 100);
+  const gridY =
+    rect.y + (rect.height - gridHeight) / 2 + rect.height * (tofAlignment.y / 100);
+  const cellWidth = gridWidth / TOF_GRID_SIZE;
+  const cellHeight = gridHeight / TOF_GRID_SIZE;
+  const maxMm = Number(tof.maxMm) || 4000;
+  const stopMm = Number(tof.stopMm) || 400;
   const zoneMask =
-    tof && tof.zoneMask != null ? tof.zoneMask : TOF_DEFAULT_ZONE_MASK;
-  const nearestMm = tof ? tof.nearestMm : null;
-  const distanceFont = Math.max(7, Math.min(11, Math.round(cell * 0.27)));
-  const statusFont = Math.max(6, Math.min(8, Math.round(cell * 0.2)));
+    tof.zoneMask != null ? tof.zoneMask : TOF_DEFAULT_ZONE_MASK;
+  const nearestMm = tof.nearestMm;
+  const zones = Array.isArray(tof.zones) ? tof.zones : [];
+  const font = Math.max(8, Math.min(12, Math.round(cellHeight * 0.23)));
+  const baseAlpha = fresh ? 1 : 0.35;
+
   ctx.save();
-  if (!fresh) ctx.globalAlpha = 0.45;
-  for (let index = 0; index < TOF_GRID_SIZE * TOF_GRID_SIZE; index += 1) {
+  ctx.globalAlpha = baseAlpha;
+  ctx.lineJoin = "round";
+  const totalZones = TOF_GRID_SIZE * TOF_GRID_SIZE;
+  for (let index = 0; index < totalZones; index += 1) {
+    const sourceIndex = tofFlipped ? totalZones - 1 - index : index;
+    const active = tofZoneActive(zoneMask, sourceIndex);
+    if (!active && tofFloorFilter) continue;
     const row = Math.floor(index / TOF_GRID_SIZE);
     const column = index % TOF_GRID_SIZE;
-    const x = originX + column * cell;
-    const y = originY + row * cell;
-    const zone = tof && Array.isArray(tof.zones) ? tof.zones[index] : null;
+    const cx = gridX + (column + 0.5) * cellWidth;
+    const cy = gridY + (row + 0.5) * cellHeight;
+    const zone = zones[sourceIndex];
     const valid = zone && tofValidStatus(zone.status);
-    const masked = tofZoneMasked(zoneMask, index);
-    const pad = Math.max(1, cell * 0.04);
-    const rx = x + pad;
-    const ry = y + pad;
-    const rw = cell - pad * 2;
-    const rh = cell - pad * 2;
-    ctx.fillStyle = valid
-      ? tofDistanceColor(zone.distanceMm, maxMm)
-      : masked
-        ? "#131b24"
-        : "#0e141b";
-    ctx.fillRect(rx, ry, rw, rh);
-    if (masked) {
-      // A subtle hatch marks the floor rows even when they carry a return.
-      ctx.save();
-      ctx.beginPath();
-      ctx.rect(rx, ry, rw, rh);
-      ctx.clip();
-      ctx.strokeStyle = valid ? "rgba(5, 8, 12, 0.3)" : "#26313d";
-      ctx.lineWidth = 1;
-      for (let offset = -rh; offset < rw; offset += 6) {
+    if (!valid) {
+      // An inactive floor zone without a return is only worth a faint tick
+      // when the floor filter is off, so empty cells do not clutter the image.
+      if (!active && !tofFloorFilter) {
+        ctx.strokeStyle = "rgba(139,155,171,0.28)";
+        ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(rx + offset, ry + rh);
-        ctx.lineTo(rx + offset + rh, ry);
+        ctx.moveTo(cx - 2, cy);
+        ctx.lineTo(cx + 2, cy);
         ctx.stroke();
       }
-      ctx.restore();
+      continue;
     }
-    ctx.strokeStyle = "#0b0f14";
-    ctx.lineWidth = 1;
-    ctx.strokeRect(rx, ry, rw, rh);
-    if (valid && masked && zone.distanceMm <= stopMm) {
-      ctx.strokeStyle = "#ff4d4d";
-      ctx.lineWidth = Math.max(1.5, cell * 0.06);
-      const inset = Math.max(2, cell * 0.07);
-      ctx.strokeRect(rx + inset, ry + inset, rw - inset * 2, rh - inset * 2);
-    }
-    if (
-      valid &&
-      masked &&
+    const proximity = clamp(1 - zone.distanceMm / Math.max(1, maxMm), 0, 1);
+    const color = tofDistanceColor(zone.distanceMm, maxMm);
+    const nearest =
+      active &&
       nearestMm != null &&
-      zone.distanceMm === nearestMm
-    ) {
-      ctx.strokeStyle = "#3fb6ff";
-      ctx.lineWidth = Math.max(1.5, cell * 0.06);
-      ctx.strokeRect(x + 1, y + 1, cell - 2, cell - 2);
+      Math.round(zone.distanceMm) === Math.round(nearestMm);
+    const stopping = active && zone.distanceMm <= stopMm;
+    const pad = Math.min(cellWidth, cellHeight) * 0.16;
+    if (active) {
+      // A translucent cell gives the silhouette body, while the dot carries
+      // the actual return and shrinks with distance.
+      ctx.globalAlpha = baseAlpha * (0.12 + 0.28 * proximity);
+      ctx.fillStyle = color;
+      ctx.fillRect(cx - cellWidth / 2 + pad, cy - cellHeight / 2 + pad,
+        cellWidth - pad * 2, cellHeight - pad * 2);
+      ctx.globalAlpha = baseAlpha * (0.55 + 0.4 * proximity);
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(2.5, Math.min(cellWidth, cellHeight) * (0.12 + 0.16 * proximity)), 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.globalAlpha = baseAlpha * 0.22;
+      ctx.fillStyle = "#8b9bab";
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.max(1.5, Math.min(cellWidth, cellHeight) * 0.08), 0, Math.PI * 2);
+      ctx.fill();
     }
-    ctx.textAlign = "center";
-    ctx.textBaseline = "middle";
-    if (valid) {
-      ctx.font = `${distanceFont}px ui-monospace, monospace`;
+    if (nearest || stopping) {
+      ctx.globalAlpha = baseAlpha;
+      ctx.strokeStyle = stopping ? "#ff4d4d" : "#3fb6ff";
+      ctx.lineWidth = Math.max(1.5, Math.min(cellWidth, cellHeight) * 0.05);
+      ctx.beginPath();
+      ctx.arc(cx, cy, Math.min(cellWidth, cellHeight) * 0.28, 0, Math.PI * 2);
+      ctx.stroke();
+      const label = `${Math.round(zone.distanceMm)} mm`;
+      ctx.font = `${font}px ui-monospace, monospace`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const labelWidth = ctx.measureText(label).width + 6;
+      const labelY = clamp(cy + cellHeight * 0.42, font, height - font);
+      ctx.fillStyle = "rgba(5, 8, 12, 0.72)";
+      ctx.fillRect(cx - labelWidth / 2, labelY - font * 0.6, labelWidth, font * 1.25);
       ctx.fillStyle = "#f5f7fa";
-      ctx.fillText(String(zone.distanceMm), x + cell / 2, y + cell / 2 + 1);
-      ctx.font = `${statusFont}px ui-monospace, monospace`;
-      ctx.fillStyle = "rgba(245, 247, 250, 0.65)";
-      ctx.textAlign = "left";
-      ctx.textBaseline = "top";
-      ctx.fillText(String(zone.status), rx + 2, ry + 1);
-    } else if (zone && zone.status !== 255) {
-      ctx.font = `${statusFont}px ui-monospace, monospace`;
-      ctx.fillStyle = "#8a99a8";
-      ctx.fillText(String(zone.status), x + cell / 2, y + cell / 2);
-    } else if (!masked) {
-      ctx.font = `${statusFont}px ui-monospace, monospace`;
-      ctx.fillStyle = "#46525e";
-      ctx.fillText("–", x + cell / 2, y + cell / 2);
+      ctx.fillText(label, cx, labelY);
     }
   }
   ctx.restore();
@@ -2011,6 +2100,7 @@ function renderImuCalibration() {
   }
   ui.imuState.textContent = badge;
   ui.imuState.className = badgeClass;
+  ui.imuHeadSummary.textContent = badge;
 
   if (!hasFrame) {
     ui.imuSummary.textContent = "Waiting for the Pico IMU_CALIBRATION frame.";
@@ -2494,6 +2584,7 @@ function renderMainboard(detail, telemetry, limits, fresh, odometry) {
   if (!detail) {
     ui.mbState.textContent = "--";
     ui.mbState.className = "badge";
+    ui.mbHeadSummary.textContent = "--";
     ui.mbStatus.textContent = "Waiting for a Pico detail frame.";
     ui.mbStatus.className = "muted small";
     for (const element of [ui.mbFeedback, ui.mbBoard, ui.mbBattery, ui.mbPosition, ui.mbPose]) {
@@ -2543,6 +2634,7 @@ function renderMainboard(detail, telemetry, limits, fresh, odometry) {
     ui.mbStatus.textContent = sentence;
     ui.mbStatus.className = "small muted";
   }
+  ui.mbHeadSummary.textContent = ui.mbState.textContent;
 
   const lost = detail.mainboardLinkLostCount;
   ui.mbFeedback.textContent =
@@ -2837,7 +2929,9 @@ function appendLogLines(lines) {
     }
     const at = document.createElement("span");
     at.className = "at";
-    at.textContent = formatClock(line.record.t);
+    const sameDay =
+      new Date(line.record.t).toDateString() === new Date().toDateString();
+    at.textContent = formatClock(line.record.t, !sameDay);
     at.title = new Date(line.record.t).toLocaleString();
     const text = document.createElement("span");
     text.className = "text";
@@ -2885,11 +2979,14 @@ function describeRecord(record) {
   return `${(record.level || "info").toUpperCase()} ${record.text}`;
 }
 
-function formatClock(ms) {
+function formatClock(ms, includeDate = false) {
   const date = new Date(ms);
   const pad = (value) => String(value).padStart(2, "0");
-  // The panel tails live data; the full local timestamp stays in the title.
-  return `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  const time = `${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`;
+  // The live tail usually stays on today; archived history adds the date so
+  // multi-day rows cannot be mistaken for the current day.
+  if (!includeDate) return time;
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`;
 }
 
 // ------------------------------------------------------------ mission history
@@ -3101,13 +3198,23 @@ function renderLogHistory(data) {
 
   const shownEvents = events.slice(-LOG_EVENTS_DOM_LIMIT);
   const eventFragment = document.createDocumentFragment();
+  const eventSpanMs =
+    data.startMs != null && data.endMs != null
+      ? Number(data.endMs) - Number(data.startMs)
+      : 0;
+  const eventsIncludeDate =
+    eventSpanMs > 12 * 3_600_000 ||
+    (data.startMs != null &&
+      data.endMs != null &&
+      new Date(Number(data.startMs)).toDateString() !==
+        new Date(Number(data.endMs)).toDateString());
   for (const event of shownEvents) {
     const item = document.createElement("li");
     item.className = "log event-row";
     if (event.level) item.classList.add(event.level);
     const at = document.createElement("span");
     at.className = "at";
-    at.textContent = formatClock(event.t);
+    at.textContent = formatClock(event.t, eventsIncludeDate);
     at.title = new Date(event.t).toLocaleString();
     const mode = document.createElement("span");
     mode.className = "mode-tag";
@@ -3909,6 +4016,202 @@ function stepKeyboard(now = performance.now()) {
 
 // ------------------------------------------------------------- collapsible cards
 
+function normalizeTofAlignment(raw) {
+  const number = (value, fallback, min, max) => {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? clamp(parsed, min, max) : fallback;
+  };
+  return {
+    x: number(raw?.x, DEFAULT_TOF_ALIGNMENT.x, -100, 100),
+    y: number(raw?.y, DEFAULT_TOF_ALIGNMENT.y, -100, 100),
+    scaleX: number(raw?.scaleX, DEFAULT_TOF_ALIGNMENT.scaleX, 25, 250),
+    scaleY: number(raw?.scaleY, DEFAULT_TOF_ALIGNMENT.scaleY, 25, 250),
+  };
+}
+
+function normalizeTofOverlaySettings(raw) {
+  return {
+    enabled: raw?.enabled == null ? true : Boolean(raw.enabled),
+    floorFilter: raw?.floorFilter == null ? true : Boolean(raw.floorFilter),
+    flip180: Boolean(raw?.flip180),
+    ...normalizeTofAlignment(raw),
+  };
+}
+
+function currentTofOverlaySettings() {
+  return {
+    enabled: tofOverlayEnabled,
+    floorFilter: tofFloorFilter,
+    flip180: tofFlipped,
+    x: tofAlignment.x,
+    y: tofAlignment.y,
+    scaleX: tofAlignment.scaleX,
+    scaleY: tofAlignment.scaleY,
+  };
+}
+
+function applyTofOverlaySettings(raw) {
+  const settings = normalizeTofOverlaySettings(raw);
+  tofOverlayEnabled = settings.enabled;
+  tofFloorFilter = settings.floorFilter;
+  tofFlipped = settings.flip180;
+  tofAlignment = {
+    x: settings.x,
+    y: settings.y,
+    scaleX: settings.scaleX,
+    scaleY: settings.scaleY,
+  };
+  syncTofControls();
+  drawTofGrid(lastTofFrame.tof, lastTofFrame.fresh);
+}
+
+function syncTofControls() {
+  ui.tofOverlayToggle.checked = tofOverlayEnabled;
+  ui.tofFilterToggle.checked = tofFloorFilter;
+  ui.tofFlipToggle.checked = tofFlipped;
+  ui.cameraSettingsTofFlip.checked = tofFlipped;
+  syncTofAlignmentControls();
+}
+
+function setTofOverlayStatus(text, tone = "") {
+  if (!ui.tofOverlayStatus) return;
+  ui.tofOverlayStatus.textContent = text;
+  ui.tofOverlayStatus.className = "muted small" + (tone ? ` ${tone}` : "");
+}
+
+// Older dashboards kept these preferences in localStorage. Move them to the
+// mission computer once, then delete the browser copies so another browser
+// cannot resurrect stale values.
+function takeLegacyTofOverlaySettings() {
+  try {
+    const overlay = localStorage.getItem(LEGACY_TOF_OVERLAY_KEY);
+    const filter = localStorage.getItem(LEGACY_TOF_FILTER_KEY);
+    const flip = localStorage.getItem(LEGACY_TOF_FLIP_KEY);
+    const alignment = localStorage.getItem(LEGACY_TOF_ALIGNMENT_KEY);
+    if (overlay == null && filter == null && flip == null && alignment == null) {
+      return null;
+    }
+    let parsedAlignment = null;
+    try {
+      parsedAlignment = alignment ? JSON.parse(alignment) : null;
+    } catch (_) {
+      parsedAlignment = null;
+    }
+    return normalizeTofOverlaySettings({
+      enabled: overlay == null ? true : overlay === "1",
+      floorFilter: filter == null ? true : filter === "1",
+      flip180: flip === "1",
+      ...normalizeTofAlignment(parsedAlignment),
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearLegacyTofOverlaySettings() {
+  try {
+    localStorage.removeItem(LEGACY_TOF_OVERLAY_KEY);
+    localStorage.removeItem(LEGACY_TOF_FILTER_KEY);
+    localStorage.removeItem(LEGACY_TOF_FLIP_KEY);
+    localStorage.removeItem(LEGACY_TOF_ALIGNMENT_KEY);
+  } catch (_) {
+    // Storage may be unavailable in private mode; nothing to migrate then.
+  }
+}
+
+function queueTofOverlaySave(delay = 250) {
+  tofSettingsDirty = true;
+  tofSettingsRevision += 1;
+  window.clearTimeout(tofSaveTimer);
+  tofSaveTimer = window.setTimeout(saveTofOverlaySettings, delay);
+}
+
+async function saveTofOverlaySettings() {
+  if (!loggedIn) return;
+  if (tofSaveInFlight) {
+    tofSaveQueued = true;
+    return;
+  }
+  tofSaveInFlight = true;
+  tofSaveQueued = false;
+  const revision = tofSettingsRevision;
+  const payload = currentTofOverlaySettings();
+  setTofOverlayStatus("saving…", "warn-text");
+  try {
+    const data = await api("/api/ui/tof-overlay", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    });
+    if (revision === tofSettingsRevision) {
+      tofSettingsDirty = false;
+      applyTofOverlaySettings(data);
+      setTofOverlayStatus("saved on the mission computer", "good-text");
+    }
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      setTofOverlayStatus(`save failed: ${error.message}`, "bad-text");
+    }
+  } finally {
+    tofSaveInFlight = false;
+    if (tofSaveQueued) {
+      tofSaveQueued = false;
+      saveTofOverlaySettings();
+    }
+  }
+}
+
+async function refreshTofOverlaySettings(force = false) {
+  if (!loggedIn || tofSettingsInFlight) return;
+  if (
+    !force &&
+    (tofSettingsDirty || tofSaveInFlight || Date.now() - tofSettingsAt < 5000)
+  ) {
+    return;
+  }
+  tofSettingsInFlight = true;
+  try {
+    const data = await api("/api/ui/tof-overlay");
+    tofSettingsAt = Date.now();
+    if (tofSettingsDirty || tofSaveInFlight) return;
+    const legacy = takeLegacyTofOverlaySettings();
+    if (!data.persisted && legacy && !tofSettingsLoaded) {
+      tofSettingsLoaded = true;
+      applyTofOverlaySettings(legacy);
+      queueTofOverlaySave(0);
+      return;
+    }
+    if (data.persisted) clearLegacyTofOverlaySettings();
+    tofSettingsLoaded = true;
+    applyTofOverlaySettings(data);
+    setTofOverlayStatus("saved on the mission computer");
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      setTofOverlayStatus(`load failed: ${error.message}`, "bad-text");
+    }
+  } finally {
+    tofSettingsInFlight = false;
+  }
+}
+
+function formatTofPercent(value) {
+  return `${Math.round(Number(value) * 10) / 10} %`;
+}
+
+function syncTofAlignmentControls() {
+  ui.tofCalX.value = String(tofAlignment.x);
+  ui.tofCalY.value = String(tofAlignment.y);
+  ui.tofCalScaleX.value = String(tofAlignment.scaleX);
+  ui.tofCalScaleY.value = String(tofAlignment.scaleY);
+  ui.tofCalXValue.textContent = formatTofPercent(tofAlignment.x);
+  ui.tofCalYValue.textContent = formatTofPercent(tofAlignment.y);
+  ui.tofCalScaleXValue.textContent = formatTofPercent(tofAlignment.scaleX);
+  ui.tofCalScaleYValue.textContent = formatTofPercent(tofAlignment.scaleY);
+  ui.tofCalSummary.textContent =
+    `ToF alignment · X ${formatTofPercent(tofAlignment.x)} · ` +
+    `Y ${formatTofPercent(tofAlignment.y)} · ` +
+    `${formatTofPercent(tofAlignment.scaleX)} × ${formatTofPercent(tofAlignment.scaleY)}`;
+}
+
 function loadCollapsedCards() {
   try {
     const stored = JSON.parse(localStorage.getItem(COLLAPSED_CARDS_KEY) || "[]");
@@ -4280,6 +4583,7 @@ function bindEvents() {
     } else {
       redrawCanvases();
       refreshCamera();
+      refreshTofOverlaySettings(true);
     }
   });
 
@@ -4326,6 +4630,7 @@ function bindEvents() {
   ui.cameraSnapshotList.addEventListener("click", handleCameraSnapshotAction);
   ui.cameraStream.addEventListener("load", () => {
     if (cameraPreviewActive) ui.cameraPlaceholder.classList.add("hidden");
+    drawTofGrid(lastTofFrame.tof, lastTofFrame.fresh);
   });
   ui.cameraStream.addEventListener("error", () => {
     if (!cameraPreviewActive) return;
@@ -4336,6 +4641,58 @@ function bindEvents() {
     ui.cameraActionStatus.textContent = "stream disconnected";
     ui.cameraActionStatus.className = "muted small bad-text";
     refreshCamera();
+    drawTofGrid(lastTofFrame.tof, lastTofFrame.fresh);
+  });
+  syncTofControls();
+  setTofOverlayStatus("loading…");
+  ui.tofOverlayToggle.addEventListener("change", () => {
+    tofOverlayEnabled = ui.tofOverlayToggle.checked;
+    syncTofControls();
+    drawTofGrid(lastTofFrame.tof, lastTofFrame.fresh);
+    queueTofOverlaySave(0);
+  });
+  ui.tofFilterToggle.addEventListener("change", () => {
+    tofFloorFilter = ui.tofFilterToggle.checked;
+    syncTofControls();
+    drawTofGrid(lastTofFrame.tof, lastTofFrame.fresh);
+    queueTofOverlaySave(0);
+  });
+  const setTofFlipped = (value) => {
+    tofFlipped = Boolean(value);
+    syncTofControls();
+    drawTofGrid(lastTofFrame.tof, lastTofFrame.fresh);
+    queueTofOverlaySave(0);
+  };
+  ui.tofFlipToggle.addEventListener("change", () => {
+    setTofFlipped(ui.tofFlipToggle.checked);
+  });
+  ui.cameraSettingsTofFlip.addEventListener("change", () => {
+    setTofFlipped(ui.cameraSettingsTofFlip.checked);
+  });
+  const updateTofAlignment = () => {
+    tofAlignment = normalizeTofAlignment({
+      x: ui.tofCalX.value,
+      y: ui.tofCalY.value,
+      scaleX: ui.tofCalScaleX.value,
+      scaleY: ui.tofCalScaleY.value,
+    });
+    syncTofAlignmentControls();
+    drawTofGrid(lastTofFrame.tof, lastTofFrame.fresh);
+    queueTofOverlaySave(300);
+  };
+  for (const input of [
+    ui.tofCalX,
+    ui.tofCalY,
+    ui.tofCalScaleX,
+    ui.tofCalScaleY,
+  ]) {
+    input.addEventListener("input", updateTofAlignment);
+  }
+  ui.tofCalReset.addEventListener("click", () => {
+    tofAlignment = { ...DEFAULT_TOF_ALIGNMENT };
+    syncTofControls();
+    drawTofGrid(lastTofFrame.tof, lastTofFrame.fresh);
+    queueTofOverlaySave(0);
   });
   ui.audioGain.addEventListener("input", () => {
     audioTuningDirty = true;
@@ -4571,6 +4928,7 @@ function setSwdBadge(state) {
   ui.swdState.textContent = state === "ok" ? "ok" : state === "error" ? "error" : "--";
   ui.swdState.className =
     "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
+  ui.swdHeadSummary.textContent = ui.swdState.textContent;
 }
 
 // ------------------------------------------------------------------ gauge
@@ -4584,6 +4942,7 @@ async function refreshGauge() {
     if (error.message !== "unauthorized") {
       setGaugeBadge("error");
       ui.gaugeSummary.textContent = "battery gauge unavailable";
+      ui.gaugeHeadSummary.textContent = "--";
       clearGaugeReadings();
       clearPackReadout();
       ui.gaugeError.textContent = error.message;
@@ -4633,6 +4992,7 @@ function renderGauge(data) {
     setGaugeBadge("error");
     clearGaugeReadings();
     clearPackReadout();
+    ui.gaugeHeadSummary.textContent = "--";
     ui.gaugeError.textContent = data.error || "no gauge response";
     ui.gaugeError.className = "muted small bad-text";
     return;
@@ -4640,6 +5000,7 @@ function renderGauge(data) {
 
   setGaugeBadge("ok");
   const readings = data.readings;
+  ui.gaugeHeadSummary.textContent = `${readings.stateOfChargePercent} %`;
   renderPackReadout(readings);
   const signed = (value) => `${value > 0 ? "+" : ""}${value} mA`;
   ui.gaugeVoltage.textContent = `${(readings.voltageMv / 1000).toFixed(2)} V (${readings.voltageMv} mV)`;
@@ -4744,6 +5105,7 @@ const GAUGE_CHART = {
   left: 10,
   right: 12,
   pxPerHour: 240,
+  maxWidth: 4800,
   voltage: { height: 100, top: 20, plot: 70 },
   current: { height: 122, top: 20, plot: 74 },
 };
@@ -4822,10 +5184,13 @@ function drawGaugePanel(canvas, points, values, range, layout, options) {
     2 * 3_600_000,
     6 * 3_600_000,
     12 * 3_600_000,
+    24 * 3_600_000,
+    48 * 3_600_000,
+    7 * 24 * 3_600_000,
   ];
   const pxPerMs = plotWidth / span;
   const step =
-    steps.find((candidate) => candidate * pxPerMs >= 64) || 12 * 3_600_000;
+    steps.find((candidate) => candidate * pxPerMs >= 64) || steps[steps.length - 1];
   ctx.strokeStyle = "rgba(35,48,64,0.45)";
   let lastLabel = "";
   for (let ms = Math.ceil(start / step) * step; ms <= end; ms += step) {
@@ -4873,16 +5238,18 @@ function drawGaugeChart(data) {
   let span = 60_000;
   if (points.length > 1) {
     span = Math.max(points[points.length - 1].ms - points[0].ms, 60_000);
-    width = Math.max(
-      container,
-      (span / 3_600_000) * GAUGE_CHART.pxPerHour + left + right,
+    width = Math.min(
+      GAUGE_CHART.maxWidth,
+      Math.max(
+        container,
+        (span / 3_600_000) * GAUGE_CHART.pxPerHour + left + right,
+      ),
     );
   }
   const plotWidth = Math.max(width - left - right, 1);
   const start = points.length ? points[0].ms : 0;
   const end = points.length ? points[points.length - 1].ms : start;
-  const clock = (ms) =>
-    new Date(ms).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const clock = (ms) => missionClock(ms, span);
 
   if (!points.length) {
     const emptyNote =
@@ -5030,6 +5397,7 @@ async function refreshCamera() {
       ui.cameraState.className = "badge bad";
       ui.cameraSettingsState.textContent = "error";
       ui.cameraSettingsState.className = "badge bad";
+      ui.cameraSettingsHeadSummary.textContent = "error";
       ui.cameraError.textContent = error.message;
       ui.cameraError.className = "muted small bad-text";
       ui.cameraSettingsError.textContent = error.message;
@@ -5052,6 +5420,7 @@ function renderCamera(data) {
   ui.cameraState.className = badgeClass;
   ui.cameraSettingsState.textContent = label;
   ui.cameraSettingsState.className = badgeClass;
+  ui.cameraSettingsHeadSummary.textContent = enabled ? state : "disabled";
 
   if (!enabled) {
     ui.cameraSummary.textContent = "disabled in mission.toml [camera]";
@@ -5420,6 +5789,7 @@ async function refreshAudio() {
     if (error.message !== "unauthorized") {
       ui.audioState.textContent = "error";
       ui.audioState.className = "badge bad";
+      ui.audioHeadSummary.textContent = "error";
       ui.audioSummary.textContent = "audio status unavailable";
       ui.audioError.textContent = error.message;
       ui.audioError.className = "muted small bad-text";
@@ -5431,7 +5801,9 @@ async function refreshAudio() {
 
 function renderAudio(data) {
   const state = data.state || "unknown";
-  ui.audioState.textContent = state === "no_signal" ? "no mic" : state;
+  const stateLabel = state === "no_signal" ? "no mic" : state;
+  ui.audioState.textContent = stateLabel;
+  ui.audioHeadSummary.textContent = stateLabel;
   ui.audioState.className =
     "badge" +
     (state === "listening"
@@ -6316,6 +6688,7 @@ async function refreshInterfaces() {
     ui.netSummary.className =
       "net-summary small " +
       (data.wifi && data.wifi.signal != null ? signalClass(data.wifi.signal) : "");
+    ui.netHeadSummary.textContent = networkHeadSummary(data, interfaces);
 
     const fragment = document.createDocumentFragment();
     for (const iface of interfaces) {
@@ -6348,8 +6721,49 @@ async function refreshInterfaces() {
     renderClients(data);
     renderProfiles(data.profiles || []);
   } catch (error) {
-    if (error.message !== "unauthorized") ui.netStatus.textContent = error.message;
+    if (error.message !== "unauthorized") {
+      ui.netStatus.textContent = error.message;
+      ui.netHeadSummary.textContent = "error";
+    }
   }
+}
+
+function networkHeadSummary(data, interfaces) {
+  const wifi = data.wifi;
+  const apIface = interfaces.find((iface) => iface.name === data.apInterface);
+  const primary = (data.clients || [])[0];
+  const parts = [];
+  if (primary) {
+    const label = primary.hostname || primary.ip || primary.mac;
+    const channel =
+      apIface && apIface.channel != null
+        ? apIface.channel
+        : wifi && wifi.channel != null
+          ? wifi.channel
+          : null;
+    parts.push(label);
+    if (channel != null) parts.push(`ch ${channel}`);
+    if (primary.signalPercent != null) parts.push(`${primary.signalPercent}% signal`);
+  } else if (wifi) {
+    if (wifi.ssid) parts.push(wifi.ssid);
+    if (wifi.channel != null) parts.push(`ch ${wifi.channel}`);
+    if (wifi.signal != null) parts.push(`${wifi.signal}% signal`);
+  }
+  const head = parts.join(" · ");
+  if (wifi && wifi.mode === "station") {
+    const uplinkParts = [wifi.ssid || "Wi-Fi"];
+    if (wifi.signal != null && (!primary || primary.signalPercent !== wifi.signal)) {
+      uplinkParts.push(`${wifi.signal}% signal`);
+    }
+    const uplink = `uplink ${uplinkParts.join(" · ")}`;
+    return head ? `${head} · ${uplink}` : uplink;
+  }
+  if (head) return head;
+  const ethernet = interfaces.find(
+    (iface) => iface.name.startsWith("eth") && iface.ipv4,
+  );
+  if (ethernet) return `Ethernet ${ethernet.ipv4}`;
+  return data.error || "no active network";
 }
 
 function wifiSummary(wifi) {
@@ -6388,11 +6802,13 @@ function renderClients(data) {
     const row = document.createElement("div");
     row.className = "client";
     const address = document.createElement("b");
-    address.textContent = client.ip || "no lease";
-    address.className = client.ip ? "" : "muted";
+    const clientName = client.hostname || client.ip;
+    address.textContent = clientName || "no lease";
+    address.className = clientName ? "" : "muted";
     const mac = document.createElement("span");
     mac.className = "addr";
-    mac.textContent = client.mac;
+    mac.textContent =
+      client.hostname && client.ip ? `${client.ip} · ${client.mac}` : client.mac;
     const signal = document.createElement("span");
     signal.className = "addr " + signalClass(client.signalPercent);
     const rate = client.rxBitrateMbps != null ? ` · ${client.rxBitrateMbps} Mb/s` : "";

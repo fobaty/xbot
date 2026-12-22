@@ -28,8 +28,8 @@ experiments made the chassis jerk; §9 records why. A TI
 BQ34Z100-G1 pack gauge on Pi I2C1
 (`0x55`) is configured for 10s2p and sealed; its divider and shunt are
 calibrated, and the mission service shows live voltage, current, SOC,
-temperature and flags in the header and Settings card, with a 12-hour history
-and journal energy totals. It is a monitor only: it does not arm, gate a setpoint
+temperature and flags in the header and Settings card, with a configurable
+multi-day history (30 days by default) and journal energy totals. It is a monitor only: it does not arm, gate a setpoint
 or replace the BMS and Pico voltage limits. Every powered step still requires
 explicit approval.
 

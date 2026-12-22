@@ -469,7 +469,12 @@ Every chunk of a frame repeats the same header. A host starts a fresh assembly
 when the frame id or any header field changes, ignores a duplicate chunk index,
 and publishes the frame only when all five chunk bits have arrived; a lost
 chunk therefore costs only that frame. Zone index = row × 8 + column and row 0
-is the top of the frame. Zone status 5 is a valid target, 6 is valid with a
+is the top of the frame; when `[tof] flip_180` is true (the default for the
+rotated mount), the Pico applies the 180° rotation before publishing, so the
+wire, `zone_mask` and dashboard all share the same canonical orientation. Set
+`flip_180 = false` for an upright mount; the dashboard `Flip 180°` toggle only
+mirrors the overlay drawing and is stored on the mission computer next to the
+other ToF overlay settings. Zone status 5 is a valid target, 6 is valid with a
 phase wrap, 9 is valid with a low signal and 255 means no target. Every other
 value is not trustworthy and the gate ignores the zone. The default
 `zone_mask` masks the bottom two rows (zones 48–63) because they see the floor.

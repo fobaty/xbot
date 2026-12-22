@@ -178,6 +178,11 @@ fn main() {
         (1..=15).contains(&range_hz),
         "robot.toml: [tof] range_hz must be in 1..=15 (8x8 maximum)"
     );
+    let flip_180 = match get("tof", "flip_180").as_str() {
+        "true" => true,
+        "false" => false,
+        other => panic!("robot.toml: [tof] flip_180 is not a bool: {other}"),
+    };
     let stop_mm: u32 = tof_integer("stop_mm");
     let clear_mm: u32 = tof_integer("clear_mm");
     let min_valid_mm: u32 = tof_integer("min_valid_mm");
@@ -201,6 +206,7 @@ fn main() {
     }
     output.push_str(&format!("pub const TOF_ENABLED: bool = {enabled};\n"));
     output.push_str(&format!("pub const TOF_RANGE_HZ: u8 = {range_hz}u8;\n"));
+    output.push_str(&format!("pub const TOF_FLIP_180: bool = {flip_180};\n"));
     output.push_str(&format!("pub const TOF_STOP_MM: u16 = {stop_mm}u16;\n"));
     output.push_str(&format!("pub const TOF_CLEAR_MM: u16 = {clear_mm}u16;\n"));
     output.push_str(&format!(

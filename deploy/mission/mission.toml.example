@@ -69,6 +69,11 @@ max_total_mb = 128
 
 [ui]
 name = "XBOT"
+# Display settings shared by every browser: the ToF overlay switch, floor
+# filter, 180-degree overlay flip and camera alignment. The file is created on
+# the first change; an invalid or read-only file falls back to defaults in
+# memory and reports the failure on the page.
+settings_file = "/var/lib/xbot/ui-settings.json"
 
 [swd]
 # Read-only debug-port status on the Settings page. This is the same SPI0 link
@@ -85,8 +90,13 @@ speed_khz = 1000
 enabled = true
 device = "/dev/i2c-1"
 address = 0x55
-# Append-only 12-hour voltage/current history. The sampler writes one CSV row
-# per reading and compacts the file back to the window on startup, so a
+# Days of voltage/current history kept in memory and in the CSV file (1..=365
+# while enabled). One 5 s sample is about half a megabyte per day on disk, so
+# 30 days is roughly 15 MiB; lower this on a small SD card or raise it when
+# free space allows.
+history_days = 30
+# Append-only voltage/current history. The sampler writes one CSV row per
+# reading and compacts the file back to the configured window on startup, so a
 # service restart keeps the chart. A read-only path logs once and falls back
 # to memory only.
 history_file = "/var/lib/xbot/gauge-history.csv"
@@ -117,10 +127,11 @@ map = "/var/lib/xbot/maps/room.map"
 enabled = true
 directory = "/var/lib/xbot/logs"
 # Rotate when the current file reaches this size and keep this many archives
-# beside it. 16 MiB x 8 is about 128 MiB of retained history (roughly a day at
-# the default telemetry rate, depending on activity).
-max_file_mb = 16
-max_files = 8
+# beside it. 64 MiB x 32 is about 2 GiB of retained multi-day history (check
+# free SD space; lower max_files or max_file_mb for a smaller card, or raise
+# them when more space is available). max_files is validated in 1..=64.
+max_file_mb = 64
+max_files = 32
 # Telemetry is written at most this many times per second. State, authority,
 # rejection and fault-counter changes are always written regardless of this.
 telemetry_hz = 10

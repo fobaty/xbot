@@ -241,8 +241,8 @@ resistors (12.02 V and 42.05 V at no load, `Voltage Divider = 46581`). The
 divider is now connected to the pack `P+`/`B+` and measures the real battery.
 The gauge itself is still supplied from the Pi 3V3 rail; its own 3.3 V LDO
 directly from the battery is planned. The mission service reads it for the
-header and Settings card (`GET /api/gauge`), keeps a 12-hour history and embeds
-a fresh reading in the journal. The salvaged 5 mΩ `R005` low-side shunt and its
+header and Settings card (`GET /api/gauge`), keeps a configurable multi-day
+history (30 days by default) and embeds a fresh reading in the journal. The salvaged 5 mΩ `R005` low-side shunt and its
 filter are fitted (target ≤20 A, ±25 A gauge range); current was calibrated at
 1.002 A (`Current() = -1001 mA` at 41.94 V) after the shunt and filter were
 re-soldered with the same values, and zero-load `Current()` is `0 mA`, while full-range
@@ -414,7 +414,7 @@ without a fall. The measured distances and the cable caveat are in
 - [ ] Power the Pico with the module unplugged: boot reaches `IDLE` and the dashboard shows `NO SENSOR`; there is no fault and no balance change.
 - [ ] Measure module `VIN` at 5.0 V and its LDO output and idle `SDA`/`SCL` at 3.3 V. Pico GPIO are not 5 V tolerant.
 - [ ] Wire `SDA` GP20, `SCL` GP21, `LPn` GP18 and a common ground; the boot log reports the detected variant and frames appear at the configured rate.
-- [ ] Confirm the 8×8 rows map top-of-frame to row 0 and that the default `zone_mask` excludes the two floor rows (48–63); adjust the mask if the mounting angle differs.
+- [ ] Confirm the canonical 8×8 view maps top-of-frame to row 0 (the Pico rotates the raw sensor indices 180° when `[tof] flip_180 = true`, the default for the rotated mount) and that the default `zone_mask` excludes the two floor rows (48–63); set `flip_180` or adjust the mask if the mounting angle differs.
 - [ ] With wheels lifted, approach from the front: forward is removed at `stop_mm`, steering and reverse still respond, and forward returns after `clear_mm` holds for `release_hold_ms`.
 - [ ] Unplug the sensor while armed: the gate opens, the robot keeps balancing and reports a stale frame rather than a fault.
 - [ ] Only after the throttle sign check of `docs/getting-started.md` §9 and the T7 review, keep `[tof] enabled = true` for a powered run.
@@ -452,5 +452,5 @@ Detailed configuration and calibration: [`bq34z100.md`](bq34z100.md).
 - [ ] Verify the BMS charge-path topology and check full-range current calibration and shunt temperature rise at higher load (target ≤20 A).
 - [x] Connect the divider to the pack `P+`/`B+` and read the real pack voltage (`Voltage()` follows the battery, not a bench supply).
 - [ ] Confirm `Voltage()` tracks a multimeter at full charge.
-- [x] Show live gauge registers in the header and Settings page (`GET /api/gauge`), a 12-hour voltage/current history (`GET /api/gauge/history`) and a fresh reading in the 1 Hz mission journal.
+- [x] Show live gauge registers in the header and Settings page (`GET /api/gauge`), a configurable multi-day voltage/current history (`GET /api/gauge/history`) and a fresh reading in the 1 Hz mission journal.
 - [ ] Decide whether gauge SOC enters Pico telemetry as a monitor value; it must stay outside the drive and safety path.

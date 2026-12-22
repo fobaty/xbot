@@ -191,6 +191,14 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
 .card.collapsed { gap: 0; padding-top: 8px; padding-bottom: 8px; }
 .card.collapsed > :not(.card-head) { display: none !important; }
 .card h2 { margin: 0; font-size: 11px; letter-spacing: 0.16em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.head-summary {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
 
 button {
   font: inherit;
@@ -432,25 +440,76 @@ input:focus, select:focus, button:focus-visible {
 }
 .stick-readout b { color: var(--text); }
 
-.tof-card { container-type: inline-size; }
-.tof-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: start; }
-.tof-visual { display: grid; gap: 7px; min-width: 0; }
-#tof-grid { display: block; width: 100%; max-width: 280px; height: auto; aspect-ratio: 1; margin: 0 auto; }
-.tof-legend { display: grid; gap: 5px; max-width: 280px; width: 100%; margin: 0 auto; }
-.tof-scale { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 6px; font-size: 10px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.08em; }
-.tof-scale i { height: 7px; border-radius: 999px; border: 1px solid var(--line); background: linear-gradient(90deg, hsl(0 65% 38%), hsl(70 65% 38%), hsl(140 65% 38%)); }
-.tof-keys { display: flex; flex-wrap: wrap; gap: 4px 10px; font-size: 10px; color: var(--muted); }
-.tof-keys span { display: inline-flex; align-items: center; gap: 4px; }
-.tof-keys .swatch { width: 10px; height: 10px; border-radius: 2px; border: 1px solid var(--line); display: inline-block; }
-.tof-keys .swatch.masked { background: repeating-linear-gradient(135deg, #131b24 0 2px, #26313d 2px 4px); }
-.tof-keys .swatch.empty { background: #0e141b; }
-.tof-keys .swatch.block { background: transparent; border-color: #ff4d4d; }
-.stats.tof-stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-@container (min-width: 360px) {
-  .tof-card .tof-body { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: center; }
-  #tof-grid { max-width: 100%; }
-  .tof-legend { max-width: 100%; }
+/* ToF is an overlay on the camera stage rather than a second sensor block:
+   the Drive view shows only the Drive and Camera cards, so the forward grid
+   has to share the camera image while driving. */
+.tof-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
 }
+.tof-overlay-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.tof-overlay-stats { flex: 1 1 auto; min-width: 0; }
+.tof-overlay-stats b { color: var(--text); font-weight: 500; }
+.tof-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  cursor: pointer;
+}
+.tof-toggle input[type="checkbox"] {
+  width: 14px;
+  height: 14px;
+  min-height: 0;
+  min-width: 0;
+  padding: 0;
+  accent-color: var(--accent);
+}
+.tof-overlay-legend {
+  display: grid;
+  grid-template-columns: auto minmax(60px, 180px) auto minmax(0, 1fr);
+  align-items: center;
+  gap: 6px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+.tof-gradient {
+  height: 7px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: linear-gradient(90deg, hsl(0 65% 48%), hsl(70 65% 48%), hsl(140 65% 48%));
+}
+.tof-legend-note { text-transform: none; letter-spacing: 0; }
+.tof-calibration {
+  border: 1px solid var(--line);
+  border-radius: 9px;
+  padding: 6px 9px;
+  background: var(--panel-2);
+}
+.tof-calibration summary {
+  cursor: pointer;
+  font-variant-numeric: tabular-nums;
+}
+.tof-cal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 4px 14px;
+  margin-top: 8px;
+}
+.tof-calibration .tuning-row { grid-template-columns: 78px minmax(0, 1fr) 52px; }
+.tof-calibration .home-controls { margin-top: 6px; }
+.tof-calibration .home-controls span { flex: 1 1 auto; min-width: 0; }
 
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 @media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }

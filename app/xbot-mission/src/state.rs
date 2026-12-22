@@ -36,6 +36,7 @@ use crate::protocol::{
 };
 use crate::record::{telemetry_decimation, Recorder, SampleFields};
 use crate::runlog::{RunInfo, RunLog};
+use crate::ui_settings;
 
 include!(concat!(env!("OUT_DIR"), "/mission_config.rs"));
 
@@ -1831,6 +1832,9 @@ pub struct MissionState {
     pub camera: Arc<Camera>,
     /// Incomplete 8×8 ToF chunks for the frame currently arriving on the link.
     tof_reassembler: Mutex<TofGridReassembler>,
+    /// Display settings shared by every browser, such as the ToF overlay
+    /// alignment. Display-only: nothing here reaches the control path.
+    pub ui_settings: Arc<ui_settings::Store>,
     password: String,
     name: String,
 }
@@ -1930,6 +1934,7 @@ impl MissionState {
             audio,
             camera,
             tof_reassembler: Mutex::new(TofGridReassembler::default()),
+            ui_settings: ui_settings::Store::new(),
             password,
             name,
         })

@@ -259,8 +259,8 @@ The pack battery gauge is a TI BQ34Z100-G1 on I2C1 at address `0x55`.
 `dtparam=i2c_arm=on` is enabled in `/boot/firmware/config.txt` and the bus is
 `/dev/i2c-1`; the Pi's onboard 1.8 kOhm pull-ups are sufficient. The mission
 service reads it for the header and Settings page (`GET /api/gauge`) and keeps
-its 12-hour history and journal energy totals; it is still outside the Pico
-telemetry and control path.
+its configurable multi-day history and journal energy totals; it is still
+outside the Pico telemetry and control path.
 
 | RPi header pin | GPIO | Function | Gauge pin | Notes |
 |---|---|---|---|---|

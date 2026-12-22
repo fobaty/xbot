@@ -21,6 +21,16 @@ pub const ZONES_4X4: usize = 16;
 /// Zone count in the 8×8 mode.
 pub const ZONES_8X8: usize = 64;
 
+/// Maps a raw sensor zone index to the canonical robot frame.
+///
+/// The forward sensor is mounted rotated 180 degrees, so raw row 0 is the
+/// robot's bottom row and raw column 0 is the robot's right column. Rotating
+/// both axes maps index `r * 8 + c` to `(7 - r) * 8 + (7 - c)`, which is
+/// `63 - index` for the 8×8 grid.
+pub const fn canonical_index_8x8(raw_index: usize) -> usize {
+    ZONES_8X8 - 1 - raw_index
+}
+
 /// One zone from a ranging frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Zone {
@@ -344,6 +354,23 @@ mod tests {
             ..config
         };
         assert_eq!(nearest_zone(&zones, &mask), Some(100));
+    }
+
+    #[test]
+    fn canonical_rotation_maps_both_axes() {
+        assert_eq!(canonical_index_8x8(0), 63);
+        assert_eq!(canonical_index_8x8(7), 56);
+        assert_eq!(canonical_index_8x8(8), 55);
+        assert_eq!(canonical_index_8x8(27), 36);
+        assert_eq!(canonical_index_8x8(63), 0);
+        for index in 0..ZONES_8X8 {
+            let row = index / 8;
+            let column = index % 8;
+            let rotated = canonical_index_8x8(index);
+            assert_eq!(rotated / 8, 7 - row);
+            assert_eq!(rotated % 8, 7 - column);
+            assert_eq!(canonical_index_8x8(rotated), index);
+        }
     }
 
     #[test]

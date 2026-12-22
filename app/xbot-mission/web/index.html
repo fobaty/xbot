@@ -140,7 +140,7 @@
 
       <section class="card camera-card" data-collapse="camera">
         <div class="card-head">
-          <h2>Camera</h2>
+          <h2>Camera &amp; ToF</h2>
           <span id="camera-state" class="badge">--</span>
         </div>
         <p id="camera-summary" class="muted small">Camera is idle; no capture process runs until activated.</p>
@@ -149,7 +149,64 @@
           <div id="camera-placeholder" class="camera-placeholder muted small">
             Camera inactive. Activate it to start the live stream.
           </div>
+          <canvas id="tof-grid" class="tof-overlay" width="320" height="240" aria-label="Forward 8x8 ToF overlay"></canvas>
         </div>
+        <div class="tof-overlay-bar">
+          <span id="tof-state" class="badge">--</span>
+          <span class="tof-overlay-stats muted small">
+            <b id="tof-nearest">--</b> nearest ·
+            <b id="tof-valid">--</b> valid ·
+            <b id="tof-age">--</b> ·
+            gate <b id="tof-gate">open</b>
+          </span>
+          <label class="tof-toggle">
+            <input id="camera-tof-overlay" type="checkbox" checked>
+            <span>ToF overlay</span>
+          </label>
+          <label class="tof-toggle" title="Flip the ToF overlay 180 degrees: top becomes bottom, left becomes right.">
+            <input id="camera-tof-flip" type="checkbox">
+            <span>Flip 180&deg;</span>
+          </label>
+          <label class="tof-toggle" title="Hide zones excluded by [tof] zone_mask (default bottom rows 6-7, bits 48-63). Turn off to draw all 64 zones.">
+            <input id="camera-tof-filter" type="checkbox" checked>
+            <span>Floor filter</span>
+          </label>
+        </div>
+        <div class="tof-overlay-legend muted small" aria-hidden="true">
+          <span>near</span>
+          <i class="tof-gradient"></i>
+          <span>far</span>
+          <span class="tof-legend-note">dot = valid zone · ring = nearest / stop</span>
+        </div>
+        <details class="tof-calibration">
+          <summary id="tof-cal-summary" class="muted small">ToF alignment · X 0 % · Y 0 % · 100 % × 100 %</summary>
+          <div class="tof-cal-grid">
+            <label class="tuning-row">
+              <span>X offset</span>
+              <input id="tof-cal-x" type="range" min="-100" max="100" step="0.5" value="0">
+              <output id="tof-cal-x-value">0 %</output>
+            </label>
+            <label class="tuning-row">
+              <span>Y offset</span>
+              <input id="tof-cal-y" type="range" min="-100" max="100" step="0.5" value="0">
+              <output id="tof-cal-y-value">0 %</output>
+            </label>
+            <label class="tuning-row">
+              <span>Width scale</span>
+              <input id="tof-cal-scale-x" type="range" min="25" max="250" step="1" value="100">
+              <output id="tof-cal-scale-x-value">100 %</output>
+            </label>
+            <label class="tuning-row">
+              <span>Height scale</span>
+              <input id="tof-cal-scale-y" type="range" min="25" max="250" step="1" value="100">
+              <output id="tof-cal-scale-y-value">100 %</output>
+            </label>
+          </div>
+          <div class="home-controls">
+            <button id="tof-cal-reset" class="ghost small" type="button">Reset alignment</button>
+            <span id="tof-overlay-status" class="muted small">saved on the mission computer</span>
+          </div>
+        </details>
         <div class="home-controls camera-controls">
           <button id="camera-toggle" class="primary" type="button">Activate camera</button>
           <button id="camera-snapshot" class="ghost" type="button">Take snapshot</button>
@@ -169,46 +226,18 @@
           decision or a setpoint. Nothing starts at boot; activating opens the
           MJPEG stream and stops it on deactivate, on leaving the view, or when
           no viewer remains. Advisory vision is a frame-difference heuristic for
-          the operator, never a safety input.
-        </p>
-      </section>
-
-      <section class="card tof-card" data-collapse="tof">
-        <div class="card-head">
-          <h2>Forward ToF</h2>
-          <span id="tof-state" class="badge">--</span>
-        </div>
-        <div class="tof-body">
-          <div class="tof-visual">
-            <canvas id="tof-grid" width="320" height="320" aria-label="Forward 8x8 ToF grid"></canvas>
-            <div class="tof-legend" aria-hidden="true">
-              <div class="tof-scale">
-                <span>near</span>
-                <i></i>
-                <span>far</span>
-              </div>
-              <div class="tof-keys">
-                <span><i class="swatch masked"></i>masked</span>
-                <span><i class="swatch empty"></i>no target</span>
-                <span><i class="swatch block"></i>&le; stop</span>
-              </div>
-            </div>
-          </div>
-          <div class="stats tof-stats">
-            <div class="stat"><span>Nearest</span><b id="tof-nearest">--</b></div>
-            <div class="stat"><span>Valid zones</span><b id="tof-valid">--</b></div>
-            <div class="stat"><span>Frame age</span><b id="tof-age">--</b></div>
-            <div class="stat"><span>Gate</span><b id="tof-gate">--</b></div>
-          </div>
-        </div>
-        <p class="muted small hint">
-          Forward 8&times;8 grid, top row at the upper edge. Each valid cell
-          shows its distance in mm and its sensor status code in the corner;
-          red outlines mark masked zones at or below the stop distance and the
-          blue outline marks the nearest masked zone. The bottom two rows are
-          masked because they see the floor. The assist only removes forward
-          motion: steering and reverse stay available, and losing the sensor
-          opens the gate rather than stopping the robot.
+          the operator, never a safety input. The forward 8&times;8 ToF overlay
+          is drawn in the canonical robot frame (top row at the upper edge);
+          Flip 180&deg; mirrors it when the sensor is mounted the other way
+          round, and ToF alignment shifts or scales the 8&times;8 grid so its
+          field of view lines up with the camera image. Together with the
+          overlay and floor-filter switches, these settings are stored on the
+          mission computer and shared by every browser. Floor filter hides zones
+          excluded by <code>[tof] zone_mask</code> (default bottom rows
+          6&ndash;7, bits 48&ndash;63, which see the floor or chassis); turn it
+          off to draw all 64 zones. Masked zones never feed the gate. The assist
+          only removes forward motion: steering and reverse stay available, and
+          losing the sensor opens the gate rather than stopping the robot.
         </p>
       </section>
 
@@ -282,6 +311,8 @@
             <label for="log-range">Period</label>
             <select id="log-range">
               <option value="all">All stored</option>
+              <option value="10080">Last 7 days</option>
+              <option value="1440">Last 24 h</option>
               <option value="360">Last 6 h</option>
               <option value="60">Last 1 h</option>
               <option value="15">Last 15 min</option>
@@ -319,7 +350,10 @@
 
     <main id="settings-view" class="settings-view hidden">
       <section class="card settings-card network-card" data-collapse="network">
-        <div class="card-head"><h2>Network</h2><span class="muted small">Wi-Fi and uplink</span></div>
+        <div class="card-head">
+          <h2>Network</h2>
+          <span id="net-head-summary" class="head-summary muted small">--</span>
+        </div>
         <p id="net-summary" class="net-summary muted small"></p>
         <div class="net-body">
           <div class="net-block net-if">
@@ -359,6 +393,7 @@
       <section class="card settings-card gauge-card" data-collapse="gauge">
         <div class="card-head">
           <h2>Battery gauge (BQ34Z100-G1)</h2>
+          <span id="gauge-head-summary" class="head-summary muted small">--</span>
           <span id="gauge-state" class="badge">--</span>
         </div>
         <p id="gauge-summary" class="muted small">Not checked yet.</p>
@@ -380,7 +415,9 @@
           <div class="gauge-range">
             <label for="gauge-range">Period</label>
             <select id="gauge-range">
-              <option value="all">All stored (12 h)</option>
+              <option value="all">All stored</option>
+              <option value="10080">Last 7 days</option>
+              <option value="1440">Last 24 h</option>
               <option value="360">Last 6 h</option>
               <option value="60">Last 1 h</option>
               <option value="15">Last 15 min</option>
@@ -419,6 +456,7 @@
       <section class="card settings-card imu-card" data-collapse="imu">
         <div class="card-head">
           <h2>IMU calibration (BNO055)</h2>
+          <span id="imu-head-summary" class="head-summary muted small">--</span>
           <span id="imu-state" class="badge">--</span>
         </div>
         <p id="imu-summary" class="muted small">Waiting for the Pico IMU_CALIBRATION frame.</p>
@@ -505,6 +543,7 @@
       <section class="card settings-card camera-settings-card" data-collapse="camera-settings">
         <div class="card-head">
           <h2>Camera snapshots</h2>
+          <span id="camera-settings-head-summary" class="head-summary muted small">--</span>
           <span id="camera-settings-state" class="badge">--</span>
         </div>
         <p id="camera-settings-summary" class="muted small">Not checked yet.</p>
@@ -519,6 +558,10 @@
         <label class="camera-event-toggle">
           <input id="camera-settings-events" type="checkbox">
           <span>Capture snapshots on warn/error events</span>
+        </label>
+        <label class="camera-event-toggle" title="Flip the ToF overlay 180 degrees: top becomes bottom, left becomes right.">
+          <input id="camera-settings-tof-flip" type="checkbox">
+          <span>Flip ToF overlay 180&deg; (top &harr; bottom, left &harr; right)</span>
         </label>
         <div class="home-controls">
           <button id="camera-settings-snapshot" class="ghost" type="button">Take snapshot</button>
@@ -546,6 +589,7 @@
       <section class="card settings-card audio-card" data-collapse="audio">
         <div class="card-head">
           <h2>Audio (I2S)</h2>
+          <span id="audio-head-summary" class="head-summary muted small">--</span>
           <span id="audio-state" class="badge">--</span>
         </div>
         <p id="audio-summary" class="muted small">Waiting for the capture task.</p>
@@ -658,6 +702,7 @@
       <section class="card settings-card radio-card" data-collapse="radio">
         <div class="card-head">
           <h2>Radio (CRSF)</h2>
+          <span id="radio-head-summary" class="head-summary muted small">--</span>
           <span id="radio-state" class="badge">--</span>
         </div>
         <p id="radio-summary" class="muted small">Waiting for a RADIO_CHANNELS frame.</p>
@@ -688,6 +733,7 @@
       <section class="card settings-card mb-card" data-collapse="motor">
         <div class="card-head">
           <h2>Motor (STM32)</h2>
+          <span id="mb-head-summary" class="head-summary muted small">--</span>
           <span id="mb-state" class="badge">--</span>
         </div>
         <p id="mb-status" class="muted small">Waiting for a Pico detail frame.</p>
@@ -711,6 +757,7 @@
       <section class="card settings-card bench-card" data-collapse="bench">
         <div class="card-head">
           <h2>Bench (open-loop / TUNE)</h2>
+          <span id="bench-head-summary" class="head-summary muted small">--</span>
           <span id="bench-state" class="badge">--</span>
         </div>
         <p id="bench-summary" class="muted small">Waiting for the mission service.</p>
@@ -800,6 +847,7 @@
       <section class="card settings-card swd-card" data-collapse="swd">
         <div class="card-head">
           <h2>Hub SWD (Pico2w)</h2>
+          <span id="swd-head-summary" class="head-summary muted small">--</span>
           <span id="swd-state" class="badge">--</span>
         </div>
         <p id="swd-summary" class="muted small">Not checked yet.</p>

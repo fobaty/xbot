@@ -82,7 +82,7 @@ yet.
 | G5 | LiDAR mapping and waypoint navigation with manual takeover | N1–N7 |
 | G6 | Mission sleep/wake and power-cut resilience | W4–W6 |
 | G7 | Compute upgrade decision if Zero 2 W is saturated | N4, N7 |
-| G8 | Pack gauge monitor in the header and Settings, 12-hour history and journal energy totals | B1–B4 |
+| G8 | Pack gauge monitor in the header and Settings, multi-day history (30 days by default) and journal energy totals | B1–B4 |
 
 ## R — Radio control
 
@@ -186,7 +186,7 @@ control unaffected.
 | B1 | Wire the gauge to Pi I2C1 `0x55` with the 1 MΩ / 22 kΩ divider and the salvaged 5 mΩ low-side shunt and filter | done | `i2cdetect -y 1` answers `0x55`; pin, divider, shunt and decoupling rows are recorded in `wiring.md` and `bom.md` |
 | B2 | Configure Data Flash for 10s2p (4400 mAh, 158 W·h, Qmax, voltage divider, CC gain/delta), calibrate voltage and current, and seal | done: voltage and current calibrated after the divider and shunt re-solder; full-range and SOC validation pending | Readback matches Section 5.1 of `bq34z100.md`; `Control(0x0000)` reports sealed; voltage tracks a multimeter at two no-load points and current tracks a known load |
 | B3 | Read the gauge in the mission service and show it in the header and Settings card through `GET /api/gauge` | done | Voltage, current, average current, SOC, remaining/full capacity, temperature and decoded flags appear; a missing gauge reports an error without affecting control |
-| B4 | Keep a 12-hour voltage/current history and embed a fresh gauge reading in the unified 1 Hz mission journal | done | `GET /api/gauge/history` downsamples the ring to 900 points; the ring persists through `[gauge] history_file` across restarts; `GET /api/log/history` reports per-mode energy and charge only while the reading is fresh |
+| B4 | Keep a configurable multi-day voltage/current history (30 days by default) and embed a fresh gauge reading in the unified 1 Hz mission journal | done | `GET /api/gauge/history` downsamples the ring to 900 points; the ring persists through `[gauge] history_file` across restarts; `GET /api/log/history` reports per-mode energy and charge only while the reading is fresh; the mission log retains 64 MiB × 32 archives by default |
 | B5 | Validate full-charge voltage, the BMS charge path, full-range current, shunt temperature and SOC/capacity accuracy | planned | A 42 V full-charge reading matches a multimeter; charge current flows through the shunt or the bypass is documented; a ≤20 A load is within tolerance and the shunt stays inside its thermal rating |
 | B6 | Power the gauge from its own 3.3 V LDO directly from the battery instead of the Pi 3V3 rail | planned | Gauge supply is independent of the Pi rail; `wiring.md` and `hardware.md` drop the temporary wording |
 | B7 | Decide whether gauge SOC enters Pico telemetry as a monitor value | backlog | The decision is recorded in `protocol.md` and `safety.md`; any such value stays display-only and never gates an arm request or setpoint |

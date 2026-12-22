@@ -72,8 +72,10 @@ pub struct WifiNetwork {
 #[serde(rename_all = "camelCase")]
 pub struct ApClient {
     pub mac: String,
-    /// IPv4 lease resolved from the neighbour table; absent until the client
-    /// has sent traffic through the AP.
+    /// DHCP hostname from the dnsmasq lease file, when the client offered one.
+    pub hostname: Option<String>,
+    /// IPv4 lease resolved from the neighbour table or DHCP leases; absent
+    /// until the client has received an address through the AP.
     pub ip: Option<String>,
     pub rssi_dbm: i16,
     pub signal_percent: u8,
@@ -692,6 +694,12 @@ fn parse_ap_interfaces(text: &str) -> Vec<String> {
     interfaces
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct DhcpLease {
+    ip: String,
+    hostname: Option<String>,
+}
+
 async fn ap_clients(interface: &str) -> Vec<ApClient> {
     let Some(dump) = command_output("iw", &["dev", interface, "station", "dump"]).await else {
         return Vec::new();
@@ -700,12 +708,66 @@ async fn ap_clients(interface: &str) -> Vec<ApClient> {
         .await
         .map(|text| parse_neighbor_ips(&text))
         .unwrap_or_default();
+    let leases = dhcp_leases(interface).await;
     let mut clients = parse_station_dump(&dump);
     for client in &mut clients {
-        client.ip = neighbors.get(&client.mac).cloned();
+        let lease = leases.get(&client.mac);
+        client.ip = neighbors.get(&client.mac).cloned().or_else(|| {
+            lease
+                .map(|lease| lease.ip.clone())
+                .filter(|ip| !ip.is_empty())
+        });
+        client.hostname = lease.and_then(|lease| lease.hostname.clone());
     }
     clients.sort_by_key(|client| std::cmp::Reverse(client.rssi_dbm));
     clients
+}
+
+/// NetworkManager's shared-mode dnsmasq writes one lease line per client:
+/// `<expiry> <mac> <ip> <hostname> <client-id>`. Older Debian images keep the
+/// default lease file in `/var/lib/misc`; both layouts are merged because the
+/// service may run on either. Unreadable or missing files are simply ignored.
+async fn dhcp_leases(interface: &str) -> HashMap<String, DhcpLease> {
+    let paths = [
+        format!("/var/lib/NetworkManager/dnsmasq-{interface}.leases"),
+        format!("/var/lib/NetworkManager/dnsmasq.{interface}.leases"),
+        format!("/run/NetworkManager/dnsmasq-{interface}.leases"),
+        format!("/var/lib/misc/dnsmasq.{interface}.leases"),
+        "/var/lib/misc/dnsmasq.leases".to_owned(),
+    ];
+    let mut leases = HashMap::new();
+    for path in paths {
+        let Ok(text) = tokio::fs::read_to_string(path).await else {
+            continue;
+        };
+        leases.extend(parse_dnsmasq_leases(&text));
+    }
+    leases
+}
+
+fn parse_dnsmasq_leases(text: &str) -> HashMap<String, DhcpLease> {
+    let mut leases = HashMap::new();
+    for line in text.lines() {
+        let tokens: Vec<&str> = line.split_whitespace().collect();
+        if tokens.len() < 4 {
+            continue;
+        }
+        let mac = tokens[1].to_ascii_lowercase();
+        let ip = tokens[2];
+        if mac.is_empty() || ip.is_empty() {
+            continue;
+        }
+        let hostname = (!matches!(tokens[3], "*" | "-") && !tokens[3].is_empty())
+            .then(|| tokens[3].to_owned());
+        leases.insert(
+            mac,
+            DhcpLease {
+                ip: ip.to_owned(),
+                hostname,
+            },
+        );
+    }
+    leases
 }
 
 fn parse_station_dump(text: &str) -> Vec<ApClient> {
@@ -716,6 +778,7 @@ fn parse_station_dump(text: &str) -> Vec<ApClient> {
             if let Some(mac) = rest.split_whitespace().next() {
                 clients.push(ApClient {
                     mac: mac.to_ascii_lowercase(),
+                    hostname: None,
                     ip: None,
                     rssi_dbm: 0,
                     signal_percent: 0,
@@ -1026,6 +1089,30 @@ Station aa:bb:cc:dd:ee:ff (on uap0)
             Some("192.168.11.23")
         );
         assert_eq!(addresses.len(), 1);
+    }
+
+    #[test]
+    fn dnsmasq_leases_map_mac_to_hostname_and_address() {
+        let leases = parse_dnsmasq_leases(
+            "1720000000 AA:BB:CC:DD:EE:FF 192.168.11.23 iPhone 01:aa:bb:cc:dd:ee:ff\n\
+             1720000000 11:22:33:44:55:66 192.168.11.24 * *\n\
+             malformed\n",
+        );
+        assert_eq!(
+            leases.get("aa:bb:cc:dd:ee:ff"),
+            Some(&DhcpLease {
+                ip: "192.168.11.23".to_owned(),
+                hostname: Some("iPhone".to_owned()),
+            })
+        );
+        assert_eq!(
+            leases.get("11:22:33:44:55:66"),
+            Some(&DhcpLease {
+                ip: "192.168.11.24".to_owned(),
+                hostname: None,
+            })
+        );
+        assert_eq!(leases.len(), 2);
     }
 
     #[test]

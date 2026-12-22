@@ -213,6 +213,10 @@ impl Default for CameraConfig {
 pub struct UiConfig {
     #[serde(default = "default_name")]
     pub name: String,
+    /// Persistent display settings shared by every browser, such as the ToF
+    /// overlay alignment. The file is created on the first change.
+    #[serde(default = "default_ui_settings_file")]
+    pub settings_file: PathBuf,
 }
 
 /// Durable log settings. The service always keeps the in-memory tail; these
@@ -240,11 +244,11 @@ fn default_log_directory() -> PathBuf {
 }
 
 fn default_max_file_mb() -> u64 {
-    16
+    64
 }
 
 fn default_max_files() -> u32 {
-    8
+    32
 }
 
 fn default_telemetry_hz() -> u32 {
@@ -348,10 +352,17 @@ pub struct GaugeConfig {
     pub device: String,
     #[serde(default = "default_gauge_address")]
     pub address: u8,
+    /// Days of voltage/current samples kept in memory and on disk.
+    #[serde(default = "default_gauge_history_days")]
+    pub history_days: u32,
     /// Append-only history survives a service restart; the sampler prunes the
-    /// file back to the 12-hour window on startup.
+    /// file back to the configured retention window on startup.
     #[serde(default = "default_gauge_history_file")]
     pub history_file: PathBuf,
+}
+
+fn default_gauge_history_days() -> u32 {
+    30
 }
 
 fn default_gauge_enabled() -> bool {
@@ -376,6 +387,7 @@ impl Default for GaugeConfig {
             enabled: default_gauge_enabled(),
             device: default_gauge_device(),
             address: default_gauge_address(),
+            history_days: default_gauge_history_days(),
             history_file: default_gauge_history_file(),
         }
     }
@@ -385,10 +397,15 @@ fn default_name() -> String {
     "XBOT".to_owned()
 }
 
+fn default_ui_settings_file() -> PathBuf {
+    PathBuf::from("/var/lib/xbot/ui-settings.json")
+}
+
 impl Default for UiConfig {
     fn default() -> Self {
         Self {
             name: default_name(),
+            settings_file: default_ui_settings_file(),
         }
     }
 }
@@ -486,6 +503,9 @@ impl Config {
         if self.ui.name.trim().is_empty() {
             return Err("[ui] name must not be empty".to_owned());
         }
+        if !self.ui.settings_file.is_absolute() {
+            return Err("[ui] settings_file must be an absolute path".to_owned());
+        }
         if self.logging.directory.as_os_str().is_empty() {
             return Err("[logging] directory must not be empty".to_owned());
         }
@@ -500,6 +520,9 @@ impl Config {
         }
         if self.gauge.enabled && !self.gauge.history_file.is_absolute() {
             return Err("[gauge] history_file must be an absolute path".to_owned());
+        }
+        if self.gauge.enabled && !(1..=365).contains(&self.gauge.history_days) {
+            return Err("[gauge] history_days must be in 1..=365".to_owned());
         }
         if !(0x08..=0x77).contains(&self.gauge.address) {
             return Err("[gauge] address must be a valid 7-bit I2C address".to_owned());
@@ -599,6 +622,20 @@ name = "XBOT bench"
         let text = sample().replace("[ui]\nname = \"XBOT bench\"\n", "");
         let config = Config::parse(&text).unwrap();
         assert_eq!(config.ui.name, "XBOT");
+        assert_eq!(
+            config.ui.settings_file,
+            PathBuf::from("/var/lib/xbot/ui-settings.json")
+        );
+    }
+
+    #[test]
+    fn ui_settings_file_must_be_absolute() {
+        let text = sample().replace(
+            "name = \"XBOT bench\"",
+            "name = \"XBOT bench\"\nsettings_file = \"ui-settings.json\"",
+        );
+        let error = Config::parse(&text).unwrap_err();
+        assert!(error.contains("[ui] settings_file"), "{error}");
     }
 
     #[test]
@@ -697,6 +734,8 @@ name = "XBOT bench"
             config.logging.directory,
             PathBuf::from("/var/lib/xbot/logs")
         );
+        assert_eq!(config.logging.max_file_mb, 64);
+        assert_eq!(config.logging.max_files, 32);
         assert_eq!(config.logging.telemetry_hz, 10);
     }
 
@@ -744,6 +783,7 @@ name = "XBOT bench"
         assert!(config.gauge.enabled);
         assert_eq!(config.gauge.device, "/dev/i2c-1");
         assert_eq!(config.gauge.address, 0x55);
+        assert_eq!(config.gauge.history_days, 30);
         assert_eq!(
             config.gauge.history_file,
             PathBuf::from("/var/lib/xbot/gauge-history.csv")
@@ -758,6 +798,10 @@ name = "XBOT bench"
         assert!(Config::parse(&bad_address).is_err());
         let relative_history = format!("{}\n[gauge]\nhistory_file = \"gauge.csv\"\n", sample());
         assert!(Config::parse(&relative_history).is_err());
+        let zero_days = format!("{}\n[gauge]\nhistory_days = 0\n", sample());
+        assert!(Config::parse(&zero_days).is_err());
+        let long_history = format!("{}\n[gauge]\nhistory_days = 366\n", sample());
+        assert!(Config::parse(&long_history).is_err());
         let disabled = format!("{}\n[gauge]\nenabled = false\ndevice = \"\"\n", sample());
         assert!(Config::parse(&disabled).is_ok());
     }

@@ -27,6 +27,7 @@ use crate::protocol::{BenchGains, HomeMode};
 use crate::state::{ControlError, MissionState};
 use crate::swd;
 use crate::tls::TlsPaths;
+use crate::ui_settings::{TofOverlaySettings, UiSettingsError};
 
 const SESSION_COOKIE: &str = "xbot_session";
 
@@ -71,6 +72,10 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route(
             "/api/camera/snapshots/:name/delete",
             post(camera_snapshot_delete),
+        )
+        .route(
+            "/api/ui/tof-overlay",
+            get(tof_overlay_get).post(tof_overlay_set),
         )
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
@@ -262,6 +267,73 @@ mod tests {
         let state = state();
         let response = gauge_snapshot(State(state), HeaderMap::new()).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn tof_overlay_settings_need_a_session_validate_and_persist() {
+        let state = state();
+        let response = tof_overlay_get(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = tof_overlay_set(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(TofOverlaySettings::default()),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("ui-settings-api-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        state.ui_settings.open(&path);
+
+        let response = tof_overlay_get(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["enabled"], true);
+        assert_eq!(json["floorFilter"], true);
+        assert_eq!(json["flip180"], false);
+        assert_eq!(json["persisted"], false);
+
+        let next = TofOverlaySettings {
+            enabled: false,
+            floor_filter: false,
+            flip_180: true,
+            x: -12.5,
+            y: 4.5,
+            scale_x: 82.0,
+            scale_y: 110.0,
+        };
+        let response = tof_overlay_set(State(state.clone()), session(), Json(next)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["flip180"], true);
+        assert_eq!(json["scaleX"], 82.0);
+        assert_eq!(json["persisted"], true);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["tofOverlay"]["x"], -12.5);
+
+        let bad = TofOverlaySettings {
+            scale_x: 999.0,
+            ..TofOverlaySettings::default()
+        };
+        let response = tof_overlay_set(State(state), session(), Json(bad)).await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let _ = std::fs::remove_file(&path);
     }
 
     #[tokio::test]
@@ -1019,6 +1091,46 @@ async fn camera_events(
     match state.camera.set_event_snapshots(request.enabled).await {
         Ok(status) => Json(status).into_response(),
         Err(error) => camera_failure(error),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct TofOverlayResponse {
+    #[serde(flatten)]
+    settings: TofOverlaySettings,
+    persisted: bool,
+}
+
+async fn tof_overlay_get(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(TofOverlayResponse {
+        settings: state.ui_settings.tof_overlay(),
+        persisted: state.ui_settings.persisted(),
+    })
+    .into_response()
+}
+
+async fn tof_overlay_set(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(settings): Json<TofOverlaySettings>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.ui_settings.set_tof_overlay(settings).await {
+        Ok(settings) => Json(TofOverlayResponse {
+            settings,
+            persisted: true,
+        })
+        .into_response(),
+        Err(UiSettingsError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
+        Err(UiSettingsError::Unavailable(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
     }
 }
 

@@ -129,6 +129,8 @@ pub struct TofConfig {
     pub enabled: bool,
     /// Frame rate in the 8×8 grid, 1..=15 Hz.
     pub range_hz: u8,
+    /// Rotate raw 8×8 indices 180° into the canonical robot frame.
+    pub flip_180: bool,
     pub gate: GateConfig,
 }
 
@@ -295,6 +297,7 @@ mod tests {
             tof: TofConfig {
                 enabled: true,
                 range_hz: 15,
+                flip_180: true,
                 gate: GateConfig {
                     stop_mm: 400,
                     clear_mm: 600,
