@@ -428,7 +428,10 @@ const IMU_MOVING_RATE_DEG_S = 8;
 
 const LOG_POLL_MS = 500;
 const LOG_DOM_LIMIT = 400;
-const LOG_HISTORY_POLL_MS = 5000;
+// The archive scan is heavy on the Pi Zero. Relative periods refresh on a
+// slow cadence; "all" and custom periods only refresh when the operator asks
+// for them, because they read every rotated file.
+const LOG_HISTORY_POLL_MS = 30000;
 // The history query already caps returned events; keep the DOM bounded if a
 // period still contains many warnings and state changes.
 const LOG_EVENTS_DOM_LIMIT = 400;
@@ -2441,9 +2444,11 @@ async function refreshLogs() {
   } catch (error) {
     if (error.message !== "unauthorized") ui.logStatus.textContent = "stream lost";
   }
+  const range = ui.logRange.value;
   if (
-    Date.now() - logHistoryAt >= LOG_HISTORY_POLL_MS &&
-    ui.logRange.value !== "custom"
+    range !== "all" &&
+    range !== "custom" &&
+    Date.now() - logHistoryAt >= LOG_HISTORY_POLL_MS
   ) {
     refreshLogHistory();
   }

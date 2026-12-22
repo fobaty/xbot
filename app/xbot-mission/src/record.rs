@@ -11,11 +11,11 @@ use std::io::{self, BufRead, BufReader};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, Mutex as AsyncMutex};
 
 use crate::config::LoggingConfig;
 use crate::control::forward_speed_mps;
@@ -39,6 +39,10 @@ const HISTORY_POINT_MAX: usize = 900;
 /// Bound the event list returned by one history query; the newest events are
 /// kept and the response carries the total count.
 const HISTORY_EVENT_MAX: usize = 1000;
+/// Reuse a completed history scan for identical back-to-back queries. The
+/// archive is append-only, so a short window is enough to keep a page poll
+/// from reading every rotated file on each request.
+const HISTORY_CACHE_TTL: Duration = Duration::from_secs(10);
 
 /// One record in the in-memory tail. `json` is the exact line that was queued
 /// for the file, so the page and the archive always agree.
@@ -80,6 +84,7 @@ struct RecorderInner {
     directory: Option<PathBuf>,
     archive_files: u32,
     telemetry_every: u32,
+    history_cache: AsyncMutex<Option<HistoryCache>>,
 }
 
 struct Tail {
@@ -130,6 +135,7 @@ impl Recorder {
             directory,
             archive_files: config.max_files.max(1),
             telemetry_every: telemetry_every.max(1),
+            history_cache: AsyncMutex::new(None),
         });
         if let Some(receiver) = receiver {
             let max_bytes = config.max_file_mb.saturating_mul(1024 * 1024).max(1024);
@@ -212,12 +218,24 @@ impl Recorder {
         let Some(directory) = inner.directory.clone() else {
             return LogHistory::default();
         };
+        // A page may poll history while another client asks for the same
+        // period. Serialize scans and serve an identical recent result instead
+        // of reading every rotated file again.
+        let mut cache = inner.history_cache.lock().await;
+        if let Some(cached) = cache.as_ref() {
+            if cached.from_ms == from_ms
+                && cached.to_ms == to_ms
+                && cached.computed_at.elapsed() < HISTORY_CACHE_TTL
+            {
+                return cached.data.clone();
+            }
+        }
         let max_files = inner.archive_files;
         let result = tokio::task::spawn_blocking(move || {
             read_history(&directory, max_files, from_ms, to_ms)
         })
         .await;
-        match result {
+        let history = match result {
             Ok(history) => history,
             Err(error) => {
                 log::error!("log history task failed: {error}");
@@ -226,7 +244,14 @@ impl Recorder {
                     ..Default::default()
                 }
             }
-        }
+        };
+        *cache = Some(HistoryCache {
+            from_ms,
+            to_ms,
+            computed_at: Instant::now(),
+            data: history.clone(),
+        });
+        history
     }
 
     pub fn record_telemetry(&self, uptime_ms: u64, telemetry: &Telemetry) {
@@ -495,6 +520,13 @@ pub struct LogHistory {
     pub events: Vec<EventRecord>,
 }
 
+struct HistoryCache {
+    from_ms: Option<u64>,
+    to_ms: Option<u64>,
+    computed_at: Instant,
+    data: LogHistory,
+}
+
 #[derive(Default)]
 struct Average {
     sum: f64,
@@ -675,6 +707,12 @@ fn read_history(
     let mut last_sample: Option<u64> = None;
 
     for file_path in files {
+        // A rotated file ends before its modification time, so a start bound
+        // later than that time cannot select anything from it. Skipping these
+        // files keeps a "last hour" query from scanning days of archives.
+        if from_ms.is_some_and(|from| file_modified_before(&file_path, from)) {
+            continue;
+        }
         let file = match File::open(&file_path) {
             Ok(file) => file,
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
@@ -800,6 +838,14 @@ fn read_history(
     history.total_charge_mah = round6(mode_list.iter().map(|mode| mode.charge_mah).sum());
     history.modes = mode_list;
     history
+}
+
+fn file_modified_before(path: &Path, from_ms: u64) -> bool {
+    std::fs::metadata(path)
+        .and_then(|metadata| metadata.modified())
+        .ok()
+        .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
+        .is_some_and(|modified| (modified.as_millis() as u64) < from_ms)
 }
 
 fn trim_line(buffer: &[u8]) -> &[u8] {
@@ -1416,6 +1462,52 @@ mod tests {
         assert_eq!(history.points[2].mode, "balance");
         assert!((history.total_energy_wh - 0.05).abs() < 1e-6);
         assert_eq!(history.segments.len(), 2);
+    }
+
+    #[test]
+    fn history_can_skip_a_file_that_ends_before_the_period() {
+        let path = directory("record-history-skip");
+        std::fs::create_dir_all(&path).unwrap();
+        let file = path.join(FILE_NAME);
+        std::fs::write(
+            &file,
+            sample_line(1_000, "idle", 1_000, Some(10.0), 0.01, 0.2) + "\n",
+        )
+        .unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&file)
+            .unwrap()
+            .set_modified(UNIX_EPOCH + Duration::from_secs(1))
+            .unwrap();
+
+        assert!(file_modified_before(&file, 2_000));
+        assert!(!file_modified_before(&file, 500));
+        assert!(!file_modified_before(&path.join("missing.jsonl"), 2_000));
+    }
+
+    #[tokio::test]
+    async fn history_reuses_an_identical_recent_query() {
+        let path = directory("record-history-cache");
+        std::fs::create_dir_all(&path).unwrap();
+        std::fs::write(
+            path.join(FILE_NAME),
+            sample_line(1_000, "idle", 1_000, Some(10.0), 0.01, 0.2) + "\n",
+        )
+        .unwrap();
+        let recorder = Recorder::start(&config(path.clone()), 1);
+
+        let first = recorder.history(None, None).await;
+        assert_eq!(first.samples, 1);
+
+        // The second identical query must not touch the archive. Removing it
+        // would make a fresh scan return an empty history.
+        std::fs::remove_file(path.join(FILE_NAME)).unwrap();
+        let second = recorder.history(None, None).await;
+        assert_eq!(second.samples, 1, "identical query served from cache");
+
+        let different = recorder.history(Some(0), None).await;
+        assert_eq!(different.samples, 0, "a different query scans again");
     }
 
     #[test]
