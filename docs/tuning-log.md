@@ -23,14 +23,20 @@ disconnect within reach for bench work.
 | `drive_speed_limit_rpm` | `60.0` |
 | `drive_tilt_limit_deg` | `10.0` |
 | `speed_limit` | `0.5` |
+| `arm_tilt_limit_deg` | `5.0` |
+| `pitch_trim_deg` | `0.81` (coarse manual baseline; auto-home refines it every arm) |
 | ToF movement gate | disabled (`[tof] enabled = false`) |
 
-The six gains and the 60 rpm speed limit are baked into the Pico image and the
-mission service; no runtime `TUNE` override is needed. The verified image for
-this working point is `firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw`,
-sha256 `1803386061480ae6139242468c88db4aadf632880d61e3d2dffffb2975dfa0bb`,
+The six gains, the 60 rpm speed limit, the 5° arm window and the coarse home
+baseline are baked into the Pico image and the mission service; no runtime
+`TUNE` override is needed. The verified image for this working point is
+`firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw`,
+sha256 `f32f51260b17f26f1555df5576ccc9fdfdbb76bb5e551e9c205436d14f41854e`,
 flashed over SWD with write and verify success. Mission service version is
-`0.1.49` with `limits.driveSpeedLimitRpm = 60.0`.
+`0.1.50` with `limits.driveSpeedLimitRpm = 60.0`. Automatic home capture after
+ARM is enabled in this image; it keeps only low-correction passes and rejects a
+window whose sample standard deviation exceeds 3.0°, so an oscillation cannot
+overwrite the baseline with a spurious trim.
 
 Bench result after fixing this point: the operator reports stable driving on
 smooth linoleum/laminate. In the capture with these gains, full-stick forward
@@ -93,6 +99,49 @@ All trials used the 60 rpm image and were applied and recorded through bench
 | 1 | `tiltKd` `0.0005` → `0.00025` (with `tiltKi 0.06`) | Chassis swung like a pendulum at ~1.6 Hz even at zero throttle: pitch ±15–20° (peak ±20.8°), speed ±0.6 m/s, wheels ±40 rpm | Rejected; restored `tiltKd 0.0005`. Damping below ~0.0005 is unstable |
 | 2 | `tiltKi` `0.06` → `0.07` (with `tiltKd 0.0005`) | Low-speed ~5.5 Hz chatter reduced and steady forward cleaner (pitch 2.55 ± 0.46°, speed 0.277 ± 0.027 m/s), but slow ~1.1–1.7 Hz sway grew: idle pitch −4.6…+5.4°, reverse pitch −13.4…+4.2° | Kept `tiltKi 0.07`; needed more damping |
 | 3 | `tiltKd` `0.0005` → `0.0006` (with `tiltKi 0.07`) | Reverse pitch spread −2.83 ± 3.44° → −4.01 ± 1.01°, 1.5 Hz band 2.60° → 0.47°, speed scatter 0.123 → 0.075 m/s; forward full stick 2.52 ± 0.31° / 0.276 ± 0.019 m/s, wheels ±2.2 rpm, 0.05° high-frequency residual; gentle ~1.15 Hz standstill sway remains | Fixed in `robot.toml`, flashed and verified |
+
+### Home trim after a power cycle (2026-12-22)
+
+After a power disconnect the BNO055 profile restored from Pico flash but the
+operator saw renewed jerks and weak thrust. The runtime `TUNE` override was
+already absent and the compiled gains matched the working point; the difference
+was the RAM-only home trim. With the old restored profile, auto home produced
+negative trims (`−0.30°`, `−2.86°`, `−0.87°`) against the compiled `0.0°`
+baseline. A fresh BNO055 accelerometer+gyro calibration (live `3/3`) followed by
+manual home on the reassembled chassis measured `+4.93°`; the earlier negative
+captures belonged to the old profile. After the robot was disassembled and
+reassembled, the saved BNO055 profile was cleared via SWD, the pack was power
+cycled, and the sensor was recalibrated live to `accel/gyro 3/3`. Manual home
+at equilibrium then measured `+0.81°`; repeated captures that still held the
+chassis by hand varied with stance, so only a still capture at the balance
+point is trusted. `pitch_trim_deg` was written to `robot.toml` as `0.81`, the
+Pico was rebuilt and flashed over SWD, and `/api/state` reports
+`home.trimDeg ≈ 0.81°`, `home.baselineTrimDeg ≈ 0.81°`, `bench.tune = null`,
+`IDLE` disarmed, and the newly calibrated IMU profile saved. ToF overlay
+settings are persisted on the Pi in `/var/lib/xbot/ui-settings.json`; the
+earlier loss was from browser-local storage before mission `0.1.49`/`2e7cb79`.
+
+A later reverse-stick test with the fixed `0.81°` baseline and auto-home
+disabled still pulled forward: reverse throttle averaged `+0.04 m/s` forward
+speed (up to `+0.63 m/s`), confirming that one hand-held manual capture is not
+a substitute for per-session equilibrium. Auto-home after ARM was therefore
+restored with a 3.0° sample-spread guard, and `arm_tilt_limit_deg` was raised
+from `3.0` to `5.0` so a small stance or stale-home error can arm and recover.
+The image above was rebuilt and flashed; `/api/state` after reset reports
+`IDLE` disarmed, `home.trimDeg = home.baselineTrimDeg = 0.81°`, IMU live
+`gyro 3/3`/`accel 3/3` with profile saved, ToF `present`/`fresh`, and no active
+fault.
+
+The first 50 Hz ride capture on the restored auto-home image (~118 s, 5920
+snapshots) recorded an auto capture that applied `trimDeg = -0.75°` against
+the `0.81°` baseline. Reverse throttle now moved backward: mean pitch `-3.24°`,
+forward speed `-0.128 m/s` (range `-0.445..+0.609`), mean forward wheel speed
+`-14.8 rpm`. Forward throttle averaged `+0.273 m/s` at `+2.38°` and `+31.6 rpm`.
+Zero throttle still had a small forward bias: mean `+0.048 m/s`, `+5.6 rpm`
+with pitch `-0.69°`, and occasional recovery swings remain, but the earlier
+large forward pull under reverse is gone. The operator reported the chassis no
+longer jerks or shakes and only drifts slightly forward. The capture is kept at
+`.opencode-tmp/xbot-state-record.jsonl`.
 
 ## Resynchronisation and recovery
 

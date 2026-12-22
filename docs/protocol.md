@@ -355,10 +355,10 @@ Pico reboots; the permanent value remains `[control] pitch_trim_deg` in
 capture runs while balancing and averages only the samples where both wheel
 commands stay below 5 % of full scale and the pitch rate stays below 8 °/s, so
 the recorded angle is the stance the controller is already balancing with
-almost no correction. A window with fewer than 10 such samples is rejected.
-After every arm enters `BALANCE`, the firmware requests one auto capture as
-soon as `arm_settle_ms` ends; heartbeat and repeated ARM frames never restart
-it.
+almost no correction. A window with fewer than 10 such samples or a sample
+standard deviation above 3.0° is rejected. After every arm enters `BALANCE`,
+the firmware requests one auto capture as soon as `arm_settle_ms` ends;
+heartbeat and repeated ARM frames never restart it.
 
 HOME_BASE payload:
 
@@ -672,7 +672,7 @@ records the measured equilibrium, `OPERATOR ON` is active, IMU and mainboard
 data are fresher than `command_timeout_ms`, the BNO055 reports accelerometer
 and gyro calibration level 3, the home-relative pitch rate is within
 `[control] arm_still_rate_deg_s`, and the chassis is inside
-`[control] arm_tilt_limit_deg` (3° from home).
+`[control] arm_tilt_limit_deg` (5° from home).
 The console, mission and radio arm paths share this self-check. Every later
 `ARM` is a heartbeat that refreshes `console_arm_timeout_ms` (300 ms); a gap,
 `DISARM`, `OPERATOR OFF`, a lost USB link, leaving `BALANCE`/`DAMPING` for

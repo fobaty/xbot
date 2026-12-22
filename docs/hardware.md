@@ -338,8 +338,9 @@ magnetometer level is displayed but ignored by the `IMUPLUS` arm gate.
 The same card carries `Manual home calibration`: `Calibrate manual home`
 records the held stance in `IDLE` with the motors off, and
 `Restore robot.toml trim` returns to the compiled baseline. Automatic auto
-home is not started on arm; trim stays at the last capture or compiled
-baseline until an explicit request.
+home starts once on each accepted arm after `arm_settle_ms`; a capture with
+fewer than 10 low-correction samples or a standard deviation above 3.0° is
+rejected, leaving the last trim in place.
 
 The module's chip frame is a quarter turn away from the chassis frame, so the
 chip reports chassis pitch as Euler roll. The BNO055 also reports Euler roll

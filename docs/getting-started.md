@@ -281,7 +281,7 @@ the radio:
    host).
 2. Tick **Operator consent**, then press **ARM**. The firmware accepts only in
    `IDLE` with fresh IMU/mainboard data and a tilt inside `arm_tilt_limit_deg`
-   (3° from the recorded equilibrium). Both wheels are held at zero for
+   (5° from the recorded equilibrium). Both wheels are held at zero for
    `[control] arm_settle_ms` while the
    mainboard enables its bridges (two short beeps); keep holding the chassis
    still until then.
@@ -411,9 +411,11 @@ step 5 records why the integral is zero.
    - **Web console, auto.** There is no mode selector: after every accepted arm
      enters `BALANCE`, the firmware waits for `arm_settle_ms` and requests one
      automatic capture for that session. It averages only the passes with less
-     than 5 % wheel correction and a slow pitch rate, and rejects a window with
-     fewer than 10 such samples. This fine-tunes a working home; it cannot
-     replace manual home when the compiled trim is far off.
+     than 5 % wheel correction and a slow pitch rate, rejects a window with
+     fewer than 10 such samples, and rejects a sample standard deviation above
+     3.0° so an oscillation cannot be recorded as home. This fine-tunes a
+     working home; it cannot replace manual home when the compiled trim is far
+     off.
    - **Back to the compiled value.** Press `Restore robot.toml trim` under
      `Manual home calibration` while in `IDLE` with the motors off. This drops
      the RAM capture without a reboot, which is the quickest way out of a bad
@@ -486,11 +488,12 @@ step 5 records why the integral is zero.
    60 rpm cap made the outer loop hunt at full speed: the 9° full-stick demand
    was still being tracked by the angle loop when the speed error reversed, so
    the wheel command surged forward and back.
-   The first ARM in one bench run was accepted at +4.3° lean; the zero-wheel
-   settle window let it tip to +6.1° before the loop started, and the first
-   correction was a forward lurch. Arming now requires the chassis within
-   `arm_tilt_limit_deg = 3.0` of the recorded equilibrium, in addition to
-   `arm_still_rate_deg_s`. Do not paste torque-mode gains from
+   The zero-wheel settle window let an arm at +4.3° tip to +6.1° before the
+   loop started, and the first correction was a forward lurch. Arming now
+   requires the chassis within `arm_tilt_limit_deg = 5.0` of the recorded
+   equilibrium, in addition to `arm_still_rate_deg_s`; five degrees still
+   refuses setting the robot down or leaning on purpose while allowing a small
+   stance or stale-home error to recover. Do not paste torque-mode gains from
    `xbot-sim`: that tool models `TRQ_MODE`, while this build is `SPD_MODE`.
    Expect to tune: these gains are a starting point, not a guarantee for this
    chassis. The `ki` terms are per second of real time whatever the loop periods
@@ -539,7 +542,13 @@ mission `0.1.49` was deployed. Matched-speed runs exposed ~5.5 Hz pitch/speed
 chatter at low speed (~14 rpm) and ~1.6 Hz sway. The final fixed point is
 `tilt_kp = 0.012`, `tilt_ki = 0.07`, `tilt_kd = 0.0006`, `speed_kp = 0.01`,
 `speed_ki = speed_kd = 0`; it is baked into `robot.toml` and the flashed Pico
-image and drove stably forward and reverse on smooth linoleum/laminate. The
+image and drove stably forward and reverse on smooth linoleum/laminate. After a
+power-cycle home-trim loss and a fresh BNO055 calibration, manual home was
+re-measured and baked in as `pitch_trim_deg = 4.93`. After disassembly and
+reassembly plus a forced BNO055 recalibration, manual home at equilibrium
+measured `+0.81°`, which is now the compiled coarse baseline. A manual capture
+is only a snapshot of one stance and surface; automatic home after each ARM
+records the equilibrium of that session, with a 3.0° sample-spread guard. The
 full trial record, rejected settings and the recovery/resync steps are in
 [`docs/tuning-log.md`](tuning-log.md).
 

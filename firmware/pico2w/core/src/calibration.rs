@@ -30,6 +30,13 @@ pub const HOME_STILL_RATE_DEG_S: f32 = 8.0;
 pub const HOME_STILL_EFFORT: f32 = 0.05;
 /// An auto capture with fewer low-correction samples is rejected.
 pub const HOME_MIN_SAMPLES: u32 = 10;
+/// Maximum spread of the low-correction samples in auto mode, in degrees.
+///
+/// A trim is a single equilibrium angle. An oscillation that only briefly
+/// crosses near-zero wheel command can still produce enough samples while
+/// spanning both extremes; rejecting that spread keeps the baseline instead
+/// of applying the oscillation's midpoint.
+pub const HOME_MAX_STDDEV_DEG: f32 = 3.0;
 
 /// Requested capture mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -177,6 +184,7 @@ pub struct HomeCalibration {
     started_ms: u32,
     average_since_ms: Option<u32>,
     sum_deg: f32,
+    sum_sq_deg: f32,
     samples: u32,
     progress: u8,
 }
@@ -190,6 +198,7 @@ impl HomeCalibration {
             started_ms: 0,
             average_since_ms: None,
             sum_deg: 0.0,
+            sum_sq_deg: 0.0,
             samples: 0,
             progress: 0,
         }
@@ -268,6 +277,7 @@ impl HomeCalibration {
         self.started_ms = now_ms;
         self.average_since_ms = Some(now_ms);
         self.sum_deg = 0.0;
+        self.sum_sq_deg = 0.0;
         self.samples = 0;
         self.progress = 0;
         Ok(())
@@ -345,6 +355,7 @@ impl HomeCalibration {
             };
             if use_sample {
                 self.sum_deg += pitch;
+                self.sum_sq_deg += pitch * pitch;
                 self.samples += 1;
             }
         }
@@ -363,6 +374,13 @@ impl HomeCalibration {
         if checked(mean).is_err() {
             self.abort(HomeReject::OutOfRange);
             return None;
+        }
+        if self.mode == HomeMode::Auto {
+            let variance = (self.sum_sq_deg / self.samples as f32 - mean * mean).max(0.0);
+            if !variance.is_finite() || variance > HOME_MAX_STDDEV_DEG * HOME_MAX_STDDEV_DEG {
+                self.abort(HomeReject::Unstable);
+                return None;
+            }
         }
         if mean.abs() >= limit {
             self.abort(HomeReject::TiltLimit);
@@ -444,6 +462,22 @@ mod tests {
         assert!((result.unwrap() - 2.0).abs() < 1e-6);
         assert_eq!(calibration.phase(), HomePhase::Applied);
         assert_eq!(calibration.samples, 15);
+    }
+
+    #[test]
+    fn auto_rejects_a_window_that_spans_an_oscillation() {
+        let mut calibration = HomeCalibration::new();
+        calibration
+            .start(HomeMode::Auto, 0, sample(-5.0, 0.5, 0.01), 12.0)
+            .unwrap();
+        let mut result = None;
+        for step in 1..=30 {
+            let pitch = if step % 2 == 0 { -5.0 } else { 5.0 };
+            result = calibration.poll(step * 100, Some(sample(pitch, 0.5, 0.01)), 12.0);
+        }
+        assert_eq!(result, None);
+        assert_eq!(calibration.phase(), HomePhase::Rejected);
+        assert_eq!(calibration.reject(), HomeReject::Unstable);
     }
 
     #[test]

@@ -170,9 +170,10 @@ arm_still_rate_deg_s = 15.0
 # Chassis lean above which an arm request is refused, in home-relative degrees.
 # The settle window holds both wheels at zero for arm_settle_ms, so arming while
 # already leaning lets the chassis tip further before the loop starts and the
-# first correction becomes a lurch. Three degrees accepts a robot held upright
-# and refuses an arm made while setting it down or leaning on purpose.
-arm_tilt_limit_deg = 3.0
+# first correction becomes a lurch. Five degrees still refuses an arm made
+# while setting the robot down or leaning on purpose, while allowing a small
+# stance error and a stale home trim to recover once the loop starts.
+arm_tilt_limit_deg = 5.0
 # Wheel speed requested at full throttle. 60 rpm is about 0.52 m/s at the
 # wheel (bench test 2026-12-22: 40 rpm held only about 0.15-0.20 m/s against
 # floor drag). The cap sets how hard the stick can push: a full-stick error
@@ -207,13 +208,14 @@ steering_gain = 0.30
 # degrees, in the telemetry sign. Every IMU pitch is shifted by this value so
 # home reads zero and the tilt guards measure lean from vertical. Leave it
 # commented out until measured: an absent key keeps arming refused.
-# Manual home captured +0.00 deg on the reassembled chassis after BNO055
-# recalibration and a balanced stand check (the earlier +0.56 deg capture
-# produced a steady forward creep). That capture is RAM only, so the baseline
-# is written here to survive a Pico reboot; re-measure on the stand after any
-# mechanical change because rotating or resoldering the IMU moves mounting
-# tilt between pitch and roll.
-pitch_trim_deg = 0.0
+# Manual home captured +0.81 deg on the chassis after disassembly/reassembly
+# and a fresh BNO055 accelerometer+gyro calibration (live 3/3, profile saved to
+# Pico flash). The earlier +4.93 deg baseline belonged to the previous IMU
+# mounting and no longer matched the mechanical equilibrium. A runtime capture
+# is RAM only, so the baseline is written here to survive a Pico reboot;
+# re-measure on the stand after any mechanical change because rotating or
+# resoldering the IMU moves mounting tilt between pitch and roll.
+pitch_trim_deg = 0.81
 # Signed pitch reference at full speed-loop output, i.e. at full throttle, in
 # degrees. Positive means the measured pitch grows when the chassis leans toward
 # the forward wheel direction; flip the sign after the bench push test if the
