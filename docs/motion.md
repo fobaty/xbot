@@ -1,0 +1,348 @@
+# Motion profiles, hold and adaptive driving
+
+This document owns the design and delivery plan for condition-dependent motion:
+zero-command hold, smooth ramps, soft ToF braking, surface profiles, docking,
+and bounded parameter adaptation. It does not own numbers or wire facts:
+tunable values live in [`robot.toml`](../robot.toml), the state machine and
+safety rules in [`safety.md`](safety.md), wire bytes in
+[`protocol.md`](protocol.md), and pins and cables in
+[`wiring.md`](wiring.md). Task status and milestones are tracked in
+[`plan.md`](plan.md) section P.
+
+Nothing in this document is implemented yet unless a status section or the plan
+says otherwise. It is a design contract and an ordered backlog.
+
+## 1. Starting point
+
+The current chassis and control path set the constraints:
+
+- The Pico 2 W is the only real-time and safety authority. It owns the balance
+  cascade, arbitration, watchdogs and arm gates; the mission computer only
+  proposes setpoints.
+- The STM32F103 mainboard runs `SPD_MODE`, a velocity-source plant. The Pico
+  commands wheel speed, not torque, so "more power" or "different motion" is a
+  bounded change to speed targets, ramps, lean references and authority, never
+  a direct motor-current command.
+- The six balance gains are compiled into the Pico image from `robot.toml`.
+  The only runtime gain override is the bench `TUNE` path, accepted in `IDLE`
+  only. There is no per-surface gain set.
+- The outer speed loop is P-only (`speed_ki = speed_kd = 0`) because an
+  integrator wound up against a restraint and released as a surge. The working
+  point drives on smooth linoleum/laminate, with a slow standstill sway and a
+  measured zero-command creep (`+0.048 m/s`, `+5.6 rpm` in the 50 Hz ride
+  capture recorded in `tuning-log.md`).
+- The forward ToF gate is implemented in `xbot-core` but disabled in
+  `robot.toml`. It only removes the forward component of the arbitrated
+  setpoint with hysteresis; it does not brake progressively.
+- The LiDAR navigation stack plans and follows at a single configured cruise
+  speed and turns in place. Every refusal already becomes zero wheel speed.
+- `xbot-sim` designs and checks the inverted-pendulum balance gains from a
+  measured plant. It does not model longitudinal friction, slope, slip,
+  actuator delay or surface transitions.
+
+## 2. Principles
+
+1. **No online learning inside the balance loop.** The Pico executes validated
+   profiles and hard envelopes. Learning runs offline or on the mission
+   computer and produces candidate parameters for review.
+2. **Three separate layers.** Hard safety limits (never adapted), selectable
+   motion profiles (bounded parameter sets), and slow compensation (small,
+   clamped trim/bias adaptation with rollback).
+3. **Perception and the mission computer may only remove motion or select an
+   already validated profile.** They never arm the robot, widen a limit or add
+   authority. The same rule already governs the ToF gate and navigation
+   supervisor.
+4. **Profiles are numbers, not code.** A profile is a named set of values from
+   `robot.toml`, validated at build time and clamped again at runtime. It
+   cannot introduce a new control structure.
+5. **Every behaviour change has evidence.** A profile or adaptation is accepted
+   only with a recording, an acceptance check and a documented rollback.
+6. **Start with parameterised control, not a neural network.** Learned models
+   are considered later as advisors or condition classifiers, never as the
+   control authority.
+
+## 3. Motion profile model
+
+A profile selects values for a bounded subset of motion parameters. The exact
+TOML key names are chosen when the schema is implemented; the symbol names
+below are the contract for this design.
+
+| Parameter | Purpose | Hard-limit relationship |
+|---|---|---|
+| `max_speed_rpm` / `max_speed_mps` | Configurable travel ceiling for the condition | Must not exceed the chassis speed limit |
+| `accel_rpm_s`, `decel_rpm_s` | Ramp rates for smooth start and stop | Clamped; no step changes |
+| `drive_tilt_limit_deg` | Lean reference authority used by the speed loop | Must not exceed the global drive tilt limit |
+| `speed_kp`, `steering_gain` | Outer-loop and steering response for the condition | Only inside a pre-validated stability range |
+| `creep_comp_rpm` | Narrow zero-command friction/creep compensation | Bounded, frozen while moving, reverted on anomaly |
+| `kick_rpm`, `kick_ms` | Short bounded start/threshold burst | Only from standstill, with timeout and tilt guard |
+| `slip_limit` | Wheel-slip threshold at which the profile backs off | Backoff only; never lowers a safety trip |
+| `tof_brake_profile` | Choice of progressive stop behaviour | Still stop-only |
+| `surface_tag` | Condition label for selection and audit | Descriptive only |
+
+Rules:
+
+- Balance gains `tilt_kp`, `tilt_ki`, `tilt_kd` stay common across profiles
+  until a bench test proves a different set is stable with margin. Changing
+  them per surface is not part of the first implementation because the plant
+  is a velocity source and small gain changes already caused limit cycles.
+- `speed_ki`/`speed_kd` remain zero unless a separate bench effort replaces
+  the P-only outer loop under the same anti-windup evidence.
+- A profile may be more conservative than the baseline, never less safe. The
+  absolute limits from `robot.toml` are applied after profile selection.
+- A profile change while moving is allowed only between profiles that share
+  the active speed ceiling or lower it; selecting a higher-ceiling profile
+  requires standstill or `IDLE` with operator approval.
+- The profile in force, its version and any fallback reason appear in
+  telemetry and the mission journal.
+
+### 3.1 Selection sources
+
+A profile is selected by one of:
+
+1. the operator (console or web card), explicitly;
+2. the mission/navigation layer for a planned leg, using only compiled
+   profile identifiers;
+3. an advisory classifier on the mission computer, which proposes a profile
+   for operator confirmation or within a mission plan already approved by the
+   operator.
+
+The Pico rejects an unknown identifier, an out-of-envelope value, or a change
+that violates the transition rules, and keeps the current profile.
+
+## 4. Zero-command hold and smooth ramps
+
+### 4.1 Why the robot creeps
+
+The zero-command drift is not a single bug. Candidate contributors are the
+one-shot auto-home trim capturing a stance or floor slope, residual friction
+and stiction asymmetry, the P-only speed loop having no steady-state action at
+zero, and the slow standstill sway. Adding `speed_ki` back is not the fix: it
+already wound up and released as a surge when the robot was restrained.
+
+### 4.2 Proposed behaviour
+
+- Introduce an explicit `HOLD` condition when the arbitrated setpoint stays
+  inside the deadband for a configured settle time. `HOLD` targets zero wheel
+  speed with a bounded lean/speed trim correction, not a permanent integrator.
+- Separate static slope from trim error: compare pitch at zero command with the
+  captured home/tilt state and only adapt when the evidence is consistent over
+  a window; never absorb a real slope into the baseline trim silently.
+- Freeze any zero-command compensation while moving and while a command is
+  present; reset it on disarm, fault, tilt cutoff, watchdog event or authority
+  change.
+- Bound the compensation so it cannot hide a wrong sign, a stuck wheel or a
+  mechanical change. A value that reaches its bound is reported, not extended.
+- Rate-limit every setpoint transition (start, stop, reversal, profile switch)
+  with profile ramp limits and the existing command authority.
+
+### 4.3 Acceptance
+
+- On a level smooth floor, zero command keeps the robot inside a configured
+  drift bound over a timed hold, with no new oscillation in pitch or wheel
+  speed.
+- On a deliberate slope, the robot either holds within the bound or reports
+  the condition and moves to a slope profile; it does not slowly corrupt the
+  baseline trim.
+- Before/after 50 Hz recordings show the pitch and speed distributions, and
+  the control-path change carries the jitter statement required by
+  `architecture.md`.
+
+## 5. Forward ToF soft braking
+
+The ToF remains a stop-only assist: it may remove forward motion, never arm,
+never raise a limit and never disable balancing. Soft braking changes how the
+forward component is removed, not what the sensor is allowed to do.
+
+Design:
+
+- Two stages. A slowdown zone begins progressively reducing the forward
+  setpoint with the configured deceleration limit when a masked zone is inside
+  the warning distance. A stop zone holds the forward setpoint at zero when a
+  masked zone reaches the stop distance. Distances scale with measured forward
+  speed so the robot begins slowing early enough at cruise speed.
+- Hysteresis and release stay as they are: forward motion returns only after
+  every masked zone stays beyond `clear_mm` for `release_hold_ms`.
+- Steering and reverse stay available so the operator can escape, and the
+  balance loop stays active throughout. The gate never commands a reverse
+  setpoint on its own.
+- A stale or missing frame keeps the current fail-open behaviour for the
+  assist, with a visible warning; the Pico's other guards are unchanged.
+- If the slowdown stage cannot meet the deceleration target inside the tilt
+  limit, the gate falls back to the existing stop clamp rather than exceeding
+  the balance envelope.
+
+Prerequisites: close T3/T7 in `plan.md`. The mounted sensor's floor mask,
+mounting view and real range must be verified with the wheels lifted and on
+the floor before `[tof] enabled` is turned back on.
+
+Acceptance: braking from cruise speed stays inside the tilt guard and does not
+induce a fall or sustained oscillation; stopping distance is measured per
+profile; a sensor failure leaves balance intact; golden tests cover both
+stages, hysteresis, staleness and the envelope fallback.
+
+## 6. Condition and surface profiles
+
+Profiles are introduced one at a time. Each has a reproducible test condition,
+a recording, a pass criterion and a documented fallback to the baseline.
+
+| Profile | Intent | Main levers | Main risk to control |
+|---|---|---|---|
+| `dock` | Slow approach and departure at a charging station | Low speed and ramps, tight ToF/LiDAR handling | Contact, overshoot, charger interlock interaction |
+| `carpet` | Higher rolling resistance | Higher allowed speed-loop authority within the validated range, slip/stall checks | Sustained lean, motor heating |
+| `uphill` | Compensate gravity along the slope | Lean/feed-forward bias and speed ceiling | Confusing slope with trim error |
+| `downhill` | Controlled descent without runaway | Lower speed ceiling, braking/regen awareness | Regen limit, over-speed, pitch overshoot |
+| `step` | Cross a small threshold from standstill | Short bounded kick, tilt guard, progress timeout | Tipping, wheel slip, repeated failed attempts |
+| `sand` | Low traction, high drag | Low speed, gentle ramps, slip backoff | Sinking, stall, slip-induced fall |
+| `grass` | Uneven drag and small bumps | Low speed, moderate ramps, slip backoff | Bump-induced pitch disturbances |
+
+Order of delivery: `dock`, `carpet`, `uphill`/`downhill`, `step`, then
+`sand`/`grass`. A later profile does not start until the earlier ones hold
+their acceptance checks and the baseline profile remains stable.
+
+## 7. LiDAR and docking
+
+LiDAR remains a perception source on the mission computer. The navigation
+supervisor already turns a stale scan, refused match or missing path into zero
+wheel speed; this work adds condition-aware motion on top of that contract.
+
+- The navigation follower gains a speed envelope per leg and approach phase:
+  cruise, approach, final creep and in-place turn each map to a validated
+  profile with its own speed and deceleration ceiling.
+- The mission computer may reduce speed and stop for mapped obstacles or dock
+  geometry. The Pico's ToF gate and balance guards remain the last line.
+- A docking profile uses the lowest validated speed and ramps. The approach
+  ends at zero and reports success only when the docking condition is met.
+- The charger interlock in `safety.md` already puts the state machine into
+  `SHUTDOWN` when a charger is detected. The docking design must define how
+  station detection, charging contact and that interlock interact; docking
+  must not be built around bypassing it.
+
+## 8. Analysis, virtual environment and adaptation
+
+The learning loop is deliberately split so that no unverified parameter reaches
+the motors.
+
+### 8.1 Recording and features
+
+Every motion run is recorded through the existing 50 Hz state recorder and the
+mission journal. Offline analysis derives per-run features: pitch and pitch
+rate, commanded and measured wheel speed, follower tracking error, estimated
+slip, ToF gate state, LiDAR clearance, pack voltage and current, profile
+identifier and fallbacks. The analysis output is a human-readable report and
+a machine-readable candidate set, never a direct firmware change.
+
+### 8.2 Offline optimiser and simulator
+
+`xbot-sim` is extended beyond the inverted-pendulum gain design into a
+longitudinal plant with friction, slope, motor delay, speed estimation
+quantisation and bounded slip, calibrated from recorded runs. Replay of a
+recorded command and pitch trace must reproduce the measured speed within a
+stated tolerance before the model is trusted.
+
+The simulator filters candidate profiles: it checks stability margins,
+saturation, tilt and speed envelopes and sensitivity to modelling error. It is
+not proof of safety; only the physical acceptance run is.
+
+### 8.3 Bounded online adaptation
+
+The only online adaptation considered for the Pico is the slow, clamped
+zero-command compensation of §4, inside a narrow corridor. Any adaptive value
+is frozen while moving, reset on disarm/fault/authority change, reported in
+telemetry and reverted to the compiled default when its bound is reached or a
+monitor trips. Safety limits are not part of the adaptive state.
+
+The mission computer may adapt selections (which validated profile to propose),
+never the contents of the envelope on the Pico.
+
+### 8.4 Neural networks and learned models
+
+A learned model is a later option, not a prerequisite:
+
+- a condition classifier on the mission computer that labels surface/slope/slip
+  from recorded features and proposes a validated profile;
+- an offline advisor trained in the calibrated simulator and checked against
+  recorded runs.
+
+Neither may sit in the balance loop, arm the robot, alter hard limits or
+replace the ToF stop gate. Any future learned controller requires a separate
+safety review and the same bench evidence as a hand-written controller.
+
+## 9. Physical validation track
+
+Each condition has a marked, repeatable route or fixture:
+
+- smooth floor: hold, ramp, stop and reversal checks;
+- carpet, grass and sand: measured straight runs with slip/tracking metrics;
+- uphill and downhill: a fixed slope with start, stop and hold points;
+- step: one fixed threshold profile from standstill;
+- dock: a repeatable approach and departure with a stop condition.
+
+Runs start with the wheels lifted for sign and direction checks, then proceed
+at reduced speed with the operator present and the pack disconnect within
+reach. Every run is bounded by tilt, tilt-rate, slip/stall, timeout, ToF and
+link/authority loss, and any trip falls back to the baseline profile or zero
+motion. Powered runs require explicit operator approval under the bench rules
+in `safety.md`.
+
+## 10. Safety invariants and failure behaviour
+
+The following are non-negotiable and outrank every profile:
+
+1. The Pico is the only authority over balance, arming and limits.
+2. Absolute limits (speed, current, tilt, timeouts, authority window) stay in
+   `robot.toml`, are compiled in and cannot be widened by a profile, the
+   mission computer or adaptation.
+3. Assistive sensors and condition classifiers may only reduce motion or
+   select an approved profile.
+4. Profile changes are allowed only under the transition rules of §3; higher
+   ceilings require standstill or `IDLE` with operator approval.
+5. A profile, sensor or adaptation failure falls back to the baseline profile
+   or zero motion with a named telemetry reason; balancing is never disabled
+   as a fallback.
+6. Every stored parameter set carries a version/hash, its evidence record and
+   a rollback path. No parameter change is written silently.
+
+## 11. Delivery phases
+
+Phase IDs match the P-tasks in [`plan.md`](plan.md) section P:
+
+- **P1 — Diagnostics and profile contract.** Telemetry fields, profile schema,
+  analysis of the existing captures and the design record in this file.
+- **P2 — Hold and smooth ramps.** Zero-command hold with bounded compensation
+  and rate-limited setpoint transitions.
+- **P3 — ToF soft braking.** Sensor mask verification, two-stage slowdown/stop
+  and acceptance runs.
+- **P4 — Surface profiles.** `dock`, `carpet`, slope, `step`, then
+  `sand`/`grass`, each with its own acceptance run.
+- **P5 — LiDAR speed envelope and docking.** Leg/approach speed profiles and
+  the dock detection/interlock contract.
+- **P6 — Analysis pipeline and simulator extension.** Offline reports,
+  calibrated longitudinal model and candidate filtering.
+- **P7 — Bounded online adaptation.** Narrow zero-command compensation with
+  reporting and rollback.
+- **P8 — Learned advisor (optional).** Condition classifier or offline advisor
+  behind the same authority boundary.
+
+## 12. Open decisions
+
+These are tracked as D14–D18 in [`plan.md`](plan.md):
+
+- Whether profiles are compiled only from `robot.toml` (recommended first step)
+  or the mission computer may choose from a compiled set at runtime. The
+  recommendation is compiled profiles with runtime selection of identifiers,
+  no runtime numeric edits.
+- Dock station detection and contact design, and how it maps onto the charger
+  `SHUTDOWN` interlock.
+- Availability of motor current/temperature telemetry from the STM32; until it
+  exists, load protection uses wheel speed, pitch, voltage and the pack gauge.
+- Whether a separate motion telemetry frame is added or existing `DETAIL`
+  fields are extended, decided in `protocol.md` before implementation.
+- Timing and ownership of the `HOLD` compensation relative to the existing
+  post-ARM auto-home capture.
+
+## 13. Status
+
+Design only. No hold mode, ramp limiter, soft ToF braking, profile schema,
+simulator extension or adaptation code exists in the firmware or mission
+service beyond the current behaviour described in §1. Implementation starts
+with P1 and P2 in `plan.md` after the open decisions above are closed.

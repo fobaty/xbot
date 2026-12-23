@@ -4,8 +4,9 @@ This file owns the task list, milestone order and open decisions. It is not a
 fact owner: pins live in [`wiring.md`](wiring.md), numbers in
 [`robot.toml`](../robot.toml), wire bytes in [`protocol.md`](protocol.md),
 inventory in [`hardware.md`](hardware.md), the safety model in
-[`safety.md`](safety.md), the automation contract in [`apps.md`](apps.md), and
-frozen images in [`releases/`](../releases/README.md).
+[`safety.md`](safety.md), motion design in [`motion.md`](motion.md), the
+automation contract in [`apps.md`](apps.md), and frozen images in
+[`releases/`](../releases/README.md).
 
 ## Guardrails
 
@@ -83,6 +84,7 @@ yet.
 | G6 | Mission sleep/wake and power-cut resilience | W4–W6 |
 | G7 | Compute upgrade decision if Zero 2 W is saturated | N4, N7 |
 | G8 | Pack gauge monitor in the header and Settings, multi-day history (30 days by default) and journal energy totals | B1–B4 |
+| G9 | Condition-aware motion: zero-command hold, soft ToF braking, validated surface profiles and bounded adaptation | G5, T7 |
 
 ## R — Radio control
 
@@ -380,6 +382,32 @@ unless the safety review decides otherwise.
 T3 is a temporary bench step. It de-risks the module and the microcode upload but
 does not create a second control path.
 
+## P — Motion profiles and adaptive driving
+
+Goal: condition-aware motion built from validated, bounded profiles without
+adding a second authority. The Pico keeps ownership of balance, arming and
+limits; profiles select numbers from `robot.toml`; sensors and the mission
+computer may only reduce motion or select an already validated profile.
+Design contract, principles, profile model and safety invariants are in
+[`motion.md`](motion.md).
+
+| ID | Task | Status | Done when |
+|---|---|---|---|
+| P1 | Motion diagnostics and profile contract: telemetry fields, analysis of existing 50 Hz captures, proposed `robot.toml` profile schema and protocol changes | planned | Every motion run identifies the active profile and limits; the drift, slope and slip features are extracted from the existing capture; schema and protocol changes are recorded in the owning documents before code |
+| P2 | Zero-command hold and smooth ramps: explicit `HOLD` condition, bounded compensation, rate-limited setpoint changes | planned | On a level floor zero command stays inside the drift bound with no new oscillation; a slope is not absorbed into the baseline trim; before/after recordings and the jitter statement exist |
+| P3 | Forward ToF soft braking: verify the mounted sensor mask, add two-stage slowdown/stop with speed-scaled warning distance and envelope fallback | planned | T3/T7 evidence lands; braking from cruise stays inside the tilt guard; stopping distance is measured; sensor loss leaves balance intact; golden tests cover stages, hysteresis, staleness and fallback |
+| P4 | Surface profiles: `dock`, `carpet`, `uphill`/`downhill`, `step`, then `sand`/`grass` | planned | Each profile has a marked test condition, a recording, an acceptance result and a documented fallback; the baseline profile remains stable; no profile changes balance gains without separate evidence |
+| P5 | LiDAR speed envelope and docking: per-leg/approach profiles, final creep, dock detection and charger interlock contract | planned | Navigation slows smoothly for approach and stops on dock condition; a lost scan/match/path holds zero; the dock interaction with `SHUTDOWN` is recorded in `safety.md`; departure is repeatable |
+| P6 | Offline analysis and simulator extension: feature reports, longitudinal friction/slope/slip model calibrated from recordings, candidate filtering | planned | The model reproduces a recorded speed trace within a stated tolerance; candidate profiles are accepted/rejected offline with stability margins and envelopes; outputs are candidate sets, never firmware edits |
+| P7 | Bounded online adaptation: narrow zero-command compensation with freeze, reset, bound reporting and rollback | planned | Adaptation is inert while moving and after disarm/fault; bounds are reported in telemetry; a tripped monitor restores the compiled default; tests cover freeze, clamp and rollback |
+| P8 | Learned advisor (optional): condition classifier or offline advisor proposing a validated profile | backlog | The model only labels or proposes inside the approved profile set; it has no control-path or arming handle; any learned controller needs a separate safety review |
+
+P1 and P2 come first because zero-command creep and hard setpoint steps limit
+every later profile. P3 is independent after the ToF mask is verified. P4
+starts with `dock` and `carpet`; `sand` and `grass` are last. P6 and P7 are
+only useful once P2–P4 produce recorded runs to calibrate and validate
+against. P8 does not gate any earlier phase.
+
 ## L — Motion indicator (WS2812B)
 
 Goal: one pixel shows what the robot is doing without a cable or a browser.
@@ -452,7 +480,12 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D10 | Automation scripting | Declarative `log`/`wait`/`emit` first; Rhai behind capabilities next; WASM only for third-party code |
 | D11 | Automation authority | No autonomous arming and no direct device access; a future motion step proposes only inside an operator-held lease |
 | D12 | Task authoring | Structured UI form plus editable TOML; never a free-form shell or raw setpoint |
-| D13 | ToF gate while an obstacle is inside the stop distance | Implemented: clamp the forward component to zero, keep steering and allow reverse; release after `clear_mm` holds for `release_hold_ms`; stale or missing sensor opens the gate. Bench sign check remains |
+| D13 | ToF gate while an obstacle is inside the stop distance | Implemented: clamp the forward component to zero, keep steering and allow reverse; release after `clear_mm` holds for `release_hold_ms`; stale or missing sensor opens the gate. Bench sign check remains. Soft braking design is in `motion.md` §5 |
+| D14 | Where motion profiles live and how they are selected | Compiled profiles from `robot.toml`; runtime selects only a compiled identifier, no runtime numeric edits on the Pico |
+| D15 | Dock detection, contact and charger interlock | Planned: lowest validated speed profile, explicit success condition, interaction with charger `SHUTDOWN` recorded in `safety.md`; station hardware still open |
+| D16 | Motor current/temperature telemetry for load protection | Open whether the STM32 reports it; until then use wheel speed, pitch, pack voltage and the BQ34Z100-G1 gauge (gauge remains monitor-only) |
+| D17 | Motion telemetry format | Decide between extending `DETAIL` and a separate frame; record in `protocol.md` before implementation |
+| D18 | Ownership of `HOLD` compensation vs post-ARM auto-home | Design in `motion.md` §4: bounded slow compensation that never silently absorbs slope; timing relative to auto-home capture closed in P2 |
 
 ## Out of scope for now
 
