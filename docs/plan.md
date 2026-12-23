@@ -61,7 +61,7 @@ rejects the old 31-byte one; `v0.1.8` clears that rejection once frames decode
 again instead of keeping the prompt on screen.
 
 `main` is ahead of that frozen pair. It adds the SWD and mainboard diagnostics in
-the mission service (now 0.1.38), the forward ToF assist described in section T,
+the mission service (now 0.1.55), the forward ToF assist described in section T,
 the motion indicator in section L, a bounded I2C access in the BNO055 task with
 boot-time bus recovery and a persistent 22-byte calibration profile restored
 across resets, the read-only BQ34Z100-G1 pack gauge in section B, the unified
@@ -251,7 +251,7 @@ measurement, not an assumption.
 |---|---|---|---|
 | C1 | Select the CSI camera and mount it rigidly with vibration isolation | planned | Part is owned and in `bom.md`; FOV and focus are recorded |
 | C2 | Capture and stream pipeline on Zero 2 W: hardware H.264/WebRTC with MJPEG fallback | partial: on-demand MJPEG via `rpicam-vid`/`rpicam-still` is implemented and host-tested with fake commands; hardware H.264/WebRTC and on-hardware 720p measurement pending | 720p at a usable frame rate with measured CPU and temperature |
-| C3 | Dashboard tile, snapshot and optional explicit recording with a storage cap | partial: Drive tile, manual/opt-in event snapshots, quota pruning, idle stop and advisory vision are implemented; automatic stream reconnect and explicit bounded recording pending | Stream reconnects; no recording by default; event snapshots off until enabled; storage is bounded |
+| C3 | Dashboard tile, snapshot and optional explicit recording with a storage cap | partial: Drive tile, manual/opt-in event snapshots, quota pruning, idle stop, viewer detach/reattach across reload/Settings/hidden tab and advisory vision are implemented; automatic restart after a capture-process error and explicit bounded recording pending | Viewer reloads and returns reattach while the backend is active; a capture error stays in `error` until restart; no recording by default; event snapshots off until enabled; storage is bounded |
 | C4 | CPU/thermal/latency verification with the mission service and LiDAR running | planned | Camera does not starve telemetry or navigation; latency and throttle behaviour are recorded |
 
 Camera is read-only perception. It must never feed the balance loop or hold

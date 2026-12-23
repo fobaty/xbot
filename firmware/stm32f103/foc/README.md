@@ -36,9 +36,10 @@ The crate is deliberately HAL-free, so the host tests need no target or probe.
 
 ## Provenance
 
-The specification is the only input: `docs/specs/foc/comms.md` for this module.
-Every behaviour is pinned by a table and covered by a host test. If a test needs
-a fact the spec does not state, amend the spec first rather than reading the
+The specification is the only input: `docs/specs/foc/comms.md`,
+`feedback.md` and `fixmath-input.md` for the implemented modules. Every
+behaviour is pinned by a table and covered by a host test. If a test needs a
+fact the spec does not state, amend the spec first rather than reading the
 reference implementation.
 
 ## License

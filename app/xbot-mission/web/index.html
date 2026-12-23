@@ -642,7 +642,9 @@
           the oldest files are pruned first. Event snapshots stay off until
           enabled above; when enabled, warn/error events take one image per
           cooldown. No continuous recording runs by default. The live stream
-          lives on the Drive view and stops when that view is left.
+          lives on the Drive view: leaving that view, a reload or a brief
+          hidden tab releases the viewer and reattaches while capture is still
+          active; stopping, logging out or the idle timeout kills it.
         </p>
       </section>
 

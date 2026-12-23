@@ -205,7 +205,7 @@ xbot/
 │   ├── xbot-console/       # Desktop bench console: telemetry, logs, setpoints
 │   ├── xbot-lidar/         # STL-27L frame parser and revolution builder
 │   ├── xbot-map/           # Offline mapping pass: recorded run in, map out
-│   ├── xbot-mission/       # RPi web UI, UART transport, deadman, LiDAR, nav
+│   ├── xbot-mission/       # RPi web UI, UART transport, deadman, gauge, camera, audio, LiDAR, nav
 │   ├── xbot-nav-core/      # Pose, odometry, mapping, planning, following, no I/O
 │   ├── xbot-node/          # First RPi setpoint-mapping prototype
 │   ├── xbot-record/        # Versioned JSONL scans, odometry and health
@@ -225,6 +225,7 @@ xbot/
     ├── bq34z100.md         # battery gauge wiring, register/API parsing, Data Flash, calibration and sealing
     ├── voice.md            # audio boundary, capture and noise log, wake and skills plan
     ├── navigation.md       # pose, odometry, mapping, records
+    ├── motion.md           # condition-aware motion design, hold and adaptive profiles plan
     ├── protocol.md
     ├── safety.md
     ├── architecture.md
@@ -274,6 +275,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/bq34z100.md`](docs/bq34z100.md) | BQ34Z100-G1 pack gauge: connections, register/API parsing, Data Flash, calibration, verification and sealing |
 | [`docs/voice.md`](docs/voice.md) | Audio boundary, capture and noise log, wake and skills plan |
 | [`docs/navigation.md`](docs/navigation.md) | Pose, odometry, scan-matching, mapping, planning, calibration and recording conventions |
+| [`docs/motion.md`](docs/motion.md) | Condition-aware motion design, zero-command hold, surface profiles and adaptive driving plan |
 | [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |
 | [`docs/architecture.md`](docs/architecture.md) | Components, crate split, build order |
 | [`docs/apps.md`](docs/apps.md) | Mission tasks, triggers, runs, app catalog and automation API |

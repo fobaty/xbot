@@ -274,8 +274,28 @@ filter, 180° flip and alignment sliders are saved on the mission computer in
 `[ui] settings_file` (`/var/lib/xbot/ui-settings.json`) so every browser sees
 the same view; they survive service restarts, browser changes and Pico
 reflashes, and deleting that file resets them to defaults. The firmware
-orientation remains `robot.toml [tof] flip_180`.
+orientation remains `robot.toml [tof] flip_180`. With the floor filter off, the
+ToF overlay draws all 64 zones: masked floor zones keep their real returns in
+the distance palette with a dashed outline and distance label, while only
+unmasked zones feed the Pico gate.
 Details: [`docs/camera.md`](../../docs/camera.md).
+
+## Dashboard and working point
+
+The Drive card draws the left and right wheel speeds as top-view tire gauges
+beside the stick. The accent tread lug moves against the compiled
+`limits.wheelSpeedLimitRpm` limit, centred when stopped and toward the top for
+forward speed.
+
+The Settings **Tuned working point** card summarises the values compiled from
+`robot.toml` into the Pico image and the mission service: the six balance gains,
+runtime `TUNE` state, drive and recovery limits, steering and mainboard scale,
+mission deadband, arm gate/settle, ToF gate, active RAM trim against the
+`robot.toml` baseline, auto-home state, and the BNO055 saved profile/live
+calibration. The same data is available in `/api/state` under `tuning`, `home`,
+`imuCalibration` and `bench`; compiled configuration persists, while auto-home
+trim and runtime `TUNE` are RAM only. Use the card to confirm that the Pico
+image and mission service were built from the same `robot.toml`.
 
 ## Network behaviour
 
@@ -565,6 +585,9 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Camera absent or capture fails with `[camera] enabled = true` | Camera card shows `error` with the `rpicam-*` stderr tail; telemetry, LiDAR and mission control are unaffected |
 | Camera stream active | Drive card shows live MJPEG, frame count and advisory state; stopping, logging out or the idle timeout with no viewer kills `rpicam-vid`; a reload reattaches to the active stream |
 | Mission warn/error event with camera enabled | One `event-*.jpg` plus `.json` sidecar is saved under `recordings/camera`, collapsed by the event cooldown and pruned by the quota |
+| Settings → Tuned working point | Gains/limits match `/api/state` `tuning`; runtime `TUNE` shows compiled or active override; active trim is distinguished from the `robot.toml` baseline |
+| Drive wheel gauges | Tire marks centre while stopped, move toward the top for forward speed and have full scale at `limits.wheelSpeedLimitRpm` |
+| ToF overlay with floor filter off | All 64 zones draw real returns; masked floor zones have a dashed outline and never affect the Pico gate |
 
 ## Limitations
 

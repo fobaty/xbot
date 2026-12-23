@@ -136,16 +136,39 @@ touches the mission link.
   authority on every frame. Neither button is the emergency stop: disconnecting
   the pack remains that path.
 - The Drive card shows the attitude horizon and the compass rose side by side,
-  with the drive stick below them. The Chassis card carries the state, the
-  battery, the last Pico fault and the pitch/roll/wheel detail.
+  with the drive stick below them. The left and right wheel speeds are drawn as
+  top-view tire gauges beside the stick: the accent tread lug translates against
+  the compiled `limits.wheelSpeedLimitRpm`, centred when stopped, forward
+  toward the top and reverse toward the bottom. The Chassis card carries the
+  state, the battery, the last Pico fault and the pitch/roll/wheel detail.
 - The forward ToF card decodes the chunked `TOF_GRID 0x0E` frame into the 8×8
   grid: it shows all 64 zones with distance and sensor status, the nearest
   masked distance, the frame age and whether forward motion is blocked. The
   legacy 4×4 `TOF 0x09` frame is still decoded and expanded into the 8×8 grid
-  for an older Pico image. With no sensor it reads `NO SENSOR` and the gate is
-  open; a stale frame reads `STALE` and is a warning, not a fault. The gate
-  itself lives on the Pico, so a mission host that predates these frames only
-  loses the tile, not the assist.
+  for an older Pico image. With the floor filter off, all 64 zones draw real
+  returns: masked zones use the distance palette with a dashed outline and
+  distance label, and never feed the gate. With no sensor it reads `NO SENSOR`
+  and the gate is open; a stale frame reads `STALE` and is a warning, not a
+  fault. The gate itself lives on the Pico, so a mission host that predates
+  these frames only loses the tile, not the assist. The overlay switches, 180°
+  flip and alignment sliders are shared from `/var/lib/xbot/ui-settings.json`.
+- The Settings **Tuned working point** card shows the compiled gains, limits and
+  guards from `/api/state` `tuning`, the active runtime `TUNE` override, active
+  RAM trim against the `robot.toml` baseline, auto-home state and the BNO055
+  saved profile/live calibration. Compiled values and the saved profile survive
+  reset, power loss and SWD reflash; auto-home trim and runtime `TUNE` are RAM
+  only, and Pi settings and the ToF overlay live under `/var/lib/xbot`.
+- The Drive **Camera & ToF** card lazily activates the MJPEG stream and manual
+  snapshot; the Settings Camera snapshots & ToF card holds rotation, the
+  event-snapshot opt-in, storage and the snapshot library. A reload, Settings
+  visit or brief hidden tab releases the viewer and reattaches while the backend
+  stream remains active; stop, logout and the idle timeout kill capture. Details
+  are in [`docs/camera.md`](../docs/camera.md).
+- The header pack readout and Settings **Battery gauge** card show BQ34Z100-G1
+  live voltage, current, state of charge, temperature and flags plus the
+  persisted multi-day history; the Settings **Audio (I2S)** card drives
+  capture-only clips and the noise log through `arecord`. Both are monitor or
+  perception only and never enter the control path.
 - Odometry integrates the STM32 hall positions and gyro Z from DETAIL into a
   pose with the `xbot-nav-core` model. It reports `uncalibrated` until
   `[geometry]` carries the measured `ticks_per_rev` and `wheelbase_m`; a bench

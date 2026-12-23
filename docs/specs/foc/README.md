@@ -54,12 +54,15 @@ docs/specs/foc/
   comms.md             USART2 command reception, framing, timeout
   feedback.md          30-byte feedback frame and transmit cadence
   fixmath-input.md     clamps, rate limiter, low-pass filter, input mapping
-  eeprom-flash.md      page layout, virtual addresses, flash state machine
-  clock-buzzer.md      clock plan, SysTick, buzzer engine, melodies
-  control.md           main-loop order, enable gate, limits, housekeeping
-  foc.md               current/torque controller, tables, calibration
-  board.md             pin map, timer/ADC/USART initialisation
+  eeprom-flash.md      page layout, virtual addresses, flash state machine (planned)
+  clock-buzzer.md      clock plan, SysTick, buzzer engine, melodies (planned)
+  control.md           main-loop order, enable gate, limits, housekeeping (planned)
+  foc.md               current/torque controller, tables, calibration (planned)
+  board.md             pin map, timer/ADC/USART initialisation (planned)
 ```
+
+Only the first three specifications exist today; the planned files are written
+before their module starts.
 
 ## Successor tree
 

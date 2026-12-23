@@ -30,12 +30,16 @@ disconnect within reach for bench work.
 The six gains, the 60 rpm speed limit, the 5° arm window and the coarse home
 baseline are baked into the Pico image; the mission service embeds the same six
 gains and `drive_speed_limit_rpm` from `robot.toml`. No runtime `TUNE` override
-is needed. The verified image for this working point is
+is needed. The image verified on 2026-12-22 for this working point was
 `firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw`,
 sha256 `f32f51260b17f26f1555df5576ccc9fdfdbb76bb5e551e9c205436d14f41854e`,
-flashed over SWD with write and verify success. Mission service version is
-`0.1.50` with `limits.driveSpeedLimitRpm = 60.0`. Automatic home capture after
-ARM is enabled in this image; it keeps only low-correction passes and rejects a
+flashed over SWD with write and verify success. Later firmware commits
+(`9f80d92`, `9adc6dd`) changed the image (sleep ToF parking and a clippy fix);
+rebuild from the current tree and record the new hash before treating it as
+verified on hardware. The mission service in the current tree is version
+`0.1.55` with `limits.driveSpeedLimitRpm = 60.0`; read `/api/state` for the
+actually deployed version. Automatic home capture after ARM is enabled in this
+image; it keeps only low-correction passes and rejects a
 window whose sample standard deviation exceeds 3.0°, so an oscillation cannot
 overwrite the baseline with a spurious trim.
 
@@ -54,7 +58,7 @@ approved yet.
 | Gains, limits, `arm_tilt_limit_deg = 5.0`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; an image built from `robot.toml` at `e3f39ad` has these values. |
 | Per-session home trim | Pico RAM only; auto-home runs once after every accepted ARM | Does not persist by design | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (the verified ride captured `−0.75°`). This adapts to floor slope and stance, which a fixed trim cannot. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
-| Mission service | `/usr/local/bin/xbot-mission` 0.1.50, `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `driveSpeedLimitRpm = 60.0` was confirmed from `/api/state`; mission code is unchanged since `2e7cb79`. |
+| Mission service | `/usr/local/bin/xbot-mission` (current tree `0.1.55`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `driveSpeedLimitRpm = 60.0` was confirmed from `/api/state`; the mission code has changed since `2e7cb79` (tuning view, camera reload/reattach, wheel gauges, masked ToF rendering), so check `server.version` after deploy. |
 | Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
 | Runtime `TUNE` | Pico RAM only | Not persistent by design | Live `/api/state` confirmed `bench.tune = null`; no experiment depends on it. |
 
@@ -203,7 +207,7 @@ never reflash or deploy while armed.
    ```
 
    Expected for the fixed working point: `IDLE`, `armed False`, `bench.tune`
-   empty, limit `60.0`, version `0.1.50`, `home.baselineTrimDeg = 0.81`,
+   empty, limit `60.0`, version `0.1.55`, `home.baselineTrimDeg = 0.81`,
    `imuCalibration.profileSaved = true`, and no active fault.
 
 2. **Runtime `TUNE` drifted from the compiled image.** A Pico reboot clears any

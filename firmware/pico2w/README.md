@@ -23,19 +23,27 @@ are in [`docs/wiring.md`](../../docs/wiring.md), wire bytes in
 
 The current frozen pair, `v0.03`, balances and drives from the USB console and
 adds runtime home calibration, CRSF link statistics, the baseline mission frame
-and the 47-byte `DETAIL` frame. The radio is bound, and its channel map and arm
-interlock are calibrated; failsafe and drive-direction checks are still pending.
-The release manifest is
+and the 47-byte `DETAIL` frame. The release manifest is
 [`releases/pico2w/v0.03/MANIFEST.md`](../../releases/pico2w/v0.03/MANIFEST.md).
 
-On top of that pair, `main` adds the forward ToF assist: a pinned pure-Rust
-`vl53-8x8` driver on I2C0 (GP20/GP21, `LPn` on GP18), a host-tested gate in `core/`
-and the `TOF 0x09` mission frame that mission 0.1.12 shows on the dashboard. The
-sensor is optional and its hardware bring-up is not done: with nothing attached
-the image boots, balances and drives as `v0.03`, and the gate stays open. This
-work is not part of a frozen release yet, so build the Pico from the committed
-tree until the next pair is frozen. The physical checklist is
-[`docs/hardware.md` §10.3](../../docs/hardware.md#103-forward-tof-bring-up).
+On top of that pair, `main` adds the working point, bench controls, persistent
+calibration and the forward ToF assist. The ToF runs a pinned pure-Rust
+`vl53-8x8` driver on I2C0 (GP20/GP21, `LPn` on GP18), a host-tested gate in
+`core/` and chunked 8×8 `TOF_GRID 0x0E` frames; the mission service still
+decodes the legacy `TOF 0x09` frame for older images. Pico sleep stops ranging
+and drives `LPn` low; wake drives it high and re-runs the full microcode upload
+before frames resume. The BNO055 22-byte calibration profile lives in the
+reserved last 4 KiB flash sector and survives resets and SWD reflashes, and
+auto-home captures the stance once after each accepted ARM with a 3.0° spread
+guard (RAM only). Bench `MOTOR` and `TUNE` commands are available over USB and
+through the authenticated mission link. The radio is bound, and its channel
+map, arm interlock, failsafe, reverse drive and CRSF handset telemetry are
+verified on the assembled link; range/EMC and radio fault clearing remain open.
+The optional ToF is wired and reporting frames, while the physical checklist in
+[`docs/hardware.md` §10.3](../../docs/hardware.md#103-forward-tof-bring-up)
+remains open; with nothing attached the image boots, balances and drives as
+`v0.03`, and the gate stays open. None of this work is part of a frozen release
+yet, so build the Pico from the committed tree until the next pair is frozen.
 
 ## Build and verification
 
@@ -92,7 +100,8 @@ recovery and rollback, is in [`docs/flashing.md`](../../docs/flashing.md#5-flash
 Open the USB CDC-ACM console with `xbot-console`: `PING` replies `PONG`,
 `STATUS` reports a state, and `TELEM ALL` shows populated sections. `ARM` stays
 refused until `OPERATOR ON`, the gains block, a home pitch (compiled or captured
-until reboot) and a live heartbeat are present. Commands and replies are owned by
+in RAM; auto-home refines it after ARM) and a live heartbeat are present.
+Commands and replies are owned by
 [`docs/protocol.md`](../../docs/protocol.md#usb-console-text-protocol).
 
 No flashing, powered run or arming without explicit approval. Bench runs start

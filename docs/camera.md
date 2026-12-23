@@ -172,6 +172,15 @@ library with thumbnail, event text, view and delete. Both views poll status; the
 Settings is open or after a save/delete. Rotating while the stream is live
 reconnects the preview to the restarted capture process.
 
+The ToF overlay on the camera image draws the 8×8 returns as a distance-coloured
+point cloud with nearest/stop rings and labels on the nearest, stopping and
+masked cells. With the floor filter on, zones excluded by `[tof] zone_mask` are
+hidden. With it off, all 64 zones are drawn from their real returns: masked
+floor zones keep the distance palette and gain a dashed outline and distance
+label, but they still never feed the Pico gate. The overlay switch, floor
+filter, 180° flip and alignment sliders persist on the mission computer in
+`[ui] settings_file` (`/var/lib/xbot/ui-settings.json`).
+
 ## 8. Verification status
 
 Host tests cover config defaults and validation, lazy construction with fake

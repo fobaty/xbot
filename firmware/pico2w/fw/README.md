@@ -55,11 +55,16 @@ the saved and restored flags described in `docs/protocol.md`.
 
 ## Assembled links
 
-Only these connections are populated on the bench so far:
+The connections wired on the assembled robot are:
 
 - GP12 UART0 TX → STM32 PA3, command frames on the left cable.
 - GP13 UART0 RX ← STM32 PA2, feedback frames on the left cable.
 - GP2 I2C1 SDA / GP3 I2C1 SCL → BNO055.
+- GP20 I2C0 SDA / GP21 I2C0 SCL → forward ToF (VL53L5CX class), `LPn` on GP18
+  and optional `INT` on GP19; `robot.toml [tof]` owns rate, mask and gate. Pico
+  sleep stops ranging and drives `LPn` low; wake raises `LPn` and re-runs the
+  full microcode upload before frames resume. The physical checklist remains
+  open in `docs/hardware.md` §10.3.
 - USB CDC-ACM → host PC, `xbot-console` only. Flashing uses SWD from the
   Raspberry Pi (primary) or the USB BOOTSEL mass-storage interface (fallback),
   not CDC-ACM. The console accepts
@@ -72,9 +77,10 @@ Only these connections are populated on the bench so far:
   channel map, arming gate and failsafe, plus battery and flight-mode telemetry
   back through the receiver. Endpoints come from `robot.toml`.
 - GP16 PIO UART TX / GP17 PIO UART RX ← RPi at `mission_baud`: COBS + CRC-16
-  SETPOINT ingest with the arm-flag heartbeat, sequence/age/range validation and
-  deferred TELEMETRY output carrying state, authority bits and the last arm
-  rejection. Telemetry does not require a fresh setpoint.
+  SETPOINT ingest with the arm-flag heartbeat, sequence/age/range validation,
+  bench `MOTOR`/`TUNE` commands and deferred TELEMETRY, DETAIL and chunked
+  `TOF_GRID 0x0E` output carrying state, authority bits, the last arm rejection
+  and the 8×8 ToF frame. Telemetry does not require a fresh setpoint.
 - GP6 → WS2812B motion and status indicator, `VDD` through a silicon diode:
   PIO0 SM2, DMA_CH4. Blue blinking while the measured forward speed is positive,
   red while it is negative, yellow blink in `BALANCE`/`DAMPING` with no motion,
@@ -90,12 +96,8 @@ marker pin is assigned. The RPi-side access point, web API and deployment
 scripts live in `app/xbot-mission/` and `deploy/mission/` and are not part of
 this firmware.
 
-The forward ToF is wired by `docs/wiring.md` (GP20 I2C0 SDA / GP21 SCL, `LPn` on
-GP18, optional `INT` on GP19) but is not populated on the bench yet. It is
-optional: the task retries independently and the gate stays open without it.
-Pico sleep stops ranging and drives `LPn` low; wake raises `LPn` and re-runs the
-full microcode upload before frames resume. Physical bring-up steps are in
-`docs/hardware.md` §10.3.
+The forward ToF is optional: the task retries independently and the gate stays
+open without it.
 
 ## Verification commands
 
