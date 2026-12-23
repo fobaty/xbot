@@ -435,6 +435,7 @@ async fn init_until_ready(
 /// replace the saved profile and drop the fallback when the offsets changed.
 /// When no verified profile was restored, persist the current profile as soon
 /// as live accelerometer and gyro calibration reach level 3.
+#[allow(clippy::too_many_arguments)]
 async fn refresh_profile_state(
     sensor: &mut Bno055<BoardI2c>,
     delay: &mut AsyncDelay,
