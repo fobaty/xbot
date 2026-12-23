@@ -7,8 +7,11 @@
 //!
 //! Ranging runs in 8x8 at the rate in `robot.toml`; the mission link sends
 //! the 64-zone snapshot in five 53-byte chunks so the full grid reaches the
-//! dashboard without enlarging the frozen mission payload.
+//! dashboard without enlarging the frozen mission payload. Pico sleep parks
+//! the sensor by stopping ranging before driving LPn low; wake raises LPn and
+//! runs the full initialisation again before frames resume.
 
+use embassy_futures::select::{select, Either};
 use embassy_rp::gpio::Output;
 use embassy_rp::i2c::{Async, I2c as EmbassyI2c};
 use embassy_rp::peripherals::I2C0;
@@ -19,7 +22,7 @@ use xbot_core::config::RobotConfig;
 use xbot_core::tof::{canonical_index_8x8, Zone, MAX_RANGE_MM, ZONES_8X8};
 
 use crate::imu::AsyncDelay;
-use crate::shared::{now_ms, TofSample, TOF_SAMPLES};
+use crate::shared::{now_ms, TofSample, TOF_SAMPLES, TOF_STANDBY};
 use crate::{xinfo, xwarn};
 
 pub type TofI2c = EmbassyI2c<'static, I2C0, Async>;
@@ -32,9 +35,28 @@ const RETRY_MS: u64 = 2_000;
 #[embassy_executor::task]
 pub async fn tof_task(i2c: TofI2c, lpn: Output<'static>, config: RobotConfig) -> ! {
     let mut sensor = Sensor::new(i2c, AsyncDelay).with_lpn_pin(lpn);
+    let mut standby = false;
+
     loop {
+        if standby {
+            // LPn low silences I2C; only the next wake request may touch the
+            // sensor, and repeated sleep heartbeats must not wake it.
+            if TOF_STANDBY.wait().await {
+                continue;
+            }
+            wake_sensor(&mut sensor);
+            standby = false;
+            xinfo!("tof: awake; re-initialising");
+        } else if TOF_STANDBY.try_take() == Some(true) {
+            enter_standby(&mut sensor).await;
+            standby = true;
+            continue;
+        }
+
+        let mut ranging = false;
         match configure(&mut sensor, &config).await {
             Ok(variant) => {
+                ranging = true;
                 xinfo!(
                     "tof: {} ready at {} Hz",
                     variant_name(variant),
@@ -42,22 +64,71 @@ pub async fn tof_task(i2c: TofI2c, lpn: Output<'static>, config: RobotConfig) ->
                 );
             }
             Err(()) => {
+                if TOF_STANDBY.try_take() == Some(true) {
+                    enter_standby(&mut sensor).await;
+                    standby = true;
+                    continue;
+                }
                 xwarn!("tof: init failed; forward assist stays open");
-                Timer::after(Duration::from_millis(RETRY_MS)).await;
+            }
+        }
+
+        if ranging {
+            loop {
+                if TOF_STANDBY.try_take() == Some(true) {
+                    enter_standby(&mut sensor).await;
+                    standby = true;
+                    break;
+                }
+                if stream_frame(&mut sensor, config.tof.flip_180)
+                    .await
+                    .is_err()
+                {
+                    // Stop before init so the next call cannot inherit a ranging
+                    // session; the gate already opened because no frame arrives.
+                    xwarn!("tof: frame read failed; re-initialising");
+                    let _ = sensor.stop_ranging().await;
+                    break;
+                }
+            }
+            if standby {
                 continue;
             }
         }
 
-        loop {
-            if stream_frame(&mut sensor, config.tof.flip_180).await.is_err() {
-                // Stop before init so the next call cannot inherit a ranging
-                // session; the gate already opened because no frame arrives.
-                xwarn!("tof: frame read failed; re-initialising");
-                let _ = sensor.stop_ranging().await;
-                break;
+        // Retry after a failed init or frame read, but honour a standby request
+        // immediately instead of leaving the sensor ranging through the wait.
+        match select(
+            Timer::after(Duration::from_millis(RETRY_MS)),
+            TOF_STANDBY.wait(),
+        )
+        .await
+        {
+            Either::First(()) => {}
+            Either::Second(true) => {
+                enter_standby(&mut sensor).await;
+                standby = true;
             }
+            Either::Second(false) => {}
         }
-        Timer::after(Duration::from_millis(RETRY_MS)).await;
+    }
+}
+
+/// Parks the sensor in Pico sleep. Stop ranging before driving LPn low so the
+/// VCSEL is off before the interface is disabled; a missing sensor fails this
+/// call harmlessly because LPn low is still the safe resting state.
+async fn enter_standby(sensor: &mut TofSensor) {
+    let _ = sensor.stop_ranging().await;
+    if sensor.lpn_disable().is_err() {
+        xwarn!("tof: LPn low failed");
+    }
+    xinfo!("tof: standby");
+}
+
+/// Raises LPn so the next configure can detect and upload the microcode.
+fn wake_sensor(sensor: &mut TofSensor) {
+    if sensor.lpn_enable().is_err() {
+        xwarn!("tof: LPn high failed");
     }
 }
 

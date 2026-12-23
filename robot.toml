@@ -228,6 +228,8 @@ drive_tilt_limit_deg = 10.0
 # balance task removes the forward component of the arbitrated setpoint. It
 # never arms, never raises a limit and never touches reverse or steering.
 # Without a fresh frame the gate opens and the robot behaves exactly as before.
+# Pico sleep parks the sensor after stop_ranging() by driving LPn low; wake
+# drives LPn high and re-runs the full microcode upload before ranging resumes.
 # Disabled for the bench drive-tuning runs: the live sensor saw a masked zone
 # near 350 mm, inside stop_mm = 400, which would clamp forward throttle once
 # BALANCE started. With enabled = false the gate is bypassed while frames and

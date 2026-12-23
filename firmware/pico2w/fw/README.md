@@ -93,7 +93,9 @@ this firmware.
 The forward ToF is wired by `docs/wiring.md` (GP20 I2C0 SDA / GP21 SCL, `LPn` on
 GP18, optional `INT` on GP19) but is not populated on the bench yet. It is
 optional: the task retries independently and the gate stays open without it.
-Physical bring-up steps are in `docs/hardware.md` §10.3.
+Pico sleep stops ranging and drives `LPn` low; wake raises `LPn` and re-runs the
+full microcode upload before frames resume. Physical bring-up steps are in
+`docs/hardware.md` §10.3.
 
 ## Verification commands
 

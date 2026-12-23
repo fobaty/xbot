@@ -386,6 +386,14 @@ arm request with rejection code 11. Sleep is RAM only: a Pico reboot wakes the
 robot disarmed. The Raspberry Pi and the Pico stay online and keep exchanging
 TELEMETRY and SLEEP, so the page can wake the robot again.
 
+Entering sleep also parks the forward ToF: the task calls `stop_ranging()` and
+then drives `LPn` low, so the VCSEL stops and the sensor ignores I2C while
+`VIN` stays on the 5 V branch. While asleep no ToF frames arrive; the last grid
+ages out in telemetry and the forward gate opens on the usual stale timeout.
+Waking drives `LPn` high and re-runs the full `Sensor::init()` (variant detect
+and microcode upload) plus the 8x8 continuous configuration before frames resume.
+Wake never restores an armed session.
+
 SLEEP payload:
 
 | Offset | Size | Field |

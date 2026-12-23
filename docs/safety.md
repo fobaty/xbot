@@ -117,7 +117,11 @@ into positive feedback. Do those checks before the first armed run.
   setpoint. Raspberry Pi, Pico and the mission link stay awake, so the page can
   wake the robot; after a wake it is still disarmed and needs an explicit ARM.
   Sleep is RAM only (a Pico reboot wakes it) and never powers off the STM32
-  mainboard, which keeps receiving disabled commands.
+  mainboard, which keeps receiving disabled commands. It also parks the forward
+  ToF by stopping ranging and driving `LPn` low while `VIN` stays on the 5 V
+  branch; no fresh ToF frame arrives while asleep, so the gate opens on the
+  usual stale timeout. Wake drives `LPn` high and re-runs the full microcode
+  upload and 8x8 configuration before ranging resumes.
 
 Automation and the application catalog are not an arming authority. A version 1
 task may only log, wait and publish mission events; a definition that names a

@@ -28,7 +28,7 @@ use xbot_fw_codec::mission::{
     TELEMETRY_PAYLOAD_LEN, TOF_GRID_CHUNKS, TOF_GRID_PAYLOAD_LEN,
 };
 
-use crate::shared::{HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
+use crate::shared::{request_tof_standby, HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
 use crate::{xinfo, xwarn};
 
 const ENCODED_CAPACITY: usize = 128;
@@ -106,13 +106,30 @@ pub async fn mission_rx(
                     Ok(frame) if frame.header.kind == TYPE_SLEEP_CMD => {
                         match decode_sleep_command(frame.payload) {
                             Ok(true) => {
-                                let mut runtime = RUNTIME.lock().await;
-                                if !runtime.enter_sleep() {
-                                    runtime.record_counter(FaultCode::CrcFailure);
+                                let changed = {
+                                    let mut runtime = RUNTIME.lock().await;
+                                    let was_sleeping = runtime.sleeping;
+                                    if runtime.enter_sleep() {
+                                        !was_sleeping
+                                    } else {
+                                        runtime.record_counter(FaultCode::CrcFailure);
+                                        false
+                                    }
+                                };
+                                if changed {
+                                    request_tof_standby(true);
                                 }
                             }
                             Ok(false) => {
-                                RUNTIME.lock().await.exit_sleep();
+                                let changed = {
+                                    let mut runtime = RUNTIME.lock().await;
+                                    let was_sleeping = runtime.sleeping;
+                                    runtime.exit_sleep();
+                                    was_sleeping
+                                };
+                                if changed {
+                                    request_tof_standby(false);
+                                }
                             }
                             Err(_) => {
                                 RUNTIME.lock().await.record_counter(FaultCode::CrcFailure);

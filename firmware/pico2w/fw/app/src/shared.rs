@@ -10,6 +10,7 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::blocking_mutex::Mutex as BlockingMutex;
 use embassy_sync::channel::Channel;
 use embassy_sync::mutex::Mutex;
+use embassy_sync::signal::Signal;
 use embassy_time::Instant;
 use heapless::{String, Vec as HeaplessVec};
 use xbot_core::arm::{check_start, heartbeat_expired, ArmEvidence, ArmRejection};
@@ -201,6 +202,17 @@ pub static COMMANDS: Channel<CriticalSectionRawMutex, Command, 4> = Channel::new
 /// Latest forward ToF grid. The balance task drains it before the gate update;
 /// a full channel means an older frame is superseded, which is intended.
 pub static TOF_SAMPLES: Channel<CriticalSectionRawMutex, TofSample, 4> = Channel::new();
+/// Latest Pico sleep transition for the ToF task: `true` stops ranging and
+/// drives LPn low, `false` raises LPn and re-runs the full initialisation.
+/// Single-slot so a quick sleep/wake pair coalesces to the latest request; the
+/// mission receiver never waits on I2C0.
+pub static TOF_STANDBY: Signal<CriticalSectionRawMutex, bool> = Signal::new();
+
+/// Requests the ToF task to park the sensor in LPn standby or wake it.
+pub fn request_tof_standby(standby: bool) {
+    TOF_STANDBY.signal(standby);
+}
+
 /// The producer may enqueue up to nine frames in one tick (telemetry, sleep,
 /// detail, home, home baseline, calibration, one ToF chunk, radio and radio
 /// channels), so the depth must exceed that burst or the trailing frames are

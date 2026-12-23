@@ -137,7 +137,7 @@ with no wire is marked `unused`, and GP29 is not on the header at all.
 | 21 | GP16 | PIO UART TX | RPi GPIO15 RX | Mission link; rate in `robot.toml` |
 | 22 | GP17 | PIO UART RX | RPi GPIO14 TX | Mission link; rate in `robot.toml` |
 | 23 | GND | GND | GND | Ground |
-| 24 | GP18 | GPIO output | VL53L5CX `LPn` | High enables the sensor's I2C interface |
+| 24 | GP18 | GPIO output | VL53L5CX `LPn` | High enables the sensor's I2C interface; sleep drives it low after `stop_ranging()` |
 | 25 | GP19 | reserved input | VL53L5CX `INT` | Optional; the firmware polls data-ready instead |
 | 26 | GP20 | I2C0 SDA | VL53L5CX SDA | Dedicated ToF bus; 3.3 V only |
 | 27 | GP21 | I2C0 SCL | VL53L5CX SCL | Dedicated ToF bus; rate in `robot.toml` |
@@ -418,7 +418,9 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
 - The ToF is fixed at 0x29 and never shares I2C1 with the BNO055.
 - The ToF module input is `VIN` from the fused 5.0 V LM2596HVS branch, not the
   Pico 3V3 rail; its 5-pin LDO output and the idle SDA/SCL levels must read
-  3.3 V before the Pico is connected. Pico GPIO are not 5 V tolerant.
+  3.3 V before the Pico is connected. Pico GPIO are not 5 V tolerant. LPn low in
+  Pico sleep stops ranging and disables I2C but does not cut `VIN`; a wake
+  drives LPn high and reloads the firmware through `init()`.
 - PA12 charge detect reaches GP11; GP11 is reserved and unimplemented in step 4.
 - Hall sensors are active low on both motors.
 - Pico, mainboard and mission computer share one star-point ground, with no USB
