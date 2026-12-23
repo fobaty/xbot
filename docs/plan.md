@@ -231,6 +231,8 @@ powered down and woken without risking the balance authority or the SD card.
 | W4 | Define sleep policy and wake sources | planned | Armed state never sleeps; idle timeout, wake latency and false-wake behaviour are documented |
 | W5 | Battery and thermal policy: warning, derate, graceful mission shutdown, quiescent drain and storage procedure | planned | Mission shuts down before the BMS cutoff; temperatures and drain are measured |
 | W6 | EMC and grounding check with the full mission load | planned | No new CRC faults, brownouts or ground loops; antenna placement is recorded |
+| W7 | STM32 mainboard sleep and wake | planned | Baseline keeps the stock board powered with disabled command frames so web wake stays immediate, and wake still requires an explicit ARM. A real STOP/STANDBY path is added only with a recorded Pico→STM32 park/wake line in `wiring.md` and STM32 firmware changes; verify that inactivity poweroff and the physical power button are not bypassed, and never sleep while armed or in `BALANCE`/`DAMPING` |
+| W8 | ToF rail shutdown and wake cost | planned | `LPn` parking (`stop_ranging()` then `LPn` low, `VIN` stays on 5 V; wake re-runs `Sensor::init()` and the 8x8 configuration) is already implemented. Measure parked drain and decide whether a load switch on `VIN` is worth losing fast wake; record the wake latency to the first fresh frame and a stale gate on the way down |
 
 The Zero 2 W has no suspend-to-RAM. The practical low-power state is a rail cut
 with a cold boot on wake. Wake sources are the console, radio activity, a
