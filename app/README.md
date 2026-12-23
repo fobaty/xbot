@@ -169,7 +169,7 @@ touches the mission link.
   persisted multi-day history; the Settings **Audio (I2S)** card drives
   capture-only clips and the noise log through `arecord`. Both are monitor or
   perception only and never enter the control path.
-- Odometry integrates the STM32 hall positions and gyro Z from DETAIL into a
+- Odometry integrates the STM32 wheel positions and gyro Z from DETAIL into a
   pose with the `xbot-nav-core` model. It reports `uncalibrated` until
   `[geometry]` carries the measured `ticks_per_rev` and `wheelbase_m`; a bench
   build never invents a scale.
@@ -233,11 +233,11 @@ touches the mission link.
   them, plus a join form for a new network.
 - The **Motor (STM32)** card on the Settings page surfaces what the Pico
   receives in the 30-byte feedback frame: the decoded `status_code_mcb_t`
-  fault (battery, over-temperature, either hall sensor, inactivity) with the
-  raw code kept visible when it is unknown, the feedback age against
+  fault (battery, over-temperature, either rotor feedback input, inactivity)
+  with the raw code kept visible when it is unknown, the feedback age against
   `command_timeout_ms` and the link-lost total, the mainboard temperature and
   per-wheel current, the pack voltage with the `robot.toml` thresholds, and the
-  accumulated hall position of each wheel. A non-zero status also turns the
+  accumulated wheel position of each wheel. A non-zero status also turns the
   top-bar `MB` chip into `MB FAULT` and raises the alert banner, so it is
   visible while driving and not only on the Settings page.
 - The **Hub SWD (Pico2w)** card on the same page checks the Pico's debug port
@@ -274,8 +274,9 @@ since that build; a stale bundle silently keeps an old protocol and an old page.
 ## `xbot-nav-core`
 
 I/O-free navigation math. It owns the pose convention (`x` forward, `y` left,
-`yaw` counter-clockwise) and the odometry model: hall ticks and a gyro delta in,
-a planar pose out. `drive` integrates the exact differential arc from the wheel
+`yaw` counter-clockwise) and the odometry model: wheel position ticks and a
+gyro delta in, a planar pose out. `drive` integrates the exact differential arc
+from the wheel
 difference; `drive_with_yaw` takes distance from the wheels and heading from the
 gyro, so slip cannot rotate the pose and bias cannot stretch it.
 

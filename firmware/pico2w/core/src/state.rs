@@ -55,7 +55,6 @@ pub enum Event {
     Disarm,
     TiltCutoff,
     TiltRecovered,
-    ChargerDetected,
     KillSwitch,
     WatchdogBite,
     FaultCleared,
@@ -78,7 +77,6 @@ pub fn transition(state: State, event: Event) -> State {
         (State::Balance, Event::TiltCutoff) => State::Damping,
         (State::Damping, Event::TiltRecovered) => State::Balance,
         (_, Event::WatchdogBite) => State::Fault,
-        (_, Event::ChargerDetected) => State::Shutdown,
         (_, Event::ShutdownRequested) => State::Shutdown,
         (State::Fault, Event::FaultCleared) => State::Idle,
         (other, _) => other,
@@ -103,7 +101,6 @@ pub enum FaultCode {
     WatchdogBite,
     BatteryCritical,
     RadioFailsafe,
-    ChargerInterlock,
     CrcFailure,
 }
 
@@ -117,7 +114,6 @@ impl FaultCode {
             Self::WatchdogBite => "watchdog_bite",
             Self::BatteryCritical => "battery_critical",
             Self::RadioFailsafe => "radio_failsafe",
-            Self::ChargerInterlock => "charger_interlock",
             Self::CrcFailure => "crc_failure",
         }
     }
@@ -132,7 +128,7 @@ impl FaultCode {
             Self::WatchdogBite => 3,
             Self::BatteryCritical => 4,
             Self::RadioFailsafe => 5,
-            Self::ChargerInterlock => 6,
+            // Index 6 stays reserved for a removed fault so CRC stays at 7.
             Self::CrcFailure => 7,
         }
     }
@@ -146,7 +142,6 @@ impl FaultCode {
             3 => Some(Self::WatchdogBite),
             4 => Some(Self::BatteryCritical),
             5 => Some(Self::RadioFailsafe),
-            6 => Some(Self::ChargerInterlock),
             7 => Some(Self::CrcFailure),
             _ => None,
         }
@@ -159,7 +154,7 @@ pub const fn severity(code: FaultCode) -> Severity {
         FaultCode::ImuTimeout | FaultCode::MainboardLinkLost | FaultCode::TiltCutoff => {
             Severity::Critical
         }
-        FaultCode::WatchdogBite | FaultCode::ChargerInterlock => Severity::Latched,
+        FaultCode::WatchdogBite => Severity::Latched,
         FaultCode::BatteryCritical | FaultCode::RadioFailsafe => Severity::Warn,
         FaultCode::CrcFailure => Severity::Info,
     }
@@ -193,7 +188,6 @@ pub struct FaultCounters {
     pub watchdog_bite: u32,
     pub battery_critical: u32,
     pub radio_failsafe: u32,
-    pub charger_interlock: u32,
     pub crc_failure: u32,
 }
 
@@ -206,7 +200,6 @@ impl FaultCounters {
         watchdog_bite: 0,
         battery_critical: 0,
         radio_failsafe: 0,
-        charger_interlock: 0,
         crc_failure: 0,
     };
 }
@@ -227,7 +220,6 @@ impl FaultCounters {
             FaultCode::WatchdogBite => self.watchdog_bite += 1,
             FaultCode::BatteryCritical => self.battery_critical += 1,
             FaultCode::RadioFailsafe => self.radio_failsafe += 1,
-            FaultCode::ChargerInterlock => self.charger_interlock += 1,
             FaultCode::CrcFailure => self.crc_failure += 1,
         }
     }
@@ -241,7 +233,6 @@ impl FaultCounters {
             FaultCode::WatchdogBite => self.watchdog_bite,
             FaultCode::BatteryCritical => self.battery_critical,
             FaultCode::RadioFailsafe => self.radio_failsafe,
-            FaultCode::ChargerInterlock => self.charger_interlock,
             FaultCode::CrcFailure => self.crc_failure,
         }
     }
@@ -370,14 +361,10 @@ mod tests {
     }
 
     #[test]
-    fn watchdog_and_charger_override_balance() {
+    fn watchdog_overrides_balance() {
         assert_eq!(
             transition(State::Balance, Event::WatchdogBite),
             State::Fault
-        );
-        assert_eq!(
-            transition(State::Balance, Event::ChargerDetected),
-            State::Shutdown
         );
     }
 

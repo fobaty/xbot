@@ -9,7 +9,7 @@ in this file.
 
 | Link | Physical layer | Frame contract | Status |
 |---|---|---|---|
-| Pico ↔ STM32F103 | Left cable, USART2, 3.3 V | 9-byte command, 30-byte hall feedback, XOR checksum, no sequence | 230400 from pinned firmware |
+| Pico ↔ STM32F103 | Left cable, USART2, 3.3 V | 9-byte command, 30-byte mainboard feedback, XOR checksum, no sequence | 230400 from pinned firmware |
 | Radio TX ↔ XR1 → Pico | ExpressLRS 2.4 GHz, CRSF on Pico UART1 | CRSF frames, type `0x16` RC channels | CRSF after binding |
 | Pico ↔ RPi mission | PIO UART, 8N1, one shared ground | COBS-framed header + payload, CRC-16/CCITT-FALSE | Frozen except field semantics |
 | USB console | CDC-ACM | Text line protocol, debug only | Frozen; firmware + `xbot-console` implemented |
@@ -48,8 +48,8 @@ Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
 | 4 | 2 | cmd2, `i16` |
 | 6 | 2 | speedR_meas, `i16`, rpm |
 | 8 | 2 | speedL_meas, `i16`, rpm |
-| 10 | 4 | posR, `i32` hall ticks |
-| 14 | 4 | posL, `i32` hall ticks |
+| 10 | 4 | posR, `i32` wheel position ticks |
+| 14 | 4 | posL, `i32` wheel position ticks |
 | 18 | 2 | currentR, `i16`, A * 100 |
 | 20 | 2 | currentL, `i16`, A * 100 |
 | 22 | 2 | batVoltage, `i16`, V * 100 |
@@ -268,7 +268,7 @@ than trust the zero:
 | 26 | 2 | mainboard temperature, `i16`, degrees C * 10 |
 | 28 | 1 | mainboard status code, raw |
 | 29 | 1 | charging flag, 0 or 1 |
-| 30 | 1 | last fault index, `0xFF` when none; order is `imu_timeout`, `mainboard_link_lost`, `tilt_cutoff`, `watchdog_bite`, `battery_critical`, `radio_failsafe`, `charger_interlock`, `crc_failure`; values above 7 are reserved and decode as no fault |
+| 30 | 1 | last fault index, `0xFF` when none; order is `imu_timeout`, `mainboard_link_lost`, `tilt_cutoff`, `watchdog_bite`, `battery_critical`, `radio_failsafe`, reserved, `crc_failure`; index 6 and values above 7 are reserved and decode as no fault |
 | 31 | 4 | `imu_timeout` counter total, `u32`, cumulative since boot |
 | 35 | 4 | `mainboard_link_lost` counter total, `u32`, cumulative since boot |
 | 39 | 4 | `crc_failure` counter total, `u32`, cumulative since boot |
@@ -636,7 +636,7 @@ line at 128 characters. Replies are one line each.
 | `ARM` | Console arm start, then the heartbeat that keeps it alive; reply `OK` or `REJECTED: <reason>` |
 | `DISARM` | Drop console authority immediately; reply `OK` |
 | `CLEAR` | Clear a `FAULT` latch and return to `IDLE`; reply `OK` or `REJECTED: no fault latched` |
-| `FAULTS` | Reply `FAULTS IMU <n> LINK <n> TILT <n> WDOG <n> BATT <n> RADIO <n> CHG <n> CRC <n>` |
+| `FAULTS` | Reply `FAULTS IMU <n> LINK <n> TILT <n> WDOG <n> BATT <n> RADIO <n> CRC <n>` |
 | `RADIO` | Reply `RADIO CH <ch1> ... <ch8> ARM <0\|1> THR_C <0\|1> STEER_C <0\|1> STEER <f> THROTTLE <f> AGE <ms>` with the latest raw 11-bit channels, the raw arm switch, the two launch-interlock conditions, the normalised axes and sample age; reply `RADIO NONE` before the first RC frame |
 | `RADIO LINK` | Reply `RADIO_LINK RSSI <dbm> LQ <pct> SNR <db> ANT <n> MODE <n> PWR <n> AGE <ms>` from the latest `0x14` frame; reply `RADIO_LINK NONE` before the first sample |
 | `LED BLUE` / `LED RED` / `LED OFF` | Bench override of the indicator pixel: a steady blue, red or dark pixel regardless of measured motion; reply `OK <mode>` |
@@ -802,4 +802,4 @@ switch edge, and the mission computer needs an arm-flagged SETPOINT frame inside
 `mission_authority_window_ms`. The mission arm still passes the same gains,
 home, sensor and tilt gate as the console, and refuses while another authority
 is already armed. Releasing one authority only disarms when no other authority
-still holds the robot. Tilt cutoff and charger interlock override every source.
+still holds the robot. Tilt cutoff overrides every source.

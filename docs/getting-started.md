@@ -119,8 +119,8 @@ Do not flash anything while any of these fail.
 Work through [`docs/hardware.md` §10](hardware.md#10-bench-checklist). In short:
 identify and insulate the 12/15 V conductors, leave both donor sideboards
 disconnected, confirm the single star-point ground, confirm the left-cable
-signals against `docs/wiring.md`, and check XR1 pads, BNO055 address and
-charge-detect routing. Confirm the LM2596HVS output is 5.0 V before it reaches
+signals against `docs/wiring.md`, and check XR1 pads and BNO055 address.
+Confirm the LM2596HVS output is 5.0 V before it reaches
 the Pico, the Raspberry Pi, the XR1, the BNO055, the ToF or the indicator pixel;
 it feeds every added board except the mainboard. Feed the pixel `VDD` from that
 branch through a silicon diode and drive `DIN` from GP6 directly: the diode drop
@@ -152,7 +152,7 @@ make -C firmware/stm32f103 flash
 Hold the power button during the write: no NRST wire is connected. Full detail,
 including what the `flash` target runs and the recorded build result, is in
 [`firmware/stm32f103/README.md`](../firmware/stm32f103/README.md). With the
-wheels lifted, exercise speed commands and hall feedback before proceeding.
+wheels lifted, exercise speed commands and feedback before proceeding.
 
 Without an ST-Link, the same Raspberry Pi SWD link that flashes the Pico writes the
 BIN. Keep the power button held through the write:
@@ -453,8 +453,9 @@ step 5 records why the integral is zero.
    `calcAvgSpeed` uses inside the mainboard firmware. The motors are mounted
    mirrored, so the two raw signs differ by design and a forward roll by hand
    reads the same way. If the difference has the wrong sign, correct the
-   hall/motor phase wiring rather than negating gains. A wrong sign here makes
-   the outer loop command lean in the direction that accelerates the error.
+   motor phase or rotor feedback wiring rather than negating gains. A wrong sign
+   here makes the outer loop command lean in the direction that accelerates the
+   error.
 5. **Start from the velocity-plant gains.** The mainboard runs `SPD_MODE`, so
    the Pico commands a wheel *speed* and the body feels the derivative of that
    command. The angle loop is therefore a PI, not a PID: stability requires

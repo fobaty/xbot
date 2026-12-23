@@ -69,7 +69,6 @@ Package: STM32F103RCT6.
 | PA4 | GPIO output | Buzzer, active high |
 | PB2 | GPIO output | Status LED, lit after startup melody |
 | PA5 | GPIO output | Power latch, held high by firmware |
-| PA12 | GPIO input | Charge detect, interlock line |
 | PB5 | Hall U input | Left hall, active low |
 | PB6 | Hall V input | Left hall, active low |
 | PB7 | Hall W input | Left hall, active low |
@@ -128,7 +127,7 @@ with no wire is marked `unused`, and GP29 is not on the header at all.
 | 12 | GP9 | unused | — | Not wired |
 | 13 | GND | GND | GND | Ground |
 | 14 | GP10 | unused | — | Not wired; also the retired timing-marker pin |
-| 15 | GP11 | GPIO input | STM32 PA12 | Charge detect; reserved, unimplemented in step 4 |
+| 15 | GP11 | unused | — | Not wired |
 | 16 | GND | GND | GND | Ground |
 | 17 | GP12 | UART0 TX | STM32 PA3 (USART2 RX) | Command frames, left cable |
 | 18 | GP13 | UART0 RX | STM32 PA2 (USART2 TX) | Feedback frames, left cable |
@@ -421,7 +420,6 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
   3.3 V before the Pico is connected. Pico GPIO are not 5 V tolerant. LPn low in
   Pico sleep stops ranging and disables I2C but does not cut `VIN`; a wake
   drives LPn high and reloads the firmware through `init()`.
-- PA12 charge detect reaches GP11; GP11 is reserved and unimplemented in step 4.
 - Hall sensors are active low on both motors.
 - Pico, mainboard and mission computer share one star-point ground, with no USB
   ground loop.

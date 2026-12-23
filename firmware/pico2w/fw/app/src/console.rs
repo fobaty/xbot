@@ -263,14 +263,13 @@ async fn handle_line(
             let counters = runtime.faults.counters;
             let _ = write!(
                 answer,
-                "FAULTS IMU {} LINK {} TILT {} WDOG {} BATT {} RADIO {} CHG {} CRC {}",
+                "FAULTS IMU {} LINK {} TILT {} WDOG {} BATT {} RADIO {} CRC {}",
                 counters.imu_timeout,
                 counters.mainboard_link_lost,
                 counters.tilt_cutoff,
                 counters.watchdog_bite,
                 counters.battery_critical,
                 counters.radio_failsafe,
-                counters.charger_interlock,
                 counters.crc_failure,
             );
         }

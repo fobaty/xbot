@@ -19,13 +19,13 @@ BOOT → SELF_TEST → IDLE → BALANCE → DAMPING → FAULT → SHUTDOWN
 | `BALANCE` | Arm request accepted | Disarm → `IDLE`; tilt cutoff → `DAMPING`; fault → `FAULT` |
 | `DAMPING` | Tilt cutoff | Tilt back in range → `BALANCE`; timeout → `FAULT` |
 | `FAULT` | Any latched fault or E-stop | Fault cleared and explicit recovery → `IDLE` |
-| `SHUTDOWN` | Charger detected or commanded shutdown | Power removed |
+| `SHUTDOWN` | Commanded shutdown | Power removed |
 | `E_STOP` | Latched E-stop event | Latched; cleared only by explicit reset |
 
 The state machine reserves a latched `E_STOP` state, but no kill switch is
 fitted or wired on the current build, so the event has no hardware source.
-Removing power means disconnecting the pack. The charger interlock and tilt
-cutoff override every setpoint source.
+Removing power means disconnecting the pack. Tilt cutoff overrides every
+setpoint source.
 
 Before any authority can arm, the same measured self-check runs for the
 console, radio and mission paths: the BNO055 gyro must be at level 3 and the

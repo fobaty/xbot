@@ -36,7 +36,7 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | Battery (**donor**) | 1 | 10s2p Li-ion, 36 V nominal, 42.0 V full, about 30 V cutoff, 4.4 A·h, ~158 W·h, integrated BMS | Energy |
 | Battery gauge (**added**) | 1 | TI BQ34Z100-G1, I²C `0x55` on the mission computer, external 1 MΩ / 22 kΩ divider, salvaged 5 mΩ `R005` low-side shunt fitted | Coulomb counter and state-of-charge monitor for the 10s2p pack; monitor only, the BMS still protects and the Pico keeps voltage thresholds |
 | Power button (**donor**) | 1 | Momentary input, firmware-held latch on PA5 | Power on/off, not an emergency stop |
-| Charge port (**donor**) | 1 | BMS charge input plus charge-detect line on PA12 | Charging and interlock |
+| Charge port (**donor**) | 1 | BMS charge input | Charging |
 | Pico 2 W (**added**) | 1 | RP2350, dual Cortex-M33 150 MHz with FPU, 520 KB SRAM, 4 MB flash, 2 UART + PIO, CYW43439 | Balance, arbitration, IMU, radio, links |
 | Radio TX (**added**) | 1 | BetaFPV LiteRadio 3 Pro, ExpressLRS 2.4 GHz, 8 ch | Operator input; optional arming source |
 | Radio RX (**added**) | 1 | RadioMaster XR1, ExpressLRS 2.4 GHz, CRSF output | CRSF into Pico UART1 |
@@ -73,7 +73,6 @@ documentation; the authoritative XBOT pin map is in [`wiring.md`](wiring.md)):
 | Battery measurement | Resistive divider into ADC, calibrated in firmware |
 | User I/O | Status LED and buzzer on the mainboard |
 | Power control | Firmware-held latch on PA5; the button is only an input |
-| Charge detect | PA12 candidate interlock line |
 | Debug | SWD on PA13/PA14, 3.3 V logic, no NRST wire |
 | Firmware baseline | Pinned patched C firmware in speed/`SPD_MODE`; serial zero-command timeout in `robot.toml` |
 
@@ -97,7 +96,7 @@ in [`wiring.md`](wiring.md).
 
 ### 2.3 Design constraints
 
-- The left cable carries the command and hall feedback frames described in
+- The left cable carries the command and feedback frames described in
   [`protocol.md`](protocol.md), with an XOR checksum and no sequence field.
   The exact field offsets are frozen in [`protocol.md`](protocol.md) from the pinned firmware snapshot.
 - The mainboard zeroes the wheel command after the command timeout in `robot.toml` even if
@@ -138,7 +137,6 @@ Pico 2 W board pinout (reference diagram; the authoritative XBOT pin map is in
 | Forward ToF | I2C0 on GP20 SDA / GP21 SCL, `LPn` on GP18, `INT` optional on GP19 | VL53L5CX-class module | `robot.toml` for rate and gate |
 | Mission computer | PIO UART on GP16 TX / GP17 RX | RPi GPIO15 / GPIO14 | COBS + CRC-16 in [`protocol.md`](protocol.md) |
 | Motion indicator | PIO0 SM2 on GP6 | WS2812B `DIN` direct; strip `VDD` through a silicon diode | `robot.toml` for threshold and blink |
-| Charge detect | GP11 in | STM32 PA12 candidate | Reserved, unimplemented in step 4 |
 | Console | USB CDC-ACM | Host PC | `xbot-console`, debug only |
 | Programming | SWD from the Raspberry Pi (primary); USB mass storage (BOOTSEL) fallback | Pi / host PC | OpenOCD writes and verifies the ELF; `picotool` converts and verifies the UF2 fallback |
 
@@ -198,14 +196,7 @@ open the charge path on overvoltage, leaving the DC link with nowhere to put the
 energy. Start runs near the charge limit in `robot.toml`, keep regen current
 limited and never test on a freshly charged pack.
 
-### 5.3 Charging interlock
-
-The charge-detect line is PA12 on the mainboard and GP11 on the Pico; its
-routing and polarity are recorded in [`wiring.md`](wiring.md). The Pico treats
-it as an interlock and refuses to arm while the charger is plugged in. The
-chosen path must prevent driving away with the cable attached.
-
-### 5.4 Added power hardware
+### 5.3 Added power hardware
 
 | Item | Requirement | Reason |
 |---|---|---|
@@ -396,14 +387,14 @@ within reach. The full command sequence is in
 - [ ] Both donor sideboards are disconnected; the 12/15 V conductor in each cable is identified and insulated.
 - [ ] Pico, mainboard and mission computer share exactly one star-point ground; no second return path through USB.
 - [ ] Left-cable signals between `PA2`/`PA3` and `GP13`/`GP12` match `wiring.md` at 3.3 V.
-- [ ] XR1 TX/RX pads, BNO055 address and charge-detect routing match `wiring.md`.
+- [ ] XR1 TX/RX pads and BNO055 address match `wiring.md`.
 - [ ] Mainboard UART rate matches the pinned firmware source and `robot.toml` `[links]`.
 
 ### 10.2 Bring-up, wheels lifted
 
 - [x] Host quality gates pass (`README.md`) and `xbot-fw` cross-builds (`firmware/pico2w/fw/README.md`).
 - [x] STM32F103 is built and flashed from the fetched fork tree `firmware/stm32f103/xbot-fork/`; hold the power button during the write (`firmware/stm32f103/README.md`).
-- [x] Speed commands and hall feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
+- [x] Speed commands and feedback respond on the left cable; motors stay inert without an explicit enable in the command (`protocol.md`).
 - [x] Pico is flashed over SWD from the Raspberry Pi and verified against flash (`firmware/pico2w/fw/README.md`); `PING`, `STATUS` and `TELEM CORE` work over USB.
 - [x] BNO055 calibration profile survives a Pico reset and SWD reflash: the restored profile reports `ready=true`, `profileSaved=true` and `profileRestored=true` while live `CALIB_STAT` accelerometer remains below 3/3; the reserved sector is outside the 4092 KiB image cap.
 - [x] Console arm works: `OPERATOR ON`, `ARM` at 10 Hz holds `BALANCE`, and a stopped heartbeat disarms within `console_arm_timeout_ms`.

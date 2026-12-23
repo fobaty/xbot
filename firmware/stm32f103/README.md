@@ -172,7 +172,7 @@ For a local build, compare with
 `shasum -a 256 firmware/stm32f103/xbot-fork/build/hover.bin`. Remove the scratch
 directory when done.
 
-After the power cycle the board must answer on the serial link and report hall
+After the power cycle the board must answer on the serial link and report
 feedback. With wheels lifted, exercise commands before any balance run.
 
 ## Rust port (r-foc)

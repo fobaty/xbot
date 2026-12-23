@@ -967,17 +967,17 @@ impl TofGridReassembler {
 /// Maps a wire fault index to its stable label. The order is `FaultCode` in
 /// `xbot_core::state`; unknown values stay `None` instead of inventing a name.
 pub fn fault_name(index: u8) -> Option<&'static str> {
-    const NAMES: [&str; 8] = [
-        "imu_timeout",
-        "mainboard_link_lost",
-        "tilt_cutoff",
-        "watchdog_bite",
-        "battery_critical",
-        "radio_failsafe",
-        "charger_interlock",
-        "crc_failure",
-    ];
-    NAMES.get(usize::from(index)).copied()
+    match index {
+        0 => Some("imu_timeout"),
+        1 => Some("mainboard_link_lost"),
+        2 => Some("tilt_cutoff"),
+        3 => Some("watchdog_bite"),
+        4 => Some("battery_critical"),
+        5 => Some("radio_failsafe"),
+        // Index 6 stays reserved so `crc_failure` keeps wire index 7.
+        7 => Some("crc_failure"),
+        _ => None,
+    }
 }
 
 /// Maps the mainboard `statusCode` byte from `status_code_mcb_t` to a label.
@@ -1364,13 +1364,15 @@ mod tests {
         assert_eq!(decode_detail(&payload).unwrap().last_fault, None);
         payload[30] = 42;
         assert_eq!(decode_detail(&payload).unwrap().last_fault, None);
+        payload[30] = 6;
+        assert_eq!(decode_detail(&payload).unwrap().last_fault, None);
         for (index, label) in fault_name_all() {
             payload[30] = index;
             assert_eq!(decode_detail(&payload).unwrap().last_fault, Some(label));
         }
     }
 
-    fn fault_name_all() -> [(u8, &'static str); 8] {
+    fn fault_name_all() -> [(u8, &'static str); 7] {
         [
             (0, "imu_timeout"),
             (1, "mainboard_link_lost"),
@@ -1378,7 +1380,6 @@ mod tests {
             (3, "watchdog_bite"),
             (4, "battery_critical"),
             (5, "radio_failsafe"),
-            (6, "charger_interlock"),
             (7, "crc_failure"),
         ]
     }

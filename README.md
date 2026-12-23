@@ -32,7 +32,7 @@ wheel motors.
 | Hub motors | 2× direct-drive brushless, about 350 W each, 3 hall sensors each, 6.5 in wheels | Drive and speed feedback |
 | Battery | 10s2p Li-ion, 36 V nominal, 42.0 V full, about 30 V cutoff, 4.4 A·h, ~158 W·h, integrated BMS | Energy |
 | Power button | Momentary input, firmware-held latch on PA5 | Power on/off; not an emergency stop |
-| Charge port | BMS charge input with a charge-detect line on PA12 | Charging and charge interlock |
+| Charge port | BMS charge input | Charging |
 | Hoverboard cables | 2× 4-pin cable, each with GND, 12/15 V and two signal wires | Mainboard command/feedback and debug/future hip link |
 
 Discarded: both sideboards, the deck and the plastic covers. The sideboards
@@ -87,7 +87,7 @@ flowchart TB
     GAUGE -.->|"I2C1 · monitor only"| PC
     PC -->|"PIO UART · setpoints, arm heartbeat, stop"| PICO
     PICO -->|"UART0 · commands"| MCU
-    MCU -->|"hall feedback"| PICO
+    MCU -->|"feedback frames"| PICO
     BAT --> MCU
     MCU --> MOT
 ```
@@ -290,6 +290,5 @@ Firmware targets add their own cross-build checks, documented with each target.
 
 No powered hardware run and no push without explicit approval. Bench work starts
 with wheels lifted. The pin and cable facts are those recorded in
-[`docs/wiring.md`](docs/wiring.md). Regenerative braking and the charge
-interlock are donor-specific hazards; see [`docs/safety.md`](docs/safety.md)
-before any powered run.
+[`docs/wiring.md`](docs/wiring.md). Regenerative braking is a donor-specific
+hazard; see [`docs/safety.md`](docs/safety.md) before any powered run.

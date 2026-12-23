@@ -172,7 +172,7 @@ Remove the scratch file when done.
 
 After the power cycle, the mainboard should be alive and sending feedback. With
 the wheels lifted and operator consent, use the console motor bench test to
-confirm commands and hall feedback before any balance run; see
+confirm commands and feedback before any balance run; see
 [`getting-started.md` §7](getting-started.md#7-console-smoke-test).
 
 ### 4.5 SWD fallback from the Raspberry Pi (no ST-Link)

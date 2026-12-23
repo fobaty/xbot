@@ -20,8 +20,8 @@ the buffer contents are complete before the checksum is computed.
 | 4 | cmd2 | right setpoint: `input2` command after mapping, `i16` |
 | 6 | speedR_meas | right controller measured speed, rpm, `i16` |
 | 8 | speedL_meas | left controller measured speed, rpm, `i16` |
-| 10 | posR | right controller odometry, hall ticks, `i32` |
-| 14 | posL | left controller odometry, hall ticks, `i32` |
+| 10 | posR | right controller odometry, wheel position ticks, `i32` |
+| 14 | posL | left controller odometry, wheel position ticks, `i32` |
 | 18 | currentR | **left** controller DC-link current ×100 A, `i16` |
 | 20 | currentL | **right** controller DC-link current ×100 A, `i16` |
 | 22 | batVoltage | calibrated battery voltage ×100 V, `i16` |
@@ -55,12 +55,12 @@ deadband and limits, not the raw `steer`/`speed` wire values.
 | 0 | no error |
 | 1 | battery empty, poweroff |
 | 2 | mainboard over-temperature, poweroff |
-| 3 | left hall error |
-| 4 | right hall error |
+| 3 | left rotor feedback error |
+| 4 | right rotor feedback error |
 | 5 | inactivity, poweroff |
 
 The code is recomputed every loop by the same error chain that drives the beep
-pattern. A hall error disables the motors and holds the code until a loop in
+pattern. A rotor feedback error disables the motors and holds the code until a loop in
 which no error condition fires, at which point the code returns to 0. The
 battery, temperature and inactivity branches power the board off and do not
 return.

@@ -187,7 +187,7 @@ a recording, a pass criterion and a documented fallback to the baseline.
 
 | Profile | Intent | Main levers | Main risk to control |
 |---|---|---|---|
-| `dock` | Slow approach and departure at a charging station | Low speed and ramps, tight ToF/LiDAR handling | Contact, overshoot, charger interlock interaction |
+| `dock` | Slow approach and departure at a charging station | Low speed and ramps, tight ToF/LiDAR handling | Contact, overshoot, charging-contact shutdown interaction |
 | `carpet` | Higher rolling resistance | Higher allowed speed-loop authority within the validated range, slip/stall checks | Sustained lean, motor heating |
 | `uphill` | Compensate gravity along the slope | Lean/feed-forward bias and speed ceiling | Confusing slope with trim error |
 | `downhill` | Controlled descent without runaway | Lower speed ceiling, braking/regen awareness | Regen limit, over-speed, pitch overshoot |
@@ -212,10 +212,9 @@ wheel speed; this work adds condition-aware motion on top of that contract.
   geometry. The Pico's ToF gate and balance guards remain the last line.
 - A docking profile uses the lowest validated speed and ramps. The approach
   ends at zero and reports success only when the docking condition is met.
-- The charger interlock in `safety.md` already puts the state machine into
-  `SHUTDOWN` when a charger is detected. The docking design must define how
-  station detection, charging contact and that interlock interact; docking
-  must not be built around bypassing it.
+- The docking design must define how station detection and charging contact
+  interact with `SHUTDOWN`; it must not assume an interlock that is not part of
+  the design.
 
 ## 8. Analysis, virtual environment and adaptation
 
@@ -331,8 +330,8 @@ These are tracked as D14–D18 in [`plan.md`](plan.md):
   or the mission computer may choose from a compiled set at runtime. The
   recommendation is compiled profiles with runtime selection of identifiers,
   no runtime numeric edits.
-- Dock station detection and contact design, and how it maps onto the charger
-  `SHUTDOWN` interlock.
+- Dock station detection and contact design, and how it maps onto the
+  `SHUTDOWN` state.
 - Availability of motor current/temperature telemetry from the STM32; until it
   exists, load protection uses wheel speed, pitch, voltage and the pack gauge.
 - Whether a separate motion telemetry frame is added or existing `DETAIL`

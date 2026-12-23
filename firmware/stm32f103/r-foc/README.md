@@ -23,7 +23,7 @@ not committed. Each Rust module names the C function it mirrors.
 | C | Rust | Notes |
 |---|---|---|
 | `SystemClock_Config` (`main.c`) | `fw/src/board.rs` | HSI/2 × 16 = 64 MHz, AHB /1, APB1 /2, APB2 /1, ADC /4, flash 2 WS |
-| `MX_GPIO_Init` (`setup.c`) | `fw/src/board.rs` | full `BOARD_VARIANT=0` pin map: halls, charger, button, latch/buzzer/LED, analog current/DC-link inputs, TIM1/TIM8 gate outputs |
+| `MX_GPIO_Init` (`setup.c`) | `fw/src/board.rs` | full `BOARD_VARIANT=0` pin map: rotor sensor inputs, button, latch/buzzer/LED, analog current/DC-link inputs, TIM1/TIM8 gate outputs |
 | `MX_TIM_Init` (`setup.c`) | `fw/src/tim.rs` | TIM1/TIM8 centre-aligned 16 kHz, dead time 48, TIM8 gated by TIM1 and offset by one ADC conversion |
 | `MX_ADC1_Init` / `MX_ADC2_Init` (`setup.c`) | `fw/src/adc.rs` + `core/src/adc.rs` | dual regular-simultaneous ADC, 5-rank sequences, DMA1 channel 1 (32-bit, circular) into `adc_buf_t` |
 | `HAL_SYSTICK_Config` / `HAL_GetTick` | `fw/src/time.rs` | 1 kHz millisecond timebase |

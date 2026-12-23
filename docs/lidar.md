@@ -197,7 +197,7 @@ consumer may drive on a scan that fails these checks.
 | Range bias | Compare a 1 m and a 3 m wall against a tape; correct in the map layer, not in the driver |
 | Time offset | Compare scan timestamps against the telemetry clock; keep residual under 20 ms |
 
-The transform and the wheel calibration (`wheel_radius_m`, `hall_ticks_per_rev`,
+The transform and the wheel calibration (`wheel_radius_m`, `ticks_per_rev`,
 `wheelbase_m`) must be recorded together; a replay with wrong wheel geometry
 looks like a SLAM bug.
 

@@ -2724,14 +2724,14 @@ function snapshotDrift() {
 // Only non-zero totals are worth showing; an all-zero row means none of the
 // counter-only guards has fired since boot.
 // The mainboard status byte is the only place its own guards surface: battery,
-// temperature, hall sensors and an inactivity watchdog. The Pico forwards the
+// temperature, rotor feedback inputs and an inactivity watchdog. The Pico forwards the
 // raw code and the decoded label; the raw code keeps an unknown value visible
 // instead of letting it read as healthy.
 const MAINBOARD_HINTS = {
   "battery low": "pack below the mainboard's low-battery level",
   "over temperature": "mainboard above its temperature limit",
-  "hall L": "left wheel hall sensor missing",
-  "hall R": "right wheel hall sensor missing",
+  "hall L": "left wheel feedback missing",
+  "hall R": "right wheel feedback missing",
   inactivity: "mainboard stopped receiving commands",
 };
 
@@ -2819,7 +2819,7 @@ function renderMainboard(detail, telemetry, limits, fresh, odometry) {
 
   ui.mbPosition.textContent = `R ${detail.posR} · L ${detail.posL}`;
   ui.mbPosition.className = "";
-  ui.mbPosition.title = "Accumulated hall count per wheel, as the mainboard integrates it";
+  ui.mbPosition.title = "Accumulated wheel position count per wheel, as the mainboard integrates it";
 
   if (odometry && odometry.calibrated) {
     ui.mbPose.textContent =
@@ -2875,13 +2875,12 @@ const FAULT_HINTS = {
   watchdog_bite: "watchdog bite: balance loop stalled",
   battery_critical: "battery critically low",
   radio_failsafe: "radio failsafe",
-  charger_interlock: "charger interlock",
   crc_failure: "frame CRC failure",
 };
 
 function humanFault(text) {
   return String(text).replace(
-    /\b(imu_timeout|mainboard_link_lost|tilt_cutoff|watchdog_bite|battery_critical|radio_failsafe|charger_interlock|crc_failure)\b/g,
+    /\b(imu_timeout|mainboard_link_lost|tilt_cutoff|watchdog_bite|battery_critical|radio_failsafe|crc_failure)\b/g,
     (label) => `${label} (${FAULT_HINTS[label]})`,
   );
 }

@@ -91,8 +91,8 @@ The connections wired on the assembled robot are:
 The STM32 right-cable pair PB10/PB11 stays unused: the pinned `VARIANT_USART`
 build disables USART3 and `docs/protocol.md` defines no debug-bridge contract.
 
-GP11 charge detect remains reserved, as recorded in `docs/wiring.md`; no timing
-marker pin is assigned. The RPi-side access point, web API and deployment
+GP11 is unused and no timing-marker pin is assigned, as recorded in
+`docs/wiring.md`. The RPi-side access point, web API and deployment
 scripts live in `app/xbot-mission/` and `deploy/mission/` and are not part of
 this firmware.
 

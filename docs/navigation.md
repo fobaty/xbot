@@ -18,7 +18,7 @@ special code on the robot.
 - Lengths are metres, angles are radians in code and degrees only at the wire
   and in the UI.
 - Distances are positive forward for both wheels. The mainboard reports an
-  accumulated hall position per wheel; if a wheel counts negative when pushed
+  accumulated wheel position for each wheel; if a wheel counts negative when pushed
   forward, the sign is corrected once, where the protocol is decoded, never in
   the pose math.
 
@@ -49,7 +49,7 @@ type.
 | Key | Meaning | How it is measured |
 |---|---|---|
 | `[geometry] wheel_radius_m` | tyre radius under load | tape from the axle centre to the floor |
-| `[geometry] ticks_per_rev` | hall counts per wheel revolution | lift the wheels, mark the tyre, turn it exactly 10 times by hand, divide the `pos_l`/`pos_r` delta by 10 |
+| `[geometry] ticks_per_rev` | wheel position ticks per wheel revolution | lift the wheels, mark the tyre, turn it exactly 10 times by hand, divide the `pos_l`/`pos_r` delta by 10 |
 | `[geometry] wheelbase_m` | distance between wheel contact patches | spin the robot through exactly one full turn, then `b = (Δr − Δl) · meters_per_tick / 2π`; a tape measure is the sanity check |
 
 A straight 3 m run must then report `path_m ≈ 3.00 ± 0.03`; a full turn must end

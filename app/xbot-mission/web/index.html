@@ -807,7 +807,7 @@
           Every value here comes from the STM32's 30-byte feedback frame, forwarded
           by the Pico in DETAIL. Status names follow the pinned mainboard enum
           (`status_code_mcb_t`); the battery thresholds are the robot.toml limits.
-          Position is the STM32's accumulated hall count per wheel; pose is
+          Position is the STM32's accumulated wheel position count; pose is
           that count integrated by the service, and stays uncalibrated until the
           two bench geometry values exist in `robot.toml`.
         </p>

@@ -720,7 +720,6 @@ impl RuntimeState {
             + counters.watchdog_bite
             + counters.battery_critical
             + counters.radio_failsafe
-            + counters.charger_interlock
             + counters.crc_failure
     }
 
