@@ -403,23 +403,35 @@ input:focus, select:focus, button:focus-visible {
 }
 .stick-row { display: flex; align-items: center; justify-content: center; gap: 8px; }
 .stick-wrap { flex: 0 1 230px; min-width: 0; display: grid; justify-items: center; gap: 2px; }
-/* One small dial per side of the stick: the spoke angle is the speed against the
-   compiled limit, the side it leans to is the direction of travel, and the
-   number under it is the same reading in rpm. */
+/* One top-down wheel per side of the stick: fine tread grooves read as a tire,
+   the accent lug slides against the compiled limit with forward at the top, and
+   the number under it is the same reading in rpm. */
 .wheel-gauge {
   flex: 0 0 auto;
   display: grid;
   justify-items: center;
   gap: 2px;
-  width: clamp(26px, 8vw, 72px);
+  width: clamp(22px, 6.4vw, 46px);
 }
 .wheel-gauge .wheel-dial { width: 100%; height: auto; }
 .wheel-gauge b { font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.wheel-tyre { fill: #0a1016; stroke: var(--line); stroke-width: 3; }
-.wheel-spokes { stroke: var(--accent); stroke-width: 2; stroke-linecap: round; }
-.wheel-hub { fill: var(--accent); }
-.wheel-gauge.l .wheel-spokes { stroke: var(--warn); }
-.wheel-gauge.l .wheel-hub { fill: var(--warn); }
+.wheel-tyre { fill: #0a1016; }
+.wheel-tyre-edge { fill: none; stroke: var(--line); stroke-width: 1.2; }
+.wheel-tread {
+  fill: none;
+  stroke: #2c3f52;
+  stroke-width: 0.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wheel-mark path {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.wheel-gauge.l .wheel-mark path { stroke: var(--warn); }
 #horizon, #compass { display: block; width: 100%; height: auto; aspect-ratio: 1; }
 .gauge-panel figcaption {
   font-size: 11px;
@@ -1201,7 +1213,7 @@ input:focus, select:focus, button:focus-visible {
   .stick-readout { gap: 2px 10px; font-size: 11px; }
   /* The wheels flank the stick, so the phone keeps them a touch smaller and the
      value under each stays on one line. */
-  .wheel-gauge { width: clamp(24px, 8vw, 44px); }
+  .wheel-gauge { width: clamp(18px, 5.6vw, 32px); }
   .net-row { grid-template-columns: 1fr; }
   .events { max-height: 180px; }
   .events li.log { grid-template-columns: 1fr; gap: 1px; }

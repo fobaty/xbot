@@ -123,10 +123,10 @@ const ui = {
   faults: el("faults"),
   wheelLGauge: el("wheel-l-gauge"),
   wheelL: el("wheel-l"),
-  wheelLNeedle: el("wheel-l-needle"),
+  wheelLMark: el("wheel-l-mark"),
   wheelRGauge: el("wheel-r-gauge"),
   wheelR: el("wheel-r"),
-  wheelRNeedle: el("wheel-r-needle"),
+  wheelRMark: el("wheel-r-mark"),
   tofState: el("tof-state"),
   tofGrid: el("tof-grid"),
   tofNearest: el("tof-nearest"),
@@ -1440,8 +1440,8 @@ function render() {
     ui.faults.className = telemetry.faults ? "bad-text" : "";
     ui.wheelR.textContent = String(telemetry.speedRRpm);
     ui.wheelL.textContent = String(telemetry.speedLRpm);
-    setWheelNeedle(ui.wheelRNeedle, telemetry.speedRRpm, limits.wheelSpeedLimitRpm);
-    setWheelNeedle(ui.wheelLNeedle, telemetry.speedLRpm, limits.wheelSpeedLimitRpm);
+    setWheelMark(ui.wheelRMark, telemetry.speedRRpm, limits.wheelSpeedLimitRpm);
+    setWheelMark(ui.wheelLMark, telemetry.speedLRpm, limits.wheelSpeedLimitRpm);
     ui.authConsole.className = "badge" + (telemetry.authority.console ? " on" : "");
     ui.authRadio.className = "badge" + (telemetry.authority.radio ? " on" : "");
     ui.authMission.className = "badge" + (telemetry.authority.mission ? " on" : "");
@@ -1453,8 +1453,8 @@ function render() {
     ui.faults.textContent = "--";
     ui.wheelR.textContent = "--";
     ui.wheelL.textContent = "--";
-    setWheelNeedle(ui.wheelRNeedle, 0, 1);
-    setWheelNeedle(ui.wheelLNeedle, 0, 1);
+    setWheelMark(ui.wheelRMark, 0, 1);
+    setWheelMark(ui.wheelLMark, 0, 1);
     ui.authConsole.className = "badge";
     ui.authRadio.className = "badge";
     ui.authMission.className = "badge";
@@ -3005,11 +3005,11 @@ function batteryClass(volts, limits) {
   return "";
 }
 
-// The dial spoke turns against the compiled limit: straight up is stopped and
-// the side it leans to is the direction of travel.
-function setWheelNeedle(needle, value, limit) {
+// The accent tread lug slides against the compiled limit: centred is stopped
+// and the end it moves toward is the direction of travel, forward at the top.
+function setWheelMark(mark, value, limit) {
   const ratio = Number.isFinite(value) && limit > 0 ? clamp(value / limit, -1, 1) : 0;
-  needle.setAttribute("transform", `rotate(${(ratio * 80).toFixed(1)} 12 12)`);
+  mark.setAttribute("transform", `translate(0 ${(-ratio * 7).toFixed(2)})`);
 }
 
 function setRejection(message) {
