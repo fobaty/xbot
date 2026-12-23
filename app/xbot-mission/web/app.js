@@ -2054,6 +2054,7 @@ function drawTofGrid(tof, fresh) {
       }
       continue;
     }
+    const masked = !active;
     const proximity = clamp(1 - zone.distanceMm / Math.max(1, maxMm), 0, 1);
     const color = tofDistanceColor(zone.distanceMm, maxMm);
     const nearest =
@@ -2062,31 +2063,39 @@ function drawTofGrid(tof, fresh) {
       Math.round(zone.distanceMm) === Math.round(nearestMm);
     const stopping = active && zone.distanceMm <= stopMm;
     const pad = Math.min(cellWidth, cellHeight) * 0.16;
-    if (active) {
-      // A translucent cell gives the silhouette body, while the dot carries
-      // the actual return and shrinks with distance.
-      ctx.globalAlpha = baseAlpha * (0.12 + 0.28 * proximity);
-      ctx.fillStyle = color;
-      ctx.fillRect(cx - cellWidth / 2 + pad, cy - cellHeight / 2 + pad,
-        cellWidth - pad * 2, cellHeight - pad * 2);
-      ctx.globalAlpha = baseAlpha * (0.55 + 0.4 * proximity);
-      ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(2.5, Math.min(cellWidth, cellHeight) * (0.12 + 0.16 * proximity)), 0, Math.PI * 2);
-      ctx.fill();
-    } else {
-      ctx.globalAlpha = baseAlpha * 0.22;
-      ctx.fillStyle = "#8b9bab";
-      ctx.beginPath();
-      ctx.arc(cx, cy, Math.max(1.5, Math.min(cellWidth, cellHeight) * 0.08), 0, Math.PI * 2);
-      ctx.fill();
+    const cellX = cx - cellWidth / 2 + pad;
+    const cellY = cy - cellHeight / 2 + pad;
+    const cellW = cellWidth - pad * 2;
+    const cellH = cellHeight - pad * 2;
+    // Masked floor zones still carry real returns: with the floor filter off
+    // keep them in the distance palette and mark them with a dashed outline so
+    // they stay readable without looking like gate-counted zones.
+    ctx.globalAlpha =
+      baseAlpha * (masked ? 0.08 + 0.2 * proximity : 0.12 + 0.28 * proximity);
+    ctx.fillStyle = color;
+    ctx.fillRect(cellX, cellY, cellW, cellH);
+    if (masked) {
+      ctx.globalAlpha = baseAlpha * 0.7;
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1;
+      ctx.setLineDash([Math.max(2, cellWidth * 0.09), Math.max(2, cellWidth * 0.07)]);
+      ctx.strokeRect(cellX, cellY, cellW, cellH);
+      ctx.setLineDash([]);
     }
-    if (nearest || stopping) {
+    ctx.globalAlpha =
+      baseAlpha * (masked ? 0.45 + 0.35 * proximity : 0.55 + 0.4 * proximity);
+    ctx.beginPath();
+    ctx.arc(cx, cy, Math.max(2.5, Math.min(cellWidth, cellHeight) * (0.12 + 0.16 * proximity)), 0, Math.PI * 2);
+    ctx.fill();
+    if (nearest || stopping || masked) {
       ctx.globalAlpha = baseAlpha;
-      ctx.strokeStyle = stopping ? "#ff4d4d" : "#3fb6ff";
-      ctx.lineWidth = Math.max(1.5, Math.min(cellWidth, cellHeight) * 0.05);
-      ctx.beginPath();
-      ctx.arc(cx, cy, Math.min(cellWidth, cellHeight) * 0.28, 0, Math.PI * 2);
-      ctx.stroke();
+      if (nearest || stopping) {
+        ctx.strokeStyle = stopping ? "#ff4d4d" : "#3fb6ff";
+        ctx.lineWidth = Math.max(1.5, Math.min(cellWidth, cellHeight) * 0.05);
+        ctx.beginPath();
+        ctx.arc(cx, cy, Math.min(cellWidth, cellHeight) * 0.28, 0, Math.PI * 2);
+        ctx.stroke();
+      }
       const label = `${Math.round(zone.distanceMm)} mm`;
       ctx.font = `${font}px ui-monospace, monospace`;
       ctx.textAlign = "center";

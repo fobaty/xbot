@@ -186,7 +186,7 @@
             <input id="camera-tof-flip" type="checkbox">
             <span>Flip 180&deg;</span>
           </label>
-          <label class="tof-toggle" title="Hide zones excluded by [tof] zone_mask (default bottom rows 6-7, bits 48-63). Turn off to draw all 64 zones.">
+          <label class="tof-toggle" title="Hide zones excluded by [tof] zone_mask (default bottom rows 6-7, bits 48-63). Turn off to draw all 64 zones; masked zones show their real returns with a dashed outline.">
             <input id="camera-tof-filter" type="checkbox" checked>
             <span>Floor filter</span>
           </label>
@@ -195,7 +195,7 @@
           <span>near</span>
           <i class="tof-gradient"></i>
           <span>far</span>
-          <span class="tof-legend-note">dot = valid zone · ring = nearest / stop</span>
+          <span class="tof-legend-note">dot = valid zone · ring = nearest / stop · dashed = masked floor</span>
         </div>
         <details class="tof-calibration">
           <summary id="tof-cal-summary" class="muted small">ToF alignment · X 0 % · Y 0 % · 100 % × 100 %</summary>
@@ -248,7 +248,10 @@
           mission computer and shared by every browser. Floor filter hides zones
           excluded by <code>[tof] zone_mask</code> (default bottom rows
           6&ndash;7, bits 48&ndash;63, which see the floor or chassis); turn it
-          off to draw all 64 zones. Masked zones never feed the gate. The assist
+          off to draw all 64 zones. Masked zones are still drawn with their real
+          returns when the floor filter is off, outlined with a dash so they
+          read differently from gate-counted zones. Masked zones never feed the
+          gate. The assist
           only removes forward motion: steering and reverse stay available, and
           losing the sensor opens the gate rather than stopping the robot.
         </p>
