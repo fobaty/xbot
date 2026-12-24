@@ -50,8 +50,8 @@ speech_command = "espeak-ng"
 # Noise logs go to directory/noise: one CSV row per second plus short WAV
 # clips for loud events. Both keep their own quota, separate from the clips.
 # Runtime gain and VAD tuning from the page is saved as .audio-tuning.json in
-# this directory; volume, the radio URL and speech phrases are saved as
-# .audio-playback.json. Compiled robot.toml [audio] values remain the defaults.
+# this directory; radio volume, speech volume, the radio URL and speech phrases
+# are saved as .audio-playback.json. Compiled robot.toml [audio] values remain the defaults.
 directory = "/var/lib/xbot/recordings"
 max_files = 128
 max_total_mb = 64

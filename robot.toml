@@ -341,10 +341,13 @@ noise_event_margin_db = 10.0
 noise_event_floor_dbfs = -65.0
 # One event clip, including 3 s of audio from before the trigger.
 noise_event_clip_seconds = 10.0
-# Default software playback volume and espeak-ng rate. The MAX98357A has no
-# ALSA mixer; the Settings card volume slider scales PCM in software and
-# persists the operator value, so this is only the first-run default.
+# Default software playback volumes and espeak-ng rate. The MAX98357A has no
+# ALSA mixer; the Settings sliders scale radio and speech PCM separately in
+# software and persist the operator values, so these are only the first-run
+# defaults. Speech gets its own level because espeak-ng is much quieter than
+# the radio stream at the same scale.
 playback_volume = 60
+speech_volume = 100
 speech_rate_wpm = 150
 
 [navigation]

@@ -750,12 +750,20 @@
         </div>
         <div class="playback">
           <label class="tuning-row">
-            <span>Volume</span>
+            <span>Radio</span>
             <input id="audio-volume" type="range" min="0" max="100" step="1" value="60">
             <output id="audio-volume-value">60%</output>
           </label>
           <div class="home-controls">
             <span id="audio-volume-status" class="muted small">--</span>
+          </div>
+          <label class="tuning-row">
+            <span>Speech</span>
+            <input id="audio-speech-volume" type="range" min="0" max="100" step="1" value="100">
+            <output id="audio-speech-volume-value">100%</output>
+          </label>
+          <div class="home-controls">
+            <span id="audio-speech-volume-status" class="muted small">--</span>
           </div>
           <div class="playback-row">
             <input id="audio-radio-url" type="url" maxlength="2048" spellcheck="false"
@@ -781,9 +789,10 @@
           <code>espeak-ng</code> for synthesized speech, scales PCM in
           software because the amplifier has no mixer, and feeds
           <code>aplay</code> on the ALSA device in
-          <code>mission.toml [audio]</code>. The volume slider applies
-          immediately, including to an active stream; volume, the radio URL
-          and the phrase list are saved on the Pi and survive a restart. Only
+          <code>mission.toml [audio]</code>. Both volume sliders apply
+          immediately, including to an active stream, and keep radio and speech
+          levels independent; volume, the radio URL and the phrase list are
+          saved on the Pi and survive a restart. Only
           one source plays at a time.
         </p>
       </section>

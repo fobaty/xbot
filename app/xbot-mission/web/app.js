@@ -309,6 +309,9 @@ const ui = {
   audioVolume: el("audio-volume"),
   audioVolumeValue: el("audio-volume-value"),
   audioVolumeStatus: el("audio-volume-status"),
+  audioSpeechVolume: el("audio-speech-volume"),
+  audioSpeechVolumeValue: el("audio-speech-volume-value"),
+  audioSpeechVolumeStatus: el("audio-speech-volume-status"),
   audioRadioUrl: el("audio-radio-url"),
   audioRadioPlay: el("audio-radio-play"),
   audioRadioStop: el("audio-radio-stop"),
@@ -425,6 +428,10 @@ let swdInFlight = false;
 // less often than the live registers because the background sampler only adds
 // a point every few seconds.
 let gaugeInFlight = false;
+// TEMP(stm32-pack-header): BQ34Z100-G1 is absent, so the header falls back to
+// the STM32 reading forwarded by the Pico. A working gauge always wins; remove
+// this flag with renderStm32PackReadout and its calls when the gauge is back.
+let stm32PackFallback = false;
 let gaugeHistoryInFlight = false;
 let gaugeHistoryPending = false;
 let gaugeHistoryAt = 0;
@@ -462,10 +469,7 @@ let audioTuningDirty = false;
 let audioTuningBusy = false;
 let audioDeviceEnabled = false;
 let audioOutputEnabled = false;
-let audioVolumeDirty = false;
-let audioVolumeTimer = null;
-let audioVolumeInFlight = false;
-let audioVolumePending = null;
+const audioVolumeControls = [];
 let audioPlaybackBusy = false;
 let audioRadioUrlDirty = false;
 let audioPhraseSignature = "";
@@ -1534,6 +1538,7 @@ function render() {
   drawHorizon(telemetry, stale);
   drawCompass(detail, stale);
   drawStick();
+  if (stm32PackFallback) renderStm32PackReadout();
 }
 
 // Display-only monitor: the receiver's raw channels and the map the Pico
@@ -4999,17 +5004,20 @@ function bindEvents() {
   });
   ui.audioTuningSave.addEventListener("click", () => saveAudioTuning(false));
   ui.audioTuningReset.addEventListener("click", () => saveAudioTuning(true));
-  ui.audioVolume.addEventListener("input", () => {
-    audioVolumeDirty = true;
-    ui.audioVolumeValue.textContent = `${ui.audioVolume.value}%`;
-    ui.audioVolumeStatus.textContent = "applying…";
-    ui.audioVolumeStatus.className = "muted small warn-text";
-    scheduleAudioVolumeSave();
-  });
-  ui.audioVolume.addEventListener("change", () => {
-    audioVolumeDirty = true;
-    flushAudioVolume();
-  });
+  registerAudioVolume(
+    ui.audioVolume,
+    ui.audioVolumeValue,
+    ui.audioVolumeStatus,
+    "volume",
+    "/api/audio/volume",
+  );
+  registerAudioVolume(
+    ui.audioSpeechVolume,
+    ui.audioSpeechVolumeValue,
+    ui.audioSpeechVolumeStatus,
+    "speechVolume",
+    "/api/audio/speech-volume",
+  );
   ui.audioRadioUrl.addEventListener("input", () => {
     audioRadioUrlDirty = true;
   });
@@ -5262,7 +5270,8 @@ async function refreshGauge() {
       setGaugeBadge("error");
       ui.gaugeSummary.textContent = "battery gauge unavailable";
       clearGaugeReadings();
-      clearPackReadout();
+      stm32PackFallback = true;
+      renderStm32PackReadout();
       ui.gaugeError.textContent = error.message;
       ui.gaugeError.className = "muted small bad-text";
     }
@@ -5292,15 +5301,53 @@ function renderPackReadout(readings) {
   const [currentText, currentUnit] = formatPackCurrent(readings.currentMa);
   ui.packVoltage.textContent = voltage.toFixed(2);
   ui.packVoltage.className = snapshot ? batteryClass(voltage, snapshot.limits) : "";
+  ui.packVoltage.title = "Pack voltage";
   ui.packCurrent.textContent = currentText;
   ui.packCurrentUnit.textContent = currentUnit;
+  ui.packCurrent.title = "Pack current; positive is charging";
+  setPackReadoutTitle("Pack voltage and current from the BQ34Z100-G1 gauge; the voltage warn and stop limits come from robot.toml");
 }
 
 function clearPackReadout() {
   ui.packVoltage.textContent = "--";
   ui.packVoltage.className = "";
+  ui.packVoltage.title = "Pack voltage";
   ui.packCurrent.textContent = "--";
   ui.packCurrentUnit.textContent = "mA";
+  ui.packCurrent.title = "Pack current; positive is charging";
+  setPackReadoutTitle("Pack voltage and current from the BQ34Z100-G1 gauge; the voltage warn and stop limits come from robot.toml");
+}
+
+// TEMP(stm32-pack-header): header-only fallback while the BQ34Z100-G1 is not
+// fitted. Voltage comes from the STM32 mainboard feedback in TELEMETRY; current
+// stays unavailable. Remove this function with the call sites and the flag.
+function setPackReadoutTitle(text) {
+  const pack = ui.packVoltage.closest(".pack");
+  if (pack) pack.title = text;
+}
+
+function renderStm32PackReadout() {
+  if (!snapshot) {
+    clearPackReadout();
+    return;
+  }
+  const telemetry = snapshot.telemetry;
+  if (
+    !telemetry ||
+    telemetryAge(telemetry) > snapshot.limits.telemetryTimeoutMs ||
+    telemetry.batteryV <= 0
+  ) {
+    clearPackReadout();
+    return;
+  }
+  const voltage = telemetry.batteryV;
+  ui.packVoltage.textContent = voltage.toFixed(2);
+  ui.packVoltage.className = batteryClass(voltage, snapshot.limits);
+  ui.packVoltage.title = "Pack voltage from the STM32 mainboard feedback (BQ34Z100-G1 unavailable)";
+  ui.packCurrent.textContent = "--";
+  ui.packCurrentUnit.textContent = "mA";
+  ui.packCurrent.title = "Pack current needs the BQ34Z100-G1 gauge";
+  setPackReadoutTitle("Pack voltage from the STM32 mainboard feedback (BQ34Z100-G1 unavailable)");
 }
 
 function renderGauge(data) {
@@ -5309,13 +5356,15 @@ function renderGauge(data) {
   if (!data.available || !data.readings) {
     setGaugeBadge("error");
     clearGaugeReadings();
-    clearPackReadout();
+    stm32PackFallback = true;
+    renderStm32PackReadout();
     ui.gaugeError.textContent = data.error || "no gauge response";
     ui.gaugeError.className = "muted small bad-text";
     return;
   }
 
   const readings = data.readings;
+  stm32PackFallback = false;
   setGaugeBadge("ok", `${readings.stateOfChargePercent} %`);
   renderPackReadout(readings);
   const signed = (value) => `${value > 0 ? "+" : ""}${value} mA`;
@@ -6208,12 +6257,10 @@ function renderAudio(data) {
   renderNoise(data.noise, data.enabled && state !== "no_signal");
 }
 
-function updateAudioVolumeOutput() {
-  ui.audioVolumeValue.textContent = `${ui.audioVolume.value}%`;
-}
-
 function setPlaybackDisabled(disabled) {
-  ui.audioVolume.disabled = disabled;
+  for (const control of audioVolumeControls) {
+    control.input.disabled = disabled;
+  }
   ui.audioRadioUrl.disabled = disabled;
   ui.audioRadioPlay.disabled = disabled;
   ui.audioRadioStop.disabled = disabled;
@@ -6231,17 +6278,14 @@ function renderPlayback(data) {
     button.disabled = !enabled || busy;
   }
 
-  const volume = Number(playback.volume);
-  if (
-    !audioVolumeDirty &&
-    !audioVolumeInFlight &&
-    !busy &&
-    Number.isFinite(volume)
-  ) {
-    ui.audioVolume.value = String(volume);
-    updateAudioVolumeOutput();
-    ui.audioVolumeStatus.textContent = `${volume}% applied`;
-    ui.audioVolumeStatus.className = "muted small";
+  for (const control of audioVolumeControls) {
+    const value = Number(playback[control.field]);
+    if (!control.dirty && !control.inFlight && !busy && Number.isFinite(value)) {
+      control.input.value = String(value);
+      control.output.textContent = `${value}%`;
+      control.status.textContent = `${value}% applied`;
+      control.status.className = "muted small";
+    }
   }
 
   if (!audioRadioUrlDirty && typeof playback.radioUrl === "string") {
@@ -6335,60 +6379,86 @@ async function applyPlaybackRequest(path, body, busyText) {
   }
 }
 
-function scheduleAudioVolumeSave() {
-  if (audioVolumeTimer !== null) clearTimeout(audioVolumeTimer);
-  audioVolumeTimer = window.setTimeout(() => {
-    audioVolumeTimer = null;
-    flushAudioVolume();
+function registerAudioVolume(input, output, status, field, endpoint) {
+  const control = {
+    input,
+    output,
+    status,
+    field,
+    endpoint,
+    dirty: false,
+    timer: null,
+    inFlight: false,
+    pending: null,
+  };
+  audioVolumeControls.push(control);
+  input.addEventListener("input", () => {
+    control.dirty = true;
+    output.textContent = `${input.value}%`;
+    status.textContent = "applying…";
+    status.className = "muted small warn-text";
+    scheduleAudioVolumeSave(control);
+  });
+  input.addEventListener("change", () => {
+    control.dirty = true;
+    flushAudioVolume(control);
+  });
+}
+
+function scheduleAudioVolumeSave(control) {
+  if (control.timer !== null) clearTimeout(control.timer);
+  control.timer = window.setTimeout(() => {
+    control.timer = null;
+    flushAudioVolume(control);
   }, 120);
 }
 
-async function flushAudioVolume() {
-  if (audioVolumeTimer !== null) {
-    clearTimeout(audioVolumeTimer);
-    audioVolumeTimer = null;
+async function flushAudioVolume(control) {
+  if (control.timer !== null) {
+    clearTimeout(control.timer);
+    control.timer = null;
   }
-  const volume = Number(ui.audioVolume.value);
+  const volume = Number(control.input.value);
   if (!loggedIn || !Number.isInteger(volume) || volume < 0 || volume > 100) return;
-  if (audioVolumeInFlight) {
-    audioVolumePending = volume;
+  if (control.inFlight) {
+    control.pending = volume;
     return;
   }
-  audioVolumeInFlight = true;
-  audioVolumePending = null;
+  control.inFlight = true;
+  control.pending = null;
   try {
-    const data = await api("/api/audio/volume", {
+    const data = await api(control.endpoint, {
       method: "POST",
       body: JSON.stringify({ volume }),
     });
-    if (Number(ui.audioVolume.value) === volume) {
-      audioVolumeDirty = false;
-      if (audioVolumeTimer !== null) {
-        clearTimeout(audioVolumeTimer);
-        audioVolumeTimer = null;
+    if (Number(control.input.value) === volume) {
+      control.dirty = false;
+      if (control.timer !== null) {
+        clearTimeout(control.timer);
+        control.timer = null;
       }
-      audioVolumePending = null;
+      control.pending = null;
     }
     renderAudio(data);
-    if (!audioVolumeDirty) {
-      ui.audioVolumeStatus.textContent = `${volume}% applied`;
-      ui.audioVolumeStatus.className = "muted small";
+    if (!control.dirty) {
+      control.status.textContent = `${volume}% applied`;
+      control.status.className = "muted small";
     }
   } catch (error) {
-    audioVolumeDirty = false;
+    control.dirty = false;
     if (error.message !== "unauthorized") {
-      ui.audioVolumeStatus.textContent = error.message;
-      ui.audioVolumeStatus.className = "muted small bad-text";
+      control.status.textContent = error.message;
+      control.status.className = "muted small bad-text";
     }
   } finally {
-    audioVolumeInFlight = false;
-    const pending = audioVolumePending;
-    audioVolumePending = null;
+    control.inFlight = false;
+    const pending = control.pending;
+    control.pending = null;
     if (
       (pending !== null && pending !== volume) ||
-      (audioVolumeDirty && Number(ui.audioVolume.value) !== volume)
+      (control.dirty && Number(control.input.value) !== volume)
     ) {
-      flushAudioVolume();
+      flushAudioVolume(control);
     }
   }
 }

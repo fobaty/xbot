@@ -32,23 +32,24 @@ a mono amplifier; the mission service uses capture and single-source playback:
 |---|---|
 | Device | INMP441-class mono microphone and MAX98357A-class amplifier on the shared I2S clocks GPIO18/19, microphone on GPIO20, amplifier on GPIO21 with `SD_MODE` on GPIO16; ALSA card `xbotmic` |
 | Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms; a constant sample stream for 1 s marks the state `no_signal` (unplugged or dead I2S microphone) and rejects capture and noise-log requests until the stream varies again |
-| Playback | `audio.rs` runs one playback source at a time while capture continues: `mpg123 -q -s` decodes an online radio URL to 44.1 kHz stereo PCM, `espeak-ng --stdout` synthesizes a saved phrase, and Rust applies the persisted software volume before feeding raw PCM to `aplay` on `plughw:CARD=xbotmic,DEV=0`. The codec driver raises `SD_MODE` only while playback is active; starting a new source stops the old one |
+| Playback | `audio.rs` runs one playback source at a time while capture continues: `mpg123 -q -s` decodes an online radio URL to 44.1 kHz stereo PCM, `espeak-ng --stdout` synthesizes a saved phrase, and Rust applies the persisted software radio or speech volume before feeding raw PCM to `aplay` on `plughw:CARD=xbotmic,DEV=0`. The codec driver raises `SD_MODE` only while playback is active; starting a new source stops the old one |
 | Meter | RMS in dBFS plus a VAD gate with hangover, published in `/api/audio` |
 | Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips` lists the library, `POST /api/audio/clips/:name/rename` sets a label, `POST /api/audio/clips/:name/delete` removes one, `GET /api/audio/clips/:name` downloads it |
 | Noise log | `POST /api/audio/noise/start` writes one CSV row per second with a local timestamp and cuts event clips to `recordings/noise`; `GET /api/audio/noise` returns the live status, `GET /api/audio/noise/:name` downloads the CSV, `GET /api/audio/noise/:name/points` serves the downsampled timeline, `GET /api/audio/noise/list` lists saved logs, `POST /api/audio/noise/:name/rename` sets a label and `POST /api/audio/noise/:name/delete` removes a stopped log |
 | Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb`; noise files have their own quota |
 | Tuning | Settings card sliders set input gain and VAD threshold; defaults come from `robot.toml [audio] gain_db` and `vad_dbfs`, runtime values persist in `recordings/.audio-tuning.json` |
-| Playback API | `POST /api/audio/volume` sets software volume 0-100, `POST /api/audio/radio/play` starts a stored or supplied `http(s)` URL, `POST /api/audio/radio/stop` stops the active source, `POST /api/audio/phrases` adds a phrase, `POST /api/audio/phrases/:id/delete` removes it and `POST /api/audio/phrases/:id/speak` synthesizes and plays it; `/api/audio` carries the current playback state, active source and last playback error |
-| Playback settings | Volume, last radio URL and the phrase list (seeded with «Доброе утро», «Пора спать», «Привет») persist in `recordings/.audio-playback.json`; defaults come from `robot.toml [audio] playback_volume` and `speech_rate_wpm`, and `espeak-ng` uses the Russian `ru` voice |
-| UI | Three Settings blocks: Microphone with level, speech flag, counters, gain/VAD controls, a record button and a saved-clip library with names, playback, download and delete; Speakers with a volume slider that applies immediately, radio URL and play/stop controls, and a speech-phrase list with speak/delete/add controls; Noise log with session controls and a saved-noise-log library for chart view, names, download and delete |
+| Playback API | `POST /api/audio/volume` sets software radio volume 0-100, `POST /api/audio/speech-volume` sets software speech volume independently, `POST /api/audio/radio/play` starts a stored or supplied `http(s)` URL, `POST /api/audio/radio/stop` stops the active source, `POST /api/audio/phrases` adds a phrase, `POST /api/audio/phrases/:id/delete` removes it and `POST /api/audio/phrases/:id/speak` synthesizes and plays it; `/api/audio` carries the current playback state, active source and last playback error |
+| Playback settings | Radio volume, speech volume, last radio URL and the phrase list (seeded with «Доброе утро», «Пора спать», «Привет») persist in `recordings/.audio-playback.json`; defaults come from `robot.toml [audio] playback_volume`, `speech_volume` and `speech_rate_wpm`, and `espeak-ng` uses the Russian `ru` voice |
+| UI | Three Settings blocks: Microphone with level, speech flag, counters, gain/VAD controls, a record button and a saved-clip library with names, playback, download and delete; Speakers with independent radio and speech volume sliders that apply immediately, radio URL and play/stop controls, and a speech-phrase list with speak/delete/add controls; Noise log with session controls and a saved-noise-log library for chart view, names, download and delete |
 | Failure | A missing device, unwritable directory or unplugged microphone is shown and retried; the robot keeps balancing |
 
 The INMP441 has no ALSA volume control, so gain is software scaling of the
 16-bit PCM with saturation, applied before the level meter, VAD, clips and
 noise log. Raising it raises the room noise floor by the same number of
 decibels; the VAD threshold is what decides which frames count as speech. The
-MAX98357A card likewise exposes no playback mixer, so volume is a quadratic
-software scale on playback PCM; a change is heard on the next chunk.
+MAX98357A card likewise exposes no playback mixer, so radio and speech have
+independent quadratic software volume scales on playback PCM; a change is
+heard on the next chunk.
 
 ### 2.1 Noise log
 

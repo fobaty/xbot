@@ -50,6 +50,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/audio/record", post(audio_record))
         .route("/api/audio/tuning", post(audio_tuning))
         .route("/api/audio/volume", post(audio_volume))
+        .route("/api/audio/speech-volume", post(audio_speech_volume))
         .route("/api/audio/radio/play", post(audio_radio_play))
         .route("/api/audio/radio/stop", post(audio_radio_stop))
         .route("/api/audio/phrases", post(audio_phrase_add))
@@ -689,6 +690,16 @@ mod tests {
             StatusCode::UNAUTHORIZED
         );
         assert_eq!(
+            audio_speech_volume(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(AudioVolumeRequest { volume: 50 }),
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
             audio_radio_play(
                 State(state.clone()),
                 HeaderMap::new(),
@@ -744,6 +755,16 @@ mod tests {
             .insert("test-token".to_owned(), Instant::now());
         assert_eq!(
             audio_volume(
+                State(state.clone()),
+                session(),
+                Json(AudioVolumeRequest { volume: 50 }),
+            )
+            .await
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            audio_speech_volume(
                 State(state.clone()),
                 session(),
                 Json(AudioVolumeRequest { volume: 50 }),
@@ -1003,6 +1024,24 @@ async fn audio_volume(
 struct AudioRadioPlayRequest {
     #[serde(default)]
     url: Option<String>,
+}
+
+async fn audio_speech_volume(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<AudioVolumeRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    let volume = match u8::try_from(request.volume) {
+        Ok(volume) => volume,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "volume must be in 0..=100"),
+    };
+    match state.audio.set_speech_volume(volume) {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => playback_failure(error),
+    }
 }
 
 async fn audio_radio_play(

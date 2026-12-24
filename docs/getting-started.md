@@ -61,7 +61,8 @@ full-duplex overlay, an ALSA playback tone, `mpg123` radio decoding and
 `espeak-ng` Russian speech synthesis were verified on 2026-12-24 with capture
 still live while playback ran. The Settings page
 splits audio into Microphone, Speakers and Noise log blocks: Speakers sets
-volume immediately, plays and stops a radio stream and manages speech phrases,
+radio and speech volume independently and immediately, plays and stops a radio
+stream and manages speech phrases,
 while Noise log starts a session for 1-12 hours, charts it against local time
 and opens each event clip. The
 radio is bound, its `[radio]` map and arm interlock are calibrated,

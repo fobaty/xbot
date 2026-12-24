@@ -29,8 +29,9 @@ use tokio::sync::oneshot;
 use crate::config::AudioConfig;
 use crate::state::{
     AUDIO_GAIN_DB, AUDIO_MAX_CLIP_SECONDS, AUDIO_NOISE_EVENT_CLIP_SECONDS,
-    AUDIO_NOISE_EVENT_FLOOR_DBFS, AUDIO_NOISE_EVENT_MARGIN_DB, AUDIO_PLAYBACK_VOLUME,
-    AUDIO_SAMPLE_RATE_HZ, AUDIO_SPEECH_RATE_WPM, AUDIO_VAD_DBFS, AUDIO_VAD_HANGOVER_MS,
+    AUDIO_NOISE_EVENT_FLOOR_DBFS, AUDIO_NOISE_EVENT_MARGIN_DB, AUDIO_PLAYBACK_SPEECH_VOLUME,
+    AUDIO_PLAYBACK_VOLUME, AUDIO_SAMPLE_RATE_HZ, AUDIO_SPEECH_RATE_WPM, AUDIO_VAD_DBFS,
+    AUDIO_VAD_HANGOVER_MS,
 };
 
 /// One frame is short enough for a 20 ms VAD decision and long enough that the
@@ -60,6 +61,7 @@ const AUDIO_VAD_MAX_DBFS: f32 = -10.0;
 const PLAYBACK_FILE: &str = ".audio-playback.json";
 const PLAYBACK_TEMP: &str = ".audio-playback.tmp";
 const PLAYBACK_VOLUME_DEFAULT: u8 = AUDIO_PLAYBACK_VOLUME;
+const PLAYBACK_SPEECH_VOLUME_DEFAULT: u8 = AUDIO_PLAYBACK_SPEECH_VOLUME;
 const PLAYBACK_VOLUME_MAX: u8 = 100;
 const PLAYBACK_RADIO_URL_DEFAULT: &str = "https://tavr.tvstitch.com/KissFM_Digital";
 const PLAYBACK_RADIO_URL_MAX_CHARS: usize = 2_048;
@@ -152,6 +154,7 @@ pub struct AudioStatus {
 #[serde(rename_all = "camelCase")]
 pub struct PlaybackStatus {
     pub volume: u8,
+    pub speech_volume: u8,
     pub radio_url: String,
     pub active: PlaybackMode,
     pub active_speech: Option<String>,
@@ -354,14 +357,21 @@ struct PlaybackTask {
 #[serde(rename_all = "camelCase")]
 struct PlaybackSettings {
     volume: u8,
+    #[serde(default = "default_speech_volume")]
+    speech_volume: u8,
     radio_url: String,
     phrases: Vec<SpeechPhrase>,
+}
+
+fn default_speech_volume() -> u8 {
+    PLAYBACK_SPEECH_VOLUME_DEFAULT
 }
 
 impl PlaybackSettings {
     fn defaults() -> Self {
         Self {
             volume: PLAYBACK_VOLUME_DEFAULT,
+            speech_volume: PLAYBACK_SPEECH_VOLUME_DEFAULT,
             radio_url: PLAYBACK_RADIO_URL_DEFAULT.to_owned(),
             phrases: default_phrases(),
         }
@@ -369,6 +379,7 @@ impl PlaybackSettings {
 
     fn valid(&self) -> bool {
         self.volume <= PLAYBACK_VOLUME_MAX
+            && self.speech_volume <= PLAYBACK_VOLUME_MAX
             && normalize_radio_url(&self.radio_url).is_ok_and(|url| url == self.radio_url)
             && self.phrases.len() <= PLAYBACK_PHRASE_MAX_COUNT
             && self.phrases.iter().enumerate().all(|(index, phrase)| {
@@ -383,6 +394,7 @@ impl PlaybackSettings {
 
 struct PlaybackRuntime {
     volume: u8,
+    speech_volume: u8,
     radio_url: String,
     phrases: Vec<SpeechPhrase>,
     active: PlaybackMode,
@@ -399,6 +411,7 @@ impl PlaybackRuntime {
     fn from_settings(settings: PlaybackSettings) -> Self {
         Self {
             volume: settings.volume,
+            speech_volume: settings.speech_volume,
             radio_url: settings.radio_url,
             phrases: settings.phrases,
             active: PlaybackMode::Idle,
@@ -411,6 +424,7 @@ impl PlaybackRuntime {
     fn settings(&self) -> PlaybackSettings {
         PlaybackSettings {
             volume: self.volume,
+            speech_volume: self.speech_volume,
             radio_url: self.radio_url.clone(),
             phrases: self.phrases.clone(),
         }
@@ -419,6 +433,7 @@ impl PlaybackRuntime {
     fn status(&self) -> PlaybackStatus {
         PlaybackStatus {
             volume: self.volume,
+            speech_volume: self.speech_volume,
             radio_url: self.radio_url.clone(),
             active: self.active,
             active_speech: self.active_speech.clone(),
@@ -784,10 +799,20 @@ impl Audio {
         }
     }
 
-    /// Sets the software playback volume for radio and speech. The MAX98357A
-    /// has no ALSA mixer, so the same value scales every PCM chunk on its way
-    /// to `aplay`; a change is heard on the next chunk of an active stream.
+    /// Sets the software radio playback volume. The MAX98357A has no ALSA
+    /// mixer, so this value scales every decoded PCM chunk on its way to
+    /// `aplay`; a change is heard on the next chunk of an active stream.
     pub fn set_volume(&self, volume: u8) -> Result<AudioStatus, AudioError> {
+        self.set_playback_volume(volume, false)
+    }
+
+    /// Sets the software speech playback volume independently of the radio
+    /// level because synthesized speech is much quieter than a radio stream.
+    pub fn set_speech_volume(&self, volume: u8) -> Result<AudioStatus, AudioError> {
+        self.set_playback_volume(volume, true)
+    }
+
+    fn set_playback_volume(&self, volume: u8, speech: bool) -> Result<AudioStatus, AudioError> {
         let mut status = write_status(&self.inner.status);
         if !status.enabled {
             return Err(AudioError::Disabled);
@@ -798,14 +823,22 @@ impl Audio {
             )));
         }
         let mut settings = status.playback.settings();
-        settings.volume = volume;
+        if speech {
+            settings.speech_volume = volume;
+        } else {
+            settings.volume = volume;
+        }
         let Some(directory) = &self.inner.directory else {
             return Err(AudioError::Unavailable("audio is disabled".to_owned()));
         };
         persist_playback(directory, &settings).map_err(|error| {
             AudioError::Unavailable(format!("cannot save playback settings: {error}"))
         })?;
-        status.playback.volume = volume;
+        if speech {
+            status.playback.speech_volume = volume;
+        } else {
+            status.playback.volume = volume;
+        }
         drop(status);
         Ok(self.status())
     }
@@ -1878,7 +1911,10 @@ async fn run_speech(
 ) -> Result<(), String> {
     for chunk in pcm.chunks(PLAYBACK_CHUNK_BYTES) {
         let mut buffer = chunk.to_vec();
-        scale_pcm(&mut buffer, read_status(&inner.status).playback.volume);
+        scale_pcm(
+            &mut buffer,
+            read_status(&inner.status).playback.speech_volume,
+        );
         if let Err(error) = stdin.write_all(&buffer).await {
             drop(stdin);
             return Err(match finish_aplay(sink).await {
@@ -3801,13 +3837,25 @@ mod tests {
         let audio = test_audio(root.clone());
         let defaults = audio.status().playback;
         assert_eq!(defaults.volume, PLAYBACK_VOLUME_DEFAULT);
+        assert_eq!(defaults.speech_volume, PLAYBACK_SPEECH_VOLUME_DEFAULT);
         assert_eq!(defaults.radio_url, PLAYBACK_RADIO_URL_DEFAULT);
         assert_eq!(defaults.phrases.len(), 3);
         assert_eq!(defaults.phrases[0].text, "Доброе утро");
 
         let status = audio.set_volume(75).expect("volume");
         assert_eq!(status.playback.volume, 75);
+        assert_eq!(
+            status.playback.speech_volume,
+            PLAYBACK_SPEECH_VOLUME_DEFAULT
+        );
+        let status = audio.set_speech_volume(90).expect("speech volume");
+        assert_eq!(status.playback.volume, 75);
+        assert_eq!(status.playback.speech_volume, 90);
         assert!(matches!(audio.set_volume(101), Err(AudioError::Invalid(_))));
+        assert!(matches!(
+            audio.set_speech_volume(101),
+            Err(AudioError::Invalid(_))
+        ));
 
         let status = audio.add_phrase("  Проверка связи  ").expect("phrase");
         let phrase = status.playback.phrases.last().expect("new phrase").clone();
@@ -3830,8 +3878,22 @@ mod tests {
 
         let loaded = load_playback(Some(&root));
         assert_eq!(loaded.volume, 75);
+        assert_eq!(loaded.speech_volume, 90);
         assert_eq!(loaded.radio_url, PLAYBACK_RADIO_URL_DEFAULT);
         assert_eq!(loaded.phrases.len(), 3);
+
+        // Older settings files predate the separate speech volume; they keep
+        // their radio level and pick up the speech default.
+        std::fs::write(
+            root.join(PLAYBACK_FILE),
+            format!(
+                "{{\"volume\":42,\"radioUrl\":\"{PLAYBACK_RADIO_URL_DEFAULT}\",\"phrases\":[]}}"
+            ),
+        )
+        .expect("legacy settings");
+        let legacy = load_playback(Some(&root));
+        assert_eq!(legacy.volume, 42);
+        assert_eq!(legacy.speech_volume, PLAYBACK_SPEECH_VOLUME_DEFAULT);
 
         std::fs::write(root.join(PLAYBACK_FILE), b"{\"volume\":200}").expect("corrupt");
         assert_eq!(load_playback(Some(&root)).volume, PLAYBACK_VOLUME_DEFAULT);
@@ -3961,7 +4023,8 @@ mod tests {
             &format!("cat > '{}'", output.display()),
         );
         let audio = test_audio_with(root.clone(), speech, "unused-mpg123".to_owned(), aplay);
-        audio.set_volume(50).expect("volume");
+        audio.set_volume(100).expect("radio volume");
+        audio.set_speech_volume(50).expect("speech volume");
         let id = audio.status().playback.phrases[2].id.clone();
         let status = audio.speak_phrase(&id).await.expect("speak");
         assert_eq!(status.playback.active, PlaybackMode::Speech);

@@ -243,8 +243,9 @@ Without it the service reports `disabled` on the Settings card and never starts
 `arecord`. The rate, VAD gate, clip cap and playback defaults come from
 `robot.toml [audio]` and need a rebuild to change. Playback command overrides
 (`aplay_command`, `mpg123_command`, `speech_command`) default to the binaries
-on `PATH`. Runtime gain, VAD, volume, the radio URL and the speech phrase list
-are saved under the recordings directory and survive a restart. Noise logs use the same capture task and are
+on `PATH`. Runtime gain, VAD, radio volume, speech volume, the radio URL and
+the speech phrase list are saved under the recordings directory and survive a
+restart. Noise logs use the same capture task and are
 written to `/var/lib/xbot/recordings/noise`: one CSV row per second, stamped
 with the Pi's local time, plus short WAV clips for loud events, capped at 12
 hours. The event threshold comes from `robot.toml [audio] noise_event_*` and

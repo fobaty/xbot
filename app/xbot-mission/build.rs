@@ -250,6 +250,14 @@ fn main() {
     output.push_str(&format!(
         "pub const AUDIO_PLAYBACK_VOLUME: u8 = {playback_volume}u8;\n"
     ));
+    let speech_volume = integer("audio", "speech_volume");
+    assert!(
+        speech_volume <= 100,
+        "robot.toml: [audio] speech_volume is above 100"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_PLAYBACK_SPEECH_VOLUME: u8 = {speech_volume}u8;\n"
+    ));
     let speech_rate = integer("audio", "speech_rate_wpm");
     assert!(
         (80..=450).contains(&speech_rate),
