@@ -111,10 +111,28 @@ struct ProfileRow {
     last_used: Option<i64>,
 }
 
+/// Signal sample for one radio path.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkSignal {
+    pub rssi_dbm: i16,
+    pub signal_percent: u8,
+}
+
+impl LinkSignal {
+    fn from_rssi(rssi_dbm: i16) -> Self {
+        Self {
+            rssi_dbm,
+            signal_percent: signal_percent(rssi_dbm),
+        }
+    }
+}
+
 /// Signal of the radio path between the Pi and the controlling browser. In
 /// access-point mode this is the requesting client's own RSSI; in station mode
 /// it is the Pi uplink, because the client's link to the router is not visible
-/// from this side.
+/// from this side. `uplink` always carries the Pi↔router station link when one
+/// exists, so the page can show it beside a control path that uses the AP.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClientLink {
@@ -122,6 +140,7 @@ pub struct ClientLink {
     pub scope: &'static str,
     pub rssi_dbm: i16,
     pub signal_percent: u8,
+    pub uplink: Option<LinkSignal>,
 }
 
 pub async fn snapshot() -> NetworkSnapshot {
@@ -163,30 +182,35 @@ pub async fn snapshot() -> NetworkSnapshot {
     }
 }
 
-/// Best-effort Wi-Fi signal for the browser that owns `ip`. Returns `None` when
+/// Best-effort Wi-Fi signals for the browser that owns `ip`. Returns `None` when
 /// the Pi is not on Wi-Fi or the driver does not expose per-station data; the
-/// page then falls back to its own round-trip measurement.
+/// signal chips hide while WEB keeps its own round-trip measurement.
 pub async fn client_link(ip: IpAddr) -> Option<ClientLink> {
+    let uplink_rssi = link_signal().await;
+    let uplink = uplink_rssi.map(LinkSignal::from_rssi);
     // A client associated with the access point is measured on the AP
     // interface, which is `uap0` whenever the radio can serve both roles.
     if let Some(interface) = ap_interface().await {
         if let Some(mac) = neighbor_mac(ip, &interface).await {
             if let Some(rssi_dbm) = station_signal(&mac, &interface).await {
+                let signal = LinkSignal::from_rssi(rssi_dbm);
                 return Some(ClientLink {
                     scope: "client",
-                    rssi_dbm,
-                    signal_percent: signal_percent(rssi_dbm),
+                    rssi_dbm: signal.rssi_dbm,
+                    signal_percent: signal.signal_percent,
+                    uplink,
                 });
             }
         }
     }
     // Otherwise this browser reached the Pi over the station uplink; its own
     // link to the router is not visible from this side.
-    let rssi_dbm = link_signal().await?;
+    let signal = uplink?;
     Some(ClientLink {
         scope: "uplink",
-        rssi_dbm,
-        signal_percent: signal_percent(rssi_dbm),
+        rssi_dbm: signal.rssi_dbm,
+        signal_percent: signal.signal_percent,
+        uplink: Some(signal),
     })
 }
 

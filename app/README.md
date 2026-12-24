@@ -135,6 +135,12 @@ touches the mission link.
   confirms `IDLE`; leaving it asserted would cancel any console or radio
   authority on every frame. Neither button is the emergency stop: disconnecting
   the pack remains that path.
+- The header has one status chip for the firmware state, arm authority and
+  sleep mode; `IDLE` already means disarmed, so only armed and sleep states add a
+  label. The `RADIO` chip hides while the XR1 is absent, the Wi-Fi feedback is
+  split into `ROUTER` (Pi↔router station uplink), `AP` (access point↔this
+  browser when control uses that channel) and `WEB` (browser↔Pi round-trip
+  latency).
 - The Drive card shows the attitude horizon and the compass rose side by side,
   with the drive stick below them. The left and right wheel speeds are drawn as
   top-view tire gauges beside the stick: the accent tread lug translates against

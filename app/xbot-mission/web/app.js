@@ -45,13 +45,13 @@ const ui = {
   settingsView: el("settings-view"),
   robotName: el("robot-name"),
   version: el("version"),
-  stateChip: el("state-chip"),
+  statusChip: el("status-chip"),
   linkChip: el("link-chip"),
   mbChip: el("mb-chip"),
   radioChip: el("radio-chip"),
+  routerChip: el("router-chip"),
+  apChip: el("ap-chip"),
   webChip: el("web-chip"),
-  armChip: el("arm-chip"),
-  sleepChip: el("sleep-chip"),
   sleep: el("sleep"),
   recChip: el("rec-chip"),
   packVoltage: el("pack-voltage"),
@@ -1419,8 +1419,6 @@ function render() {
   const wheelScale = `full scale ±${limits.wheelSpeedLimitRpm.toFixed(0)} rpm`;
   ui.wheelLGauge.title = `Left wheel speed; ${wheelScale}`;
   ui.wheelRGauge.title = `Right wheel speed; ${wheelScale}`;
-  ui.stateChip.textContent = telemetry ? telemetry.stateName : "NO TELEM";
-  ui.stateChip.className = "chip " + stateClass(telemetry, stale);
 
   // HUB carries both the Pico mission link and the TELEMETRY age: the age only
   // exists when a frame arrived, so one chip avoids a second green light for
@@ -1456,32 +1454,46 @@ function render() {
       ? `P ${signed(telemetry.pitchDeg, 1)}° · R ${signed(telemetry.rollDeg, 1)}°`
       : "--";
 
+  const sleep = snapshot.sleep || { requested: false, active: false, confirmedAgeMs: null };
+  const sleepAge =
+    sleep.confirmedAgeMs == null ? null : sleep.confirmedAgeMs + snapshotDrift();
+  ui.sleep.textContent = sleep.active ? "Wake" : "Sleep";
+
+  // One status chip carries the firmware state, arm authority and sleep mode.
+  // IDLE already means disarmed, so only armed and sleep need a label of their
+  // own instead of a second chip repeating the same condition.
   const armed = control.armed || (telemetry && telemetry.authority.mission);
   const otherAuthority = telemetry
     ? [telemetry.authority.console ? "CONSOLE" : "", telemetry.authority.radio ? "RADIO" : ""]
         .filter(Boolean)
         .join("+")
     : "";
-  ui.armChip.textContent = armed
-    ? "MISSION ARMED"
-    : otherAuthority
-      ? `ARMED: ${otherAuthority}`
-      : control.armRequested
-        ? "ARMING…"
-        : "DISARMED";
-  ui.armChip.className =
-    "chip " + (armed || otherAuthority ? "warn" : control.armRequested ? "warn" : "");
-
-  const sleep = snapshot.sleep || { requested: false, active: false, confirmedAgeMs: null };
-  const sleepAge =
-    sleep.confirmedAgeMs == null ? null : sleep.confirmedAgeMs + snapshotDrift();
-  ui.sleepChip.hidden = !sleep.active && !sleep.requested;
-  ui.sleepChip.textContent = sleep.active ? "SLEEP" : sleep.requested ? "SLEEP…" : "";
-  ui.sleepChip.className = "chip " + (sleep.active || sleep.requested ? "warn" : "");
-  ui.sleepChip.title = sleep.active
-    ? `Pico confirmed sleep ${sleepAge == null ? "?" : sleepAge} ms ago: LED dark, arm authority released`
-    : "Waiting for the Pico to confirm sleep";
-  ui.sleep.textContent = sleep.active ? "Wake" : "Sleep";
+  const stateLabel = telemetry
+    ? `Firmware state ${telemetry.stateName}${stale ? " (stale)" : ""}`
+    : "No telemetry";
+  if (sleep.active || sleep.requested) {
+    ui.statusChip.textContent = sleep.active ? "SLEEP" : "SLEEP…";
+    ui.statusChip.className = "chip warn";
+    ui.statusChip.title = sleep.active
+      ? `Pico confirmed sleep ${sleepAge == null ? "?" : sleepAge} ms ago: LED dark, arm authority released`
+      : "Waiting for the Pico to confirm sleep";
+  } else if (armed) {
+    ui.statusChip.textContent = "MISSION ARMED";
+    ui.statusChip.className = "chip warn";
+    ui.statusChip.title = `${stateLabel}; armed by mission authority`;
+  } else if (otherAuthority) {
+    ui.statusChip.textContent = `ARMED: ${otherAuthority}`;
+    ui.statusChip.className = "chip warn";
+    ui.statusChip.title = `${stateLabel}; armed by ${otherAuthority}`;
+  } else if (control.armRequested) {
+    ui.statusChip.textContent = "ARMING…";
+    ui.statusChip.className = "chip warn";
+    ui.statusChip.title = `${stateLabel}; mission arm requested`;
+  } else {
+    ui.statusChip.textContent = telemetry ? telemetry.stateName : "NO TELEM";
+    ui.statusChip.className = "chip " + stateClass(telemetry, stale);
+    ui.statusChip.title = `${stateLabel}; disarmed`;
+  }
 
   if (telemetry) {
     ui.forward.textContent = telemetry.forwardSpeedMps.toFixed(2) + " m/s";
@@ -2674,12 +2686,13 @@ function renderLinkChips(detail, detailFresh, limits) {
   const radio = snapshot.radio;
   const channels = snapshot.radioChannels;
   // No bytes since boot means the receiver is not wired, not that the radio
-  // link is failing: keep the chip neutral so a deliberately removed XR1 does
-  // not read as a fault.
+  // link is failing: hide the chip when the module is absent instead of
+  // leaving a neutral RADIO OFF badge in the header.
   const radioAbsent =
     channels != null && !channels.present && channels.lastRxAgeMs == null;
+  ui.radioChip.hidden = radioAbsent;
   if (radioAbsent) {
-    ui.radioChip.textContent = "RADIO OFF";
+    ui.radioChip.textContent = "RADIO";
     ui.radioChip.className = "chip";
     ui.radioChip.title = "XR1 not connected: no CRSF bytes since boot";
   } else if (!radio) {
@@ -2699,19 +2712,41 @@ function renderLinkChips(detail, detailFresh, limits) {
       `sample ${radio.ageMs} ms old`;
   }
 
+  // The router uplink and the access-point client link are separate paths: the
+  // router chip shows the Pi's station link, the AP chip shows this browser's
+  // association with the Pi access point when control travels over it.
+  const uplink = clientSignal && clientSignal.uplink ? clientSignal.uplink : null;
+  ui.routerChip.hidden = !uplink;
+  if (uplink) {
+    ui.routerChip.textContent = `ROUTER ${uplink.signalPercent}%`;
+    ui.routerChip.className = "chip " + linkQualityClass(uplink.signalPercent);
+    ui.routerChip.title = `Raspberry Pi ↔ router Wi-Fi uplink: ${uplink.rssiDbm} dBm`;
+  } else {
+    ui.routerChip.textContent = "ROUTER";
+    ui.routerChip.className = "chip";
+  }
+
+  const apClient = clientSignal && clientSignal.scope === "client" ? clientSignal : null;
+  ui.apChip.hidden = !apClient;
+  if (apClient) {
+    ui.apChip.textContent = `AP ${apClient.signalPercent}%`;
+    ui.apChip.className = "chip " + linkQualityClass(apClient.signalPercent);
+    ui.apChip.title = `Access point ↔ this browser: ${apClient.rssiDbm} dBm`;
+  } else {
+    ui.apChip.textContent = "AP";
+    ui.apChip.className = "chip";
+  }
+
+  // WEB is the measured browser↔Pi round trip, independent of the Wi-Fi
+  // signal chips above.
   if (serverLost) {
     ui.webChip.textContent = "WEB LOST";
     ui.webChip.className = "chip bad";
     ui.webChip.title = "The Raspberry Pi no longer answers this browser";
-  } else if (clientSignal) {
-    const scope = clientSignal.scope === "client" ? "this client" : "Wi-Fi uplink";
-    ui.webChip.textContent = `WEB ${clientSignal.signalPercent}%`;
-    ui.webChip.className = "chip " + linkQualityClass(clientSignal.signalPercent);
-    ui.webChip.title = `${clientSignal.rssiDbm} dBm · ${scope}`;
   } else if (clientRttMs != null) {
     ui.webChip.textContent = `WEB ${Math.round(clientRttMs)} ms`;
     ui.webChip.className = "chip " + latencyClass(clientRttMs);
-    ui.webChip.title = "Round-trip time to the Raspberry Pi; iOS Safari does not expose Wi-Fi RSSI to a page";
+    ui.webChip.title = "Round-trip time between the Raspberry Pi and this browser";
   } else {
     ui.webChip.textContent = "WEB --";
     ui.webChip.className = "chip";
@@ -2734,7 +2769,7 @@ async function refreshClientLink() {
     clientSignal = await api("/api/client-link");
   } catch (error) {
     // A missing signal endpoint or an unsupported driver is not a control
-    // fault; the chip falls back to the measured round-trip time.
+    // fault; the signal chips hide and WEB keeps the measured round-trip time.
     if (error.message !== "unauthorized") clientSignal = null;
   }
 }

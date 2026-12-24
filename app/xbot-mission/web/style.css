@@ -139,9 +139,9 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
   .top-actions { grid-column: 3; grid-row: 1; }
 }
 
-/* Six pills of 123 px are the narrowest row that still shows "MISSION ARMED"
-   whole; under that the row becomes two even rows of three instead of
-   ellipsising a status label. */
+/* Pills narrower than about 123 px would ellipsise "MISSION ARMED"; under that
+   width the row becomes two even rows of three instead of clipping a status
+   label. */
 @media (max-width: 811px) {
   .chips {
     grid-auto-flow: row;

@@ -28,13 +28,13 @@
         <span id="rec-chip" class="chip" hidden>REC</span>
       </div>
       <div class="chips">
-        <span id="state-chip" class="chip">--</span>
+        <span id="status-chip" class="chip" title="Firmware state, arm authority and sleep mode">--</span>
         <span id="link-chip" class="chip" title="Raspberry Pi ↔ Pico mission UART; the Pico is the hub between the Pi, the STM32 and the radio. The number is the age of the last TELEMETRY frame">HUB</span>
         <span id="mb-chip" class="chip" title="Pico ↔ STM32 motor mainboard feedback">MOTOR</span>
-        <span id="radio-chip" class="chip" title="Radio transmitter ↔ XR1 receiver, via CRSF">RADIO</span>
-        <span id="web-chip" class="chip" title="Raspberry Pi ↔ this browser">WEB</span>
-        <span id="arm-chip" class="chip">DISARMED</span>
-        <span id="sleep-chip" class="chip" hidden>SLEEP</span>
+        <span id="radio-chip" class="chip" title="Radio transmitter ↔ XR1 receiver, via CRSF" hidden>RADIO</span>
+        <span id="router-chip" class="chip" title="Raspberry Pi ↔ router Wi-Fi station uplink" hidden>ROUTER</span>
+        <span id="ap-chip" class="chip" title="Access point ↔ this browser" hidden>AP</span>
+        <span id="web-chip" class="chip" title="Round-trip time between the Raspberry Pi and this browser">WEB</span>
       </div>
       <span class="pack" title="Pack voltage and current from the BQ34Z100-G1 gauge; the voltage warn and stop limits come from robot.toml">
         <span class="pack-cell voltage" title="Pack voltage">
