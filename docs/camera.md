@@ -162,9 +162,13 @@ one. A disabled camera returns `503` on action routes while status still reports
 ## 7. Dashboard and Settings
 
 The Drive view places the Camera card beside the joystick, replacing the
-Navigation card in the top row: activate/stop and snapshot buttons at the top,
-live MJPEG image, ToF overlay, last-snapshot link, orientation, advisory state,
-stream detail and error text. Navigation follows the sensor cards. The
+Navigation card in the top row: activate/stop, snapshot buttons and an
+auto-activate checkbox at the top, live MJPEG image, ToF overlay,
+last-snapshot link, orientation, advisory state, stream detail and error text.
+The browser-local auto-activate checkbox (off by default) starts the stream
+automatically whenever the card is expanded on the Drive view; a manual stop
+stays stopped until the card, checkbox or view is toggled again. Navigation
+follows the sensor cards. The
 Settings view has a Camera snapshots & ToF card: status, format, stream state,
 orientation row and rotate button, the event-snapshot opt-in checkbox,
 advisory, storage directory, refresh, snapshot button and the snapshot/event

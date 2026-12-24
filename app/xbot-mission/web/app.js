@@ -19,6 +19,7 @@ const KEYBOARD_STEER_LIMIT = 0.6;
 const RADIO_STALE_MS = 3000;
 const CLIENT_LINK_POLL_MS = 5000;
 const COLLAPSED_CARDS_KEY = "xbot.mission.collapsedCards";
+const CAMERA_AUTO_ACTIVATE_KEY = "xbot.mission.cameraAutoActivate";
 // Legacy browser-local keys; migrated to the mission computer once and removed.
 const LEGACY_TOF_OVERLAY_KEY = "xbot.mission.tofOverlay";
 const LEGACY_TOF_FILTER_KEY = "xbot.mission.tofFilter";
@@ -329,6 +330,7 @@ const ui = {
   cameraStream: el("camera-stream"),
   cameraPlaceholder: el("camera-placeholder"),
   cameraToggle: el("camera-toggle"),
+  cameraAutoActivate: el("camera-auto-activate"),
   cameraSnapshot: el("camera-snapshot"),
   cameraRotation: el("camera-rotation"),
   cameraLastSnapshot: el("camera-last-snapshot"),
@@ -449,6 +451,10 @@ let cameraRotationBusy = false;
 let cameraSnapshotBusy = false;
 let cameraEventsBusy = false;
 let cameraPreviewActive = false;
+let cameraAutoActivate = loadCameraAutoActivate();
+// One automatic activation per open-card session; manual stop or error stays put
+// until the card or checkbox is toggled again.
+let cameraAutoArmed = true;
 let cameraSnapshotsInFlight = null;
 let cameraSnapshotsAgain = false;
 let cameraSnapshotsAt = 0;
@@ -678,6 +684,7 @@ function showView(view) {
   ui.settings.classList.toggle("to-drive", settings);
   if (settings) {
     stopCameraPreview(false);
+    maybeAutoActivateCamera();
     cameraSnapshotsAt = 0;
     controlActive = false;
     resetStick();
@@ -716,6 +723,7 @@ function showLogin(message) {
   cameraTimer = null;
   window.clearTimeout(tofSaveTimer);
   tofSaveTimer = null;
+  cameraAutoArmed = true;
   clearInterval(clientLinkTimer);
   clientLinkTimer = null;
   clientSignal = null;
@@ -4526,6 +4534,24 @@ function loadCollapsedCards() {
   }
 }
 
+function loadCameraAutoActivate() {
+  try {
+    return localStorage.getItem(CAMERA_AUTO_ACTIVATE_KEY) === "1";
+  } catch (_) {
+    return false;
+  }
+}
+
+function storeCameraAutoActivate(enabled) {
+  try {
+    if (enabled) localStorage.setItem(CAMERA_AUTO_ACTIVATE_KEY, "1");
+    else localStorage.removeItem(CAMERA_AUTO_ACTIVATE_KEY);
+  } catch (_) {
+    // Storage can be unavailable in private mode; the checkbox still works
+    // for this page session.
+  }
+}
+
 function storeCollapsedCards(collapsed) {
   try {
     localStorage.setItem(COLLAPSED_CARDS_KEY, JSON.stringify([...collapsed]));
@@ -4575,6 +4601,7 @@ function setupCollapsibleCards() {
       else collapsed.delete(key);
       storeCollapsedCards(collapsed);
       if (!next) redrawExpandedCard();
+      maybeAutoActivateCamera();
     };
     button.addEventListener("click", () => {
       setCollapsed(!card.classList.contains("collapsed"));
@@ -4881,6 +4908,7 @@ function bindEvents() {
       releaseBenchMotor({ forceOff: true });
       resetStick();
       stopCameraPreview(false);
+      maybeAutoActivateCamera();
     } else {
       redrawCanvases();
       refreshCamera();
@@ -4922,6 +4950,13 @@ function bindEvents() {
   }
   ui.audioRecord.addEventListener("click", recordClip);
   ui.cameraToggle.addEventListener("click", toggleCamera);
+  ui.cameraAutoActivate.checked = cameraAutoActivate;
+  ui.cameraAutoActivate.addEventListener("change", () => {
+    cameraAutoActivate = ui.cameraAutoActivate.checked;
+    storeCameraAutoActivate(cameraAutoActivate);
+    cameraAutoArmed = true;
+    maybeAutoActivateCamera();
+  });
   ui.cameraSnapshot.addEventListener("click", takeCameraSnapshot);
   ui.cameraSettingsSnapshot.addEventListener("click", takeCameraSnapshot);
   ui.cameraSettingsRotate.addEventListener("click", flipCameraRotation);
@@ -5878,28 +5913,71 @@ function renderCamera(data) {
   ) {
     refreshCameraSnapshots();
   }
+  maybeAutoActivateCamera();
+}
+
+function cameraAutoConditionOpen() {
+  if (!loggedIn || !cameraAutoActivate) return false;
+  if (settingsVisible()) return false;
+  if (document.visibilityState !== "visible") return false;
+  const card = ui.cameraToggle.closest(".card");
+  return Boolean(card) && !card.classList.contains("collapsed");
+}
+
+function maybeAutoActivateCamera() {
+  if (!cameraAutoConditionOpen()) {
+    cameraAutoArmed = true;
+    return;
+  }
+  if (!cameraAutoArmed || !cameraData || cameraBusy) return;
+  if (!cameraData.enabled) return;
+  cameraAutoArmed = false;
+  if (!cameraData.activated && cameraData.state === "idle") {
+    startCamera(true);
+  }
+}
+
+async function startCamera(auto = false) {
+  if (!loggedIn || cameraBusy) return;
+  cameraBusy = true;
+  if (cameraData) renderCamera(cameraData);
+  ui.cameraActionStatus.textContent = "starting…";
+  ui.cameraActionStatus.className = "muted small warn-text";
+  try {
+    const data = await api("/api/camera/start", { method: "POST" });
+    cameraData = data;
+    startCameraPreview();
+    renderCamera(data);
+    ui.cameraActionStatus.textContent = auto ? "camera auto-activated" : "camera activated";
+    ui.cameraActionStatus.className = "muted small good-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.cameraActionStatus.textContent = error.message;
+      ui.cameraActionStatus.className = "muted small bad-text";
+    }
+  } finally {
+    cameraBusy = false;
+    if (cameraData) renderCamera(cameraData);
+  }
 }
 
 async function toggleCamera() {
   if (!loggedIn || cameraBusy) return;
+  if (!cameraPreviewActive) {
+    await startCamera(false);
+    return;
+  }
   cameraBusy = true;
   if (cameraData) renderCamera(cameraData);
-  ui.cameraActionStatus.textContent = cameraPreviewActive ? "stopping…" : "starting…";
+  ui.cameraActionStatus.textContent = "stopping…";
   ui.cameraActionStatus.className = "muted small warn-text";
   try {
-    if (cameraPreviewActive) {
-      const data = await api("/api/camera/stop", { method: "POST" });
-      stopCameraPreview(false);
-      renderCamera(data);
-      ui.cameraActionStatus.textContent = "camera stopped";
-      ui.cameraActionStatus.className = "muted small";
-    } else {
-      const data = await api("/api/camera/start", { method: "POST" });
-      startCameraPreview();
-      renderCamera(data);
-      ui.cameraActionStatus.textContent = "camera activated";
-      ui.cameraActionStatus.className = "muted small good-text";
-    }
+    const data = await api("/api/camera/stop", { method: "POST" });
+    stopCameraPreview(false);
+    cameraData = data;
+    renderCamera(data);
+    ui.cameraActionStatus.textContent = "camera stopped";
+    ui.cameraActionStatus.className = "muted small";
   } catch (error) {
     if (error.message !== "unauthorized") {
       ui.cameraActionStatus.textContent = error.message;

@@ -162,7 +162,9 @@ touches the mission link.
   bounded zero-command equilibrium hold offset is ephemeral in the Pico and is
   not included in `/api/state` yet.
 - The Drive **Camera & ToF** card lazily activates the MJPEG stream and manual
-  snapshot; the Settings Camera snapshots & ToF card holds rotation, the
+  snapshot, with an optional browser-local auto-activate checkbox that starts
+  the stream while the card is expanded on the Drive view; the Settings Camera
+  snapshots & ToF card holds rotation, the
   event-snapshot opt-in, storage and the snapshot library. A reload, Settings
   visit or brief hidden tab releases the viewer and reattaches while the backend
   stream remains active; stop, logout and the idle timeout kill capture. Details
