@@ -24,7 +24,7 @@ disconnect within reach for bench work.
 | `drive_tilt_limit_deg` | `10.0` |
 | `speed_limit` | `0.5` |
 | `arm_tilt_limit_deg` | `5.0` |
-| `pitch_trim_deg` | `0.81` (coarse manual baseline; auto-home refines it every arm) |
+| `pitch_trim_deg` | `0.81` (coarse manual baseline; auto-home refines it after a centred hold on each armed session) |
 | ToF movement gate | disabled (`[tof] enabled = false`) |
 
 The six gains, the 60 rpm speed limit, the 5° arm window and the coarse home
@@ -34,15 +34,16 @@ is needed. The image verified on 2026-12-22 for this working point was
 `firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw`,
 sha256 `f32f51260b17f26f1555df5576ccc9fdfdbb76bb5e551e9c205436d14f41854e`,
 flashed over SWD with write and verify success. Later firmware commits
-(`9f80d92`, `9adc6dd`) changed the image (sleep ToF parking and a clippy fix);
-rebuild from the current tree and record the new hash before treating it as
-verified on hardware. The mission service in the current tree is version
-`0.1.56` with `limits.driveSpeedLimitRpm = 60.0` and
-`limits.commandTimeoutMs = 250`; read `/api/state` for the actually deployed
-version. Automatic home capture after ARM is enabled in this
-image; it keeps only low-correction passes and rejects a
-window whose sample standard deviation exceeds 3.0°, so an oscillation cannot
-overwrite the baseline with a spurious trim.
+changed the image and auto-home was reworked on 2026-12-24: the current flashed
+image built from `0cdf19d` has sha256
+`62489b5837499233612f873a9962ae68054a75da3f593956decddca2bb6c800b`, was flashed
+and verified over SWD on 2026-12-24, and is covered by the equilibrium-hold
+sections below. The earlier low-correction 3.0° guard described in the older
+capture history below no longer applies; the current auto-home rule is the 4 s
+window with 4.0° spread and 10 rpm mean-speed gates plus the retry budget. The
+mission service in the current tree and on the robot is version `0.1.57`
+(confirmed by `/api/state` in the 2026-12-24 recordings) with
+`limits.driveSpeedLimitRpm = 60.0` and `limits.commandTimeoutMs = 250`.
 
 Bench result after fixing this point: the operator reports stable driving on
 smooth linoleum/laminate. In the capture with these gains, full-stick forward
@@ -57,9 +58,10 @@ approved yet.
 | State | Owner and storage | Survives | Notes |
 |---|---|---|---|
 | Gains, limits, `arm_tilt_limit_deg = 5.0`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; an image built from `robot.toml` at `e3f39ad` has these values. |
-| Per-session home trim | Pico RAM only; auto-home applies at most once per accepted ARM after a centred-stick hold | Does not persist by design | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (the verified ride captured `−0.75°`). This adapts to floor slope and stance, which a fixed trim cannot. |
+| Per-session home trim | Pico RAM only; auto-home applies at most once per accepted ARM after a centred-stick hold (up to three attempts per continuous hold, budget reset on stick deflection) | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (verified captures: `−0.75°`, `−0.20°`, `+0.29°`). This adapts to floor slope and stance, which a fixed trim cannot. |
+| Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 4 s speed window, 2 rpm deadband, `0.01°/rpm-s`, at most `0.2°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends or a capture changes the home trim | Paused (offset held) during commands/captures/stale feedback; not exposed in `/api/state` yet. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
-| Mission service | `/usr/local/bin/xbot-mission` (source `0.1.57`, deployed `0.1.56`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `driveSpeedLimitRpm = 60.0` and `commandTimeoutMs = 250` were confirmed from `/api/state`; the mission code has changed since `2e7cb79`, so check `server.version` after deploy. |
+| Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.57`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250` and `server.version = 0.1.57` were confirmed from `/api/state` in the 2026-12-24 recordings. |
 | Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
 | Runtime `TUNE` | Pico RAM only | Not persistent by design | Live `/api/state` confirmed `bench.tune = null`; no experiment depends on it. |
 
@@ -274,7 +276,7 @@ never reflash or deploy while armed.
    ```
 
    Expected for the fixed working point: `IDLE`, `armed False`, `bench.tune`
-   empty, limit `60.0`, version `0.1.56`, `commandTimeoutMs = 250`,
+   empty, limit `60.0`, version `0.1.57`, `commandTimeoutMs = 250`,
    `home.baselineTrimDeg = 0.81`,
    `imuCalibration.profileSaved = true`, and no active fault.
 
@@ -438,11 +440,11 @@ The following build (`0cdf19d`) adds two changes:
   trim offset while balancing with centred sticks and fresh IMU/feedback. It
   averages wheel speed over a 4 s window, ignores drift below `2 rpm`, moves
   the offset by `-0.01°/rpm-s` (at most `0.2°` per window, bounded to `±3°`
-  from the home trim), freezes on any command/capture/stale feedback, and
-  resets when `BALANCE` ends. The offset is applied only to the controller
-  angle, never to the stored home trim or tilt guard, and does not restore
-  `speed_ki`. Unit tests cover the window average, deadband, step bound, clamp
-  and reset.
+  from the home trim), pauses the window while keeping the offset on any
+  command/capture/stale feedback, and resets when `BALANCE` ends or the home
+  trim changes. The offset is applied only to the controller angle, never to
+  the stored home trim or tilt guard, and does not restore `speed_ki`. Unit
+  tests cover the window average, deadband, step bound, clamp and reset.
 
 The image was built with sha256
 `62489b5837499233612f873a9962ae68054a75da3f593956decddca2bb6c800b`, flashed

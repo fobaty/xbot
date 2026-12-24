@@ -61,11 +61,12 @@ rejects the old 31-byte one; `v0.1.8` clears that rejection once frames decode
 again instead of keeping the prompt on screen.
 
 `main` is ahead of that frozen pair. It adds the SWD and mainboard diagnostics in
-the mission service (source 0.1.57; deployed 0.1.56), the forward ToF assist described in section T,
-the motion indicator in section L, a bounded I2C access in the BNO055 task with
-boot-time bus recovery and a persistent 22-byte calibration profile restored
-across resets, the read-only BQ34Z100-G1 pack gauge in section B, the unified
-mission journal with gauge history, the
+the mission service (source and deployed `0.1.57`), the forward ToF assist
+described in section T, the motion indicator in section L, a bounded I2C access
+in the BNO055 task with boot-time bus recovery and a persistent 22-byte
+calibration profile restored across resets, retrying auto-home with a bounded
+zero-command equilibrium hold (`motion.md` §4.4), the read-only BQ34Z100-G1 pack
+gauge in section B, the unified mission journal with gauge history, the
 capture-only audio and noise log in [`voice.md`](voice.md), HTTPS with a local
 CA, and the Rust FOC port beside the C tree. None of that is in a frozen release
 yet.
@@ -394,12 +395,12 @@ Design contract, principles, profile model and safety invariants are in
 | ID | Task | Status | Done when |
 |---|---|---|---|
 | P1 | Motion diagnostics and profile contract: telemetry fields, analysis of existing 50 Hz captures, proposed `robot.toml` profile schema and protocol changes | planned | Every motion run identifies the active profile and limits; the drift, slope and slip features are extracted from the existing capture; schema and protocol changes are recorded in the owning documents before code |
-| P2 | Zero-command hold and smooth ramps: explicit `HOLD` condition, bounded compensation, rate-limited setpoint changes | planned | On a level floor zero command stays inside the drift bound with no new oscillation; a slope is not absorbed into the baseline trim; before/after recordings and the jitter statement exist |
+| P2 | Zero-command hold and smooth ramps: explicit `HOLD` condition, bounded compensation, rate-limited setpoint changes | partial: bounded zero-command equilibrium hold implemented (`motion.md` §4.4); explicit `HOLD` and ramps planned | On a level floor zero command stays inside the drift bound with no new oscillation; a slope is not absorbed into the baseline trim; before/after recordings and the jitter statement exist |
 | P3 | Forward ToF soft braking: verify the mounted sensor mask, add two-stage slowdown/stop with speed-scaled warning distance and envelope fallback | planned | T3/T7 evidence lands; braking from cruise stays inside the tilt guard; stopping distance is measured; sensor loss leaves balance intact; golden tests cover stages, hysteresis, staleness and fallback |
 | P4 | Surface profiles: `dock`, `carpet`, `uphill`/`downhill`, `step`, then `sand`/`grass` | planned | Each profile has a marked test condition, a recording, an acceptance result and a documented fallback; the baseline profile remains stable; no profile changes balance gains without separate evidence |
 | P5 | LiDAR speed envelope and docking: per-leg/approach profiles, final creep, dock detection and shutdown contract | planned | Navigation slows smoothly for approach and stops on dock condition; a lost scan/match/path holds zero; the dock interaction with `SHUTDOWN` is recorded in `safety.md`; departure is repeatable |
 | P6 | Offline analysis and simulator extension: feature reports, longitudinal friction/slope/slip model calibrated from recordings, candidate filtering | planned | The model reproduces a recorded speed trace within a stated tolerance; candidate profiles are accepted/rejected offline with stability margins and envelopes; outputs are candidate sets, never firmware edits |
-| P7 | Bounded online adaptation: narrow zero-command compensation with freeze, reset, bound reporting and rollback | planned | Adaptation is inert while moving and after disarm/fault; bounds are reported in telemetry; a tripped monitor restores the compiled default; tests cover freeze, clamp and rollback |
+| P7 | Bounded online adaptation: narrow zero-command compensation with freeze, reset, bound reporting and rollback | partial: bounded zero-command trim hold implemented (`motion.md` §4.4); telemetry reporting and rollback planned | Adaptation is inert while moving and after disarm/fault; bounds are reported in telemetry; a tripped monitor restores the compiled default; tests cover freeze, clamp and rollback |
 | P8 | Learned advisor (optional): condition classifier or offline advisor proposing a validated profile | backlog | The model only labels or proposes inside the approved profile set; it has no control-path or arming handle; any learned controller needs a separate safety review |
 
 P1 and P2 come first because zero-command creep and hard setpoint steps limit
@@ -485,7 +486,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D15 | Dock detection, contact and shutdown | Planned: lowest validated speed profile, explicit success condition, interaction with docking `SHUTDOWN` recorded in `safety.md`; station hardware still open |
 | D16 | Motor current/temperature telemetry for load protection | Open whether the STM32 reports it; until then use wheel speed, pitch, pack voltage and the BQ34Z100-G1 gauge (gauge remains monitor-only) |
 | D17 | Motion telemetry format | Decide between extending `DETAIL` and a separate frame; record in `protocol.md` before implementation |
-| D18 | Ownership of `HOLD` compensation vs post-ARM auto-home | Design in `motion.md` §4: bounded slow compensation that never silently absorbs slope; timing relative to auto-home capture closed in P2 |
+| D18 | Ownership of `HOLD` compensation vs post-ARM auto-home | Partially closed for the current subset: auto-home owns the stored RAM trim; the balance task owns the ephemeral zero-command offset, pausing it during command/capture and resetting it on `BALANCE` exit or trim change. Explicit `HOLD`/ramp timing stays open in P2 |
 
 ## Out of scope for now
 

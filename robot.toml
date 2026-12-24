@@ -215,9 +215,11 @@ steering_gain = 0.30
 # and a fresh BNO055 accelerometer+gyro calibration (live 3/3, profile saved to
 # Pico flash). The earlier +4.93 deg baseline belonged to the previous IMU
 # mounting and no longer matched the mechanical equilibrium. A runtime capture
-# is RAM only, so the baseline is written here to survive a Pico reboot;
-# re-measure on the stand after any mechanical change because rotating or
-# resoldering the IMU moves mounting tilt between pitch and roll.
+# is RAM only (auto-home refreshes it after a centred hold each armed session,
+# and the balance task keeps a bounded ephemeral zero-command hold offset), so
+# the baseline is written here to survive a Pico reboot; re-measure on the
+# stand after any mechanical change because rotating or resoldering the IMU
+# moves mounting tilt between pitch and roll.
 pitch_trim_deg = 0.81
 # Signed pitch reference at full speed-loop output, i.e. at full throttle, in
 # degrees. Positive means the measured pitch grows when the chassis leans toward

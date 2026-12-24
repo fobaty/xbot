@@ -367,15 +367,17 @@ deflection resets that attempt budget so a later still stand can retry; at most
 one trim is applied per armed session. Heartbeat and repeated ARM frames never
 restart an applied capture.
 
-In `BALANCE` with centred sticks, fresh IMU and fresh mainboard feedback, the
-firmware also runs a zero-command equilibrium hold. It averages measured wheel
-speed over a 4 s window and moves an ephemeral trim offset toward zero mean
-speed: the mean must exceed 2 rpm, each window applies at most 0.2° with a
-0.01°/rpm-s gain, and the offset is bounded to ±3° from the effective home trim.
-It is frozen whenever a command, capture or stale feedback is present and reset
-when `BALANCE` ends; it never changes the stored or captured home trim. This
-keeps the P-only speed loop from settling at a small zero-throttle creep without
-reintroducing a speed integral.
+In `BALANCE` after settling, with centred sticks, no active capture and fresh
+mainboard feedback, the firmware also runs a zero-command equilibrium hold. It
+averages measured wheel speed over a 4 s window and moves an ephemeral trim
+offset toward zero mean speed: the mean magnitude must exceed 2 rpm, each
+window applies at most 0.2° with a 0.01°/rpm-s gain, and the offset is bounded to
+±3° relative to the captured home trim. A command, capture or stale feedback pauses
+the window while keeping the current offset; leaving `BALANCE` or changing the
+home trim resets the offset. It never changes the stored or captured home trim,
+and the offset is not exposed on the wire yet. This keeps the P-only speed loop
+from settling at a small zero-throttle creep without reintroducing a speed
+integral.
 
 HOME_BASE payload:
 

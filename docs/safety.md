@@ -72,10 +72,12 @@ a rejection. A stick deflection aborts the window and resets the three-attempt b
 the next centred hold; each accepted arm applies at most one trim, so the
 effective trim updates while balancing without waiting on a heartbeat or a web
 click. After a capture, a separate bounded zero-command hold offset (4 s speed
-window, ±3° maximum, 0.01°/rpm-s gain) trims residual standstill creep without
-changing the calibrated home. It is frozen on any command or capture and reset
-on leaving `BALANCE`. Neither mode overrides the tilt limit, and an arm, disarm,
-tilt cutoff, E-stop or watchdog event cancels a capture in progress.
+window, 2 rpm deadband, 0.01°/rpm-s gain, at most 0.2° per window, ±3° maximum)
+trims residual standstill creep without changing the calibrated home. A command,
+capture or stale feedback pauses the window while keeping the offset; leaving
+`BALANCE` or changing the home trim resets it. Neither mode overrides the tilt
+limit, and an arm, disarm, tilt cutoff, E-stop or watchdog event cancels a
+capture in progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command

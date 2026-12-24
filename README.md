@@ -132,7 +132,12 @@ in [`docs/safety.md`](docs/safety.md). Sleep from the web UI is the night mode:
 the Pico holds the indicator strip dark and refuses every arm request, while the
 Raspberry Pi, the Pico and the mission link stay awake so one click wakes the
 robot again. It does not cut power to the STM32; the mainboard stays powered
-with its bridge drivers disabled.
+with its bridge drivers disabled. On arming, auto-home records a RAM trim from a
+centred-stick 4 s window after `arm_settle_ms`, retrying after stick deflections
+(at most one trim per session); a bounded zero-command equilibrium hold offset
+then removes residual standstill creep without changing the captured home or
+the gains (see [`docs/motion.md`](docs/motion.md) §4.4 and
+[`docs/protocol.md`](docs/protocol.md)).
 
 A forward ToF assist adds a third local input. While a fresh frame shows a masked
 zone at or below `[tof] stop_mm`, the Pico clamps the forward component of the

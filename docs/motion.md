@@ -113,11 +113,13 @@ that violates the transition rules, and keeps the current profile.
 
 ### 4.1 Why the robot creeps
 
-The zero-command drift is not a single bug. Candidate contributors are the
-one-shot auto-home trim capturing a stance or floor slope, residual friction
-and stiction asymmetry, the P-only speed loop having no steady-state action at
-zero, and the slow standstill sway. Adding `speed_ki` back is not the fix: it
-already wound up and released as a surge when the robot was restrained.
+The zero-command drift is not a single bug. Contributors are the auto-home trim
+capturing a stance or floor slope, residual friction and stiction asymmetry,
+the P-only speed loop having no steady-state action at zero, and the slow
+standstill sway. Adding `speed_ki` back is not the fix: it already wound up and
+released as a surge when the robot was restrained. The reworked auto-home and
+bounded equilibrium hold below reduce the trim and residual-creep parts; they
+do not turn the P-only loop into an integrator or erase a real slope.
 
 ### 4.2 Proposed behaviour
 
@@ -128,8 +130,9 @@ already wound up and released as a surge when the robot was restrained.
   captured home/tilt state and only adapt when the evidence is consistent over
   a window; never absorb a real slope into the baseline trim silently.
 - Freeze any zero-command compensation while moving and while a command is
-  present; reset it on disarm, fault, tilt cutoff, watchdog event or authority
-  change.
+  present; reset it on disarm, fault, tilt cutoff, watchdog event, or when a
+  capture changes the home trim. Losing command authority while `BALANCE`
+  continues leaves the robot holding with zero setpoint.
 - Bound the compensation so it cannot hide a wrong sign, a stuck wheel or a
   mechanical change. A value that reaches its bound is reported, not extended.
 - Rate-limit every setpoint transition (start, stop, reversal, profile switch)
@@ -140,22 +143,50 @@ already wound up and released as a surge when the robot was restrained.
 - On a level smooth floor, zero command keeps the robot inside a configured
   drift bound over a timed hold, with no new oscillation in pitch or wheel
   speed.
-
-### 4.4 Implemented subset (2026-12-24)
-
-The Pico now has a bounded zero-command equilibrium hold: while balancing with
-centred sticks and fresh IMU/feedback it averages wheel speed over a 4 s window
-and moves an ephemeral trim offset (deadband 2 rpm, gain 0.01°/rpm-s, at most
-0.2° per window, ±3° bound) to cancel residual creep. It is frozen on any
-command, capture or stale feedback and reset when `BALANCE` ends; it never
-overwrites the home trim. Explicit `HOLD` mode, ramps, profiles and slope
-detection remain unimplemented.
 - On a deliberate slope, the robot either holds within the bound or reports
   the condition and moves to a slope profile; it does not slowly corrupt the
   baseline trim.
 - Before/after 50 Hz recordings show the pitch and speed distributions, and
   the control-path change carries the jitter statement required by
   `architecture.md`.
+
+### 4.4 Implemented subset (2026-12-24)
+
+Commit `0cdf19d` adds a reworked auto-home and a bounded zero-command
+equilibrium hold:
+
+- **Auto-home.** After `arm_settle_ms`, auto-home waits for arbitrated throttle
+  and steer to stay within 0.05 of centre for 1.5 s, then averages every fresh
+  raw pitch sample over a continuous 4 s window. The window is rejected with
+  fewer than 200 samples, pitch standard deviation above 4.0°, or mean wheel
+  speed magnitude above 10 rpm; a stick deflection aborts a running capture.
+  Up to three attempts are allowed per continuous centred hold and the budget
+  resets on stick deflection, while at most one trim is applied per armed
+  session. Requests are issued only in `BALANCE`. A successful trim change
+  resets the equilibrium hold offset.
+- **Equilibrium hold.** In `BALANCE` after settling, with centred arbitrated
+  sticks (both axes within 0.05), no active capture and fresh mainboard
+  feedback, `EquilibriumHold` accumulates measured forward wheel speed over a
+  4 s window. When a window closes with at least 40 updates and a mean
+  magnitude above 2 rpm, an ephemeral trim offset moves by
+  `-0.01°/rpm-s * mean * window_s`, clamped to 0.2° per window and bounded to
+  ±3° relative to the captured home trim. The offset is subtracted from home-relative pitch in the
+  balance controller only; it never changes the stored or captured home trim,
+  the tilt guards or the gains, and `speed_ki` remains zero. A command, capture
+  or stale feedback pauses the window but keeps the current offset; leaving
+  `BALANCE` or changing the home trim resets it. Reaching the bound logs a Pico
+  warning once until the offset moves away. The offset is not exposed in
+  telemetry yet.
+
+Two 2026-12-24 50 Hz recordings verified the subset: auto-home applied trim
+changes on new floor spots, a 24 s centred stand held `-0.7 rpm` mean, and a
+14.5 s post-drive stand converged to `+1.0 rpm` mean at `-0.01°` relative pitch
+after one hold offset update (`docs/tuning-log.md` has the full data).
+Directional floor slope still produces a forward/reverse P-droop mismatch during
+commanded drive (`speed ≈ target - 10 rpm/deg * tilt`); trim calibration is
+applied throughout the drive and is not the cause, and gains were not changed.
+Explicit `HOLD` mode, ramps, profiles, slope detection, hold-offset telemetry
+and bound reporting/rollback remain unimplemented (P2/P7).
 
 ## 5. Forward ToF soft braking
 
@@ -318,7 +349,8 @@ Phase IDs match the P-tasks in [`plan.md`](plan.md) section P:
 - **P1 — Diagnostics and profile contract.** Telemetry fields, profile schema,
   analysis of the existing captures and the design record in this file.
 - **P2 — Hold and smooth ramps.** Zero-command hold with bounded compensation
-  and rate-limited setpoint transitions.
+  and rate-limited setpoint transitions. The bounded zero-command equilibrium
+  hold is implemented (§4.4); the explicit `HOLD` condition and ramps remain.
 - **P3 — ToF soft braking.** Sensor mask verification, two-stage slowdown/stop
   and acceptance runs.
 - **P4 — Surface profiles.** `dock`, `carpet`, slope, `step`, then
@@ -328,7 +360,8 @@ Phase IDs match the P-tasks in [`plan.md`](plan.md) section P:
 - **P6 — Analysis pipeline and simulator extension.** Offline reports,
   calibrated longitudinal model and candidate filtering.
 - **P7 — Bounded online adaptation.** Narrow zero-command compensation with
-  reporting and rollback.
+  reporting and rollback. Bounded slow compensation is implemented (§4.4);
+  telemetry bound reporting and rollback remain.
 - **P8 — Learned advisor (optional).** Condition classifier or offline advisor
   behind the same authority boundary.
 
@@ -346,12 +379,16 @@ These are tracked as D14–D18 in [`plan.md`](plan.md):
   exists, load protection uses wheel speed, pitch, voltage and the pack gauge.
 - Whether a separate motion telemetry frame is added or existing `DETAIL`
   fields are extended, decided in `protocol.md` before implementation.
-- Timing and ownership of the `HOLD` compensation relative to the existing
-  post-ARM auto-home capture.
+- Ownership and timing of the `HOLD` compensation relative to post-ARM
+  auto-home: for the current subset, auto-home owns the stored RAM trim and the
+  balance task owns the ephemeral zero-command offset, pausing it during a
+  command or capture and resetting it on `BALANCE` exit or trim change. Explicit
+  `HOLD`/ramp timing remains open in P2.
 
 ## 13. Status
 
-Design only apart from the bounded zero-command equilibrium hold subset in
-§4.4. No `HOLD` mode, ramp limiter, soft ToF braking, profile schema or
-simulator extension exists; implementation of the rest starts with P1 and P2 in
-`plan.md` after the open decisions above are closed.
+Design only apart from the reworked auto-home and bounded zero-command
+equilibrium hold subset in §4.4. No explicit `HOLD` mode, ramp limiter, soft
+ToF braking, profile schema, hold-offset telemetry or simulator extension
+exists; implementation of the rest starts with P1 and P2 in `plan.md` after the
+open decisions above are closed.

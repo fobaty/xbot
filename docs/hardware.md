@@ -341,8 +341,10 @@ averages a continuous 4 s still window; a window with fewer than 200 samples, a
 pitch standard deviation above 4.0°, or a mean wheel speed magnitude above
 10 rpm is rejected, leaving the last trim in place. A stick deflection resets
 the three-attempt hold budget; one trim is applied per armed session. A separate
-bounded zero-command hold offset then removes residual standstill creep without
-changing the captured home.
+bounded zero-command hold offset (4 s speed window, 2 rpm deadband, at most
+0.2°/window, ±3° bound) then removes residual standstill creep without changing
+the captured home; it pauses on commands/captures and resets when `BALANCE` ends
+or the home trim changes.
 
 The module's chip frame is a quarter turn away from the chassis frame, so the
 chip reports chassis pitch as Euler roll. The BNO055 also reports Euler roll

@@ -36,8 +36,10 @@ before frames resume. The BNO055 22-byte calibration profile lives in the
 reserved last 4 KiB flash sector and survives resets and SWD reflashes, and
 auto-home waits for centred sticks after each accepted ARM and averages a 4 s
 still window with spread and mean-speed guards, retrying after stick
-deflections; a bounded zero-command hold offset then trims residual standstill
-creep (all RAM only). Bench `MOTOR` and `TUNE` commands are available over USB and
+deflections (at most one trim applied per armed session); a bounded zero-command
+hold offset (4 s speed window, 2 rpm deadband, at most 0.2°/window, ±3° bound,
+reset when `BALANCE` ends or trim changes) then trims residual standstill creep
+(all RAM only and not exposed on the wire yet). Bench `MOTOR` and `TUNE` commands are available over USB and
 through the authenticated mission link. The radio is bound, and its channel
 map, arm interlock, failsafe, reverse drive and CRSF handset telemetry are
 verified on the assembled link; range/EMC and radio fault clearing remain open.
@@ -102,7 +104,8 @@ recovery and rollback, is in [`docs/flashing.md`](../../docs/flashing.md#5-flash
 Open the USB CDC-ACM console with `xbot-console`: `PING` replies `PONG`,
 `STATUS` reports a state, and `TELEM ALL` shows populated sections. `ARM` stays
 refused until `OPERATOR ON`, the gains block, a home pitch (compiled or captured
-in RAM; auto-home refines it after ARM) and a live heartbeat are present.
+in RAM; auto-home refines it after a centred hold) and a live heartbeat are
+present.
 Commands and replies are owned by
 [`docs/protocol.md`](../../docs/protocol.md#usb-console-text-protocol).
 

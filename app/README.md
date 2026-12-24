@@ -156,8 +156,11 @@ touches the mission link.
   guards from `/api/state` `tuning`, the active runtime `TUNE` override, active
   RAM trim against the `robot.toml` baseline, auto-home state and the BNO055
   saved profile/live calibration. Compiled values and the saved profile survive
-  reset, power loss and SWD reflash; auto-home trim and runtime `TUNE` are RAM
-  only, and Pi settings and the ToF overlay live under `/var/lib/xbot`.
+  reset, power loss and SWD reflash; auto-home trim (retried per continuous
+  centred hold, at most one trim per armed session) and runtime `TUNE` are RAM
+  only, and Pi settings and the ToF overlay live under `/var/lib/xbot`. The
+  bounded zero-command equilibrium hold offset is ephemeral in the Pico and is
+  not included in `/api/state` yet.
 - The Drive **Camera & ToF** card lazily activates the MJPEG stream and manual
   snapshot; the Settings Camera snapshots & ToF card holds rotation, the
   event-snapshot opt-in, storage and the snapshot library. A reload, Settings

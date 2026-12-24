@@ -294,8 +294,11 @@ mission deadband, arm gate/settle, ToF gate, active RAM trim against the
 `robot.toml` baseline, auto-home state, and the BNO055 saved profile/live
 calibration. The same data is available in `/api/state` under `tuning`, `home`,
 `imuCalibration` and `bench`; compiled configuration persists, while auto-home
-trim and runtime `TUNE` are RAM only. Use the card to confirm that the Pico
-image and mission service were built from the same `robot.toml`.
+trim (retried after stick deflections, at most one trim applied per armed
+session) and runtime `TUNE` are RAM only. The bounded zero-command equilibrium
+hold offset is ephemeral in the Pico and is not exposed in `/api/state` yet.
+Use the card to confirm that the Pico image and mission service were built from
+the same `robot.toml`.
 
 ## Network behaviour
 
