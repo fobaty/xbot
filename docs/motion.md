@@ -291,7 +291,11 @@ ignored while a malformed complete line is an error.
 features: frame timing, sensor freshness, authority/profile transitions with
 fallbacks, hold activity and offset, pitch/reference tracking error and rates,
 commanded versus measured wheel speed, estimated longitudinal slip, ToF gate
-blocked episodes, LiDAR clearance, pack voltage/current and event counts. Its
+blocked episodes, LiDAR clearance, pack voltage/current and event counts. The
+measured forward wheel speed follows the mainboard's mirrored wheel signs,
+`(left - right) / 2`, and wheel imbalance is `|left + right|`; a profile
+fallback is counted only when an active profile is lost while still in
+`BALANCE`, not when leaving `BALANCE` clears it to inactive. Its
 output is a human-readable report and a machine-readable candidate set that
 lists the observed compiled profile with the evidence and explicit notes for
 missing geometry or disabled ToF. It never assigns surface labels, applies

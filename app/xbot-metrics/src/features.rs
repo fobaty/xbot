@@ -281,10 +281,12 @@ pub fn analyze(run: &MotionRun) -> RunFeatures {
             feedback_present += 1;
             speed_r_values.push(motion.speed_r_rpm);
             speed_l_values.push(motion.speed_l_rpm);
-            let mean = 0.5 * (motion.speed_r_rpm + motion.speed_l_rpm);
+            // Mainboard wheel speeds use mirrored signs; forward is
+            // `(left - right) / 2`, matching the Pico's `forward_speed_rpm`.
+            let mean = 0.5 * (motion.speed_l_rpm - motion.speed_r_rpm);
             forward_mean_values.push(mean);
             abs_forward_values.push(mean.abs());
-            wheel_imbalance_values.push((motion.speed_r_rpm - motion.speed_l_rpm).abs());
+            wheel_imbalance_values.push((motion.speed_l_rpm + motion.speed_r_rpm).abs());
             battery_values.push(motion.battery_v);
             current_r_values.push(motion.current_r_a);
             current_l_values.push(motion.current_l_a);
@@ -338,7 +340,9 @@ pub fn analyze(run: &MotionRun) -> RunFeatures {
         if let Some(previous) = prev_profile {
             if previous != motion.profile {
                 transitions += 1;
-                if previous == 1 && motion.profile != 1 {
+                // Leaving BALANCE clears the active profile to inactive, which
+                // is a normal state exit rather than a profile fallback.
+                if previous == 1 && motion.profile != 1 && motion.state == 3 {
                     fallback_transitions += 1;
                 }
                 last_transition = Some(ProfileTransition {
@@ -682,7 +686,7 @@ mod tests {
     #[test]
     fn extracts_timing_attitude_and_control_features() {
         let mut first = frame();
-        first.speed_r_rpm = 50.0;
+        first.speed_r_rpm = -50.0;
         first.speed_l_rpm = 50.0;
         first.throttle = 1.0;
         first.pitch_deg = 1.0;
@@ -690,7 +694,7 @@ mod tests {
         first.hold_offset_deg = -0.25;
 
         let mut second = frame();
-        second.speed_r_rpm = 30.0;
+        second.speed_r_rpm = -30.0;
         second.speed_l_rpm = 30.0;
         second.throttle = -0.5;
         second.pitch_deg = 2.0;
@@ -786,6 +790,72 @@ mod tests {
         assert_eq!(features.events.count, 1);
         assert_eq!(features.events.by_level.get("info"), Some(&1));
         assert!(features.speed.throttle_speed_correlation.unwrap() > 0.0);
+    }
+
+    #[test]
+    fn forward_speed_uses_mirrored_wheel_signs() {
+        let mut straight = frame();
+        straight.speed_r_rpm = -40.0;
+        straight.speed_l_rpm = 40.0;
+
+        let mut turned = frame();
+        turned.speed_r_rpm = -50.0;
+        turned.speed_l_rpm = 30.0;
+
+        let features = analyze(&run(
+            vec![
+                Frame {
+                    uptime_ms: 1000,
+                    unix_ms: 10,
+                    motion: straight,
+                    lidar: None,
+                },
+                Frame {
+                    uptime_ms: 1020,
+                    unix_ms: 30,
+                    motion: turned,
+                    lidar: None,
+                },
+            ],
+            Vec::new(),
+        ));
+        let forward = features.speed.forward_mean_rpm.as_ref().unwrap();
+        assert_eq!(forward.count, 2);
+        assert!((forward.mean - 40.0).abs() < 1e-9);
+        let imbalance = features.speed.wheel_imbalance_rpm.as_ref().unwrap();
+        assert!((imbalance.mean - 10.0).abs() < 1e-9);
+        assert!((imbalance.max - 20.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn leaving_balance_is_not_a_profile_fallback() {
+        let mut balancing = frame();
+        balancing.state = 3;
+        balancing.profile = 1;
+
+        let mut idle = frame();
+        idle.state = 2;
+        idle.profile = 0;
+
+        let features = analyze(&run(
+            vec![
+                Frame {
+                    uptime_ms: 1000,
+                    unix_ms: 10,
+                    motion: balancing,
+                    lidar: None,
+                },
+                Frame {
+                    uptime_ms: 1020,
+                    unix_ms: 30,
+                    motion: idle,
+                    lidar: None,
+                },
+            ],
+            Vec::new(),
+        ));
+        assert_eq!(features.profiles.transitions, 1);
+        assert_eq!(features.profiles.fallback_transitions, 0);
     }
 
     #[test]
