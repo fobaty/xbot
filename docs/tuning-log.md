@@ -374,15 +374,16 @@ been rejected as motion, while a later zero-throttle 4 s window averaged
 per-sample rate/speed gates cannot collect a contiguous 4 s window; the gates
 belong at the window level.
 
-Current tree replaces the sampling rule: auto capture waits
+That build replaces the sampling rule: auto capture waits
 for centre sticks (`|throttle|, |steer| <= 0.05`) for 1.5 s after
 `arm_settle_ms`, averages every fresh attitude over a continuous 4 s window,
 and rejects the window for fewer than 200 samples, pitch standard deviation
 above 4.0°, or mean wheel speed above 10 rpm. A stick deflection aborts the
-window. Each armed session allows up to three attempts and at most one applied
-trim. The mean raw pitch over the whole window is the new trim, which cancels
-the standstill speed bias instead of capturing a transient; unit tests cover
-the window average, spread/speed rejection, sample floor and timeout.
+window. That first build allowed up to three attempts per armed session and at
+most one applied trim. The mean raw pitch over the whole window is the new trim,
+which cancels the standstill speed bias instead of capturing a transient; unit
+tests cover the window average, spread/speed rejection, sample floor and
+timeout.
 
 The reworked Pico image was built with sha256
 `738e31447aeec1fec979a5b74cd2e184b2e9e0bb65dc9fad78c8cf0ab390a269`, flashed
@@ -391,7 +392,58 @@ false`, no console/radio/mission authority, `bench.tune = null`,
 `limits.driveSpeedLimitRpm = 60.0`, `limits.commandTimeoutMs = 250`,
 `home.trimDeg = home.baselineTrimDeg = 0.81`, no active fault,
 `imuTimeout = 0`, and BNO055 live `gyro/accel 3/3` with `profileSaved = true`
-and `profileRestored = false`. The mission service remains deployed at
-`0.1.56`; the source tree's `0.1.57` display-label change is not deployed.
-Verify the calibration on the robot by recording a zero-throttle stand and
-forward/reverse drive; no powered result is claimed yet.
+and `profileRestored = false`. The mission service was
+initially reported at `0.1.56`; the later powered recording reported
+`server.version = 0.1.57`, so the display-label change was live during that run.
+
+### Auto-home rework powered capture and equilibrium hold (2026-12-24)
+
+The reworked image was recorded for 177.7 s from `/api/state` at 50 Hz
+(`.opencode-tmp/xbot-state-record-20261224-autohome-rework.jsonl`, mission
+`0.1.57`). Two armed sessions were captured with no reverse request. The first
+session started with the compiled trim `+0.81°`:
+
+- An auto attempt before the recording started was rejected by the quiet gate
+  at `40463 ms` mission uptime; the request in flight at the start of the
+  recording was aborted at 2.31 s when throttle reached `-0.23`.
+- The next attempt started at 7.22 s and was aborted at 9.06 s when steer
+  reached `+0.09`. The three-attempt session budget was then exhausted even
+  though a `15.2 s` centred stand remained at 28.43–43.65 s with mean speed
+  `-0.2 rpm` (raw pitch mean `+0.75°`, relative `-0.06°`). The operator
+  reported a slight forward pull in this session; at 0–2 s the zero-throttle
+  speed averaged about `+14 rpm` with relative pitch `-1.38°`.
+- In `IDLE`, manual capture set trim to `-0.12°` from the held stance. The
+  second session armed at 69.87 s; auto capture ran 71.69–75.69 s and applied
+  `-0.40°` (raw mean `-0.40°`, std `0.58°`, mean speed `+3.8 rpm`). For about
+  the first 1.3 s of that window the held chassis read a constant raw
+  `-0.12°` with zero speed; the mean therefore mixed the held stance with the
+  subsequent sway.
+- Forward drive with throttle about `+0.95` was stable: 86–89 s averaged
+  `52.9 rpm` at relative pitch `+0.82°`, and 93–98 s averaged `32.2 rpm` at
+  `+2.55°`. A late zero-throttle stand at 101–103.5 s still showed about
+  `+2.1 rpm` with trim `-0.40°`; the operator reported that forward drive was
+  good and there was still a slight forward pull at zero command. This matched
+  the expected P-only speed-loop residual (`speed_rpm ≈ -10 * relative_pitch`
+  in the recorded stand windows).
+
+The current tree (not yet flashed or powered-run) adds two changes:
+
+- Auto-home counts three attempts per continuous centred-stick hold and resets
+  that budget on a stick deflection, so command-aborted captures no longer burn
+  the whole session's attempts. One applied trim per armed session remains.
+  The balance task also now guards auto-home requests to `BALANCE`; the
+  previous rework could queue one in `IDLE` and emit `auto home needs BALANCE`
+  at startup.
+- `EquilibriumHold` in `xbot-core::calibration` runs a bounded zero-command
+  trim offset while balancing with centred sticks and fresh IMU/feedback. It
+  averages wheel speed over a 4 s window, ignores drift below `2 rpm`, moves
+  the offset by `-0.01°/rpm-s` (at most `0.2°` per window, bounded to `±3°`
+  from the home trim), freezes on any command/capture/stale feedback, and
+  resets when `BALANCE` ends. The offset is applied only to the controller
+  angle, never to the stored home trim or tilt guard, and does not restore
+  `speed_ki`. It should cancel the residual `+2–4 rpm` creep after the home
+  capture while preserving the validated drive gains. Unit tests cover the
+  window average, deadband, step bound, clamp and reset. The image is built
+  locally with sha256
+  `62489b5837499233612f873a9962ae68054a75da3f593956decddca2bb6c800b` and still
+  needs an approved flash and powered stand/drive check.

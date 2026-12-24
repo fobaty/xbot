@@ -413,9 +413,12 @@ step 5 records why the integral is zero.
      sticks to stay centred for 1.5 s, then averages a continuous 4 s window.
      It rejects the window if it has fewer than 200 samples, a pitch standard
      deviation above 4.0°, or a mean wheel speed magnitude above 10 rpm, and a
-     stick deflection aborts it; up to three attempts are allowed per session.
-     This fine-tunes a working home; it cannot replace manual home when the
-     compiled trim is far off.
+     stick deflection aborts it and resets the budget for the next centred hold;
+     up to three attempts are allowed per continuous hold, and one trim is
+     applied per session. A separate bounded zero-command hold offset (4 s
+     speed window, ±3° maximum) then removes residual creep while the sticks
+     stay centred. This fine-tunes a working home; it cannot replace manual
+     home when the compiled trim is far off.
    - **Back to the compiled value.** Press `Restore robot.toml trim` under
      `Manual home calibration` while in `IDLE` with the motors off. This drops
      the RAM capture without a reboot, which is the quickest way out of a bad

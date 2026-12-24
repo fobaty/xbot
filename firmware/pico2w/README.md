@@ -35,7 +35,9 @@ and drives `LPn` low; wake drives it high and re-runs the full microcode upload
 before frames resume. The BNO055 22-byte calibration profile lives in the
 reserved last 4 KiB flash sector and survives resets and SWD reflashes, and
 auto-home waits for centred sticks after each accepted ARM and averages a 4 s
-still window with spread and mean-speed guards (RAM only). Bench `MOTOR` and `TUNE` commands are available over USB and
+still window with spread and mean-speed guards, retrying after stick
+deflections; a bounded zero-command hold offset then trims residual standstill
+creep (all RAM only). Bench `MOTOR` and `TUNE` commands are available over USB and
 through the authenticated mission link. The radio is bound, and its channel
 map, arm interlock, failsafe, reverse drive and CRSF handset telemetry are
 verified on the assembled link; range/EMC and radio fault clearing remain open.

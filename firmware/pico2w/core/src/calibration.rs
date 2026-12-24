@@ -14,7 +14,7 @@
 //! applied. The result is applied only after the collection window closes; the
 //! caller decides whether the robot is still in a state where that is safe.
 
-use crate::units::checked;
+use crate::units::{checked, clamp};
 
 /// Averaging window for a manual capture, about a hundred samples at the IMU
 /// rate.
@@ -27,7 +27,8 @@ pub const HOME_AUTO_WINDOW_MS: u32 = 4_000;
 pub const HOME_AUTO_SETTLE_MS: u32 = 1_500;
 /// Normalised throttle or steer below which the sticks count as centred.
 pub const HOME_AUTO_ZERO_COMMAND: f32 = 0.05;
-/// At most this many auto captures are requested per armed session.
+/// At most this many auto captures are requested per continuous centred hold.
+/// A stick deflection resets the budget so a later standstill can retry.
 pub const HOME_AUTO_MAX_ATTEMPTS: u8 = 3;
 /// Upper bound for either mode, so a forgotten request cannot stay pending.
 pub const HOME_TIMEOUT_MS: u32 = 10_000;
@@ -46,6 +47,22 @@ pub const HOME_AUTO_MAX_STDDEV_DEG: f32 = 4.0;
 /// A small slow drift is still a valid standstill to correct; driving and
 /// coasting after a release are not.
 pub const HOME_AUTO_MAX_MEAN_SPEED_RPM: f32 = 10.0;
+
+/// Continuous zero-command time before the equilibrium hold adapts.
+pub const HOLD_WINDOW_MS: u32 = 4_000;
+/// Fresh wheel-speed samples needed to close a hold window.
+pub const HOLD_MIN_SAMPLES: u32 = 40;
+/// Mean wheel speed below which the hold leaves its trim offset alone, rpm.
+pub const HOLD_SPEED_DEADBAND_RPM: f32 = 2.0;
+/// Gain from mean zero-command speed to effective trim, degrees per rpm-second.
+///
+/// Slow on purpose: the hold corrects the residual P-only speed-loop offset
+/// without chasing the standstill sway or winding up like the speed integral.
+pub const HOLD_GAIN_DEG_PER_RPM_S: f32 = 0.01;
+/// Maximum trim change from one hold window, in degrees.
+pub const HOLD_MAX_STEP_DEG: f32 = 0.2;
+/// Bound on the ephemeral hold trim offset from the home trim, in degrees.
+pub const HOLD_TRIM_LIMIT_DEG: f32 = 3.0;
 
 /// Requested capture mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -413,6 +430,102 @@ impl Default for HomeCalibration {
     }
 }
 
+/// Ephemeral zero-command trim adaptation.
+///
+/// While balancing with centred sticks the outer speed loop is proportional, so
+/// a small home-trim error turns into a steady creep. This averages wheel speed
+/// over a full standstill window and moves a bounded trim offset toward the
+/// angle that gives zero mean speed. The offset is separate from the calibrated
+/// home trim, is frozen whenever a command or capture is active, and the caller
+/// resets it when the armed session ends.
+#[derive(Clone, Copy, Debug)]
+pub struct EquilibriumHold {
+    offset_deg: f32,
+    window_since_ms: Option<u32>,
+    sum_speed_rpm: f32,
+    samples: u32,
+}
+
+impl EquilibriumHold {
+    pub const fn new() -> Self {
+        Self {
+            offset_deg: 0.0,
+            window_since_ms: None,
+            sum_speed_rpm: 0.0,
+            samples: 0,
+        }
+    }
+
+    pub const fn offset_deg(&self) -> f32 {
+        self.offset_deg
+    }
+
+    /// Drops the learned offset and any partial window.
+    pub fn reset(&mut self) {
+        self.offset_deg = 0.0;
+        self.pause();
+    }
+
+    /// Clears a partial window while holding the current offset.
+    pub fn pause(&mut self) {
+        self.window_since_ms = None;
+        self.sum_speed_rpm = 0.0;
+        self.samples = 0;
+    }
+
+    /// Adds one fresh wheel-speed sample and returns the new offset when a
+    /// complete window adjusted it.
+    pub fn update(&mut self, now_ms: u32, speed_rpm: f32) -> Option<f32> {
+        let speed = match checked(speed_rpm) {
+            Ok(speed) => speed,
+            Err(_) => {
+                self.pause();
+                return None;
+            }
+        };
+        let since = match self.window_since_ms {
+            Some(since) => since,
+            None => {
+                self.window_since_ms = Some(now_ms);
+                now_ms
+            }
+        };
+        self.sum_speed_rpm += speed;
+        self.samples += 1;
+        let elapsed = now_ms.wrapping_sub(since);
+        if elapsed < HOLD_WINDOW_MS {
+            return None;
+        }
+        let samples = self.samples;
+        let mean = self.sum_speed_rpm / samples as f32;
+        self.pause();
+        if samples < HOLD_MIN_SAMPLES || !mean.is_finite() || mean.abs() <= HOLD_SPEED_DEADBAND_RPM
+        {
+            return None;
+        }
+        let delta = clamp(
+            -HOLD_GAIN_DEG_PER_RPM_S * mean * (elapsed as f32 / 1000.0),
+            -HOLD_MAX_STEP_DEG,
+            HOLD_MAX_STEP_DEG,
+        )
+        .ok()?;
+        let previous = self.offset_deg;
+        let next = clamp(previous + delta, -HOLD_TRIM_LIMIT_DEG, HOLD_TRIM_LIMIT_DEG).ok()?;
+        self.offset_deg = next;
+        if (next - previous).abs() > 0.0 {
+            Some(next)
+        } else {
+            None
+        }
+    }
+}
+
+impl Default for EquilibriumHold {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -600,5 +713,54 @@ mod tests {
         ] {
             assert_eq!(HomeReject::from_code(reject.code()), Some(reject));
         }
+    }
+
+    #[test]
+    fn hold_moves_the_trim_toward_zero_speed() {
+        let mut hold = EquilibriumHold::new();
+        let mut adjusted = None;
+        for step in 1..=401 {
+            adjusted = hold.update(step * 10, 6.0);
+        }
+        // Positive forward speed lowers the effective trim so the speed loop
+        // leans back; the offset is capped to one step per window.
+        assert_eq!(adjusted, Some(-HOLD_MAX_STEP_DEG));
+        assert!((hold.offset_deg() + HOLD_MAX_STEP_DEG).abs() < 1e-6);
+
+        let mut hold = EquilibriumHold::new();
+        for step in 1..=401 {
+            hold.update(step * 10, -6.0);
+        }
+        assert!((hold.offset_deg() - HOLD_MAX_STEP_DEG).abs() < 1e-6);
+    }
+
+    #[test]
+    fn hold_ignores_small_drift_and_incomplete_windows() {
+        let mut hold = EquilibriumHold::new();
+        for step in 1..=399 {
+            assert_eq!(hold.update(step * 10, 25.0), None);
+        }
+        assert_eq!(hold.offset_deg(), 0.0);
+        hold.pause();
+
+        let mut hold = EquilibriumHold::new();
+        for step in 1..=400 {
+            let speed = if step % 2 == 0 { 1.5 } else { -1.5 };
+            assert_eq!(hold.update(step * 10, speed), None);
+        }
+        assert_eq!(hold.offset_deg(), 0.0);
+    }
+
+    #[test]
+    fn hold_clamps_at_the_limit_and_resets_to_zero() {
+        let mut hold = EquilibriumHold::new();
+        for step in 1..=10_000 {
+            hold.update(step * 10, 20.0);
+        }
+        assert!((hold.offset_deg() + HOLD_TRIM_LIMIT_DEG).abs() < 1e-6);
+        hold.pause();
+        assert!((hold.offset_deg() + HOLD_TRIM_LIMIT_DEG).abs() < 1e-6);
+        hold.reset();
+        assert_eq!(hold.offset_deg(), 0.0);
     }
 }

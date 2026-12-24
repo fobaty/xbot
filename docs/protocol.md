@@ -362,9 +362,20 @@ for 1.5 s before starting. It averages every fresh attitude over a continuous
 the wheel correction crosses zero. The window is rejected if it contains fewer
 than 200 samples, its pitch standard deviation exceeds 4.0°, or its mean wheel
 speed magnitude exceeds 10 rpm. A stick deflection during the window aborts it.
-Each armed session allows up to three auto attempts while the sticks return to
-centre, and at most one applied trim; heartbeat and repeated ARM frames never
+Each continuous centred-stick hold allows up to three auto attempts, and a stick
+deflection resets that attempt budget so a later still stand can retry; at most
+one trim is applied per armed session. Heartbeat and repeated ARM frames never
 restart an applied capture.
+
+In `BALANCE` with centred sticks, fresh IMU and fresh mainboard feedback, the
+firmware also runs a zero-command equilibrium hold. It averages measured wheel
+speed over a 4 s window and moves an ephemeral trim offset toward zero mean
+speed: the mean must exceed 2 rpm, each window applies at most 0.2° with a
+0.01°/rpm-s gain, and the offset is bounded to ±3° from the effective home trim.
+It is frozen whenever a command, capture or stale feedback is present and reset
+when `BALANCE` ends; it never changes the stored or captured home trim. This
+keeps the P-only speed loop from settling at a small zero-throttle creep without
+reintroducing a speed integral.
 
 HOME_BASE payload:
 

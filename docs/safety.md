@@ -68,11 +68,14 @@ Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
 `BALANCE`, waits for centred sticks after `arm_settle_ms`, and averages every
 fresh attitude over a continuous 4 s window; fewer than 200 samples, a pitch
 standard deviation above 4.0°, or a mean wheel speed magnitude above 10 rpm is
-a rejection. A stick deflection aborts the window. Each accepted arm allows up
-to three attempts while the sticks return to centre and applies at most one
-trim, so the effective trim updates while balancing without waiting on a
-heartbeat or a web click. Neither mode overrides the tilt limit, and an arm,
-disarm, tilt cutoff, E-stop or watchdog event cancels a capture in progress.
+a rejection. A stick deflection aborts the window and resets the three-attempt budget for
+the next centred hold; each accepted arm applies at most one trim, so the
+effective trim updates while balancing without waiting on a heartbeat or a web
+click. After a capture, a separate bounded zero-command hold offset (4 s speed
+window, ±3° maximum, 0.01°/rpm-s gain) trims residual standstill creep without
+changing the calibrated home. It is frozen on any command or capture and reset
+on leaving `BALANCE`. Neither mode overrides the tilt limit, and an arm, disarm,
+tilt cutoff, E-stop or watchdog event cancels a capture in progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command

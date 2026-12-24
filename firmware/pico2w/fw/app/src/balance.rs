@@ -6,14 +6,14 @@
 
 use embassy_time::{Duration, Ticker};
 use xbot_core::calibration::{
-    HomeMode, HomePhase, HomeReject, HOME_AUTO_MAX_ATTEMPTS, HOME_AUTO_SETTLE_MS,
-    HOME_AUTO_ZERO_COMMAND,
+    EquilibriumHold, HomeMode, HomePhase, HomeReject, HOME_AUTO_MAX_ATTEMPTS,
+    HOME_AUTO_SETTLE_MS, HOME_AUTO_ZERO_COMMAND, HOLD_TRIM_LIMIT_DEG,
 };
 use xbot_core::config::RobotConfig;
 use xbot_core::control::{SpeedBalanceController, TiltSample};
 use xbot_core::error::CoreError;
 use xbot_core::state::{Event, State};
-use xbot_core::units::radians_to_degrees;
+use xbot_core::units::{degrees_to_radians, radians_to_degrees};
 use xbot_fw_codec::mainboard::{command_from_wheels, Command};
 
 use crate::config::BALANCE_CONFIG;
@@ -34,6 +34,11 @@ pub async fn balance_task(config: RobotConfig) -> ! {
     let mut auto_home_pending = false;
     let mut auto_home_applied = false;
     let mut auto_home_zero_since_ms: Option<u32> = None;
+    // Ephemeral zero-command equilibrium trim offset, kept separate from the
+    // home calibration and reset when the balance session ends.
+    let mut hold = EquilibriumHold::new();
+    let mut hold_logged_deg: f32 = 0.0;
+    let mut hold_bound_warned = false;
     // Last command actually sent. The IMU reports at `imu_period_ms` while this
     // loop ticks faster, so a tick without a new sample must not blink the
     // bridges off; the staleness guard above ends motion instead.
@@ -88,6 +93,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                     auto_home_pending = false;
                     auto_home_applied = false;
                     auto_home_zero_since_ms = None;
+                    hold.reset();
+                    hold_logged_deg = 0.0;
+                    hold_bound_warned = false;
                     last_update_ms = None;
                     // Rebuild from the active gains so a bench `TUNE` takes
                     // effect and every session starts from a clean state.
@@ -156,9 +164,13 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                             .last_feedback
                             .map(|frame| frame.forward_speed_rpm())
                             .unwrap_or(0.0);
+                        let angle_rad = match degrees_to_radians(hold.offset_deg()) {
+                            Ok(offset) => sample.pitch_rad - offset,
+                            Err(_) => sample.pitch_rad,
+                        };
                         let output = active.update_with_rate(
                             TiltSample {
-                                angle_rad: sample.pitch_rad,
+                                angle_rad,
                                 rate_rad_s: sample.pitch_rate_rad_s(),
                             },
                             measured_speed_rpm,
@@ -188,6 +200,13 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 // The gate is only meaningful while a setpoint can reach the
                 // controller; a disarmed robot must not show a stale block.
                 runtime.tof_blocked = false;
+                auto_home_attempts = 0;
+                auto_home_pending = false;
+                auto_home_applied = false;
+                auto_home_zero_since_ms = None;
+                hold.reset();
+                hold_logged_deg = 0.0;
+                hold_bound_warned = false;
                 if let Some(active) = controller.as_mut() {
                     active.reset();
                 }
@@ -200,8 +219,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
 
             // Auto-home averages a still stand, so it must not begin while the
             // operator is commanding motion or during the arm settle. A stick
-            // deflection during a running capture aborts it; a later centred
-            // hold can retry within the per-session attempt budget.
+            // deflection during a running capture aborts it and restarts the
+            // per-hold attempt budget, so a later centred hold can calibrate
+            // home even after earlier stick movements consumed attempts.
             let now = now_ms();
             let settling_now = session_started_ms
                 .is_some_and(|started| now.wrapping_sub(started) < config.control.arm_settle_ms);
@@ -217,7 +237,15 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 auto_home_pending = false;
                 crate::xwarn!("home capture rejected: {}", HomeReject::Unstable.label());
             }
-            if settling_now || !zero_command {
+            let in_balance = runtime.state == State::Balance && session_started_ms.is_some();
+            if in_balance && !zero_command {
+                auto_home_attempts = 0;
+            }
+            if !in_balance
+                || settling_now
+                || !zero_command
+                || runtime.home.is_capturing()
+            {
                 auto_home_zero_since_ms = None;
             } else {
                 if auto_home_zero_since_ms.is_none() {
@@ -226,7 +254,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 let centred_long_enough = auto_home_zero_since_ms
                     .is_some_and(|since| now.wrapping_sub(since) >= HOME_AUTO_SETTLE_MS);
                 if !auto_home_applied
-                    && !runtime.home.is_capturing()
+                    && !auto_home_pending
                     && auto_home_attempts < HOME_AUTO_MAX_ATTEMPTS
                     && centred_long_enough
                 {
@@ -240,7 +268,13 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                     );
                 }
             }
+            let trim_before_poll = runtime.home_trim_deg;
             runtime.poll_home(now, imu.is_some(), &config);
+            if runtime.home_trim_deg != trim_before_poll {
+                hold.reset();
+                hold_logged_deg = 0.0;
+                hold_bound_warned = false;
+            }
             if auto_home_pending && !runtime.home.is_capturing() {
                 match runtime.home.phase() {
                     HomePhase::Applied if runtime.home.mode() == HomeMode::Auto => {
@@ -251,6 +285,33 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                         auto_home_pending = false;
                     }
                     _ => {}
+                }
+            }
+            // Zero-command equilibrium hold: average wheel speed over a still
+            // window and nudge an ephemeral trim offset until the P-only speed
+            // loop settles at zero speed. Any command, capture or stale
+            // feedback pauses the window; leaving BALANCE resets the offset.
+            let feedback_fresh =
+                runtime.mainboard_age_ms() <= config.timing.command_timeout_ms as u32;
+            let hold_active = runtime.state == State::Balance
+                && !settling_now
+                && zero_command
+                && !runtime.home.is_capturing()
+                && feedback_fresh;
+            if !hold_active {
+                hold.pause();
+            } else if let Some(frame) = runtime.last_feedback {
+                if let Some(offset) = hold.update(now, frame.forward_speed_rpm()) {
+                    if offset.abs() < HOLD_TRIM_LIMIT_DEG - 0.1 {
+                        hold_bound_warned = false;
+                    }
+                    if offset.abs() >= HOLD_TRIM_LIMIT_DEG - 1e-4 && !hold_bound_warned {
+                        hold_bound_warned = true;
+                        crate::xwarn!("equilibrium hold trim at limit: {} deg", offset);
+                    } else if (offset - hold_logged_deg).abs() >= 0.1 {
+                        hold_logged_deg = offset;
+                        crate::xinfo!("equilibrium hold trim: {} deg", offset);
+                    }
                 }
             }
         }

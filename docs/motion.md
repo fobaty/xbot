@@ -140,6 +140,16 @@ already wound up and released as a surge when the robot was restrained.
 - On a level smooth floor, zero command keeps the robot inside a configured
   drift bound over a timed hold, with no new oscillation in pitch or wheel
   speed.
+
+### 4.4 Implemented subset (2026-12-24)
+
+The Pico now has a bounded zero-command equilibrium hold: while balancing with
+centred sticks and fresh IMU/feedback it averages wheel speed over a 4 s window
+and moves an ephemeral trim offset (deadband 2 rpm, gain 0.01°/rpm-s, at most
+0.2° per window, ±3° bound) to cancel residual creep. It is frozen on any
+command, capture or stale feedback and reset when `BALANCE` ends; it never
+overwrites the home trim. Explicit `HOLD` mode, ramps, profiles and slope
+detection remain unimplemented.
 - On a deliberate slope, the robot either holds within the bound or reports
   the condition and moves to a slope profile; it does not slowly corrupt the
   baseline trim.
@@ -341,7 +351,7 @@ These are tracked as D14–D18 in [`plan.md`](plan.md):
 
 ## 13. Status
 
-Design only. No hold mode, ramp limiter, soft ToF braking, profile schema,
-simulator extension or adaptation code exists in the firmware or mission
-service beyond the current behaviour described in §1. Implementation starts
-with P1 and P2 in `plan.md` after the open decisions above are closed.
+Design only apart from the bounded zero-command equilibrium hold subset in
+§4.4. No `HOLD` mode, ramp limiter, soft ToF braking, profile schema or
+simulator extension exists; implementation of the rest starts with P1 and P2 in
+`plan.md` after the open decisions above are closed.
