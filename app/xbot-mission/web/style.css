@@ -411,10 +411,10 @@ input:focus, select:focus, button:focus-visible {
   display: grid;
   justify-items: center;
   gap: 2px;
-  width: clamp(22px, 6.4vw, 46px);
+  width: clamp(34px, 8.6vw, 68px);
 }
 .wheel-gauge .wheel-dial { width: 100%; height: auto; }
-.wheel-gauge b { font-size: 10px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wheel-gauge b { font-size: 12px; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .wheel-tyre { fill: #0a1016; }
 .wheel-tyre-edge { fill: none; stroke: var(--line); stroke-width: 1.2; }
 .wheel-tread {
@@ -1208,7 +1208,7 @@ input:focus, select:focus, button:focus-visible {
   .stick-readout { gap: 2px 10px; font-size: 11px; }
   /* The wheels flank the stick, so the phone keeps them a touch smaller and the
      value under each stays on one line. */
-  .wheel-gauge { width: clamp(18px, 5.6vw, 32px); }
+  .wheel-gauge { width: clamp(28px, 7.6vw, 48px); }
   .net-row { grid-template-columns: 1fr; }
   .events { max-height: 180px; }
   .events li.log { grid-template-columns: 1fr; gap: 1px; }
