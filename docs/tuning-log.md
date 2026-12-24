@@ -426,7 +426,7 @@ session started with the compiled trim `+0.81°`:
   the expected P-only speed-loop residual (`speed_rpm ≈ -10 * relative_pitch`
   in the recorded stand windows).
 
-The current tree (not yet flashed or powered-run) adds two changes:
+The following build (`0cdf19d`) adds two changes:
 
 - Auto-home counts three attempts per continuous centred-stick hold and resets
   that budget on a stick deflection, so command-aborted captures no longer burn
@@ -441,9 +441,47 @@ The current tree (not yet flashed or powered-run) adds two changes:
   from the home trim), freezes on any command/capture/stale feedback, and
   resets when `BALANCE` ends. The offset is applied only to the controller
   angle, never to the stored home trim or tilt guard, and does not restore
-  `speed_ki`. It should cancel the residual `+2–4 rpm` creep after the home
-  capture while preserving the validated drive gains. Unit tests cover the
-  window average, deadband, step bound, clamp and reset. The image is built
-  locally with sha256
-  `62489b5837499233612f873a9962ae68054a75da3f593956decddca2bb6c800b` and still
-  needs an approved flash and powered stand/drive check.
+  `speed_ki`. Unit tests cover the window average, deadband, step bound, clamp
+  and reset.
+
+The image was built with sha256
+`62489b5837499233612f873a9962ae68054a75da3f593956decddca2bb6c800b`, flashed
+over SWD with write and verify success, and reset into `IDLE` with trim
+`+0.81°`, no active fault and mission `0.1.57` live.
+
+### Equilibrium hold powered verification (2026-12-24)
+
+A 239.6 s 50 Hz `/api/state` recording
+(`.opencode-tmp/xbot-state-record-20261224-hold.jsonl`) covered one armed
+session with `0cdf19d`. ARM was accepted at 47.19 s with trim `+0.81°`; after
+`arm_settle_ms` and 1.5 s centred the auto capture started at 49.0 s and applied
+`-0.20°` at 53.0 s. The capture window averaged raw pitch `-0.20°` with `1.4°`
+spread and `+9.2 rpm` mean wheel speed (inside the 10 rpm gate; the robot crept
+slowly forward during the window). The follow-up 24 s centred stand at 54–78 s
+held a mean speed of `-0.7 rpm` and mean relative pitch `+0.08°`, which the
+operator confirmed as standing well in place; the equilibrium hold stayed
+inside its deadband with its offset at zero.
+
+During commanded drive with trim `-0.20°` the P-only speed loop settled at:
+
+| segment | throttle | mean speed | mean relative pitch | `57 - 10*pitch` |
+| --- | --- | --- | --- | --- |
+| forward 79.3–88.6 s | +0.94 | +19.7 rpm | +3.54° | 21.6 rpm |
+| forward 94.4–101.5 s | +0.94 | +14.6 rpm | +4.32° | 13.8 rpm |
+| reverse 102.8–104.5 s | -0.93 | -43.4 rpm | -2.11° | -35.9 rpm |
+
+The operator reported that forward drive felt heavy and reverse normal. The
+recorded forward pitch and speed satisfy the configured P-only relation
+(`speed ≈ target - 10 rpm/deg * tilt`): the directional floor slope needed
+about +4° of leaning to sustain forward motion, and the proportional speed loop
+sacrificed about 40 rpm of its 57 rpm target to hold that lean; reverse only
+needed near-zero lean and reached about -57 rpm. The trim was applied (it
+shifted zero-command equilibrium by 1.01° from the compiled baseline and made
+the standstill centred), but trim cannot remove slope-dependent P-droop and
+gains were deliberately left unchanged. The auto-capture retry path was not
+exercised in this session because the first capture applied; it remains
+covered by unit tests. A 4.5 s late zero-command stand after the reverse run
+showed a new local equilibrium at `-5.7 rpm` with `+0.99°` relative pitch; the
+first 4 s hold window started moving the ephemeral offset by `+0.2°` just
+before disarm, so a longer post-drive stand is still needed to verify the
+closed-loop convergence on a slope change.
