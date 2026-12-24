@@ -25,12 +25,14 @@ that review closes.
 
 ## 2. Current slice
 
-The mission computer owns a capture-only I2S microphone:
+The mission computer owns a full-duplex I2S card carrying a mono microphone and
+a mono amplifier; the mission service currently uses only the capture side:
 
 | Layer | Behaviour |
 |---|---|
-| Device | INMP441-class mono I2S on GPIO18/19/20, ALSA card `xbotmic` |
+| Device | INMP441-class mono microphone and MAX98357A-class amplifier on the shared I2S clocks GPIO18/19, microphone on GPIO20, amplifier on GPIO21 with `SD_MODE` on GPIO16; ALSA card `xbotmic` |
 | Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms; a constant sample stream for 1 s marks the state `no_signal` (unplugged or dead I2S microphone) and rejects capture and noise-log requests until the stream varies again |
+| Playback | ALSA playback on the same `xbotmic` card (`plughw:CARD=xbotmic,DEV=0`) through the `xbot-audio` overlay; the codec link is 48 kHz stereo S32_LE and `plughw` resamples the capture side to 16 kHz mono. The codec driver raises `SD_MODE` only while playback is active. No mission-service playback process exists yet |
 | Meter | RMS in dBFS plus a VAD gate with hangover, published in `/api/audio` |
 | Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips` lists the library, `POST /api/audio/clips/:name/rename` sets a label, `POST /api/audio/clips/:name/delete` removes one, `GET /api/audio/clips/:name` downloads it |
 | Noise log | `POST /api/audio/noise/start` writes one CSV row per second with a local timestamp and cuts event clips to `recordings/noise`; `GET /api/audio/noise` returns the live status, `GET /api/audio/noise/:name` downloads the CSV, `GET /api/audio/noise/:name/points` serves the downsampled timeline, `GET /api/audio/noise/list` lists saved logs, `POST /api/audio/noise/:name/rename` sets a label and `POST /api/audio/noise/:name/delete` removes a stopped log |
@@ -130,10 +132,13 @@ without touching the control service.
 
 ### 3.3 Playback and barge-in
 
-There is no speaker in the current build, and music or spoken answers require
-one. The planned path is an I2S amplifier (MAX98357A class) on the free
-`PCM_DOUT`/GPIO21 pin; the Pico firmware already has a PIO I2S output driver for
-its side of the same pattern.
+The amplifier and speaker are fitted on `PCM_DOUT`/GPIO21 with `SD_MODE` on
+GPIO16, sharing the microphone clocks on GPIO18/19. The `xbot-audio` overlay
+exposes playback on the same `xbotmic` card, and a low-level `aplay` tone was
+verified on 2026-12-24 with the codec driver logging amp enable and disable
+around the stream. Capture continues at 16 kHz mono while playback runs. The
+mission service does not start or mix playback yet, so music, spoken answers
+and TTS still need a service-side playback path.
 
 With playback comes echo: the microphone hears the answer. Barge-in and music
 need acoustic echo cancellation with the playback signal as the reference,
@@ -173,6 +178,7 @@ Two consequences are worth stating now:
 | Failure | Result |
 |---|---|
 | Microphone absent or `arecord` missing | Card shows the error and retries; balance and mission control unaffected |
+| Amplifier absent or speaker disconnected | Capture and mission control unaffected; playback runs silently or fails at ALSA |
 | Recordings directory unwritable | Capture continues for the meter; record requests return the storage error |
 | Noise log unwritable or closed | The session stops with the error on the card; capture and control continue |
 | Cognition host unreachable | Local time/alarm still work; no motion proposal is created |
@@ -184,7 +190,7 @@ Two consequences are worth stating now:
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| V1 | Pi capture, VAD, bounded clips, noise log, page card | this build; INMP441 and card `xbotmic` verified on the Pi 2026-12-14 |
+| V1 | Pi capture, VAD, bounded clips, noise log, page card; full-duplex I2S card | this build; INMP441 and card `xbotmic` verified on the Pi 2026-12-14, MAX98357A playback card and SD_MODE gating verified 2026-12-24 |
 | V2 | STT and intent on the cognition host, text answers on the page | no motor path |
 | V3 | Wake word and TTS playback | speaker and AEC measured |
 | V4 | Speaker enrolment and array | far-field accuracy recorded |

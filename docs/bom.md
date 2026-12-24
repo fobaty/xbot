@@ -27,6 +27,8 @@ Ownership: part specifications live in `docs/hardware.md`; pins and cables in
 | 20 | TI BQ34Z100-G1 battery gauge | 1 | Owned | I²C `0x55` on Raspberry Pi I2C1; 10s2p configuration, voltage/current calibrated and sealed; [`bq34z100.md`](bq34z100.md) |
 | 21 | Gauge divider and decoupling set | 1 | Owned | 1 MΩ top, 22 kΩ bottom, 0.1 µF `BAT`–`VSS`; 0.1 µF `REGIN`–`VSS`, 1 µF `REG25`–`VSS` |
 | 22 | Salvaged vacuum-cleaner battery board with `R005` 5 mΩ shunt | 1 | Salvaged | Low-side gauge shunt fitted; verify resistance, full-range current calibration and thermal margin at ≤20 A |
+| 23 | MAX98357A-class I2S amplifier module | 1 | Owned | Mono BTL, 5.0 V, Pi GPIO18/19/21/16, card `xbotmic` playback; [`voice.md`](voice.md) |
+| 24 | Speaker set for MAX98357A output | 1 set | Owned | 4 Ω or higher combined load across `OUT+`/`OUT-` |
 
 Gauge installation uses the salvaged 5 mΩ `R005` shunt with 2 × 100 Ω filter
 resistors and a differential 0.1 µF capacitor; current sensing is calibrated

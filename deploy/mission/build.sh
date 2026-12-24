@@ -81,6 +81,7 @@ done
 install -m 0644 "${SOURCE_DIR}/README.md" "${BUNDLE}/README.md"
 install -m 0644 "${SOURCE_DIR}/mission.toml.example" "${BUNDLE}/mission.toml.example"
 install -m 0644 "${SOURCE_DIR}/network.conf.example" "${BUNDLE}/network.conf.example"
+install -m 0644 "${SOURCE_DIR}/xbot-audio.dts" "${BUNDLE}/xbot-audio.dts"
 
 mkdir -p "${DIST}"
 archive="${DIST}/xbot-mission-${version}-aarch64.tar.gz"

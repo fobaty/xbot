@@ -115,7 +115,7 @@ pub struct AudioConfig {
 }
 
 fn default_audio_device() -> String {
-    // The card name comes from the `adau7002-simple` overlay, so a second USB
+    // The fixed card name comes from the `xbot-audio` overlay, so a second USB
     // audio device cannot shift the index.
     "plughw:CARD=xbotmic,DEV=0".to_owned()
 }

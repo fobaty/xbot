@@ -44,6 +44,7 @@ load:
 | Bosch BNO055 | 5.0 V buck rail (module regulator) |
 | Forward ToF (VL53L5CX) | 5.0 V buck rail (`VIN`, module LDO) |
 | Smart LED strip (WS2812B) | 5.0 V buck rail (`VDD`) through a silicon diode; data direct from GP6 |
+| MAX98357A amplifier | 5.0 V buck rail (`VIN`); 3.3 V I2S and `SD_MODE` logic |
 | LiDAR STL-27L | 5.0 V buck rail through the Pi USB port (adapter VBUS) |
 | BQ34Z100-G1 battery gauge | Raspberry Pi 3V3 rail (temporary); 3.3 V LDO directly from the battery planned |
 
@@ -238,9 +239,9 @@ the console can attach, so it is not in the ring.
 ## Raspberry Pi pin map
 
 Board: Raspberry Pi Zero 2 W, 40-pin header. On the robot the mission-link pins
-below, the battery-gauge I2C group, the I2S microphone group and the SWD link
-are assigned; every other header pin stays free. Header numbering and GPIO
-names follow the reference diagram in [`hardware.md`](hardware.md).
+below, the battery-gauge I2C group, the I2S microphone and amplifier group and
+the SWD link are assigned; every other header pin stays free. Header numbering
+and GPIO names follow the reference diagram in [`hardware.md`](hardware.md).
 
 | Header pin | GPIO | Function | Peer | Notes |
 |---|---|---|---|---|
@@ -333,27 +334,53 @@ Sensor-side pinout, protocol and driver: [`lidar.md`](lidar.md). The adapter's
 ground arrives through the same Pi USB port, so it does not add a second return
 path. Plugging the adapter into a laptop while the robot is powered does.
 
-### Raspberry Pi I2S microphone
+### Raspberry Pi I2S microphone and amplifier
 
-The INMP441 is an I2S slave: the Pi's PCM block drives BCLK and LRCLK and the
-microphone drives `SD`. It is a mono part, so `L/R` is tied low and the sample
-sits in the left slot. `install.sh` enables the `adau7002-simple` overlay with
-`card-name=xbotmic` and switches the onboard audio off, which makes the ALSA
-device name independent of the card index.
+The INMP441 and MAX98357A are I2S slaves on one shared clock pair: the Pi's PCM
+block drives BCLK on GPIO18 and LRCLK on GPIO19, the microphone drives PCM_DIN
+on GPIO20 and the amplifier takes PCM_DOUT from GPIO21. The INMP441 is mono, so
+`L/R` is tied low and the sample sits in the left slot. The MAX98357A is a mono
+BTL amplifier: wire the speaker across `OUT+` and `OUT-` and leave `GAIN` open
+for the default gain.
+
+`install.sh` compiles `deploy/mission/xbot-audio.dts` into
+`/boot/firmware/overlays/xbot-audio.dtbo` and selects `dtoverlay=xbot-audio` in
+place of the earlier capture-only `adau7002-simple` line. The overlay pairs the
+`googlevoicehat` codec with `simple-audio-card`, keeps `xbotmic` as the ALSA
+card name, exposes both playback and capture, and switches onboard audio off.
+The codec DAI runs 48 kHz stereo S32_LE; `plughw:CARD=xbotmic,DEV=0` converts
+the service's 16 kHz mono S16_LE capture. `SD_MODE` on GPIO16 is driven low at
+boot and high while playback is active, so the amplifier stays in shutdown
+otherwise. If `dtc` or the source is missing, `install.sh` leaves the existing
+audio configuration untouched.
 
 | Pi header pin | GPIO | Function | INMP441 pin | Notes |
 |---|---|---|---|---|
 | 1 | 3V3 | 3.3 V supply | VDD | ~1.4 mA; add 100 nF at the module |
 | 6 | GND | Ground | GND | Short return to the header, not the motor star |
-| 12 | GPIO18 | PCM_CLK / BCLK | SCK | Pi is the clock master |
-| 35 | GPIO19 | PCM_FS / LRCLK | WS | 50 % duty, one frame per sample period |
+| 12 | GPIO18 | PCM_CLK / BCLK | SCK | Pi is the clock master; shared with MAX98357A `BCLK` |
+| 35 | GPIO19 | PCM_FS / LRCLK | WS | 50 % duty, one frame per sample period; shared with MAX98357A `LRC` |
 | 38 | GPIO20 | PCM_DIN | SD | Mic output; 3.3 V logic |
 | 9 | GND | Ground | L/R | Low selects the left slot; floating is undefined |
 
-GPIO21 (`PCM_DOUT`, header pin 40) stays free: this build has no audio output.
-Keep the three clock and data conductors short and away from the motor phase
-cables and the buck inductor; a 33 Ohm series resistor at the Pi end of `SCK`
-and `WS` tames ringing on the 1-3 MHz clocks.
+| Pi header pin | GPIO | Function | MAX98357A pin | Notes |
+|---|---|---|---|---|
+| 12 | GPIO18 | PCM_CLK / BCLK | BCLK | Shared with INMP441 `SCK` |
+| 35 | GPIO19 | PCM_FS / LRCLK | LRC | Shared with INMP441 `WS` |
+| 40 | GPIO21 | PCM_DOUT | DIN | Playback data; 3.3 V logic |
+| 36 | GPIO16 | GPIO output | SD / SD_MODE | Low shutdown, high `(L+R)/2` mix; 3.3 V logic |
+| 2 | 5V | 5.0 V supply | VIN | Fused 5.0 V buck rail; never 3V3 |
+| 39 | GND | Ground | GND | Short return to the header; keep separate from `OUT-` |
+| — | — | speaker + | OUT+ | 4 Ω or higher BTL load |
+| — | — | speaker - | OUT- | Never connect either output to GND |
+| — | — | — | GAIN | Leave open for the default gain |
+
+Keep the clock and data conductors short and away from the motor phase cables
+and the buck inductor; a 33 Ohm series resistor at the Pi end of `SCK` and `WS`
+tames ringing on the 1-3 MHz clocks. Add 100 µF or more across `VIN`/`GND` at
+the amplifier if the supply pair is longer than a few centimetres. The 2 A buck
+branch fuse covers the Pi, amplifier and other loads; keep playback volume
+moderate until the rail is split under W2 in [`plan.md`](plan.md).
 
 The microphone is powered from the Pi's 3V3 rail, so it stops with the mission
 computer. That is deliberate for this slice: the always-on wake path belongs to
@@ -363,12 +390,20 @@ an RPi shutdown.
 Verify after the reboot:
 
 ```sh
-arecord -l                      # card xbotmic must appear
+arecord -l                      # card xbotmic must list capture
+aplay -l                        # card xbotmic must list playback
 arecord -D plughw:CARD=xbotmic,DEV=0 -f S16_LE -r 16000 -c 1 -d 3 ./mic.wav
+aplay -D plughw:CARD=xbotmic,DEV=0 ./tone.wav
+dmesg | grep voicehat           # Enabling/Disabling audio amp around playback
 ```
 
-The service exposes the same path from the Settings page; the ALSA device is
-`mission.toml [audio] device`, the rate and VAD gate are `robot.toml [audio]`.
+Use a low-level WAV for the first speaker test; `speaker-test -D
+plughw:CARD=xbotmic,DEV=0 -c 2 -r 48000 -t sine -f 440 -l 1` works too but is
+loud by default. Capture and playback can run together on the same card, so the
+mission service keeps its Settings-page capture path while a tone plays. The
+ALSA device is `mission.toml [audio] device`, the rate and VAD gate are
+`robot.toml [audio]`. The mission service does not spawn a playback process
+yet; playback is currently an ALSA-level path.
 
 ## Pico SWD link (Raspberry Pi)
 
@@ -430,6 +465,10 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
 - The WS2812B strip takes `VDD` from the fused 5.0 V branch through a silicon
   diode, `GND` from the star point and `DIN` from GP6 directly; with the diode
   drop the 3.3 V data level meets the pixel input threshold.
+- The MAX98357A shares Pi I2S `BCLK`/`LRCLK` on GPIO18/19 with the INMP441,
+  takes `PCM_DOUT` on GPIO21 and `SD_MODE` on GPIO16, is powered from the
+  fused 5.0 V rail, and drives its speaker load across `OUT+`/`OUT-` only; the
+  `xbot-audio` overlay exposes it with the microphone as card `xbotmic`.
 - The Pico is flashed over SWD from the mission Raspberry Pi by default; USB
   BOOTSEL is the fallback. SWD needs no NRST wire: the link in this file flashes
   through OpenOCD.

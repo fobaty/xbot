@@ -64,7 +64,11 @@ invalidates the trust installed on every client.
 - Wired mission link: Pico GP16 TX → Pi GPIO15 RX, Pico GP17 RX → Pi GPIO14 TX,
   common ground. See [`docs/wiring.md`](../../docs/wiring.md).
 - `alsa-utils` when `[audio] enabled = true`: the service spawns `arecord`, and
-  a missing binary shows as a capture error on the Settings card.
+  a missing binary shows as a capture error on the Settings card; `aplay` and
+  `speaker-test` come from the same package.
+- `device-tree-compiler` (`dtc`) when `[audio] enabled = true`: `install.sh`
+  compiles `xbot-audio.dts` into `/boot/firmware/overlays/xbot-audio.dtbo`.
+  Without `dtc` the installer keeps the existing audio configuration.
 - `rpicam-apps` when `[camera] enabled = true`: the service spawns
   `rpicam-vid`/`rpicam-still`, and a missing binary shows as a capture error on
   the Camera card. Enable CSI capture in the boot firmware if the image does
@@ -216,12 +220,16 @@ deploy needs `--full`. A fast deploy still runs, but an existing
 `ProtectSystem=strict` unit cannot create `/var/lib/xbot/logs`: the archive is
 disabled with a journal error and the in-memory tail keeps working.
 
-The audio release also needs `--full`: `install.sh` appends
-`dtparam=audio=off` and `dtoverlay=adau7002-simple,card-name=xbotmic` to
-`config.txt` and then asks for a reboot. The same run uncomments or appends
-`dtparam=i2c_arm=on` so the battery gauge on I2C1 is reachable. An existing
-`/etc/xbot/mission.toml` is
-preserved, so add the section by hand to enable capture:
+The audio release also needs `--full`: `install.sh` compiles
+`xbot-audio.dts` into `/boot/firmware/overlays/xbot-audio.dtbo`, replaces the
+earlier `dtoverlay=adau7002-simple` line with `dtoverlay=xbot-audio`, keeps
+`dtparam=audio=off`, and then asks for a reboot. The `xbot-audio` overlay is the
+full-duplex card: INMP441 capture on GPIO20 and MAX98357A playback on GPIO21
+share GPIO18/19 clocks, with `SD_MODE` on GPIO16. A compile failure or missing
+`dtc` leaves the existing audio configuration untouched. The same run
+uncomments or appends `dtparam=i2c_arm=on` so the battery gauge on I2C1 is
+reachable. An existing `/etc/xbot/mission.toml` is preserved, so add the
+section by hand to enable capture:
 
 ```toml
 [audio]
@@ -237,6 +245,21 @@ with the Pi's local time, plus short WAV clips for loud events, capped at 12
 hours. The event threshold comes from `robot.toml [audio] noise_event_*` and
 also needs a rebuild. A service restart ends the running session, because the
 session name lives in memory; start the log after the last deploy of the day.
+
+After the reboot, verify both directions of card `xbotmic`:
+
+```sh
+arecord -l
+aplay -l
+arecord -D plughw:CARD=xbotmic,DEV=0 -f S16_LE -r 16000 -c 1 -d 3 ./mic.wav
+aplay -D plughw:CARD=xbotmic,DEV=0 ./tone.wav
+sudo dmesg | grep voicehat
+```
+
+The codec DAI runs 48 kHz stereo S32_LE and `plughw` resamples capture to
+16 kHz mono; playback starts with `voicehat-codec: Enabling audio amp...` and
+stops with `Disabling audio amp...` as `SD_MODE` on GPIO16 toggles. The service
+still runs only `arecord`; mission-service playback is not implemented yet.
 
 ## Camera
 
@@ -580,6 +603,7 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Pico refuses ARM | Page names the rejection (gains, home, tilt, stale sensor, other authority) |
 | Service restart | Page reconnects; robot is not armed automatically |
 | Microphone absent with `[audio] enabled = true` | Card shows `error` with the `arecord` reason and retries; balance and mission control unaffected |
+| `aplay` exits 0 but no speaker sound | Card and `voicehat` amp enable/disable logs are present; check MAX98357A `VIN` 5 V, speaker across `OUT+`/`OUT-` and `SD_MODE` GPIO16 |
 | Battery gauge absent or disabled | Header and Settings gauge card show `error` with the device/address and I2C reason; balance and mission control unaffected |
 | Battery gauge present | Header and Settings gauge card show voltage, current, average current, SOC, remaining/full capacity, temperature and decoded flags, refreshed every 2 s while the page is visible |
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |

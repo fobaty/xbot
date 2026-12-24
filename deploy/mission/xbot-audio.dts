@@ -1,0 +1,69 @@
+// XBOT full-duplex I2S sound card.
+//
+// The INMP441 microphone (GPIO20 DIN) and the MAX98357A amplifier
+// (GPIO21 DOUT) share the Pi's single I2S clock pair on GPIO18/19. The
+// googlevoicehat codec driver is an in-tree codec with both capture and
+// playback streams and no control bus; it drives SD_MODE from GPIO16 so the
+// amplifier stays in shutdown until playback starts. The codec DAI is fixed at
+// 48 kHz stereo S32_LE and ALSA's plug layer converts mission capture to the
+// 16 kHz mono S16_LE stream. The card name stays xbotmic so mission.toml keeps
+// addressing the same ALSA device.
+
+/dts-v1/;
+/plugin/;
+
+/ {
+    compatible = "brcm,bcm2835";
+
+    fragment@0 {
+        target = <&i2s_clk_producer>;
+        __overlay__ {
+            status = "okay";
+        };
+    };
+
+    fragment@1 {
+        target = <&gpio>;
+        __overlay__ {
+            xbot_audio_pins: xbot-audio-pins {
+                brcm,pins = <16>;
+                brcm,function = <1>; /* out */
+                brcm,pull = <0>; /* none */
+            };
+        };
+    };
+
+    fragment@2 {
+        target-path = "/";
+        __overlay__ {
+            xbot_codec: xbot-codec {
+                #sound-dai-cells = <0>;
+                compatible = "google,voicehat";
+                pinctrl-names = "default";
+                pinctrl-0 = <&xbot_audio_pins>;
+                sdmode-gpios = <&gpio 16 0>;
+                status = "okay";
+            };
+        };
+    };
+
+    fragment@3 {
+        target = <&sound>;
+        __overlay__ {
+            compatible = "simple-audio-card";
+            simple-audio-card,format = "i2s";
+            simple-audio-card,name = "xbotmic";
+            simple-audio-card,bitclock-master = <&xbot_i2s_cpu>;
+            simple-audio-card,frame-master = <&xbot_i2s_cpu>;
+            status = "okay";
+
+            xbot_i2s_cpu: simple-audio-card,cpu {
+                sound-dai = <&i2s_clk_producer>;
+            };
+
+            simple-audio-card,codec {
+                sound-dai = <&xbot_codec>;
+            };
+        };
+    };
+};

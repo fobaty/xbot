@@ -28,11 +28,15 @@ enabled = true
 device = "/dev/xbot-lidar"
 
 [audio]
-# Capture-only I2S microphone (INMP441 class) on GPIO18 BCLK / GPIO19 LRCLK /
-# GPIO20 DIN. install.sh adds the adau7002-simple overlay, names the card
-# xbotmic and switches onboard audio off. The service spawns arecord, publishes
-# a level/VAD snapshot and saves bounded WAV clips on request; it never arms or
-# sends a setpoint. Rate, VAD gate and the clip cap live in robot.toml [audio].
+# Full-duplex I2S card: INMP441 capture on GPIO20 and MAX98357A playback on
+# GPIO21, sharing BCLK/LRCLK on GPIO18/19; SD_MODE is on GPIO16. install.sh
+# compiles xbot-audio.dts into the xbot-audio overlay, names the card xbotmic
+# and switches onboard audio off; dtc is required on the Pi. The service spawns
+# arecord, publishes a level/VAD snapshot and saves bounded WAV clips on
+# request; it never arms or sends a setpoint. Playback is available on the same
+# ALSA device through aplay/speaker-test (the codec runs 48 kHz stereo and
+# plughw converts capture to 16 kHz mono); no service playback process exists
+# yet. Rate, VAD gate and the clip cap live in robot.toml [audio].
 enabled = true
 device = "plughw:CARD=xbotmic,DEV=0"
 # Clips are pruned to the newest max_files and max_total_mb. An unwritable

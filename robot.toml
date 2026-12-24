@@ -310,10 +310,12 @@ mirror = true
 scan_stale_ms = 300
 
 [audio]
-# Capture-only I2S microphone on the mission computer. Perception, never
-# authority: nothing in this path can arm, set a setpoint or touch the Pico
-# link. 16 kHz mono is the speech-recognition rate; the INMP441 itself runs at
-# the Pi's I2S clock, not this number.
+# Mission-computer audio. The service only captures from the I2S microphone;
+# the same card also carries MAX98357A playback, which no service code starts
+# yet. Perception, never authority: nothing in this path can arm, set a
+# setpoint or touch the Pico link. 16 kHz mono is the speech-recognition rate;
+# the `xbot-audio` codec link runs at 48 kHz stereo and plughw converts capture
+# to this rate.
 sample_rate_hz = 16000
 # Software gain applied to the 16-bit PCM before the level meter, VAD, clips
 # and noise log. The INMP441 has no ALSA gain control, so this is the default

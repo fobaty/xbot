@@ -43,8 +43,10 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
 | ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 8×8 mode chunked on the wire, 3.3 V I/O, I²C `0x29`, `VIN` from the fused LM2596HVS 5.0 V branch | Forward obstacle assist |
 | Microphone (**added**) | 1 | INMP441-class mono MEMS, I2S slave, 24-bit, 3.3 V, ~1.4 mA, `L/R` tied low | Voice capture and noise log on the mission computer; perception only, never control |
+| Amplifier (**added**) | 1 | MAX98357A-class mono I2S amplifier, 3.3 V I2S and `SD_MODE`, 5.0 V supply, mono BTL output | Voice playback on the mission computer; ALSA playback on card `xbotmic`, mission service playback later |
+| Speaker set (**added**) | 1 set | 4 Ω or higher combined load across MAX98357A `OUT+`/`OUT-` | Voice playback output |
 | Indicator (**added**) | 1 | WS2812B-compatible smart LED, currently a single pixel, `VDD` from the fused 5.0 V branch through a silicon diode, GP6 data direct | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, orange fault pulse, amber low-pack tick, violet link-loss pulse; display-only |
-| DC-DC (**added**) | 1 | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055 and ToF module |
+| DC-DC (**added**) | 1 | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module and MAX98357A amplifier |
 
 **Discarded:** both sideboards, the deck and the plastic covers. The sideboards
 contain their own MCU, an MPU6050-class IMU, the battery LEDs and optical
@@ -200,7 +202,7 @@ limited and never test on a freshly charged pack.
 
 | Item | Requirement | Reason |
 |---|---|---|
-| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF, WS2812B strip and the LiDAR adapter; everything except the mainboard |
+| DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF, WS2812B strip, LiDAR adapter and MAX98357A; everything except the mainboard |
 | Battery gauge supply | 3.3 V from the Raspberry Pi 3V3 rail for now; dedicated 3.3 V LDO directly from the battery planned | BQ34Z100-G1 `REGIN`/`CE`; temporary wiring, not final |
 
 The buck is the only supply for added electronics. The STM32F103 mainboard stays
@@ -369,7 +371,7 @@ map is in [`wiring.md`](wiring.md)):
 | Authority | May request mission arming and propose setpoints inside the validity window in `robot.toml`; the Pico applies the safety gate; never commands the motors |
 | Network | AP fallback and optional uplink through NetworkManager; web UI over HTTPS on port 443 |
 | Perception | LDROBOT STL-27L on the USB OTG port through its CP2102 adapter (`10c4:ea60`, `/dev/xbot-lidar`); one-way UART at 921 600 8N1, see [`lidar.md`](lidar.md) |
-| Audio input | INMP441-class mono I2S microphone on GPIO18/19/20, card `xbotmic`; capture-only, bounded WAV clips plus the noise log (local-time CSV, event clips, chart) through `arecord`; see [`voice.md`](voice.md) |
+| Audio | Full-duplex I2S card `xbotmic` via the `xbot-audio` overlay: INMP441 capture on GPIO20 and MAX98357A playback on GPIO21 with `SD_MODE` on GPIO16, sharing BCLK/LRCLK on GPIO18/19. Capture is bounded WAV clips plus the noise log (local-time CSV, event clips, chart) through `arecord`; playback is currently ALSA only (`aplay`/`speaker-test`), with service playback later; see [`voice.md`](voice.md) |
 | Deployment | [`deploy/mission/`](../deploy/mission/README.md): first-boot install, systemd units, provisioning |
 
 ## 9. Host debug console
@@ -434,11 +436,13 @@ the strip at a full 5.0 V with GP6 data direct.
 - [x] With no mainboard connected, `LED BLUE`, `LED RED` and `LED OFF` light and clear the pixel from the USB console, and `LED AUTO` returns it to the status policy. Bench run on VBUS through the 1N4007 only.
 - [x] Boot sweeps red, green and blue at full brightness, 120 ms each, then follows the status policy; disarmed afterwards is steady dim green. Confirmed on the diode bench setup.
 
-### 10.5 Audio input bring-up
+### 10.5 Audio bring-up
 
 - [x] `arecord -l` lists the `xbotmic` card and a short capture at `plughw:CARD=xbotmic,DEV=0` writes audible samples; the Settings card shows a live level.
 - [x] The Settings card records a bounded WAV, and a noise log writes one row per second with the Pi's local timestamp.
 - [x] A loud event links a clip that plays from the timeline, and the chart scrolls back through earlier hours.
+- [x] The `xbot-audio` overlay binds card `xbotmic` with both playback and capture; `aplay -l` and `arecord -l` list it, service capture stays live at 16 kHz while `aplay` of a test WAV runs, and the driver logs `voicehat-codec: Enabling audio amp...` / `Disabling audio amp...`.
+- [ ] Confirm audible speaker output at low volume and verify the physical MAX98357A `SD_MODE` / GPIO16 wiring.
 
 ### 10.6 Open powered-run tests
 

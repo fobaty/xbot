@@ -113,17 +113,21 @@ configure_uart() {
   fi
 }
 
-# The INMP441 is an I2S slave: the Pi's PCM block provides BCLK/LRCLK on
-# GPIO18/19 and the mic drives SD on GPIO20. The adau7002-simple overlay is a
-# generic capture card with a silent codec, and its card-name parameter makes
-# the ALSA device independent of the card index. Onboard audio is switched off
-# so the I2S card is the only capture device.
+# The INMP441 microphone and MAX98357A amplifier are I2S slaves on one shared
+# clock pair: the Pi drives BCLK on GPIO18 and LRCLK on GPIO19, the mic drives
+# DIN on GPIO20 and the amp takes DOUT on GPIO21; SD_MODE is on GPIO16. The
+# stock adau7002-simple overlay is capture-only and the stock max98357a overlay
+# is playback-only, so neither can occupy the single I2S port for both ends.
+# xbot-audio.dts pairs the in-tree googlevoicehat codec, which has both streams
+# and SD_MODE control without a control bus, under simple-audio-card, keeping
+# the card name xbotmic and the ALSA device independent of card order. Onboard
+# audio is switched off so this card is the only I2S device.
 configure_audio() {
   local boot
   boot=$(boot_dir)
   local config="${boot}/config.txt"
   if [[ ! -f ${config} ]]; then
-    log "warning: ${config} not found; enable the I2S microphone manually"
+    log "warning: ${config} not found; enable the I2S audio card manually"
     return 0
   fi
   local changed=0
@@ -134,18 +138,50 @@ configure_audio() {
     sed -i 's/^dtparam=audio=on$/dtparam=audio=off/' "${config}"
     changed=1
   elif ! grep -q '^dtparam=audio=off' "${config}"; then
-    printf '\n# XBOT: onboard audio off; the I2S microphone is the capture card\ndtparam=audio=off\n' >>"${config}"
+    printf '\n# XBOT: onboard audio off; the I2S card carries microphone and amplifier\ndtparam=audio=off\n' >>"${config}"
     changed=1
   fi
-  if ! grep -q '^dtoverlay=adau7002-simple' "${config}"; then
-    printf '# XBOT: I2S microphone, GPIO18 BCLK / GPIO19 LRCLK / GPIO20 DIN\ndtoverlay=adau7002-simple,card-name=xbotmic\n' >>"${config}"
-    changed=1
+  local overlay="${boot}/overlays/xbot-audio.dtbo"
+  local source="${SOURCE_DIR}/xbot-audio.dts"
+  local overlay_ready=0
+  if [[ -f ${overlay} ]]; then
+    overlay_ready=1
+  fi
+  if command -v dtc >/dev/null 2>&1 && [[ -f ${source} ]]; then
+    local compiled="${overlay}.tmp"
+    if dtc -@ -q -I dts -O dtb -o "${compiled}" "${source}"; then
+      if [[ ! -f ${overlay} ]] || ! cmp -s "${compiled}" "${overlay}"; then
+        mv "${compiled}" "${overlay}"
+        changed=1
+      else
+        rm -f "${compiled}"
+      fi
+      overlay_ready=1
+    else
+      rm -f "${compiled}"
+      log "warning: failed to compile xbot-audio.dts; keeping the existing audio configuration"
+    fi
+  elif [[ ${overlay_ready} -eq 0 ]]; then
+    log "warning: dtc or xbot-audio.dts missing; keeping the existing audio configuration"
+  fi
+  # Never point config.txt at a missing overlay: a compile failure must leave
+  # the microphone card working instead of breaking audio until the next fix.
+  if [[ ${overlay_ready} -eq 1 ]]; then
+    if grep -q '^dtoverlay=adau7002-simple' "${config}"; then
+      sed -i -E \
+        -e 's/^# XBOT: I2S microphone.*/# XBOT: I2S audio, GPIO18 BCLK \/ GPIO19 LRCLK \/ GPIO20 DIN \/ GPIO21 DOUT \/ GPIO16 SD_MODE/' \
+        -e 's/^dtoverlay=adau7002-simple.*/dtoverlay=xbot-audio/' "${config}"
+      changed=1
+    elif ! grep -q '^dtoverlay=xbot-audio' "${config}"; then
+      printf '# XBOT: I2S audio, GPIO18 BCLK / GPIO19 LRCLK / GPIO20 DIN / GPIO21 DOUT / GPIO16 SD_MODE\ndtoverlay=xbot-audio\n' >>"${config}"
+      changed=1
+    fi
   fi
   if [[ ${changed} -eq 1 ]]; then
-    log "configured the I2S microphone on GPIO18/19/20; reboot required"
+    log "configured the I2S audio card on GPIO16/18/19/20/21; reboot required"
   fi
-  if ! command -v arecord >/dev/null 2>&1; then
-    log "warning: arecord not found; install alsa-utils"
+  if ! command -v arecord >/dev/null 2>&1 || ! command -v aplay >/dev/null 2>&1; then
+    log "warning: arecord or aplay not found; install alsa-utils"
   fi
 }
 
