@@ -485,3 +485,33 @@ showed a new local equilibrium at `-5.7 rpm` with `+0.99°` relative pitch; the
 first 4 s hold window started moving the ephemeral offset by `+0.2°` just
 before disarm, so a longer post-drive stand is still needed to verify the
 closed-loop convergence on a slope change.
+
+### Equilibrium hold second powered check (2026-12-24)
+
+A 113.6 s 50 Hz recording
+(`.opencode-tmp/xbot-state-record-20261224-hold2.jsonl`) was taken without a
+Pico reboot, so the RAM trim started at `-0.20°` from the previous session.
+After ARM at 27.95 s the first post-settle centred hold started auto capture at
+29.8 s and applied `+0.29°` at 33.8 s; the capture window averaged `+0.29°`
+raw pitch with `2.9°` spread and near-zero mean speed, and the robot stood at
+the new floor spot. The first zero-command stand after capture (33.8–37.8 s)
+averaged `+2.01 rpm`, just over the hold deadband, so the ephemeral hold offset
+moved to `-0.08°`.
+
+During the following drive the trim stayed `+0.29°` (home-relative pitch zero at
+rest) and the directional slope contribution reversed from the previous run:
+
+- forward at throttle about `+0.95` reached `+44..+47 rpm` with relative pitch
+  `+1.4..+1.6°` (settled near the 57 rpm target minus `10 rpm/deg * tilt`);
+- reverse at throttle about `-0.95` reached only `-24 rpm` with relative pitch
+  `-3.5°`, again matching the P-only droop on the opposite slope direction.
+
+The final zero-command stand (88.7–103.1 s, 14.5 s) verified the equilibrium
+hold in closed loop: the first 4 s window averaged `+0.43 rpm` (inside the
+deadband), the second averaged `-2.40 rpm` and moved the offset to about
+`+0.02°`, and the remaining 96.7–103.1 s held `+1.0 rpm` mean at `-0.01°`
+relative pitch with `9.3 rpm` sway std. The offset stayed paused (not reset)
+through the commanded segments and reset on disarm. This confirms that trim
+calibration is applied during drive while the heavy/light direction follows the
+floor slope, not a calibration failure; the auto-capture abort/retry path
+remains covered by unit tests only.
