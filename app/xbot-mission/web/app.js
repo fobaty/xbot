@@ -455,6 +455,7 @@ let cameraAutoActivate = loadCameraAutoActivate();
 // One automatic activation per open-card session; manual stop or error stays put
 // until the card or checkbox is toggled again.
 let cameraAutoArmed = true;
+let cameraStopPending = false;
 let cameraSnapshotsInFlight = null;
 let cameraSnapshotsAgain = false;
 let cameraSnapshotsAt = 0;
@@ -724,6 +725,7 @@ function showLogin(message) {
   window.clearTimeout(tofSaveTimer);
   tofSaveTimer = null;
   cameraAutoArmed = true;
+  cameraStopPending = false;
   clearInterval(clientLinkTimer);
   clientLinkTimer = null;
   clientSignal = null;
@@ -4601,6 +4603,10 @@ function setupCollapsibleCards() {
       else collapsed.delete(key);
       storeCollapsedCards(collapsed);
       if (!next) redrawExpandedCard();
+      if (key === "camera") {
+        if (next) stopCameraOnCollapse();
+        else cameraStopPending = false;
+      }
       maybeAutoActivateCamera();
     };
     button.addEventListener("click", () => {
@@ -5924,6 +5930,16 @@ function cameraAutoConditionOpen() {
   return Boolean(card) && !card.classList.contains("collapsed");
 }
 
+function stopCameraOnCollapse() {
+  if (!loggedIn) return;
+  if (cameraBusy) {
+    cameraStopPending = true;
+    return;
+  }
+  if (!cameraPreviewActive && !(cameraData && cameraData.activated)) return;
+  stopCamera();
+}
+
 function maybeAutoActivateCamera() {
   if (!cameraAutoConditionOpen()) {
     cameraAutoArmed = true;
@@ -5958,15 +5974,15 @@ async function startCamera(auto = false) {
   } finally {
     cameraBusy = false;
     if (cameraData) renderCamera(cameraData);
+    if (cameraStopPending) {
+      cameraStopPending = false;
+      stopCameraOnCollapse();
+    }
   }
 }
 
-async function toggleCamera() {
+async function stopCamera() {
   if (!loggedIn || cameraBusy) return;
-  if (!cameraPreviewActive) {
-    await startCamera(false);
-    return;
-  }
   cameraBusy = true;
   if (cameraData) renderCamera(cameraData);
   ui.cameraActionStatus.textContent = "stopping…";
@@ -5986,7 +6002,20 @@ async function toggleCamera() {
   } finally {
     cameraBusy = false;
     if (cameraData) renderCamera(cameraData);
+    if (cameraStopPending) {
+      cameraStopPending = false;
+      stopCameraOnCollapse();
+    }
   }
+}
+
+async function toggleCamera() {
+  if (!loggedIn || cameraBusy) return;
+  if (!cameraPreviewActive) {
+    await startCamera(false);
+    return;
+  }
+  await stopCamera();
 }
 
 async function flipCameraRotation() {

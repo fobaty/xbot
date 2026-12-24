@@ -166,8 +166,9 @@ Navigation card in the top row: activate/stop, snapshot buttons and an
 auto-activate checkbox at the top, live MJPEG image, ToF overlay,
 last-snapshot link, orientation, advisory state, stream detail and error text.
 The browser-local auto-activate checkbox (off by default) starts the stream
-automatically whenever the card is expanded on the Drive view; a manual stop
-stays stopped until the card, checkbox or view is toggled again. Navigation
+automatically whenever the card is expanded on the Drive view; collapsing the
+card stops an active camera immediately, and a manual stop stays stopped until
+the card, checkbox or view is toggled again. Navigation
 follows the sensor cards. The
 Settings view has a Camera snapshots & ToF card: status, format, stream state,
 orientation row and rotate button, the event-snapshot opt-in checkbox,
