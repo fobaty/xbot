@@ -7,43 +7,52 @@
 //!
 //! Manual capture is gated by the caller to `IDLE`, with the motors off, so the
 //! operator can hold the chassis at the wanted stance. Auto capture runs while
-//! balancing and keeps only the samples where the wheel correction is almost
-//! zero: those are the moments the chassis passes through its natural
-//! equilibrium, so their mean is the angle the motors barely have to correct.
-//! The result is applied only after the collection window closes; the caller
-//! decides whether the robot is still in a state where that is safe.
+//! balancing with the sticks centred and averages every fresh attitude over a
+//! continuous window, so the natural standstill sway cancels instead of being
+//! sampled only at the instants the wheel correction crosses zero. Window-level
+//! spread and mean wheel speed reject motion and oscillation before the trim is
+//! applied. The result is applied only after the collection window closes; the
+//! caller decides whether the robot is still in a state where that is safe.
 
 use crate::units::checked;
 
 /// Averaging window for a manual capture, about a hundred samples at the IMU
 /// rate.
 pub const HOME_AVERAGE_MS: u32 = 1_000;
-/// Collection window for auto capture. Long enough to include several low
-/// correction passes without holding the operator for a full timeout.
-pub const HOME_AUTO_WINDOW_MS: u32 = 3_000;
+/// Collection window for auto capture. Several standstill sway cycles at the
+/// chassis rate let the mean settle without holding the operator for the full
+/// timeout.
+pub const HOME_AUTO_WINDOW_MS: u32 = 4_000;
+/// Continuous centred-stick time before an auto capture is requested.
+pub const HOME_AUTO_SETTLE_MS: u32 = 1_500;
+/// Normalised throttle or steer below which the sticks count as centred.
+pub const HOME_AUTO_ZERO_COMMAND: f32 = 0.05;
+/// At most this many auto captures are requested per armed session.
+pub const HOME_AUTO_MAX_ATTEMPTS: u8 = 3;
 /// Upper bound for either mode, so a forgotten request cannot stay pending.
 pub const HOME_TIMEOUT_MS: u32 = 10_000;
-/// Pitch rate below which a pass counts as a low-correction sample, degrees/s.
-pub const HOME_STILL_RATE_DEG_S: f32 = 8.0;
-/// Normalised wheel command below which auto mode treats the robot as
-/// balanced.
-pub const HOME_STILL_EFFORT: f32 = 0.05;
-/// An auto capture with fewer low-correction samples is rejected.
+/// Samples needed to close a manual capture before the mean is trusted.
 pub const HOME_MIN_SAMPLES: u32 = 10;
-/// Maximum spread of the low-correction samples in auto mode, in degrees.
+/// Samples needed in an auto window, about half of the 100 Hz IMU rate over
+/// four seconds so a few dropped frames do not reject an otherwise full window.
+pub const HOME_AUTO_MIN_SAMPLES: u32 = 200;
+/// Maximum pitch spread over an auto window, in degrees.
 ///
-/// A trim is a single equilibrium angle. An oscillation that only briefly
-/// crosses near-zero wheel command can still produce enough samples while
-/// spanning both extremes; rejecting that spread keeps the baseline instead
-/// of applying the oscillation's midpoint.
-pub const HOME_MAX_STDDEV_DEG: f32 = 3.0;
+/// The assembled chassis sways by roughly +-2 deg at zero throttle, so the
+/// spread rejects falls and large oscillations rather than normal sway.
+pub const HOME_AUTO_MAX_STDDEV_DEG: f32 = 4.0;
+/// Maximum mean wheel speed over an auto window, in rpm.
+///
+/// A small slow drift is still a valid standstill to correct; driving and
+/// coasting after a release are not.
+pub const HOME_AUTO_MAX_MEAN_SPEED_RPM: f32 = 10.0;
 
 /// Requested capture mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HomeMode {
     /// Start averaging at once; the operator holds the chassis at the stance.
     Manual,
-    /// Collect the passes where the wheels barely correct.
+    /// Average a continuous still window while balancing with centred sticks.
     Auto,
 }
 
@@ -112,7 +121,7 @@ pub enum HomeReject {
     ImuStale,
     /// The measured angle is outside the configured tilt limit.
     TiltLimit,
-    /// Auto never saw enough low-correction samples.
+    /// The auto window was too short, too spread out or never still enough.
     Unstable,
     /// A value was not finite or did not fit the wire format.
     OutOfRange,
@@ -158,7 +167,7 @@ impl HomeReject {
             Self::Busy => "calibration already running",
             Self::ImuStale => "IMU data is stale",
             Self::TiltLimit => "angle outside the tilt limit",
-            Self::Unstable => "not enough low-correction samples",
+            Self::Unstable => "standstill was not quiet enough",
             Self::OutOfRange => "angle is not finite",
             Self::Cancelled => "calibration cancelled by a state change",
         }
@@ -170,9 +179,8 @@ impl HomeReject {
 pub struct HomeSample {
     pub pitch_deg: f32,
     pub rate_deg_s: f32,
-    /// Normalised wheel command; zero means the controller is not correcting.
-    /// Manual mode ignores it.
-    pub effort: f32,
+    /// Measured mean forward wheel speed, rpm. Manual mode ignores it.
+    pub speed_rpm: f32,
 }
 
 /// I/O-free capture state machine.
@@ -185,6 +193,7 @@ pub struct HomeCalibration {
     average_since_ms: Option<u32>,
     sum_deg: f32,
     sum_sq_deg: f32,
+    sum_speed_rpm: f32,
     samples: u32,
     progress: u8,
 }
@@ -199,6 +208,7 @@ impl HomeCalibration {
             average_since_ms: None,
             sum_deg: 0.0,
             sum_sq_deg: 0.0,
+            sum_speed_rpm: 0.0,
             samples: 0,
             progress: 0,
         }
@@ -278,6 +288,7 @@ impl HomeCalibration {
         self.average_since_ms = Some(now_ms);
         self.sum_deg = 0.0;
         self.sum_sq_deg = 0.0;
+        self.sum_speed_rpm = 0.0;
         self.samples = 0;
         self.progress = 0;
         Ok(())
@@ -330,40 +341,35 @@ impl HomeCalibration {
                 self.abort(HomeReject::TiltLimit);
                 return None;
             }
-            let rate = match checked(sample.rate_deg_s) {
-                Ok(rate) => rate,
-                Err(_) => {
-                    self.abort(HomeReject::OutOfRange);
-                    return None;
-                }
-            };
-            let effort = match checked(sample.effort) {
-                Ok(effort) => effort,
-                Err(_) => {
-                    self.abort(HomeReject::OutOfRange);
-                    return None;
-                }
-            };
-            // Manual trusts the operator to hold the chassis. Auto keeps only
-            // the passes where the controller is barely working, because those
-            // are the moments the chassis is at its natural equilibrium.
-            let use_sample = match self.mode {
-                HomeMode::Manual => true,
-                HomeMode::Auto => {
-                    effort.abs() <= HOME_STILL_EFFORT && rate.abs() <= HOME_STILL_RATE_DEG_S
-                }
-            };
-            if use_sample {
-                self.sum_deg += pitch;
-                self.sum_sq_deg += pitch * pitch;
-                self.samples += 1;
+            if checked(sample.rate_deg_s).is_err() {
+                self.abort(HomeReject::OutOfRange);
+                return None;
             }
+            let speed_rpm = match checked(sample.speed_rpm) {
+                Ok(speed_rpm) => speed_rpm,
+                Err(_) => {
+                    self.abort(HomeReject::OutOfRange);
+                    return None;
+                }
+            };
+            // Auto uses every fresh attitude in the window: the standstill
+            // sway is symmetric around equilibrium, while selecting only the
+            // low-correction passes biases the mean toward the transient that
+            // happened to cross zero. Manual trusts the operator to hold still.
+            self.sum_deg += pitch;
+            self.sum_sq_deg += pitch * pitch;
+            self.sum_speed_rpm += speed_rpm;
+            self.samples += 1;
         }
         self.progress = (window_elapsed * 100 / window).min(99) as u8;
         if window_elapsed < window {
             return None;
         }
-        if self.samples < HOME_MIN_SAMPLES {
+        let min_samples = match self.mode {
+            HomeMode::Manual => HOME_MIN_SAMPLES,
+            HomeMode::Auto => HOME_AUTO_MIN_SAMPLES,
+        };
+        if self.samples < min_samples {
             self.abort(match self.mode {
                 HomeMode::Manual => HomeReject::ImuStale,
                 HomeMode::Auto => HomeReject::Unstable,
@@ -377,7 +383,14 @@ impl HomeCalibration {
         }
         if self.mode == HomeMode::Auto {
             let variance = (self.sum_sq_deg / self.samples as f32 - mean * mean).max(0.0);
-            if !variance.is_finite() || variance > HOME_MAX_STDDEV_DEG * HOME_MAX_STDDEV_DEG {
+            if !variance.is_finite()
+                || variance > HOME_AUTO_MAX_STDDEV_DEG * HOME_AUTO_MAX_STDDEV_DEG
+            {
+                self.abort(HomeReject::Unstable);
+                return None;
+            }
+            let mean_speed_rpm = self.sum_speed_rpm / self.samples as f32;
+            if !mean_speed_rpm.is_finite() || mean_speed_rpm.abs() > HOME_AUTO_MAX_MEAN_SPEED_RPM {
                 self.abort(HomeReject::Unstable);
                 return None;
             }
@@ -404,11 +417,11 @@ impl Default for HomeCalibration {
 mod tests {
     use super::*;
 
-    fn sample(pitch_deg: f32, rate_deg_s: f32, effort: f32) -> HomeSample {
+    fn sample(pitch_deg: f32, rate_deg_s: f32, speed_rpm: f32) -> HomeSample {
         HomeSample {
             pitch_deg,
             rate_deg_s,
-            effort,
+            speed_rpm,
         }
     }
 
@@ -443,37 +456,38 @@ mod tests {
     }
 
     #[test]
-    fn auto_averages_only_the_low_correction_passes() {
+    fn auto_averages_the_whole_still_window() {
         let mut calibration = HomeCalibration::new();
         calibration
-            .start(HomeMode::Auto, 0, sample(2.0, 20.0, 0.5), 12.0)
+            .start(HomeMode::Auto, 0, sample(0.5, 20.0, 8.0), 12.0)
             .unwrap();
-        // Half the passes are under correction and must be ignored; the low
-        // correction pitch is the equilibrium the motors barely fight.
+        // The chassis sways around its equilibrium. Every fresh attitude is
+        // part of the mean; the asymmetric sway and speed cancel across cycles.
         let mut result = None;
-        for step in 1..=30 {
-            let sample = if step % 2 == 0 {
-                sample(2.0, 0.5, 0.01)
+        for step in 1..=400 {
+            let high = step % 2 == 0;
+            let sample = if high {
+                sample(3.5, 30.0, -6.0)
             } else {
-                sample(4.0, 10.0, 0.5)
+                sample(0.5, 30.0, 6.0)
             };
-            result = calibration.poll(step * 100, Some(sample), 12.0);
+            result = calibration.poll(step * 10, Some(sample), 12.0);
         }
         assert!((result.unwrap() - 2.0).abs() < 1e-6);
         assert_eq!(calibration.phase(), HomePhase::Applied);
-        assert_eq!(calibration.samples, 15);
+        assert_eq!(calibration.samples, 400);
     }
 
     #[test]
     fn auto_rejects_a_window_that_spans_an_oscillation() {
         let mut calibration = HomeCalibration::new();
         calibration
-            .start(HomeMode::Auto, 0, sample(-5.0, 0.5, 0.01), 12.0)
+            .start(HomeMode::Auto, 0, steady(-5.0), 12.0)
             .unwrap();
         let mut result = None;
-        for step in 1..=30 {
+        for step in 1..=400 {
             let pitch = if step % 2 == 0 { -5.0 } else { 5.0 };
-            result = calibration.poll(step * 100, Some(sample(pitch, 0.5, 0.01)), 12.0);
+            result = calibration.poll(step * 10, Some(steady(pitch)), 12.0);
         }
         assert_eq!(result, None);
         assert_eq!(calibration.phase(), HomePhase::Rejected);
@@ -481,13 +495,29 @@ mod tests {
     }
 
     #[test]
-    fn auto_needs_enough_low_correction_samples() {
+    fn auto_rejects_driving_speed_in_the_window() {
         let mut calibration = HomeCalibration::new();
         calibration
-            .start(HomeMode::Auto, 0, sample(1.0, 20.0, 0.4), 12.0)
+            .start(HomeMode::Auto, 0, sample(2.0, 0.0, 12.0), 12.0)
             .unwrap();
-        for step in 1..=30 {
-            calibration.poll(step * 100, Some(sample(1.0, 20.0, 0.4)), 12.0);
+        let mut result = None;
+        for step in 1..=400 {
+            result = calibration.poll(step * 10, Some(sample(2.0, 0.0, 12.0)), 12.0);
+        }
+        assert_eq!(result, None);
+        assert_eq!(calibration.phase(), HomePhase::Rejected);
+        assert_eq!(calibration.reject(), HomeReject::Unstable);
+    }
+
+    #[test]
+    fn auto_needs_enough_samples_in_the_window() {
+        let mut calibration = HomeCalibration::new();
+        calibration
+            .start(HomeMode::Auto, 0, steady(1.0), 12.0)
+            .unwrap();
+        for step in 1..=400 {
+            let sample = if step <= 100 { Some(steady(1.0)) } else { None };
+            calibration.poll(step * 10, sample, 12.0);
         }
         assert_eq!(calibration.phase(), HomePhase::Rejected);
         assert_eq!(calibration.reject(), HomeReject::Unstable);
@@ -497,7 +527,7 @@ mod tests {
     fn auto_times_out_when_no_window_close_is_possible() {
         let mut calibration = HomeCalibration::new();
         calibration
-            .start(HomeMode::Auto, 0, sample(1.0, 0.0, 0.0), 12.0)
+            .start(HomeMode::Auto, 0, steady(1.0), 12.0)
             .unwrap();
         // A caller that never reaches the window boundary must not leave the
         // capture pending forever.

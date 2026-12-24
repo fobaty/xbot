@@ -37,8 +37,9 @@ flashed over SWD with write and verify success. Later firmware commits
 (`9f80d92`, `9adc6dd`) changed the image (sleep ToF parking and a clippy fix);
 rebuild from the current tree and record the new hash before treating it as
 verified on hardware. The mission service in the current tree is version
-`0.1.55` with `limits.driveSpeedLimitRpm = 60.0`; read `/api/state` for the
-actually deployed version. Automatic home capture after ARM is enabled in this
+`0.1.56` with `limits.driveSpeedLimitRpm = 60.0` and
+`limits.commandTimeoutMs = 250`; read `/api/state` for the actually deployed
+version. Automatic home capture after ARM is enabled in this
 image; it keeps only low-correction passes and rejects a
 window whose sample standard deviation exceeds 3.0°, so an oscillation cannot
 overwrite the baseline with a spurious trim.
@@ -56,9 +57,9 @@ approved yet.
 | State | Owner and storage | Survives | Notes |
 |---|---|---|---|
 | Gains, limits, `arm_tilt_limit_deg = 5.0`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; an image built from `robot.toml` at `e3f39ad` has these values. |
-| Per-session home trim | Pico RAM only; auto-home runs once after every accepted ARM | Does not persist by design | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (the verified ride captured `−0.75°`). This adapts to floor slope and stance, which a fixed trim cannot. |
+| Per-session home trim | Pico RAM only; auto-home applies at most once per accepted ARM after a centred-stick hold | Does not persist by design | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (the verified ride captured `−0.75°`). This adapts to floor slope and stance, which a fixed trim cannot. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
-| Mission service | `/usr/local/bin/xbot-mission` (current tree `0.1.55`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `driveSpeedLimitRpm = 60.0` was confirmed from `/api/state`; the mission code has changed since `2e7cb79` (tuning view, camera reload/reattach, wheel gauges, masked ToF rendering), so check `server.version` after deploy. |
+| Mission service | `/usr/local/bin/xbot-mission` (source `0.1.57`, deployed `0.1.56`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `driveSpeedLimitRpm = 60.0` and `commandTimeoutMs = 250` were confirmed from `/api/state`; the mission code has changed since `2e7cb79`, so check `server.version` after deploy. |
 | Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
 | Runtime `TUNE` | Pico RAM only | Not persistent by design | Live `/api/state` confirmed `bench.tune = null`; no experiment depends on it. |
 
@@ -174,6 +175,72 @@ large forward pull under reverse is gone. The operator reported the chassis no
 longer jerks or shakes and only drifts slightly forward. The capture is kept at
 `.opencode-tmp/xbot-state-record.jsonl`.
 
+### Command timeout trial (2026-12-24)
+
+After the replacement Pi was restored from the old SD card, driving was
+compared against the good 2026-12-22 capture (mission `0.1.50`). Two captures
+at 50 Hz showed that the direct cause of the new jerks was browser tick jitter
+crossing the mission service's 100 ms `command_timeout_ms`, not a gain or
+trim change:
+
+| Metric during armed capture | Good 2026-12-22 | 2026-12-24 before trial |
+|---|---|---|
+| Armed duration | 92.2 s | 39.5 s |
+| Tick gaps >100 ms (all / active throttle) | 24.1 / 8.5 per minute | 68.3 / 53.1 per minute |
+| Largest tick gap | 300 ms | 400 ms |
+| Auto-home trim | -0.75° | -0.83° / -1.21° (one capture rejected) |
+| BNO055 `gyro`/`accel` | 3/3, `profileRestored = false` | 3/1, `profileRestored = true` |
+
+Every gap over 100 ms made the mission send a zero setpoint for one control
+period and then restore throttle on the next tick. The gains and limits were
+unchanged; the Pico streams SETPOINT to the mainboard every balance cycle, so
+the mainboard's fixed 100 ms timeout was never involved.
+
+Trial: raise `robot.toml` `command_timeout_ms` from 100 to 250 ms, keeping it
+below `console_arm_timeout_ms = 300` and `mission_authority_window_ms = 600`.
+`command_timeout_ms` also bounds Pico sensor, console and radio freshness, so
+both targets were rebuilt from the current tree and deployed/flashed together.
+Mission version bumped `0.1.55` -> `0.1.56`; the Pico ELF sha256 is
+`9da9ccc3fd2b66f9afb595286b5305b6d742bd80a9e89d63970691c60ea4a60f` (wrote and
+verified over SWD; includes the later ToF sleep, clippy and charger-interlock
+removal commits). `docs/protocol.md` now states that the mainboard's fixed
+100 ms timeout is independent of `robot.toml` `command_timeout_ms`.
+
+Post-flash state verified: `IDLE` disarmed with no authority,
+`server.version = 0.1.56`, `commandTimeoutMs = 250`,
+`driveSpeedLimitRpm = 60.0`, baseline/trim `0.81°`, `bench.tune = null`, ToF
+present/fresh, no active fault. The BNO055 reports live `gyro/accel 3/3` with
+`profileSaved = true`, `profileRestored = false` after the flash, matching the
+good-run live-calibration state.
+
+First powered capture after the trial (54.2 s armed, forward throttle only;
+`.opencode-tmp/xbot-state-record-20261224-timeout250.jsonl`): setpoint zeroing
+from tick gaps over the timeout dropped from 54.6 to 7.7 per minute (the good
+2026-12-22 run had 11.7 per minute), with no active fault, CRC stable at 89 and
+`mainboardLinkLost = 0`. Wi-Fi jitter remained high (77.5 gaps >100 ms per
+minute, 9 gaps >250 ms, maximum 500 ms), so 300-500 ms spikes can still zero
+one control period. Auto-home trim was `-0.88°`. The operator reported it
+"maybe better" and noted a possible room slope toward the north; full-stick
+forward averaged only 0.198 m/s at 22-24 rpm, 0.57 A and +3.53° pitch against
+0.287 m/s, 32 rpm, 0.11 A and +2.66° in the good run, consistent with added
+uphill drag rather than a gain regression. Do not retune gains from this
+sloped run; compare north versus south on the same floor first.
+
+Directional follow-up (86.6 s capture,
+`.opencode-tmp/xbot-state-record-20261224-timeout250-b.jsonl`) confirmed the
+slope. A zero-throttle armed stand in the hard direction drifted backward at
+-0.037 m/s (8.3 s, auto-home `-0.19°`). After turning the robot around, full
+forward throttle (0.9) averaged 0.332 m/s at 39 rpm and +1.67° pitch against
+0.198 m/s, 23 rpm and +3.53° in the north capture, at about the same 0.57 A;
+zero throttle before the drive drifted +0.016 m/s. The north/uphill direction
+was therefore fighting gravity while the opposite direction ran downhill, not
+a control regression. The second session's auto-home was rejected for too few
+low-correction samples, so it drove with the `-0.19°` trim from the first
+stand; no fault was active. Tick gaps >100 ms stayed frequent (93.8 per minute
+during the 21.1 s drive) but only two exceeded 250 ms (maximum 280 ms), causing
+one setpoint zeroing. Keep `command_timeout_ms = 250` as the current trial
+setting; still do not retune gains from either slope direction.
+
 ## Resynchronisation and recovery
 
 Use this when the robot behaves as if gains changed after a reboot, after a
@@ -207,7 +274,8 @@ never reflash or deploy while armed.
    ```
 
    Expected for the fixed working point: `IDLE`, `armed False`, `bench.tune`
-   empty, limit `60.0`, version `0.1.55`, `home.baselineTrimDeg = 0.81`,
+   empty, limit `60.0`, version `0.1.56`, `commandTimeoutMs = 250`,
+   `home.baselineTrimDeg = 0.81`,
    `imuCalibration.profileSaved = true`, and no active fault.
 
 2. **Runtime `TUNE` drifted from the compiled image.** A Pico reboot clears any
@@ -287,3 +355,43 @@ never reflash or deploy while armed.
    the trial/result/hash, and `docs/getting-started.md` when the documented
    working point or bench record changes. Keep all work on `main`; do not
    commit, push or deploy without explicit approval.
+
+### Auto-home calibration rework (2026-12-24)
+
+The 2026-12-24 captures showed why the fixed one-shot capture was unreliable.
+The old auto mode started as soon as `arm_settle_ms` ended (0.3 s after ARM)
+regardless of throttle and kept only samples where the wheel command was below
+5 % and pitch rate below 8 °/s in a fixed 3 s window. Those samples are the moments the balance loop crosses zero during its
+normal standstill sway, not a stationary chassis: in the
+`timeout250-b` first stand (3.45–6.53 s) pitch ranged -4.93..+3.25°, wheel speed
+reached ±25 rpm, and the selected mean was `-0.19°` while the mean raw pitch
+over the whole window was `-0.40°`; a later 5 s span after the same trim
+averaged `+0.26°` raw and still drifted at about -3.6 rpm. In the 2026-12-22
+reference capture the first post-ARM 4 s window averaged +30 rpm and would have
+been rejected as motion, while a later zero-throttle 4 s window averaged
+-1.22° with 0.33° spread. Standstill sway itself is ±2–3° pitch with
+±10–12 rpm wheel swings and pitch rates of tens of degrees per second, so
+per-sample rate/speed gates cannot collect a contiguous 4 s window; the gates
+belong at the window level.
+
+Current tree replaces the sampling rule: auto capture waits
+for centre sticks (`|throttle|, |steer| <= 0.05`) for 1.5 s after
+`arm_settle_ms`, averages every fresh attitude over a continuous 4 s window,
+and rejects the window for fewer than 200 samples, pitch standard deviation
+above 4.0°, or mean wheel speed above 10 rpm. A stick deflection aborts the
+window. Each armed session allows up to three attempts and at most one applied
+trim. The mean raw pitch over the whole window is the new trim, which cancels
+the standstill speed bias instead of capturing a transient; unit tests cover
+the window average, spread/speed rejection, sample floor and timeout.
+
+The reworked Pico image was built with sha256
+`738e31447aeec1fec979a5b74cd2e184b2e9e0bb65dc9fad78c8cf0ab390a269`, flashed
+over SWD with write and verify success, and reset into `IDLE` with `armed =
+false`, no console/radio/mission authority, `bench.tune = null`,
+`limits.driveSpeedLimitRpm = 60.0`, `limits.commandTimeoutMs = 250`,
+`home.trimDeg = home.baselineTrimDeg = 0.81`, no active fault,
+`imuTimeout = 0`, and BNO055 live `gyro/accel 3/3` with `profileSaved = true`
+and `profileRestored = false`. The mission service remains deployed at
+`0.1.56`; the source tree's `0.1.57` display-label change is not deployed.
+Verify the calibration on the robot by recording a zero-throttle stand and
+forward/reverse drive; no powered result is claimed yet.

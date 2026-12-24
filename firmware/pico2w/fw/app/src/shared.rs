@@ -581,11 +581,18 @@ impl RuntimeState {
         self.home_request = Some(request);
     }
 
-    fn home_sample(&self, effort: f32) -> Option<HomeSample> {
+    fn home_sample(&self, now: u32, timeout_ms: u32, require_speed: bool) -> Option<HomeSample> {
+        let speed_rpm = self
+            .last_feedback
+            .filter(|_| now.wrapping_sub(self.last_feedback_ms) <= timeout_ms)
+            .map(|frame| frame.forward_speed_rpm());
+        if require_speed && speed_rpm.is_none() {
+            return None;
+        }
         Some(HomeSample {
             pitch_deg: self.raw_pitch_deg?,
             rate_deg_s: self.raw_pitch_rate_deg_s?,
-            effort,
+            speed_rpm: speed_rpm.unwrap_or(0.0),
         })
     }
 
@@ -593,8 +600,8 @@ impl RuntimeState {
     ///
     /// Manual capture needs `IDLE` with no bench demand, so the operator can
     /// hold the chassis without the wheels moving. Auto capture needs `BALANCE`
-    /// and waits for a near-zero wheel command inside the core state machine.
-    pub fn poll_home(&mut self, now: u32, fresh: bool, effort: f32, config: &RobotConfig) {
+    /// and fresh wheel feedback so its mean speed gate is meaningful.
+    pub fn poll_home(&mut self, now: u32, fresh: bool, config: &RobotConfig) {
         let timeout_ms = config.timing.command_timeout_ms as u32;
         if let Some(request) = self.home_request.take() {
             match request {
@@ -613,7 +620,9 @@ impl RuntimeState {
                         self.home.reject_now(reason);
                     } else if self.imu_age_ms() > timeout_ms {
                         self.home.reject_now(HomeReject::ImuStale);
-                    } else if let Some(sample) = self.home_sample(effort) {
+                    } else if let Some(sample) =
+                        self.home_sample(now, timeout_ms, mode == HomeMode::Auto)
+                    {
                         if let Err(reason) =
                             self.home
                                 .start(mode, now, sample, config.limits.tilt_limit_deg)
@@ -658,7 +667,7 @@ impl RuntimeState {
         // Duplicate IMU samples would bias the mean toward whichever tick
         // happened to hold the newest frame; feed only a fresh attitude.
         let sample = if fresh && self.imu_age_ms() <= timeout_ms {
-            self.home_sample(effort)
+            self.home_sample(now, timeout_ms, self.home.mode() == HomeMode::Auto)
         } else {
             None
         };

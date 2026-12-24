@@ -5,7 +5,10 @@
 //! while the measured gains in `robot.toml` are absent.
 
 use embassy_time::{Duration, Ticker};
-use xbot_core::calibration::HomeMode;
+use xbot_core::calibration::{
+    HomeMode, HomePhase, HomeReject, HOME_AUTO_MAX_ATTEMPTS, HOME_AUTO_SETTLE_MS,
+    HOME_AUTO_ZERO_COMMAND,
+};
 use xbot_core::config::RobotConfig;
 use xbot_core::control::{SpeedBalanceController, TiltSample};
 use xbot_core::error::CoreError;
@@ -24,8 +27,13 @@ pub async fn balance_task(config: RobotConfig) -> ! {
     let mut controller = BALANCE_CONFIG.and_then(|gains| SpeedBalanceController::new(gains).ok());
     // Set on entry to BALANCE, cleared on exit; drives the zero-command settle.
     let mut session_started_ms: Option<u32> = None;
-    // One automatic home capture per armed session, started after the settle.
-    let mut auto_home_requested = false;
+    // Auto-home state for this armed session: bounded attempts, started only
+    // after the sticks stay centred long enough, and never re-armed after a
+    // capture has been applied.
+    let mut auto_home_attempts: u8 = 0;
+    let mut auto_home_pending = false;
+    let mut auto_home_applied = false;
+    let mut auto_home_zero_since_ms: Option<u32> = None;
     // Last command actually sent. The IMU reports at `imu_period_ms` while this
     // loop ticks faster, so a tick without a new sample must not blink the
     // bridges off; the staleness guard above ends motion instead.
@@ -76,7 +84,10 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             if runtime.state == State::Balance {
                 if session_started_ms.is_none() {
                     session_started_ms = Some(now_ms());
-                    auto_home_requested = false;
+                    auto_home_attempts = 0;
+                    auto_home_pending = false;
+                    auto_home_applied = false;
+                    auto_home_zero_since_ms = None;
                     last_update_ms = None;
                     // Rebuild from the active gains so a bench `TUNE` takes
                     // effect and every session starts from a clean state.
@@ -187,37 +198,61 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 command = Command::disabled();
             }
 
-            // Auto home watches the actual wheel correction: near zero means
-            // the chassis is already at the angle the controller wants. The
-            // settle window forces zero command, so it must not look like a
-            // balanced pass.
+            // Auto-home averages a still stand, so it must not begin while the
+            // operator is commanding motion or during the arm settle. A stick
+            // deflection during a running capture aborts it; a later centred
+            // hold can retry within the per-session attempt budget.
             let now = now_ms();
             let settling_now = session_started_ms
                 .is_some_and(|started| now.wrapping_sub(started) < config.control.arm_settle_ms);
-            let effort = if runtime.state == State::Balance && command.enable && !settling_now {
-                f32::from(
-                    command
-                        .speed
-                        .unsigned_abs()
-                        .max(command.steer.unsigned_abs()),
-                ) / 1000.0
-            } else {
-                1.0
-            };
-            // After the zero-command settle, start one automatic home capture
-            // per armed session so a stale trim is corrected while balancing.
-            // Heartbeat and repeated ARM frames never restart it.
-            if runtime.state == State::Balance
-                && !auto_home_requested
-                && session_started_ms.is_some_and(|started| {
-                    now.wrapping_sub(started) >= config.control.arm_settle_ms
-                })
+            let (command_throttle, command_steer) =
+                runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
+            let zero_command = command_throttle.abs() <= HOME_AUTO_ZERO_COMMAND
+                && command_steer.abs() <= HOME_AUTO_ZERO_COMMAND;
+            if runtime.home.is_capturing()
+                && runtime.home.mode() == HomeMode::Auto
+                && !zero_command
             {
-                auto_home_requested = true;
-                runtime.request_home(HomeRequest::Capture(HomeMode::Auto));
-                crate::xinfo!("home trim auto-capture requested after arm");
+                runtime.home.abort(HomeReject::Unstable);
+                auto_home_pending = false;
+                crate::xwarn!("home capture rejected: {}", HomeReject::Unstable.label());
             }
-            runtime.poll_home(now, imu.is_some(), effort, &config);
+            if settling_now || !zero_command {
+                auto_home_zero_since_ms = None;
+            } else {
+                if auto_home_zero_since_ms.is_none() {
+                    auto_home_zero_since_ms = Some(now);
+                }
+                let centred_long_enough = auto_home_zero_since_ms
+                    .is_some_and(|since| now.wrapping_sub(since) >= HOME_AUTO_SETTLE_MS);
+                if !auto_home_applied
+                    && !runtime.home.is_capturing()
+                    && auto_home_attempts < HOME_AUTO_MAX_ATTEMPTS
+                    && centred_long_enough
+                {
+                    auto_home_attempts += 1;
+                    auto_home_pending = true;
+                    auto_home_zero_since_ms = None;
+                    runtime.request_home(HomeRequest::Capture(HomeMode::Auto));
+                    crate::xinfo!(
+                        "home trim auto-capture requested after centred hold (attempt {})",
+                        auto_home_attempts
+                    );
+                }
+            }
+            runtime.poll_home(now, imu.is_some(), &config);
+            if auto_home_pending && !runtime.home.is_capturing() {
+                match runtime.home.phase() {
+                    HomePhase::Applied if runtime.home.mode() == HomeMode::Auto => {
+                        auto_home_applied = true;
+                        auto_home_pending = false;
+                    }
+                    HomePhase::Rejected => {
+                        auto_home_pending = false;
+                    }
+                    _ => {}
+                }
+            }
         }
 
         // Latest value only: a full queue means an older command was superseded.

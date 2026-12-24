@@ -270,7 +270,7 @@ fn home_reject_label(code: u8) -> Option<&'static str> {
         3 => Some("calibration already running"),
         4 => Some("IMU data is stale"),
         5 => Some("angle outside the tilt limit"),
-        6 => Some("not enough low-correction samples"),
+        6 => Some("standstill was not quiet enough"),
         7 => Some("angle is not finite"),
         8 => Some("calibration cancelled by a state change"),
         _ => None,

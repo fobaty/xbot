@@ -65,14 +65,14 @@ deviation of a RAM capture, and `Restore robot.toml trim` drops the capture in
 `REJECTED: equilibrium pitch is not recorded`.
 
 Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
-`BALANCE` and keeps only the samples where both wheel commands stay below 5 % of
-full scale and the pitch rate below 8 °/s, so it records the stance the
-controller already balances with almost no correction; fewer than 10 such
-samples or a standard deviation above 3.0° is a rejection. Every accepted arm
-runs one automatic auto capture after `arm_settle_ms`, so the effective trim
-updates while balancing without waiting on a heartbeat or a web click. Neither
-mode overrides the tilt limit, and an arm, disarm, tilt cutoff, E-stop or
-watchdog event cancels a capture in progress.
+`BALANCE`, waits for centred sticks after `arm_settle_ms`, and averages every
+fresh attitude over a continuous 4 s window; fewer than 200 samples, a pitch
+standard deviation above 4.0°, or a mean wheel speed magnitude above 10 rpm is
+a rejection. A stick deflection aborts the window. Each accepted arm allows up
+to three attempts while the sticks return to centre and applies at most one
+trim, so the effective trim updates while balancing without waiting on a
+heartbeat or a web click. Neither mode overrides the tilt limit, and an arm,
+disarm, tilt cutoff, E-stop or watchdog event cancels a capture in progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command

@@ -58,10 +58,13 @@ Feedback, 30 bytes (`SerialFeedback` in `Inc/util.h`), sent every 10 ms:
 | 27 | 1 | isCharging, `u8` |
 | 28 | 2 | 16-bit XOR of the 16-bit fields; `statusCode` and `isCharging` are each folded into the low half |
 
-The mainboard zeroes the wheel command after `command_timeout_ms` (`robot.toml`,
-100 ms, implemented as 20 x 5 ms main-loop ticks) without a valid frame. That
-timeout is independent of the Pico watchdog. The XOR primitive is implemented and
-tested in `xbot-core`; the command encoder, feedback decoder and streaming
+The mainboard zeroes the wheel command after its fixed 100 ms timeout (20 x
+5 ms main-loop ticks, `SERIAL_TIMEOUT` in the pinned STM32 firmware) without a
+valid frame; the Pico streams a frame every balance cycle, so that link stays
+fresh. The Pico and mission service apply `command_timeout_ms` from `robot.toml`
+(currently 250 ms) to their sensor, console and web-setpoint freshness checks.
+The mainboard timeout is independent of the Pico watchdog. The XOR primitive is
+implemented and tested in `xbot-core`; the command encoder, feedback decoder and streaming
 resynchroniser are implemented in `firmware/pico2w/fw/codec/`.
 
 ### Why this layout is frozen
@@ -344,7 +347,7 @@ HOME payload:
 |---|---|---|
 | 0 | 1 | flags: bit 0 means a trim is recorded; other bits are reserved and must be zero |
 | 1 | 1 | phase: 0 idle, 1 capturing, 2 applied, 3 rejected |
-| 2 | 1 | reject: 0 none, 1 manual needs `IDLE`, 2 auto needs `BALANCE`, 3 busy, 4 IMU stale, 5 outside the tilt limit, 6 not enough low-correction samples, 7 not finite, 8 cancelled by a state change |
+| 2 | 1 | reject: 0 none, 1 manual needs `IDLE`, 2 auto needs `BALANCE`, 3 busy, 4 IMU stale, 5 outside the tilt limit, 6 standstill was not quiet enough, 7 not finite, 8 cancelled by a state change |
 | 3 | 1 | progress percent, `0..100` |
 | 4 | 1 | mode of the last capture: 0 manual, 1 auto |
 | 5 | 2 | effective trim, `i16`, degrees * 100; meaningless unless flag bit 0 is set |
@@ -352,13 +355,16 @@ HOME payload:
 The trim is RAM only. A successful capture replaces the boot value until the
 Pico reboots; the permanent value remains `[control] pitch_trim_deg` in
 `robot.toml`. Manual capture records the chassis attitude while disarmed. Auto
-capture runs while balancing and averages only the samples where both wheel
-commands stay below 5 % of full scale and the pitch rate stays below 8 °/s, so
-the recorded angle is the stance the controller is already balancing with
-almost no correction. A window with fewer than 10 such samples or a sample
-standard deviation above 3.0° is rejected. After every arm enters `BALANCE`,
-the firmware requests one auto capture as soon as `arm_settle_ms` ends;
-heartbeat and repeated ARM frames never restart it.
+capture runs while balancing: the firmware first waits for `arm_settle_ms`,
+then requires both arbitrated throttle and steer to stay within 0.05 of centre
+for 1.5 s before starting. It averages every fresh attitude over a continuous
+4 s window, so standstill sway cancels instead of sampling only moments when
+the wheel correction crosses zero. The window is rejected if it contains fewer
+than 200 samples, its pitch standard deviation exceeds 4.0°, or its mean wheel
+speed magnitude exceeds 10 rpm. A stick deflection during the window aborts it.
+Each armed session allows up to three auto attempts while the sticks return to
+centre, and at most one applied trim; heartbeat and repeated ARM frames never
+restart an applied capture.
 
 HOME_BASE payload:
 
@@ -702,10 +708,10 @@ is not cancelled by an idle transmitter while the console holds authority.
 Every balance session starts with both wheel commands held at zero for
 `[control] arm_settle_ms`: the mainboard enables its bridges only while both
 commanded speeds are below 50 units, so moving straight from `IDLE` to a live
-command would leave the motors disabled. As soon as the settle ends, the
-firmware requests one auto home capture for that armed session. Leaving
-`BALANCE` clears the controller state so a later session cannot inherit
-accumulated integral.
+command would leave the motors disabled. After the settle, auto home waits for
+a centred-stick hold before requesting a capture for that armed session (see
+`HOME_CMD` above). Leaving `BALANCE` clears the controller state so a later
+session cannot inherit accumulated integral.
 
 `MOTOR` is a bench-only open-loop test, not arming: it is refused unless the
 firmware is `IDLE`, operator consent is on, an IMU sample newer than

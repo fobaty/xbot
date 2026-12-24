@@ -409,13 +409,13 @@ step 5 records why the integral is zero.
      `robot.toml` baseline and their deviation; the captured value lasts until
      the Pico reboots.
    - **Web console, auto.** There is no mode selector: after every accepted arm
-     enters `BALANCE`, the firmware waits for `arm_settle_ms` and requests one
-     automatic capture for that session. It averages only the passes with less
-     than 5 % wheel correction and a slow pitch rate, rejects a window with
-     fewer than 10 such samples, and rejects a sample standard deviation above
-     3.0° so an oscillation cannot be recorded as home. This fine-tunes a
-     working home; it cannot replace manual home when the compiled trim is far
-     off.
+     enters `BALANCE`, the firmware waits for `arm_settle_ms` and for the
+     sticks to stay centred for 1.5 s, then averages a continuous 4 s window.
+     It rejects the window if it has fewer than 200 samples, a pitch standard
+     deviation above 4.0°, or a mean wheel speed magnitude above 10 rpm, and a
+     stick deflection aborts it; up to three attempts are allowed per session.
+     This fine-tunes a working home; it cannot replace manual home when the
+     compiled trim is far off.
    - **Back to the compiled value.** Press `Restore robot.toml trim` under
      `Manual home calibration` while in `IDLE` with the motors off. This drops
      the RAM capture without a reboot, which is the quickest way out of a bad
@@ -550,7 +550,8 @@ re-measured and baked in as `pitch_trim_deg = 4.93`. After disassembly and
 reassembly plus a forced BNO055 recalibration, manual home at equilibrium
 measured `+0.81°`, which is now the compiled coarse baseline. A manual capture
 is only a snapshot of one stance and surface; automatic home after each ARM
-records the equilibrium of that session, with a 3.0° sample-spread guard. The
+records the equilibrium of that session from a centred-stick 4 s still window
+with spread and mean-speed guards. The
 full trial record, rejected settings and the recovery/resync steps are in
 [`docs/tuning-log.md`](tuning-log.md).
 

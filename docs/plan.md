@@ -61,7 +61,7 @@ rejects the old 31-byte one; `v0.1.8` clears that rejection once frames decode
 again instead of keeping the prompt on screen.
 
 `main` is ahead of that frozen pair. It adds the SWD and mainboard diagnostics in
-the mission service (now 0.1.55), the forward ToF assist described in section T,
+the mission service (source 0.1.57; deployed 0.1.56), the forward ToF assist described in section T,
 the motion indicator in section L, a bounded I2C access in the BNO055 task with
 boot-time bus recovery and a persistent 22-byte calibration profile restored
 across resets, the read-only BQ34Z100-G1 pack gauge in section B, the unified

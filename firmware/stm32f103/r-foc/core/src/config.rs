@@ -115,7 +115,8 @@ pub const INPUTS_NR: usize = 1;
 // ########################### UART SETTINGS ############################
 pub const SERIAL_START_FRAME: u16 = 0xABCD;
 pub const SERIAL_BUFFER_SIZE: usize = 64;
-/// 20 main-loop ticks of 5 ms, matching `robot.toml` `command_timeout_ms`.
+/// 20 main-loop ticks of 5 ms; the mainboard timeout is fixed and independent
+/// of `robot.toml` `command_timeout_ms`.
 pub const SERIAL_TIMEOUT: u16 = 20;
 pub const USART2_BAUD: u32 = 230_400;
 

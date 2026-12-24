@@ -1282,7 +1282,9 @@ impl ConsoleApp {
                     .color(theme::AMBER),
             );
             ui.label(
-                RichText::new("SET is stored only with operator consent and expires after 100 ms.")
+                RichText::new(
+                    "SET is stored only with operator consent and expires after the command timeout.",
+                )
                     .size(11.0)
                     .color(theme::MUTED),
             );

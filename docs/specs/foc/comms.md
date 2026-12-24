@@ -105,9 +105,9 @@ The timeout runs on the 5 ms main-loop pass, once per pass.
   configured mode request through again.
 
 Measured latency from the last accepted frame to the safe state is therefore
-strictly more than 100 ms and at most 105 ms. The prose "100 ms" in
-`docs/protocol.md` names the configured budget; this tick ordering is the
-shipped behaviour and must be preserved.
+strictly more than 100 ms and at most 105 ms. This tick ordering is the shipped
+behaviour and must be preserved; the mainboard timeout is independent of
+`robot.toml` `command_timeout_ms`, which bounds Pico and mission freshness.
 
 Invalid frames do not reset the counter.
 

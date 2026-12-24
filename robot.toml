@@ -15,7 +15,10 @@ imu_period_ms = 10.0
 # phase lag for this chassis and every 10 Hz hold fell in under a second. The
 # rate term is small enough that the 4-8 Hz chassis mode no longer saturates it.
 angle_period_ms = 10.0
-command_timeout_ms = 100.0
+# Browser ticks over 2.4 GHz Wi-Fi show 100-400 ms gaps; the mission service
+# zeroes the setpoint at this window while the Pico keeps balancing. 250 ms
+# absorbs the common spikes; mission_authority_window_ms remains the deadman.
+command_timeout_ms = 250.0
 # Office 2.4 GHz Wi-Fi shows 200-400 ms browser RTT spikes, and 300 ms expired
 # the web lease mid-hold while the service, UART and Pico stayed healthy. This
 # window covers browser ticks only: the service streams SETPOINT to the Pico
