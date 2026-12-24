@@ -43,7 +43,7 @@ wheel motors. The Pico 2 W owns robot behaviour and safety logic.
 | IMU (**added**) | 1 | Bosch BNO055, 9-DOF with onboard fusion | Tilt and tilt rate |
 | ToF (**added**) | 1 | ST VL53L5CX-class 8×8 multizone, 8×8 mode chunked on the wire, 3.3 V I/O, I²C `0x29`, `VIN` from the fused LM2596HVS 5.0 V branch | Forward obstacle assist |
 | Microphone (**added**) | 1 | INMP441-class mono MEMS, I2S slave, 24-bit, 3.3 V, ~1.4 mA, `L/R` tied low | Voice capture and noise log on the mission computer; perception only, never control |
-| Amplifier (**added**) | 1 | MAX98357A-class mono I2S amplifier, 3.3 V I2S and `SD_MODE`, 5.0 V supply, mono BTL output | Voice playback on the mission computer; ALSA playback on card `xbotmic`, mission service playback later |
+| Amplifier (**added**) | 1 | MAX98357A-class mono I2S amplifier, 3.3 V I2S and `SD_MODE`, 5.0 V supply, mono BTL output | Radio and speech playback on the mission computer through ALSA card `xbotmic` |
 | Speaker set (**added**) | 1 set | 4 Ω or higher combined load across MAX98357A `OUT+`/`OUT-` | Voice playback output |
 | Indicator (**added**) | 1 | WS2812B-compatible smart LED, currently a single pixel, `VDD` from the fused 5.0 V branch through a silicon diode, GP6 data direct | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, orange fault pulse, amber low-pack tick, violet link-loss pulse; display-only |
 | DC-DC (**added**) | 1 | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module and MAX98357A amplifier |
@@ -371,7 +371,7 @@ map is in [`wiring.md`](wiring.md)):
 | Authority | May request mission arming and propose setpoints inside the validity window in `robot.toml`; the Pico applies the safety gate; never commands the motors |
 | Network | AP fallback and optional uplink through NetworkManager; web UI over HTTPS on port 443 |
 | Perception | LDROBOT STL-27L on the USB OTG port through its CP2102 adapter (`10c4:ea60`, `/dev/xbot-lidar`); one-way UART at 921 600 8N1, see [`lidar.md`](lidar.md) |
-| Audio | Full-duplex I2S card `xbotmic` via the `xbot-audio` overlay: INMP441 capture on GPIO20 and MAX98357A playback on GPIO21 with `SD_MODE` on GPIO16, sharing BCLK/LRCLK on GPIO18/19. Capture is bounded WAV clips plus the noise log (local-time CSV, event clips, chart) through `arecord`; playback is currently ALSA only (`aplay`/`speaker-test`), with service playback later; see [`voice.md`](voice.md) |
+| Audio | Full-duplex I2S card `xbotmic` via the `xbot-audio` overlay: INMP441 capture on GPIO20 and MAX98357A playback on GPIO21 with `SD_MODE` on GPIO16, sharing BCLK/LRCLK on GPIO18/19. Capture is bounded WAV clips plus the noise log (local-time CSV, event clips, chart) through `arecord`; playback is operator-requested online radio (`mpg123`) and synthesized speech (`espeak-ng`) scaled in software and fed to `aplay`; see [`voice.md`](voice.md) |
 | Deployment | [`deploy/mission/`](../deploy/mission/README.md): first-boot install, systemd units, provisioning |
 
 ## 9. Host debug console

@@ -1,13 +1,16 @@
-//! Capture-only I2S microphone on the mission computer.
+//! I2S microphone capture and amplifier playback on the mission computer.
 //!
-//! `arecord` is the device boundary on purpose: the service cross-builds for
-//! `aarch64-unknown-linux-musl`, where linking libasound would need a target
-//! sysroot. The child streams raw S16_LE mono PCM; framing, the VAD gate,
-//! clip storage and the quota live here.
+//! `arecord`, `aplay` and `mpg123` are the device boundaries on purpose: the
+//! service cross-builds for `aarch64-unknown-linux-musl`, where linking
+//! libasound would need a target sysroot. Capture streams raw S16_LE mono PCM;
+//! playback scales raw PCM in software because the MAX98357A has no ALSA mixer.
+//! Radio decoding and speech synthesis are bounded child processes; framing,
+//! the VAD gate, clip storage, playback settings and the quota live here.
 //!
-//! Audio is perception, never authority. Nothing in this module can arm, set a
-//! setpoint or touch the Pico link; the only output is a status snapshot and a
-//! bounded WAV clip for the operator.
+//! Audio is perception and operator output, never authority. Nothing in this
+//! module can arm, set a setpoint or touch the Pico link; the only outputs are
+//! status snapshots, a bounded WAV clip for the operator and an explicitly
+//! requested radio or speech stream through the amplifier.
 
 use std::collections::VecDeque;
 use std::io::ErrorKind;
@@ -19,15 +22,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
-use tokio::process::{Child, ChildStderr, Command};
+use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use tokio::sync::mpsc::{self, error::TrySendError};
 use tokio::sync::oneshot;
 
 use crate::config::AudioConfig;
 use crate::state::{
     AUDIO_GAIN_DB, AUDIO_MAX_CLIP_SECONDS, AUDIO_NOISE_EVENT_CLIP_SECONDS,
-    AUDIO_NOISE_EVENT_FLOOR_DBFS, AUDIO_NOISE_EVENT_MARGIN_DB, AUDIO_SAMPLE_RATE_HZ,
-    AUDIO_VAD_DBFS, AUDIO_VAD_HANGOVER_MS,
+    AUDIO_NOISE_EVENT_FLOOR_DBFS, AUDIO_NOISE_EVENT_MARGIN_DB, AUDIO_PLAYBACK_VOLUME,
+    AUDIO_SAMPLE_RATE_HZ, AUDIO_SPEECH_RATE_WPM, AUDIO_VAD_DBFS, AUDIO_VAD_HANGOVER_MS,
 };
 
 /// One frame is short enough for a 20 ms VAD decision and long enough that the
@@ -52,6 +55,25 @@ const AUDIO_GAIN_MIN_DB: f32 = -24.0;
 const AUDIO_GAIN_MAX_DB: f32 = 36.0;
 const AUDIO_VAD_MIN_DBFS: f32 = -90.0;
 const AUDIO_VAD_MAX_DBFS: f32 = -10.0;
+/// Output settings live beside the clips like the capture tuning, so volume,
+/// the last radio URL and the phrase list survive a service restart.
+const PLAYBACK_FILE: &str = ".audio-playback.json";
+const PLAYBACK_TEMP: &str = ".audio-playback.tmp";
+const PLAYBACK_VOLUME_DEFAULT: u8 = AUDIO_PLAYBACK_VOLUME;
+const PLAYBACK_VOLUME_MAX: u8 = 100;
+const PLAYBACK_RADIO_URL_DEFAULT: &str = "https://tavr.tvstitch.com/KissFM_Digital";
+const PLAYBACK_RADIO_URL_MAX_CHARS: usize = 2_048;
+const PLAYBACK_PHRASE_MAX_CHARS: usize = 200;
+const PLAYBACK_PHRASE_MAX_COUNT: usize = 32;
+const SPEECH_VOICE: &str = "ru";
+const SPEECH_RATE_WPM: u32 = AUDIO_SPEECH_RATE_WPM;
+const SPEECH_GENERATE_TIMEOUT: Duration = Duration::from_secs(10);
+const PLAYBACK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const PLAYBACK_CHUNK_BYTES: usize = 8_192;
+/// mpg123 decodes to the same stereo 44.1 kHz stream the station broadcasts, so
+/// one raw aplay format covers every radio URL and matches the probe on the Pi.
+const RADIO_SAMPLE_RATE_HZ: u32 = 44_100;
+const RADIO_CHANNELS: u16 = 2;
 /// Noise sessions live in their own subdirectory so the clip quota cannot drop
 /// a noise log and a CSV download cannot be confused with a WAV clip.
 const NOISE_DIR: &str = "noise";
@@ -95,6 +117,7 @@ const NOISE_BASELINE_SECONDS: f32 = 300.0;
 static CLIP_COUNTER: AtomicU64 = AtomicU64::new(0);
 static NOISE_COUNTER: AtomicU64 = AtomicU64::new(0);
 static EVENT_COUNTER: AtomicU64 = AtomicU64::new(0);
+static PHRASE_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 /// Public state of the capture task, safe to serialise into the page.
 #[derive(Clone, Debug, Serialize)]
@@ -119,6 +142,36 @@ pub struct AudioStatus {
     pub storage_error: Option<String>,
     pub last_clip: Option<ClipInfo>,
     pub noise: NoiseStatus,
+    pub playback: PlaybackStatus,
+}
+
+/// Output state for the Settings card. The service owns one playback channel:
+/// starting radio or speech replaces whatever was playing, and the card shows
+/// which source is active plus the last runtime failure.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlaybackStatus {
+    pub volume: u8,
+    pub radio_url: String,
+    pub active: PlaybackMode,
+    pub active_speech: Option<String>,
+    pub last_error: Option<String>,
+    pub phrases: Vec<SpeechPhrase>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PlaybackMode {
+    Idle,
+    Radio,
+    Speech,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpeechPhrase {
+    pub id: String,
+    pub text: String,
 }
 
 /// A noise log writes one CSV row per second: wall clock, elapsed time,
@@ -264,6 +317,13 @@ struct Inner {
     directory: Option<PathBuf>,
     max_files: u32,
     max_total_bytes: u64,
+    aplay_command: String,
+    mpg123_command: String,
+    speech_command: String,
+    /// Serializes start/stop requests so two taps cannot leave two children
+    /// competing for the single playback substream.
+    playback_control: tokio::sync::Mutex<()>,
+    playback_task: Mutex<Option<PlaybackTask>>,
 }
 
 struct Status {
@@ -282,6 +342,193 @@ struct Status {
     storage_error: Option<String>,
     last_clip: Option<RecordedClip>,
     noise: Option<NoiseSession>,
+    playback: PlaybackRuntime,
+}
+
+struct PlaybackTask {
+    cancel: Option<oneshot::Sender<()>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PlaybackSettings {
+    volume: u8,
+    radio_url: String,
+    phrases: Vec<SpeechPhrase>,
+}
+
+impl PlaybackSettings {
+    fn defaults() -> Self {
+        Self {
+            volume: PLAYBACK_VOLUME_DEFAULT,
+            radio_url: PLAYBACK_RADIO_URL_DEFAULT.to_owned(),
+            phrases: default_phrases(),
+        }
+    }
+
+    fn valid(&self) -> bool {
+        self.volume <= PLAYBACK_VOLUME_MAX
+            && normalize_radio_url(&self.radio_url).is_ok_and(|url| url == self.radio_url)
+            && self.phrases.len() <= PLAYBACK_PHRASE_MAX_COUNT
+            && self.phrases.iter().enumerate().all(|(index, phrase)| {
+                valid_phrase_id(&phrase.id)
+                    && normalize_phrase_text(&phrase.text).is_ok_and(|text| text == phrase.text)
+                    && !self.phrases[..index]
+                        .iter()
+                        .any(|earlier| earlier.id == phrase.id)
+            })
+    }
+}
+
+struct PlaybackRuntime {
+    volume: u8,
+    radio_url: String,
+    phrases: Vec<SpeechPhrase>,
+    active: PlaybackMode,
+    active_speech: Option<String>,
+    last_error: Option<String>,
+    generation: u64,
+}
+
+impl PlaybackRuntime {
+    fn defaults() -> Self {
+        Self::from_settings(PlaybackSettings::defaults())
+    }
+
+    fn from_settings(settings: PlaybackSettings) -> Self {
+        Self {
+            volume: settings.volume,
+            radio_url: settings.radio_url,
+            phrases: settings.phrases,
+            active: PlaybackMode::Idle,
+            active_speech: None,
+            last_error: None,
+            generation: 0,
+        }
+    }
+
+    fn settings(&self) -> PlaybackSettings {
+        PlaybackSettings {
+            volume: self.volume,
+            radio_url: self.radio_url.clone(),
+            phrases: self.phrases.clone(),
+        }
+    }
+
+    fn status(&self) -> PlaybackStatus {
+        PlaybackStatus {
+            volume: self.volume,
+            radio_url: self.radio_url.clone(),
+            active: self.active,
+            active_speech: self.active_speech.clone(),
+            last_error: self.last_error.clone(),
+            phrases: self.phrases.clone(),
+        }
+    }
+}
+
+fn default_phrases() -> Vec<SpeechPhrase> {
+    ["Доброе утро", "Пора спать", "Привет"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, text)| SpeechPhrase {
+            id: format!("phrase-0000000000000-{:04}", index + 1),
+            text: text.to_owned(),
+        })
+        .collect()
+}
+
+fn valid_phrase_id(id: &str) -> bool {
+    !id.is_empty() && id.chars().count() <= 64 && !id.chars().any(char::is_control)
+}
+
+fn normalize_radio_url(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("radio URL must not be empty".to_owned());
+    }
+    if trimmed.chars().count() > PLAYBACK_RADIO_URL_MAX_CHARS {
+        return Err(format!(
+            "radio URL must be at most {PLAYBACK_RADIO_URL_MAX_CHARS} characters"
+        ));
+    }
+    if trimmed
+        .chars()
+        .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err("radio URL must not contain whitespace or control characters".to_owned());
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let Some(rest) = lower
+        .strip_prefix("https://")
+        .or_else(|| lower.strip_prefix("http://"))
+    else {
+        return Err("radio URL must start with http:// or https://".to_owned());
+    };
+    if rest.split('/').next().unwrap_or_default().is_empty() {
+        return Err("radio URL must name a host".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn normalize_phrase_text(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("phrase must not be empty".to_owned());
+    }
+    if trimmed.chars().count() > PLAYBACK_PHRASE_MAX_CHARS {
+        return Err(format!(
+            "phrase must be at most {PLAYBACK_PHRASE_MAX_CHARS} characters"
+        ));
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("phrase must not contain control characters".to_owned());
+    }
+    Ok(trimmed.to_owned())
+}
+
+fn load_playback(directory: Option<&Path>) -> PlaybackSettings {
+    let defaults = PlaybackSettings::defaults();
+    let Some(directory) = directory else {
+        return defaults;
+    };
+    let path = directory.join(PLAYBACK_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return defaults,
+        Err(error) => {
+            log::warn!(
+                "cannot read {}: {error}; using playback defaults",
+                path.display()
+            );
+            return defaults;
+        }
+    };
+    match serde_json::from_slice::<PlaybackSettings>(&bytes) {
+        Ok(settings) if settings.valid() => settings,
+        Ok(_) => {
+            log::warn!(
+                "ignoring invalid {}; using playback defaults",
+                path.display()
+            );
+            defaults
+        }
+        Err(error) => {
+            log::warn!(
+                "ignoring invalid {}: {error}; using playback defaults",
+                path.display()
+            );
+            defaults
+        }
+    }
+}
+
+fn persist_playback(directory: &Path, settings: &PlaybackSettings) -> std::io::Result<()> {
+    let body = serde_json::to_vec(settings).map_err(std::io::Error::other)?;
+    let temp = directory.join(PLAYBACK_TEMP);
+    std::fs::write(&temp, body)?;
+    std::fs::rename(&temp, directory.join(PLAYBACK_FILE))
 }
 
 struct NoiseSession {
@@ -422,6 +669,7 @@ impl Audio {
                 ))
             });
         let tuning = load_tuning(Some(&config.directory));
+        let playback = load_playback(Some(&config.directory));
         let status = Status {
             enabled: true,
             state: if storage_error.is_some() {
@@ -442,6 +690,7 @@ impl Audio {
             storage_error,
             last_clip: None,
             noise: None,
+            playback: PlaybackRuntime::from_settings(playback),
         };
         let (commands, receiver) = mpsc::channel(4);
         let audio = Arc::new(Self {
@@ -451,6 +700,11 @@ impl Audio {
                 directory: Some(config.directory.clone()),
                 max_files: config.max_files,
                 max_total_bytes: config.max_total_mb.saturating_mul(1024 * 1024),
+                aplay_command: config.aplay_command.clone(),
+                mpg123_command: config.mpg123_command.clone(),
+                speech_command: config.speech_command.clone(),
+                playback_control: tokio::sync::Mutex::new(()),
+                playback_task: Mutex::new(None),
             }),
         });
         tokio::spawn(supervise(audio.inner.clone(), config.clone(), receiver));
@@ -460,6 +714,7 @@ impl Audio {
     /// A handle with no task behind it. Used when `[audio] enabled = false`
     /// and by tests that only exercise the request path.
     pub fn disabled() -> Arc<Self> {
+        let defaults = AudioConfig::default();
         let (commands, _receiver) = mpsc::channel(1);
         Arc::new(Self {
             inner: Arc::new(Inner {
@@ -479,11 +734,17 @@ impl Audio {
                     storage_error: None,
                     last_clip: None,
                     noise: None,
+                    playback: PlaybackRuntime::defaults(),
                 }),
                 commands,
                 directory: None,
                 max_files: 1,
                 max_total_bytes: 1,
+                aplay_command: defaults.aplay_command,
+                mpg123_command: defaults.mpg123_command,
+                speech_command: defaults.speech_command,
+                playback_control: tokio::sync::Mutex::new(()),
+                playback_task: Mutex::new(None),
             }),
         })
     }
@@ -519,7 +780,238 @@ impl Audio {
                 age_ms: now.saturating_duration_since(clip.at).as_millis() as u64,
             }),
             noise: noise_status(status.noise.as_ref(), now),
+            playback: status.playback.status(),
         }
+    }
+
+    /// Sets the software playback volume for radio and speech. The MAX98357A
+    /// has no ALSA mixer, so the same value scales every PCM chunk on its way
+    /// to `aplay`; a change is heard on the next chunk of an active stream.
+    pub fn set_volume(&self, volume: u8) -> Result<AudioStatus, AudioError> {
+        let mut status = write_status(&self.inner.status);
+        if !status.enabled {
+            return Err(AudioError::Disabled);
+        }
+        if volume > PLAYBACK_VOLUME_MAX {
+            return Err(AudioError::Invalid(format!(
+                "volume must be in 0..={PLAYBACK_VOLUME_MAX}"
+            )));
+        }
+        let mut settings = status.playback.settings();
+        settings.volume = volume;
+        let Some(directory) = &self.inner.directory else {
+            return Err(AudioError::Unavailable("audio is disabled".to_owned()));
+        };
+        persist_playback(directory, &settings).map_err(|error| {
+            AudioError::Unavailable(format!("cannot save playback settings: {error}"))
+        })?;
+        status.playback.volume = volume;
+        drop(status);
+        Ok(self.status())
+    }
+
+    /// Adds one phrase to the speech list and persists it beside the clips.
+    pub fn add_phrase(&self, text: &str) -> Result<AudioStatus, AudioError> {
+        let mut status = write_status(&self.inner.status);
+        if !status.enabled {
+            return Err(AudioError::Disabled);
+        }
+        let text = normalize_phrase_text(text).map_err(AudioError::Invalid)?;
+        if status.playback.phrases.len() >= PLAYBACK_PHRASE_MAX_COUNT {
+            return Err(AudioError::Invalid(format!(
+                "the phrase list holds at most {PLAYBACK_PHRASE_MAX_COUNT} phrases"
+            )));
+        }
+        let phrase = SpeechPhrase {
+            id: next_phrase_id(&status.playback.phrases),
+            text,
+        };
+        let mut settings = status.playback.settings();
+        settings.phrases.push(phrase.clone());
+        let Some(directory) = &self.inner.directory else {
+            return Err(AudioError::Unavailable("audio is disabled".to_owned()));
+        };
+        persist_playback(directory, &settings).map_err(|error| {
+            AudioError::Unavailable(format!("cannot save playback settings: {error}"))
+        })?;
+        status.playback.phrases.push(phrase);
+        drop(status);
+        Ok(self.status())
+    }
+
+    /// Removes one phrase from the persisted list. An active utterance keeps
+    /// playing because its text was copied when synthesis started.
+    pub fn delete_phrase(&self, id: &str) -> Result<AudioStatus, AudioError> {
+        let mut status = write_status(&self.inner.status);
+        if !status.enabled {
+            return Err(AudioError::Disabled);
+        }
+        let Some(index) = status.playback.phrases.iter().position(|p| p.id == id) else {
+            return Err(AudioError::NotFound);
+        };
+        let mut settings = status.playback.settings();
+        settings.phrases.remove(index);
+        let Some(directory) = &self.inner.directory else {
+            return Err(AudioError::Unavailable("audio is disabled".to_owned()));
+        };
+        persist_playback(directory, &settings).map_err(|error| {
+            AudioError::Unavailable(format!("cannot save playback settings: {error}"))
+        })?;
+        status.playback.phrases.remove(index);
+        drop(status);
+        Ok(self.status())
+    }
+
+    /// Starts an online radio stream, replacing any active playback. The URL
+    /// is validated and remembered before the decoder starts; a later network
+    /// or decoder failure is reported in the status while the card stays idle.
+    pub async fn play_radio(&self, url: Option<&str>) -> Result<AudioStatus, AudioError> {
+        let _control = self.inner.playback_control.lock().await;
+        {
+            let status = read_status(&self.inner.status);
+            if !status.enabled {
+                return Err(AudioError::Disabled);
+            }
+        }
+        let url = match url {
+            Some(raw) => normalize_radio_url(raw).map_err(AudioError::Invalid)?,
+            None => read_status(&self.inner.status).playback.radio_url.clone(),
+        };
+        let changed = read_status(&self.inner.status).playback.radio_url != url;
+        if changed {
+            let mut settings = read_status(&self.inner.status).playback.settings();
+            settings.radio_url = url.clone();
+            let Some(directory) = &self.inner.directory else {
+                return Err(AudioError::Unavailable("audio is disabled".to_owned()));
+            };
+            persist_playback(directory, &settings).map_err(|error| {
+                AudioError::Unavailable(format!("cannot save playback settings: {error}"))
+            })?;
+            write_status(&self.inner.status).playback.radio_url = url.clone();
+        }
+        stop_playback_task(&self.inner).await;
+        let stream = match spawn_radio(&self.inner, &url) {
+            Ok(stream) => stream,
+            Err(message) => {
+                let message = truncate(message);
+                let mut status = write_status(&self.inner.status);
+                status.playback.active = PlaybackMode::Idle;
+                status.playback.active_speech = None;
+                status.playback.last_error = Some(message.clone());
+                status.playback.generation = status.playback.generation.wrapping_add(1);
+                drop(status);
+                return Err(AudioError::Unavailable(message));
+            }
+        };
+        let generation = {
+            let mut status = write_status(&self.inner.status);
+            status.playback.active = PlaybackMode::Radio;
+            status.playback.active_speech = None;
+            status.playback.last_error = None;
+            status.playback.generation = status.playback.generation.wrapping_add(1);
+            status.playback.generation
+        };
+        let inner = self.inner.clone();
+        let (cancel, receiver) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = receiver => {}
+                result = run_radio(&inner, stream) => {
+                    finish_playback(&inner, generation, result.err());
+                }
+            }
+        });
+        *lock_playback_task(&self.inner) = Some(PlaybackTask {
+            cancel: Some(cancel),
+            task,
+        });
+        Ok(self.status())
+    }
+
+    /// Stops whichever playback source is active. Idempotent so the Stop
+    /// button can always clear a stream or an error banner.
+    pub async fn stop_playback(&self) -> Result<AudioStatus, AudioError> {
+        let _control = self.inner.playback_control.lock().await;
+        if !read_status(&self.inner.status).enabled {
+            return Err(AudioError::Disabled);
+        }
+        stop_playback_task(&self.inner).await;
+        let mut status = write_status(&self.inner.status);
+        status.playback.active = PlaybackMode::Idle;
+        status.playback.active_speech = None;
+        status.playback.last_error = None;
+        status.playback.generation = status.playback.generation.wrapping_add(1);
+        drop(status);
+        Ok(self.status())
+    }
+
+    /// Speaks one saved phrase through `espeak-ng` and `aplay`. Synthesis runs
+    /// before the current stream is interrupted, so a missing voice or a bad
+    /// WAV does not silence a station that was playing.
+    pub async fn speak_phrase(&self, id: &str) -> Result<AudioStatus, AudioError> {
+        let _control = self.inner.playback_control.lock().await;
+        let text = {
+            let status = read_status(&self.inner.status);
+            if !status.enabled {
+                return Err(AudioError::Disabled);
+            }
+            status
+                .playback
+                .phrases
+                .iter()
+                .find(|phrase| phrase.id == id)
+                .map(|phrase| phrase.text.clone())
+        };
+        let Some(text) = text else {
+            return Err(AudioError::NotFound);
+        };
+        let wav = match generate_speech(&self.inner, &text).await {
+            Ok(wav) => wav,
+            Err(message) => {
+                let message = truncate(message);
+                write_status(&self.inner.status).playback.last_error = Some(message.clone());
+                return Err(AudioError::Unavailable(message));
+            }
+        };
+        stop_playback_task(&self.inner).await;
+        let (sink, stdin) = match spawn_aplay(&self.inner, wav.channels, wav.sample_rate_hz) {
+            Ok(pair) => pair,
+            Err(message) => {
+                let message = truncate(message);
+                let mut status = write_status(&self.inner.status);
+                status.playback.active = PlaybackMode::Idle;
+                status.playback.active_speech = None;
+                status.playback.last_error = Some(message.clone());
+                status.playback.generation = status.playback.generation.wrapping_add(1);
+                drop(status);
+                return Err(AudioError::Unavailable(message));
+            }
+        };
+        let generation = {
+            let mut status = write_status(&self.inner.status);
+            status.playback.active = PlaybackMode::Speech;
+            status.playback.active_speech = Some(text);
+            status.playback.last_error = None;
+            status.playback.generation = status.playback.generation.wrapping_add(1);
+            status.playback.generation
+        };
+        let inner = self.inner.clone();
+        let (cancel, receiver) = oneshot::channel();
+        let task = tokio::spawn(async move {
+            tokio::select! {
+                biased;
+                _ = receiver => {}
+                result = run_speech(&inner, sink, stdin, wav.pcm) => {
+                    finish_playback(&inner, generation, result.err());
+                }
+            }
+        });
+        *lock_playback_task(&self.inner) = Some(PlaybackTask {
+            cancel: Some(cancel),
+            task,
+        });
+        Ok(self.status())
     }
 
     /// Changes the runtime input gain and/or VAD threshold. Both values are
@@ -1133,6 +1625,374 @@ fn clip_seconds(bytes: u64) -> f32 {
 fn clip_created_ms(name: &str) -> Option<u64> {
     let rest = name.strip_prefix(CLIP_PREFIX)?.strip_suffix(CLIP_SUFFIX)?;
     rest.split('-').next()?.parse().ok()
+}
+
+fn next_phrase_id(existing: &[SpeechPhrase]) -> String {
+    loop {
+        let id = format!(
+            "phrase-{:013}-{:04}",
+            now_millis(),
+            PHRASE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        if !existing.iter().any(|phrase| phrase.id == id) {
+            return id;
+        }
+    }
+}
+
+fn lock_playback_task(inner: &Inner) -> std::sync::MutexGuard<'_, Option<PlaybackTask>> {
+    inner
+        .playback_task
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+async fn stop_playback_task(inner: &Inner) {
+    let handle = { lock_playback_task(inner).take() };
+    let Some(task) = handle else {
+        return;
+    };
+    let PlaybackTask { cancel, mut task } = task;
+    if let Some(cancel) = cancel {
+        let _ = cancel.send(());
+    }
+    let joined = tokio::time::timeout(PLAYBACK_STOP_TIMEOUT, &mut task).await;
+    if joined.is_err() {
+        task.abort();
+        let _ = task.await;
+    }
+}
+
+fn finish_playback(inner: &Inner, generation: u64, error: Option<String>) {
+    let mut status = write_status(&inner.status);
+    if status.playback.generation != generation {
+        return;
+    }
+    status.playback.active = PlaybackMode::Idle;
+    status.playback.active_speech = None;
+    if let Some(message) = error {
+        log::warn!("audio playback: {message}");
+        status.playback.last_error = Some(truncate(message));
+    }
+}
+
+/// Scales interleaved S16_LE PCM by a quadratic volume curve. The square gives
+/// the lower half of the slider finer steps on the fixed-gain MAX98357A.
+fn scale_pcm(pcm: &mut [u8], volume: u8) {
+    let volume = volume.min(PLAYBACK_VOLUME_MAX);
+    if volume == PLAYBACK_VOLUME_MAX {
+        return;
+    }
+    if volume == 0 {
+        pcm.fill(0);
+        return;
+    }
+    let factor = (volume as f32 / PLAYBACK_VOLUME_MAX as f32).powi(2);
+    for pair in pcm.as_chunks_mut::<2>().0 {
+        let sample = i16::from_le_bytes(*pair) as f32 * factor;
+        let sample = sample.round().clamp(i16::MIN as f32, i16::MAX as f32) as i16;
+        *pair = sample.to_le_bytes();
+    }
+}
+
+struct PcmWave {
+    sample_rate_hz: u32,
+    channels: u16,
+    pcm: Vec<u8>,
+}
+
+/// Reads the fmt and data chunks of the WAV that `espeak-ng --stdout` emits.
+/// Its streaming header may leave the data length at a huge placeholder, so a
+/// data chunk that runs past the buffer takes the remaining bytes.
+fn parse_pcm_wave(bytes: &[u8]) -> Result<PcmWave, String> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err("speech output is not a WAV stream".to_owned());
+    }
+    let mut offset = 12usize;
+    let mut format: Option<(u16, u16, u32, u16)> = None;
+    let mut pcm: Option<&[u8]> = None;
+    while offset + 8 <= bytes.len() {
+        let id = &bytes[offset..offset + 4];
+        let size = u32::from_le_bytes(
+            bytes[offset + 4..offset + 8]
+                .try_into()
+                .expect("chunk size"),
+        ) as usize;
+        offset += 8;
+        if id == b"fmt " {
+            if size < 16 || offset + 16 > bytes.len() {
+                return Err("speech WAV has a truncated fmt chunk".to_owned());
+            }
+            let chunk = &bytes[offset..offset + size.min(bytes.len() - offset)];
+            let tag = u16::from_le_bytes(chunk[0..2].try_into().expect("format tag"));
+            let channels = u16::from_le_bytes(chunk[2..4].try_into().expect("channels"));
+            let rate = u32::from_le_bytes(chunk[4..8].try_into().expect("sample rate"));
+            let bits = u16::from_le_bytes(chunk[14..16].try_into().expect("sample bits"));
+            format = Some((tag, channels, rate, bits));
+        } else if id == b"data" {
+            pcm = Some(if size == 0 || offset + size > bytes.len() {
+                &bytes[offset..]
+            } else {
+                &bytes[offset..offset + size]
+            });
+            break;
+        }
+        let advance = size.saturating_add(size & 1);
+        let Some(next) = offset.checked_add(advance) else {
+            break;
+        };
+        if next > bytes.len() {
+            break;
+        }
+        offset = next;
+    }
+    let (tag, channels, sample_rate_hz, bits) =
+        format.ok_or_else(|| "speech WAV has no fmt chunk".to_owned())?;
+    if tag != 1 || bits != 16 || !(1..=2).contains(&channels) || sample_rate_hz == 0 {
+        return Err("speech WAV must be 16-bit PCM mono or stereo".to_owned());
+    }
+    let pcm = pcm.ok_or_else(|| "speech WAV has no data chunk".to_owned())?;
+    let len = pcm.len() & !1;
+    if len == 0 {
+        return Err("speech WAV has no audio".to_owned());
+    }
+    Ok(PcmWave {
+        sample_rate_hz,
+        channels,
+        pcm: pcm[..len].to_vec(),
+    })
+}
+
+async fn generate_speech(inner: &Inner, text: &str) -> Result<PcmWave, String> {
+    let child = Command::new(&inner.speech_command)
+        .arg("-v")
+        .arg(SPEECH_VOICE)
+        .arg("-s")
+        .arg(SPEECH_RATE_WPM.to_string())
+        .arg("--stdout")
+        .arg("--")
+        .arg(text)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("cannot start {}: {error}", inner.speech_command))?;
+    let output = match tokio::time::timeout(SPEECH_GENERATE_TIMEOUT, child.wait_with_output()).await
+    {
+        Ok(Ok(output)) => output,
+        Ok(Err(error)) => return Err(format!("speech generation failed: {error}")),
+        Err(_) => return Err("speech generation timed out".to_owned()),
+    };
+    if !output.status.success() {
+        let tail = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        return Err(if tail.is_empty() {
+            format!("{} exited ({})", inner.speech_command, output.status)
+        } else {
+            format!(
+                "{} exited ({}): {}",
+                inner.speech_command,
+                output.status,
+                truncate(tail)
+            )
+        });
+    }
+    parse_pcm_wave(&output.stdout)
+}
+
+struct AplaySink {
+    child: Child,
+    stderr: Option<tokio::task::JoinHandle<()>>,
+    tail: Arc<Mutex<String>>,
+}
+
+fn spawn_aplay(inner: &Inner, channels: u16, rate: u32) -> Result<(AplaySink, ChildStdin), String> {
+    let device = read_status(&inner.status).device.clone();
+    let mut command = Command::new(&inner.aplay_command);
+    command
+        .arg("-q")
+        .arg("-D")
+        .arg(&device)
+        .arg("-t")
+        .arg("raw")
+        .arg("-f")
+        .arg("S16_LE")
+        .arg("-c")
+        .arg(channels.to_string())
+        .arg("-r")
+        .arg(rate.to_string())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    let mut child = command
+        .spawn()
+        .map_err(|error| format!("cannot start {}: {error}", inner.aplay_command))?;
+    let Some(stdin) = child.stdin.take() else {
+        return Err(format!("{} produced no stdin", inner.aplay_command));
+    };
+    let tail = Arc::new(Mutex::new(String::new()));
+    let stderr = child
+        .stderr
+        .take()
+        .map(|stderr| tokio::spawn(drain_stderr(stderr, tail.clone())));
+    Ok((
+        AplaySink {
+            child,
+            stderr,
+            tail,
+        },
+        stdin,
+    ))
+}
+
+fn tail_text(tail: &Arc<Mutex<String>>) -> String {
+    tail.lock().map(|tail| tail.clone()).unwrap_or_default()
+}
+
+async fn finish_aplay(mut sink: AplaySink) -> Result<(), String> {
+    let status = sink
+        .child
+        .wait()
+        .await
+        .map_err(|error| format!("aplay wait failed: {error}"))?;
+    if let Some(task) = sink.stderr.take() {
+        let _ = task.await;
+    }
+    if status.success() {
+        return Ok(());
+    }
+    let tail = tail_text(&sink.tail);
+    if tail.is_empty() {
+        Err(format!("aplay exited ({status})"))
+    } else {
+        Err(format!("aplay exited ({status}): {tail}"))
+    }
+}
+
+async fn run_speech(
+    inner: &Inner,
+    sink: AplaySink,
+    mut stdin: ChildStdin,
+    pcm: Vec<u8>,
+) -> Result<(), String> {
+    for chunk in pcm.chunks(PLAYBACK_CHUNK_BYTES) {
+        let mut buffer = chunk.to_vec();
+        scale_pcm(&mut buffer, read_status(&inner.status).playback.volume);
+        if let Err(error) = stdin.write_all(&buffer).await {
+            drop(stdin);
+            return Err(match finish_aplay(sink).await {
+                Err(detail) => format!("playback write failed: {error} ({detail})"),
+                Ok(()) => format!("playback write failed: {error}"),
+            });
+        }
+    }
+    drop(stdin);
+    finish_aplay(sink).await
+}
+
+struct RadioStream {
+    source: Child,
+    source_stdout: ChildStdout,
+    source_stderr: Option<tokio::task::JoinHandle<()>>,
+    source_tail: Arc<Mutex<String>>,
+    sink: AplaySink,
+    sink_stdin: ChildStdin,
+}
+
+fn spawn_radio(inner: &Inner, url: &str) -> Result<RadioStream, String> {
+    let mut source = Command::new(&inner.mpg123_command)
+        .arg("-q")
+        .arg("-s")
+        .arg("-r")
+        .arg(RADIO_SAMPLE_RATE_HZ.to_string())
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true)
+        .spawn()
+        .map_err(|error| format!("cannot start {}: {error}", inner.mpg123_command))?;
+    let Some(source_stdout) = source.stdout.take() else {
+        return Err(format!("{} produced no stdout", inner.mpg123_command));
+    };
+    let source_tail = Arc::new(Mutex::new(String::new()));
+    let source_stderr = source
+        .stderr
+        .take()
+        .map(|stderr| tokio::spawn(drain_stderr(stderr, source_tail.clone())));
+    let (sink, sink_stdin) = spawn_aplay(inner, RADIO_CHANNELS, RADIO_SAMPLE_RATE_HZ)?;
+    Ok(RadioStream {
+        source,
+        source_stdout,
+        source_stderr,
+        source_tail,
+        sink,
+        sink_stdin,
+    })
+}
+
+async fn run_radio(inner: &Inner, stream: RadioStream) -> Result<(), String> {
+    let RadioStream {
+        mut source,
+        mut source_stdout,
+        source_stderr,
+        source_tail,
+        sink,
+        mut sink_stdin,
+    } = stream;
+    let mut buffer = vec![0u8; PLAYBACK_CHUNK_BYTES];
+    let mut pending = Vec::with_capacity(PLAYBACK_CHUNK_BYTES + 1);
+    let copy_error = loop {
+        let count = match source_stdout.read(&mut buffer).await {
+            Ok(0) => break None,
+            Ok(count) => count,
+            Err(error) => break Some(format!("cannot read radio stream: {error}")),
+        };
+        pending.extend_from_slice(&buffer[..count]);
+        let usable = pending.len() & !1;
+        if usable == 0 {
+            continue;
+        }
+        scale_pcm(
+            &mut pending[..usable],
+            read_status(&inner.status).playback.volume,
+        );
+        if let Err(error) = sink_stdin.write_all(&pending[..usable]).await {
+            break Some(format!("cannot write playback: {error}"));
+        }
+        pending.drain(..usable);
+    };
+    if let Some(error) = copy_error {
+        drop(sink_stdin);
+        drop(source_stdout);
+        let _ = source.kill().await;
+        let _ = source.wait().await;
+        let sink_error = finish_aplay(sink).await.err();
+        return Err(match sink_error {
+            Some(detail) => format!("{error} ({detail})"),
+            None => error,
+        });
+    }
+    drop(sink_stdin);
+    drop(source_stdout);
+    let source_status = source
+        .wait()
+        .await
+        .map_err(|error| format!("{} wait failed: {error}", inner.mpg123_command))?;
+    if let Some(task) = source_stderr {
+        let _ = task.await;
+    }
+    if !source_status.success() {
+        let _ = finish_aplay(sink).await;
+        let tail = tail_text(&source_tail);
+        return Err(if tail.is_empty() {
+            format!("{} exited ({source_status})", inner.mpg123_command)
+        } else {
+            format!("{} exited ({source_status}): {tail}", inner.mpg123_command)
+        });
+    }
+    finish_aplay(sink).await
 }
 
 async fn supervise(
@@ -2196,6 +3056,21 @@ mod tests {
     }
 
     fn test_audio(root: PathBuf) -> Audio {
+        let defaults = AudioConfig::default();
+        test_audio_with(
+            root,
+            defaults.speech_command,
+            defaults.mpg123_command,
+            defaults.aplay_command,
+        )
+    }
+
+    fn test_audio_with(
+        root: PathBuf,
+        speech_command: String,
+        mpg123_command: String,
+        aplay_command: String,
+    ) -> Audio {
         let (commands, _receiver) = mpsc::channel(1);
         Audio {
             inner: Arc::new(Inner {
@@ -2215,13 +3090,62 @@ mod tests {
                     storage_error: None,
                     last_clip: None,
                     noise: None,
+                    playback: PlaybackRuntime::defaults(),
                 }),
                 commands,
                 directory: Some(root),
                 max_files: 8,
                 max_total_bytes: 1024 * 1024,
+                aplay_command,
+                mpg123_command,
+                speech_command,
+                playback_control: tokio::sync::Mutex::new(()),
+                playback_task: Mutex::new(None),
             }),
         }
+    }
+
+    fn executable_script(root: &Path, name: &str, body: &str) -> String {
+        use std::os::unix::fs::PermissionsExt;
+        let path = root.join(name);
+        std::fs::write(&path, format!("#!/bin/sh\n{body}\n")).expect("script");
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("script permissions");
+        path.display().to_string()
+    }
+
+    async fn wait_playback_idle(audio: &Audio) {
+        for _ in 0..100 {
+            if audio.status().playback.active == PlaybackMode::Idle {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("playback did not finish");
+    }
+
+    fn sample_wave() -> Vec<u8> {
+        let samples: Vec<u8> = [1000i16, -1000, 2000, -2000]
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        let data_len = samples.len() as u32;
+        let mut wav = Vec::new();
+        wav.extend_from_slice(b"RIFF");
+        wav.extend_from_slice(&(36 + data_len).to_le_bytes());
+        wav.extend_from_slice(b"WAVE");
+        wav.extend_from_slice(b"fmt ");
+        wav.extend_from_slice(&16u32.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes());
+        wav.extend_from_slice(&22050u32.to_le_bytes());
+        wav.extend_from_slice(&(22050u32 * 2).to_le_bytes());
+        wav.extend_from_slice(&2u16.to_le_bytes());
+        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(b"data");
+        wav.extend_from_slice(&data_len.to_le_bytes());
+        wav.extend_from_slice(&samples);
+        wav
     }
 
     #[test]
@@ -2723,11 +3647,17 @@ mod tests {
                 storage_error: None,
                 last_clip: None,
                 noise: Some(NoiseSession::new(name.clone(), Duration::from_secs(60))),
+                playback: PlaybackRuntime::defaults(),
             }),
             commands,
             directory: Some(root.clone()),
             max_files: 1,
             max_total_bytes: 1,
+            aplay_command: AudioConfig::default().aplay_command,
+            mpg123_command: AudioConfig::default().mpg123_command,
+            speech_command: AudioConfig::default().speech_command,
+            playback_control: tokio::sync::Mutex::new(()),
+            playback_task: Mutex::new(None),
         };
         let mut writer = open_noise_writer(&inner).await.expect("writer");
         writer.add(-60.0, false);
@@ -2863,6 +3793,206 @@ mod tests {
         let logs = audio.list_noise().await.expect("logs");
         assert_eq!(logs.len(), 1);
         assert_eq!(logs[0].name, newer);
+        let _ = std::fs::remove_dir_all(root);
+    }
+    #[test]
+    fn playback_settings_validate_and_survive_a_restart() {
+        let root = scratch("playback-settings");
+        let audio = test_audio(root.clone());
+        let defaults = audio.status().playback;
+        assert_eq!(defaults.volume, PLAYBACK_VOLUME_DEFAULT);
+        assert_eq!(defaults.radio_url, PLAYBACK_RADIO_URL_DEFAULT);
+        assert_eq!(defaults.phrases.len(), 3);
+        assert_eq!(defaults.phrases[0].text, "Доброе утро");
+
+        let status = audio.set_volume(75).expect("volume");
+        assert_eq!(status.playback.volume, 75);
+        assert!(matches!(audio.set_volume(101), Err(AudioError::Invalid(_))));
+
+        let status = audio.add_phrase("  Проверка связи  ").expect("phrase");
+        let phrase = status.playback.phrases.last().expect("new phrase").clone();
+        assert_eq!(phrase.text, "Проверка связи");
+        assert!(matches!(
+            audio.add_phrase("   "),
+            Err(AudioError::Invalid(_))
+        ));
+        assert!(matches!(
+            audio.add_phrase("line\nbreak"),
+            Err(AudioError::Invalid(_))
+        ));
+
+        let status = audio.delete_phrase(&phrase.id).expect("delete");
+        assert_eq!(status.playback.phrases.len(), 3);
+        assert!(matches!(
+            audio.delete_phrase(&phrase.id),
+            Err(AudioError::NotFound)
+        ));
+
+        let loaded = load_playback(Some(&root));
+        assert_eq!(loaded.volume, 75);
+        assert_eq!(loaded.radio_url, PLAYBACK_RADIO_URL_DEFAULT);
+        assert_eq!(loaded.phrases.len(), 3);
+
+        std::fs::write(root.join(PLAYBACK_FILE), b"{\"volume\":200}").expect("corrupt");
+        assert_eq!(load_playback(Some(&root)).volume, PLAYBACK_VOLUME_DEFAULT);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[test]
+    fn radio_urls_must_be_http_and_contain_no_options() {
+        assert!(normalize_radio_url("https://example.test/stream").is_ok());
+        assert_eq!(
+            normalize_radio_url("  http://example.test/a  ").expect("trimmed"),
+            "http://example.test/a"
+        );
+        for bad in [
+            "",
+            "ftp://example.test/stream",
+            "https://",
+            "https:///path",
+            "https://example.test/a b",
+            "https://example.test/\nstream",
+            "-ohttps://example.test/stream",
+        ] {
+            assert!(normalize_radio_url(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn software_volume_scales_pcm_quadratically() {
+        let mut pcm: Vec<u8> = [10_000i16, -10_000, 1000, -1000]
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        let original = pcm.clone();
+        scale_pcm(&mut pcm, 100);
+        assert_eq!(pcm, original);
+
+        scale_pcm(&mut pcm, 50);
+        let scaled: Vec<i16> = pcm
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i16::from_le_bytes(*pair))
+            .collect();
+        assert_eq!(scaled, vec![2500, -2500, 250, -250]);
+
+        scale_pcm(&mut pcm, 0);
+        assert!(pcm.iter().all(|byte| *byte == 0));
+    }
+
+    #[test]
+    fn speech_wav_parser_accepts_placeholder_data_lengths() {
+        let mut wav = sample_wave();
+        let huge = u32::MAX - 36;
+        wav[40..44].copy_from_slice(&huge.to_le_bytes());
+        let parsed = parse_pcm_wave(&wav).expect("wave");
+        assert_eq!(parsed.channels, 1);
+        assert_eq!(parsed.sample_rate_hz, 22050);
+        assert_eq!(parsed.pcm.len(), 8);
+
+        assert!(parse_pcm_wave(b"not a wave").is_err());
+        let mut wrong = sample_wave();
+        wrong[20..22].copy_from_slice(&2u16.to_le_bytes());
+        assert!(parse_pcm_wave(&wrong).is_err());
+    }
+
+    #[tokio::test]
+    async fn radio_play_persists_url_and_stop_cancels_the_stream() {
+        let root = scratch("radio-stop");
+        let mpg123 = executable_script(&root, "fake-mpg123", "sleep 5");
+        let aplay = executable_script(&root, "fake-aplay", "cat >/dev/null");
+        let audio = test_audio_with(root.clone(), "unused-speech".to_owned(), mpg123, aplay);
+
+        let status = audio
+            .play_radio(Some("https://example.test/live"))
+            .await
+            .expect("play");
+        assert_eq!(status.playback.active, PlaybackMode::Radio);
+        assert_eq!(status.playback.radio_url, "https://example.test/live");
+        assert_eq!(
+            load_playback(Some(&root)).radio_url,
+            "https://example.test/live"
+        );
+
+        let status = audio.play_radio(None).await.expect("replay saved");
+        assert_eq!(status.playback.radio_url, "https://example.test/live");
+
+        let status = audio.stop_playback().await.expect("stop");
+        assert_eq!(status.playback.active, PlaybackMode::Idle);
+        assert!(status.playback.last_error.is_none());
+
+        assert!(matches!(
+            audio.play_radio(Some("file:///etc/passwd")).await,
+            Err(AudioError::Invalid(_))
+        ));
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn a_failed_radio_decoder_reports_its_stderr_and_clears_the_mode() {
+        let root = scratch("radio-fail");
+        let mpg123 = executable_script(&root, "fake-mpg123", "echo 'station offline' >&2; exit 1");
+        let aplay = executable_script(&root, "fake-aplay", "cat >/dev/null");
+        let audio = test_audio_with(root.clone(), "unused-speech".to_owned(), mpg123, aplay);
+        let status = audio
+            .play_radio(Some("https://example.test/live"))
+            .await
+            .expect("spawned");
+        assert_eq!(status.playback.active, PlaybackMode::Radio);
+        wait_playback_idle(&audio).await;
+        let playback = audio.status().playback;
+        assert_eq!(playback.active, PlaybackMode::Idle);
+        let error = playback.last_error.expect("error");
+        assert!(error.contains("station offline"), "{error}");
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn speech_synthesis_scales_audio_and_missing_binaries_are_reported() {
+        let root = scratch("speech");
+        let wav = root.join("speech.wav");
+        std::fs::write(&wav, sample_wave()).expect("wave");
+        let speech = executable_script(&root, "fake-espeak", &format!("cat '{}'", wav.display()));
+        let output = root.join("played.pcm");
+        let aplay = executable_script(
+            &root,
+            "fake-aplay",
+            &format!("cat > '{}'", output.display()),
+        );
+        let audio = test_audio_with(root.clone(), speech, "unused-mpg123".to_owned(), aplay);
+        audio.set_volume(50).expect("volume");
+        let id = audio.status().playback.phrases[2].id.clone();
+        let status = audio.speak_phrase(&id).await.expect("speak");
+        assert_eq!(status.playback.active, PlaybackMode::Speech);
+        assert_eq!(status.playback.active_speech.as_deref(), Some("Привет"));
+        wait_playback_idle(&audio).await;
+        let played = std::fs::read(&output).expect("played");
+        let samples: Vec<i16> = played
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|pair| i16::from_le_bytes(*pair))
+            .collect();
+        assert_eq!(samples, vec![250, -250, 500, -500]);
+
+        assert!(matches!(
+            audio.speak_phrase("missing").await,
+            Err(AudioError::NotFound)
+        ));
+
+        let audio = test_audio_with(
+            root.clone(),
+            "/nonexistent/espeak".to_owned(),
+            "unused-mpg123".to_owned(),
+            "unused-aplay".to_owned(),
+        );
+        let id = audio.status().playback.phrases[0].id.clone();
+        assert!(matches!(
+            audio.speak_phrase(&id).await,
+            Err(AudioError::Unavailable(_))
+        ));
+        assert!(audio.status().playback.last_error.is_some());
         let _ = std::fs::remove_dir_all(root);
     }
 }

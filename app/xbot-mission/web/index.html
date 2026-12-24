@@ -680,9 +680,9 @@
         </p>
       </section>
 
-      <section class="card settings-card audio-card" data-collapse="audio">
+      <section class="card settings-card audio-card" data-collapse="audio-microphone">
         <div class="card-head">
-          <h2>Audio (I2S)</h2>
+          <h2>Microphone</h2>
           <span id="audio-state" class="badge">--</span>
         </div>
         <p id="audio-summary" class="muted small">Waiting for the capture task.</p>
@@ -730,8 +730,70 @@
           <audio id="audio-clip" class="audio-clip hidden" controls preload="none"></audio>
           <div id="clip-list" class="clip-list"></div>
         </div>
+        <p id="audio-error" class="muted small bad-text"></p>
+        <p class="muted small hint">
+          Capture only: this block records a bounded WAV and never arms,
+          disarms or changes a setpoint. The service runs <code>arecord</code>
+          against the ALSA device in <code>mission.toml [audio]</code>; the
+          rate, VAD gate and clip cap are compiled from
+          <code>robot.toml [audio]</code>. Gain scales the PCM before the
+          meter, VAD, clips and noise log; Gain and VAD changes are saved on
+          the Pi and survive a restart. Clips stay under the service data root
+          and are pruned by the configured file and size quota.
+        </p>
+      </section>
+
+      <section class="card settings-card audio-card speakers-card" data-collapse="audio-speakers">
+        <div class="card-head">
+          <h2>Speakers</h2>
+          <span id="audio-playback-status" class="badge">idle</span>
+        </div>
+        <div class="playback">
+          <label class="tuning-row">
+            <span>Volume</span>
+            <input id="audio-volume" type="range" min="0" max="100" step="1" value="60">
+            <output id="audio-volume-value">60%</output>
+          </label>
+          <div class="home-controls">
+            <span id="audio-volume-status" class="muted small">--</span>
+          </div>
+          <div class="playback-row">
+            <input id="audio-radio-url" type="url" maxlength="2048" spellcheck="false"
+              placeholder="https://radio.example/stream" aria-label="Radio stream URL">
+            <button id="audio-radio-play" class="ghost" type="button">Play radio</button>
+            <button id="audio-radio-stop" class="ghost" type="button">Stop</button>
+          </div>
+          <div class="sub-head">
+            <h3>Speech phrases</h3>
+            <span id="audio-phrases-status" class="muted small">--</span>
+          </div>
+          <div class="playback-row">
+            <input id="audio-phrase-input" type="text" maxlength="200"
+              placeholder="Add a phrase" aria-label="New speech phrase">
+            <button id="audio-phrase-add" class="ghost" type="button">Add</button>
+          </div>
+          <div id="audio-phrase-list" class="phrase-list"></div>
+          <p id="audio-playback-error" class="muted small bad-text"></p>
+        </div>
+        <p class="muted small hint">
+          Speaker playback never arms, disarms or changes a setpoint. The
+          service runs <code>mpg123</code> for online radio and
+          <code>espeak-ng</code> for synthesized speech, scales PCM in
+          software because the amplifier has no mixer, and feeds
+          <code>aplay</code> on the ALSA device in
+          <code>mission.toml [audio]</code>. The volume slider applies
+          immediately, including to an active stream; volume, the radio URL
+          and the phrase list are saved on the Pi and survive a restart. Only
+          one source plays at a time.
+        </p>
+      </section>
+
+      <section class="card settings-card noise-card" data-collapse="audio-noise">
+        <div class="card-head">
+          <h2>Noise log</h2>
+          <span id="noise-state" class="badge">--</span>
+        </div>
         <div class="noise-log">
-          <h3>Noise log</h3>
           <p id="noise-summary" class="muted small">
             One CSV row per second with wall clock, elapsed time, RMS and peak
             level. A clip is cut when the room rises well above its baseline;
@@ -779,16 +841,13 @@
             <div id="noise-list" class="clip-list"></div>
           </div>
         </div>
-        <p id="audio-error" class="muted small bad-text"></p>
         <p class="muted small hint">
-          Capture only: this card records a bounded WAV and never arms, disarms
-          or changes a setpoint. The service runs <code>arecord</code> against
-          the ALSA device in <code>mission.toml [audio]</code>; the rate, VAD
-          gate and clip cap are compiled from <code>robot.toml [audio]</code>.
-          Gain scales the PCM before the meter, VAD, clips and noise log; Gain
-          and VAD changes are saved on the Pi and survive a restart. Clips stay
-          under the service data root and are pruned by the configured file and
-          size quota.
+          The noise log uses the microphone capture path and never arms,
+          disarms or changes a setpoint. It writes one CSV row per second to
+          <code>/var/lib/xbot/recordings/noise</code>, cuts short WAV clips
+          when the room rises above its baseline, and keeps its own file and
+          size quota. Starting a log ends on service restart because the
+          session name lives in memory.
         </p>
       </section>
 

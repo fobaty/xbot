@@ -7,10 +7,10 @@ defines where audio sits and what it may never do.
 
 ## 1. Boundary
 
-Audio is perception. It cannot arm, disarm, raise a limit, open a device or send
-a setpoint. The only arming authorities stay the console `ARM` heartbeat and the
-RC transmitter; the mission service still only proposes setpoints and the Pico
-still arbitrates every frame.
+Audio is perception and operator output. It cannot arm, disarm, raise a limit,
+open a device or send a setpoint. The only arming authorities stay the console
+`ARM` heartbeat and the RC transmitter; the mission service still only proposes
+setpoints and the Pico still arbitrates every frame.
 
 A future voice command is therefore one of two things:
 
@@ -26,25 +26,29 @@ that review closes.
 ## 2. Current slice
 
 The mission computer owns a full-duplex I2S card carrying a mono microphone and
-a mono amplifier; the mission service currently uses only the capture side:
+a mono amplifier; the mission service uses capture and single-source playback:
 
 | Layer | Behaviour |
 |---|---|
 | Device | INMP441-class mono microphone and MAX98357A-class amplifier on the shared I2S clocks GPIO18/19, microphone on GPIO20, amplifier on GPIO21 with `SD_MODE` on GPIO16; ALSA card `xbotmic` |
 | Capture | `audio.rs` spawns `arecord` (raw S16_LE mono), frames at 20 ms; a constant sample stream for 1 s marks the state `no_signal` (unplugged or dead I2S microphone) and rejects capture and noise-log requests until the stream varies again |
-| Playback | ALSA playback on the same `xbotmic` card (`plughw:CARD=xbotmic,DEV=0`) through the `xbot-audio` overlay; the codec link is 48 kHz stereo S32_LE and `plughw` resamples the capture side to 16 kHz mono. The codec driver raises `SD_MODE` only while playback is active. No mission-service playback process exists yet |
+| Playback | `audio.rs` runs one playback source at a time while capture continues: `mpg123 -q -s` decodes an online radio URL to 44.1 kHz stereo PCM, `espeak-ng --stdout` synthesizes a saved phrase, and Rust applies the persisted software volume before feeding raw PCM to `aplay` on `plughw:CARD=xbotmic,DEV=0`. The codec driver raises `SD_MODE` only while playback is active; starting a new source stops the old one |
 | Meter | RMS in dBFS plus a VAD gate with hangover, published in `/api/audio` |
 | Clips | `POST /api/audio/record` saves a bounded WAV; `GET /api/audio/clips` lists the library, `POST /api/audio/clips/:name/rename` sets a label, `POST /api/audio/clips/:name/delete` removes one, `GET /api/audio/clips/:name` downloads it |
 | Noise log | `POST /api/audio/noise/start` writes one CSV row per second with a local timestamp and cuts event clips to `recordings/noise`; `GET /api/audio/noise` returns the live status, `GET /api/audio/noise/:name` downloads the CSV, `GET /api/audio/noise/:name/points` serves the downsampled timeline, `GET /api/audio/noise/list` lists saved logs, `POST /api/audio/noise/:name/rename` sets a label and `POST /api/audio/noise/:name/delete` removes a stopped log |
 | Storage | `/var/lib/xbot/recordings`, pruned to `max_files` and `max_total_mb`; noise files have their own quota |
 | Tuning | Settings card sliders set input gain and VAD threshold; defaults come from `robot.toml [audio] gain_db` and `vad_dbfs`, runtime values persist in `recordings/.audio-tuning.json` |
-| UI | Settings page card with level, speech flag, counters, gain/VAD controls, a record button, a saved-clip library with names, playback, download and delete, and the noise log controls with a saved-noise-log library for chart view, names, download and delete |
+| Playback API | `POST /api/audio/volume` sets software volume 0-100, `POST /api/audio/radio/play` starts a stored or supplied `http(s)` URL, `POST /api/audio/radio/stop` stops the active source, `POST /api/audio/phrases` adds a phrase, `POST /api/audio/phrases/:id/delete` removes it and `POST /api/audio/phrases/:id/speak` synthesizes and plays it; `/api/audio` carries the current playback state, active source and last playback error |
+| Playback settings | Volume, last radio URL and the phrase list (seeded with «Доброе утро», «Пора спать», «Привет») persist in `recordings/.audio-playback.json`; defaults come from `robot.toml [audio] playback_volume` and `speech_rate_wpm`, and `espeak-ng` uses the Russian `ru` voice |
+| UI | Three Settings blocks: Microphone with level, speech flag, counters, gain/VAD controls, a record button and a saved-clip library with names, playback, download and delete; Speakers with a volume slider that applies immediately, radio URL and play/stop controls, and a speech-phrase list with speak/delete/add controls; Noise log with session controls and a saved-noise-log library for chart view, names, download and delete |
 | Failure | A missing device, unwritable directory or unplugged microphone is shown and retried; the robot keeps balancing |
 
 The INMP441 has no ALSA volume control, so gain is software scaling of the
 16-bit PCM with saturation, applied before the level meter, VAD, clips and
 noise log. Raising it raises the room noise floor by the same number of
-decibels; the VAD threshold is what decides which frames count as speech.
+decibels; the VAD threshold is what decides which frames count as speech. The
+MAX98357A card likewise exposes no playback mixer, so volume is a quadratic
+software scale on playback PCM; a change is heard on the next chunk.
 
 ### 2.1 Noise log
 
@@ -137,8 +141,11 @@ GPIO16, sharing the microphone clocks on GPIO18/19. The `xbot-audio` overlay
 exposes playback on the same `xbotmic` card, and a low-level `aplay` tone was
 verified on 2026-12-24 with the codec driver logging amp enable and disable
 around the stream. Capture continues at 16 kHz mono while playback runs. The
-mission service does not start or mix playback yet, so music, spoken answers
-and TTS still need a service-side playback path.
+mission service now plays operator-requested online radio through `mpg123` and
+saved speech phrases through `espeak-ng`, scaling PCM in software and piping it
+to `aplay`; only one source plays at a time, and starting speech or radio
+replaces the current source. Mixing music and speech, autonomous spoken
+answers and echo cancellation remain future work.
 
 With playback comes echo: the microphone hears the answer. Barge-in and music
 need acoustic echo cancellation with the playback signal as the reference,
@@ -178,7 +185,8 @@ Two consequences are worth stating now:
 | Failure | Result |
 |---|---|
 | Microphone absent or `arecord` missing | Card shows the error and retries; balance and mission control unaffected |
-| Amplifier absent or speaker disconnected | Capture and mission control unaffected; playback runs silently or fails at ALSA |
+| Amplifier absent or speaker disconnected | Capture and mission control unaffected; playback runs silently or fails at ALSA and reports the error on the card |
+| Radio decoder or speech synthesizer missing/failing | Playback returns to idle with the stderr or WAV error on the card; capture and mission control continue |
 | Recordings directory unwritable | Capture continues for the meter; record requests return the storage error |
 | Noise log unwritable or closed | The session stops with the error on the card; capture and control continue |
 | Cognition host unreachable | Local time/alarm still work; no motion proposal is created |
@@ -190,9 +198,9 @@ Two consequences are worth stating now:
 
 | Phase | Deliverable | Gate |
 |---|---|---|
-| V1 | Pi capture, VAD, bounded clips, noise log, page card; full-duplex I2S card | this build; INMP441 and card `xbotmic` verified on the Pi 2026-12-14, MAX98357A playback card and SD_MODE gating verified 2026-12-24 |
+| V1 | Pi capture, VAD, bounded clips, noise log, page card; full-duplex I2S card; operator radio and speech playback | this build; INMP441 and card `xbotmic` verified on the Pi 2026-12-14, MAX98357A playback card and SD_MODE gating verified 2026-12-24 |
 | V2 | STT and intent on the cognition host, text answers on the page | no motor path |
-| V3 | Wake word and TTS playback | speaker and AEC measured |
+| V3 | Wake word and autonomous spoken answers | speaker and AEC measured |
 | V4 | Speaker enrolment and array | far-field accuracy recorded |
 | V5 | Skills from the table above | credentials and confirmation policy agreed |
 | V6 | Pico wake microphone | W3 power handshake and W4 policy |

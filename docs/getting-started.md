@@ -50,15 +50,20 @@ the 30-minute LiDAR soak, the `[geometry]` bench measurements and a room run are
 still pending, and nothing in that path can arm the robot or enter the balance
 loop. The I2S audio card (`[audio]`, [`voice.md`](voice.md)) carries the
 INMP441 microphone and a MAX98357A amplifier on the shared I2S clocks. The
-mission service uses the capture side: level, a VAD gate, bounded WAV clips and
-a noise log through `arecord`, under the same rule that audio never arms and
-never sets a setpoint. The INMP441 and ALSA card `xbotmic` are verified on the
-Pi as of 2026-12-14, including a session that writes the local-time CSV,
-event clips and scrollable chart; deciding whether a loud event was snoring
-still needs a later classifier. The `xbot-audio` full-duplex overlay and an
-ALSA playback tone were verified on 2026-12-24, with capture still live while
-the tone played; the mission service does not spawn playback yet. The Settings card starts the noise log for 1-12
-hours, charts the session against local time and opens each event clip. The
+mission service uses capture for level, a VAD gate, bounded WAV clips and a
+noise log through `arecord`, and playback for online radio through `mpg123` and
+saved speech phrases through `espeak-ng`, scaled in software and piped to
+`aplay`; audio never arms and never sets a setpoint. The INMP441 and ALSA card
+`xbotmic` are verified on the Pi as of 2026-12-14, including a session that
+writes the local-time CSV, event clips and scrollable chart; deciding whether a
+loud event was snoring still needs a later classifier. The `xbot-audio`
+full-duplex overlay, an ALSA playback tone, `mpg123` radio decoding and
+`espeak-ng` Russian speech synthesis were verified on 2026-12-24 with capture
+still live while playback ran. The Settings page
+splits audio into Microphone, Speakers and Noise log blocks: Speakers sets
+volume immediately, plays and stops a radio stream and manages speech phrases,
+while Noise log starts a session for 1-12 hours, charts it against local time
+and opens each event clip. The
 radio is bound, its `[radio]` map and arm interlock are calibrated,
 its handset telemetry (`RxBt`, `FM`) is verified, reverse is available on the
 same stick, and the remaining radio work is range and fault clearing. The STM32 Rust port in

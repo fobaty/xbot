@@ -49,6 +49,12 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/audio", get(audio_status))
         .route("/api/audio/record", post(audio_record))
         .route("/api/audio/tuning", post(audio_tuning))
+        .route("/api/audio/volume", post(audio_volume))
+        .route("/api/audio/radio/play", post(audio_radio_play))
+        .route("/api/audio/radio/stop", post(audio_radio_stop))
+        .route("/api/audio/phrases", post(audio_phrase_add))
+        .route("/api/audio/phrases/:id/delete", post(audio_phrase_delete))
+        .route("/api/audio/phrases/:id/speak", post(audio_phrase_speak))
         .route("/api/audio/clips", get(audio_clips))
         .route("/api/audio/clips/:name", get(audio_clip))
         .route("/api/audio/clips/:name/rename", post(audio_clip_rename))
@@ -670,6 +676,107 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn playback_endpoints_need_a_session_and_reject_invalid_input() {
+        let state = state();
+        assert_eq!(
+            audio_volume(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(AudioVolumeRequest { volume: 50 }),
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            audio_radio_play(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(AudioRadioPlayRequest { url: None }),
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            audio_radio_stop(State(state.clone()), HeaderMap::new())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            audio_phrase_add(
+                State(state.clone()),
+                HeaderMap::new(),
+                Json(AudioPhraseRequest {
+                    text: "Привет".to_owned(),
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            audio_phrase_delete(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path("phrase-1".to_owned()),
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            audio_phrase_speak(
+                State(state.clone()),
+                HeaderMap::new(),
+                Path("phrase-1".to_owned()),
+            )
+            .await
+            .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        assert_eq!(
+            audio_volume(
+                State(state.clone()),
+                session(),
+                Json(AudioVolumeRequest { volume: 50 }),
+            )
+            .await
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            audio_radio_play(
+                State(state.clone()),
+                session(),
+                Json(AudioRadioPlayRequest { url: None }),
+            )
+            .await
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+        assert_eq!(
+            audio_phrase_add(
+                State(state),
+                session(),
+                Json(AudioPhraseRequest {
+                    text: "Привет".to_owned(),
+                }),
+            )
+            .await
+            .status(),
+            StatusCode::SERVICE_UNAVAILABLE
+        );
+    }
+
+    #[tokio::test]
     async fn a_disabled_microphone_refuses_recording() {
         let state = state();
         state
@@ -866,6 +973,119 @@ async fn audio_tuning(
     match state.audio.set_tuning(request.gain_db, request.vad_dbfs) {
         Ok(status) => Json(status).into_response(),
         Err(error) => audio_failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct AudioVolumeRequest {
+    volume: u32,
+}
+
+async fn audio_volume(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<AudioVolumeRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    let volume = match u8::try_from(request.volume) {
+        Ok(volume) => volume,
+        Err(_) => return api_error(StatusCode::BAD_REQUEST, "volume must be in 0..=100"),
+    };
+    match state.audio.set_volume(volume) {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => playback_failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct AudioRadioPlayRequest {
+    #[serde(default)]
+    url: Option<String>,
+}
+
+async fn audio_radio_play(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<AudioRadioPlayRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.play_radio(request.url.as_deref()).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => playback_failure(error),
+    }
+}
+
+async fn audio_radio_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.stop_playback().await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => playback_failure(error),
+    }
+}
+
+#[derive(Deserialize)]
+struct AudioPhraseRequest {
+    text: String,
+}
+
+async fn audio_phrase_add(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<AudioPhraseRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.add_phrase(&request.text) {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => playback_failure(error),
+    }
+}
+
+async fn audio_phrase_delete(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.delete_phrase(&id) {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => playback_failure(error),
+    }
+}
+
+async fn audio_phrase_speak(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.audio.speak_phrase(&id).await {
+        Ok(status) => Json(status).into_response(),
+        Err(error) => playback_failure(error),
+    }
+}
+
+fn playback_failure(error: AudioError) -> Response {
+    match error {
+        AudioError::Invalid(message) => api_error(StatusCode::BAD_REQUEST, &message),
+        AudioError::NotFound => api_error(StatusCode::NOT_FOUND, "phrase not found"),
+        AudioError::Disabled => api_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "audio is disabled in [audio]",
+        ),
+        AudioError::Busy => api_error(StatusCode::CONFLICT, "audio is busy"),
+        AudioError::Unavailable(message) => api_error(StatusCode::SERVICE_UNAVAILABLE, &message),
     }
 }
 

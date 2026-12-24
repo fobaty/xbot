@@ -183,6 +183,12 @@ configure_audio() {
   if ! command -v arecord >/dev/null 2>&1 || ! command -v aplay >/dev/null 2>&1; then
     log "warning: arecord or aplay not found; install alsa-utils"
   fi
+  if ! command -v mpg123 >/dev/null 2>&1; then
+    log "warning: mpg123 not found; radio playback will report an error"
+  fi
+  if ! command -v espeak-ng >/dev/null 2>&1; then
+    log "warning: espeak-ng not found; speech playback will report an error"
+  fi
 }
 
 # The BQ34Z100-G1 pack gauge hangs on I2C1 (GPIO2 SDA, GPIO3 SCL) at 0x55 and

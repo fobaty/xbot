@@ -305,6 +305,18 @@ const ui = {
   audioSeconds: el("audio-seconds"),
   audioRecord: el("audio-record"),
   audioStatus: el("audio-status"),
+  audioPlaybackStatus: el("audio-playback-status"),
+  audioVolume: el("audio-volume"),
+  audioVolumeValue: el("audio-volume-value"),
+  audioVolumeStatus: el("audio-volume-status"),
+  audioRadioUrl: el("audio-radio-url"),
+  audioRadioPlay: el("audio-radio-play"),
+  audioRadioStop: el("audio-radio-stop"),
+  audioPhraseInput: el("audio-phrase-input"),
+  audioPhraseAdd: el("audio-phrase-add"),
+  audioPhrasesStatus: el("audio-phrases-status"),
+  audioPhraseList: el("audio-phrase-list"),
+  audioPlaybackError: el("audio-playback-error"),
   audioClip: el("audio-clip"),
   clipsStatus: el("clips-status"),
   clipList: el("clip-list"),
@@ -352,6 +364,7 @@ const ui = {
   motionRecToggle: el("motion-rec-toggle"),
   motionRecStatus: el("motion-rec-status"),
   motionRecError: el("motion-rec-error"),
+  noiseState: el("noise-state"),
   noiseSummary: el("noise-summary"),
   noiseElapsed: el("noise-elapsed"),
   noiseRows: el("noise-rows"),
@@ -448,6 +461,14 @@ let lastClipSeen = null;
 let audioTuningDirty = false;
 let audioTuningBusy = false;
 let audioDeviceEnabled = false;
+let audioOutputEnabled = false;
+let audioVolumeDirty = false;
+let audioVolumeTimer = null;
+let audioVolumeInFlight = false;
+let audioVolumePending = null;
+let audioPlaybackBusy = false;
+let audioRadioUrlDirty = false;
+let audioPhraseSignature = "";
 const audioDefaults = { gainDb: 0, vadDbfs: -45 };
 // Bench motor requests are serialized so a motion refresh already in flight
 // always completes before the release OFF request reaches the service.
@@ -4978,6 +4999,30 @@ function bindEvents() {
   });
   ui.audioTuningSave.addEventListener("click", () => saveAudioTuning(false));
   ui.audioTuningReset.addEventListener("click", () => saveAudioTuning(true));
+  ui.audioVolume.addEventListener("input", () => {
+    audioVolumeDirty = true;
+    ui.audioVolumeValue.textContent = `${ui.audioVolume.value}%`;
+    ui.audioVolumeStatus.textContent = "applying…";
+    ui.audioVolumeStatus.className = "muted small warn-text";
+    scheduleAudioVolumeSave();
+  });
+  ui.audioVolume.addEventListener("change", () => {
+    audioVolumeDirty = true;
+    flushAudioVolume();
+  });
+  ui.audioRadioUrl.addEventListener("input", () => {
+    audioRadioUrlDirty = true;
+  });
+  ui.audioRadioPlay.addEventListener("click", () => playRadio());
+  ui.audioRadioStop.addEventListener("click", stopPlayback);
+  ui.audioPhraseAdd.addEventListener("click", addSpeechPhrase);
+  ui.audioPhraseInput.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      addSpeechPhrase();
+    }
+  });
+  ui.audioPhraseList.addEventListener("click", handlePhraseAction);
   ui.clipList.addEventListener("click", handleClipAction);
   ui.clipList.addEventListener("keydown", (event) => {
     if (event.key !== "Enter" || !event.target.matches("input.clip-name")) return;
@@ -6112,6 +6157,7 @@ function renderAudio(data) {
   }
   setAudioTuningDisabled(!audioDeviceEnabled || audioTuningBusy);
   ui.audioRecord.disabled = !audioDeviceEnabled;
+  renderPlayback(data);
 
   // The clip cap is compiled from robot.toml, so drop any option the service
   // would silently clamp and fall back to a length it accepts. Only touched
@@ -6160,6 +6206,230 @@ function renderAudio(data) {
   }
 
   renderNoise(data.noise, data.enabled && state !== "no_signal");
+}
+
+function updateAudioVolumeOutput() {
+  ui.audioVolumeValue.textContent = `${ui.audioVolume.value}%`;
+}
+
+function setPlaybackDisabled(disabled) {
+  ui.audioVolume.disabled = disabled;
+  ui.audioRadioUrl.disabled = disabled;
+  ui.audioRadioPlay.disabled = disabled;
+  ui.audioRadioStop.disabled = disabled;
+  ui.audioPhraseInput.disabled = disabled;
+  ui.audioPhraseAdd.disabled = disabled;
+}
+
+function renderPlayback(data) {
+  const playback = data.playback || {};
+  const enabled = Boolean(data.enabled);
+  audioOutputEnabled = enabled;
+  const busy = audioPlaybackBusy;
+  setPlaybackDisabled(!enabled || busy);
+  for (const button of ui.audioPhraseList.querySelectorAll("button")) {
+    button.disabled = !enabled || busy;
+  }
+
+  const volume = Number(playback.volume);
+  if (
+    !audioVolumeDirty &&
+    !audioVolumeInFlight &&
+    !busy &&
+    Number.isFinite(volume)
+  ) {
+    ui.audioVolume.value = String(volume);
+    updateAudioVolumeOutput();
+    ui.audioVolumeStatus.textContent = `${volume}% applied`;
+    ui.audioVolumeStatus.className = "muted small";
+  }
+
+  if (!audioRadioUrlDirty && typeof playback.radioUrl === "string") {
+    ui.audioRadioUrl.value = playback.radioUrl;
+  }
+
+  const active = playback.active || "idle";
+  let label = "idle";
+  if (active === "radio") label = "radio playing";
+  else if (active === "speech") {
+    label = playback.activeSpeech ? `speaking: ${playback.activeSpeech}` : "speaking";
+  } else if (!enabled) label = "disabled";
+  ui.audioPlaybackStatus.textContent = label;
+  ui.audioPlaybackStatus.className =
+    "badge" + (!enabled ? " bad" : active === "idle" ? "" : " on");
+
+  const phrases = Array.isArray(playback.phrases) ? playback.phrases : [];
+  const activeSpeech =
+    active === "speech" && typeof playback.activeSpeech === "string"
+      ? playback.activeSpeech
+      : null;
+  const signature = `${activeSpeech || ""}\u0002${phrases
+    .map((phrase) => `${phrase.id}\u0000${phrase.text}`)
+    .join("\u0001")}`;
+  if (signature !== audioPhraseSignature) {
+    audioPhraseSignature = signature;
+    ui.audioPhraseList.replaceChildren();
+    if (!phrases.length) {
+      const empty = document.createElement("p");
+      empty.className = "muted small";
+      empty.textContent = "No speech phrases yet.";
+      ui.audioPhraseList.append(empty);
+    }
+    for (const phrase of phrases) {
+      const row = document.createElement("div");
+      row.className = "phrase-row" + (phrase.text === activeSpeech ? " active" : "");
+      row.dataset.id = phrase.id;
+      const text = document.createElement("span");
+      text.className = "phrase-text";
+      text.textContent = phrase.text;
+      const speak = document.createElement("button");
+      speak.type = "button";
+      speak.className = "ghost small";
+      speak.dataset.action = "speak";
+      speak.textContent = "Speak";
+      speak.disabled = !enabled || busy;
+      const remove = document.createElement("button");
+      remove.type = "button";
+      remove.className = "ghost small";
+      remove.dataset.action = "delete";
+      remove.textContent = "Delete";
+      remove.disabled = !enabled || busy;
+      row.append(text, speak, remove);
+      ui.audioPhraseList.append(row);
+    }
+  }
+  if (!busy) {
+    ui.audioPhrasesStatus.textContent = `${phrases.length} saved`;
+  }
+  ui.audioPlaybackError.textContent = playback.lastError || "";
+  ui.audioPlaybackError.className =
+    "muted small" + (playback.lastError ? " bad-text" : "");
+}
+
+async function applyPlaybackRequest(path, body, busyText) {
+  if (!loggedIn || audioPlaybackBusy) return;
+  audioPlaybackBusy = true;
+  ui.audioPlaybackStatus.textContent = busyText;
+  ui.audioPlaybackError.textContent = "";
+  ui.audioPlaybackError.className = "muted small";
+  if (audioOutputEnabled) setPlaybackDisabled(true);
+  try {
+    const data = await api(path, {
+      method: "POST",
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    renderAudio(data);
+    renderPlayback(data);
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.audioPlaybackError.textContent = error.message;
+      ui.audioPlaybackError.className = "muted small bad-text";
+    }
+  } finally {
+    audioPlaybackBusy = false;
+    if (audioOutputEnabled) setPlaybackDisabled(false);
+    if (audioOutputEnabled) {
+      const rows = ui.audioPhraseList.querySelectorAll("button");
+      for (const button of rows) button.disabled = false;
+    }
+  }
+}
+
+function scheduleAudioVolumeSave() {
+  if (audioVolumeTimer !== null) clearTimeout(audioVolumeTimer);
+  audioVolumeTimer = window.setTimeout(() => {
+    audioVolumeTimer = null;
+    flushAudioVolume();
+  }, 120);
+}
+
+async function flushAudioVolume() {
+  if (audioVolumeTimer !== null) {
+    clearTimeout(audioVolumeTimer);
+    audioVolumeTimer = null;
+  }
+  const volume = Number(ui.audioVolume.value);
+  if (!loggedIn || !Number.isInteger(volume) || volume < 0 || volume > 100) return;
+  if (audioVolumeInFlight) {
+    audioVolumePending = volume;
+    return;
+  }
+  audioVolumeInFlight = true;
+  audioVolumePending = null;
+  try {
+    const data = await api("/api/audio/volume", {
+      method: "POST",
+      body: JSON.stringify({ volume }),
+    });
+    if (Number(ui.audioVolume.value) === volume) {
+      audioVolumeDirty = false;
+      if (audioVolumeTimer !== null) {
+        clearTimeout(audioVolumeTimer);
+        audioVolumeTimer = null;
+      }
+      audioVolumePending = null;
+    }
+    renderAudio(data);
+    if (!audioVolumeDirty) {
+      ui.audioVolumeStatus.textContent = `${volume}% applied`;
+      ui.audioVolumeStatus.className = "muted small";
+    }
+  } catch (error) {
+    audioVolumeDirty = false;
+    if (error.message !== "unauthorized") {
+      ui.audioVolumeStatus.textContent = error.message;
+      ui.audioVolumeStatus.className = "muted small bad-text";
+    }
+  } finally {
+    audioVolumeInFlight = false;
+    const pending = audioVolumePending;
+    audioVolumePending = null;
+    if (
+      (pending !== null && pending !== volume) ||
+      (audioVolumeDirty && Number(ui.audioVolume.value) !== volume)
+    ) {
+      flushAudioVolume();
+    }
+  }
+}
+
+async function playRadio() {
+  const url = ui.audioRadioUrl.value.trim();
+  audioRadioUrlDirty = false;
+  await applyPlaybackRequest("/api/audio/radio/play", { url }, "starting radio…");
+}
+
+async function stopPlayback() {
+  audioRadioUrlDirty = false;
+  await applyPlaybackRequest("/api/audio/radio/stop", undefined, "stopping…");
+}
+
+async function addSpeechPhrase() {
+  const text = ui.audioPhraseInput.value.trim();
+  if (!text) return;
+  audioPhraseSignature = "";
+  await applyPlaybackRequest("/api/audio/phrases", { text }, "adding phrase…");
+  if (!ui.audioPlaybackError.textContent) {
+    ui.audioPhraseInput.value = "";
+    audioPhraseSignature = "";
+  }
+}
+
+async function handlePhraseAction(event) {
+  const button = event.target.closest("button[data-action]");
+  if (!button) return;
+  const row = button.closest(".phrase-row");
+  if (!row) return;
+  const id = row.dataset.id;
+  const path = `/api/audio/phrases/${encodeURIComponent(id)}/${
+    button.dataset.action === "delete" ? "delete" : "speak"
+  }`;
+  if (button.dataset.action === "delete") audioPhraseSignature = "";
+  await applyPlaybackRequest(
+    path,
+    undefined,
+    button.dataset.action === "delete" ? "deleting…" : "speaking…",
+  );
 }
 
 function updateAudioTuningOutputs() {
@@ -6674,6 +6944,8 @@ function renderNoise(noise, available = true) {
     ui.noiseEventLink.classList.add("hidden");
     ui.noiseStatus.textContent = "--";
     ui.noiseStatus.className = "muted small";
+    ui.noiseState.textContent = "--";
+    ui.noiseState.className = "badge";
     ui.noiseError.textContent = "";
     ui.noiseError.className = "muted small";
     return;
@@ -6725,6 +6997,15 @@ function renderNoise(noise, available = true) {
   ui.noiseStatus.className =
     "muted small" +
     (noise.lastError ? " bad-text" : active ? " good-text" : "");
+  ui.noiseState.textContent = noise.lastError
+    ? "error"
+    : active
+      ? "running"
+      : noise.rows
+        ? "stopped"
+        : "--";
+  ui.noiseState.className =
+    "badge" + (noise.lastError ? " bad" : active ? " on" : "");
   ui.noiseError.textContent = noise.lastError || "";
   ui.noiseError.className = "muted small" + (noise.lastError ? " bad-text" : "");
   if (noise.name) {
@@ -6750,6 +7031,8 @@ async function toggleNoise() {
   ui.noiseToggle.disabled = true;
   ui.noiseStatus.textContent = active ? "stopping…" : "starting…";
   ui.noiseStatus.className = "muted small warn-text";
+  ui.noiseState.textContent = active ? "stopping" : "starting";
+  ui.noiseState.className = "badge warn";
   try {
     const data = await api(
       active ? "/api/audio/noise/stop" : "/api/audio/noise/start",
@@ -6768,6 +7051,8 @@ async function toggleNoise() {
       ui.noiseError.className = "muted small bad-text";
       ui.noiseStatus.textContent = "error";
       ui.noiseStatus.className = "muted small bad-text";
+      ui.noiseState.textContent = "error";
+      ui.noiseState.className = "badge bad";
     }
   } finally {
     noiseBusy = false;

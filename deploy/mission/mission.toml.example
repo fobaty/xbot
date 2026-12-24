@@ -32,19 +32,26 @@ device = "/dev/xbot-lidar"
 # GPIO21, sharing BCLK/LRCLK on GPIO18/19; SD_MODE is on GPIO16. install.sh
 # compiles xbot-audio.dts into the xbot-audio overlay, names the card xbotmic
 # and switches onboard audio off; dtc is required on the Pi. The service spawns
-# arecord, publishes a level/VAD snapshot and saves bounded WAV clips on
-# request; it never arms or sends a setpoint. Playback is available on the same
-# ALSA device through aplay/speaker-test (the codec runs 48 kHz stereo and
-# plughw converts capture to 16 kHz mono); no service playback process exists
-# yet. Rate, VAD gate and the clip cap live in robot.toml [audio].
+# arecord, publishes a level/VAD snapshot, saves bounded WAV clips and plays
+# radio streams and synthesized speech through aplay; it never arms or sends a
+# setpoint. The codec runs 48 kHz stereo and plughw converts capture to 16 kHz
+# mono. Rate, VAD gate, clip cap and playback defaults live in robot.toml
+# [audio].
 enabled = true
 device = "plughw:CARD=xbotmic,DEV=0"
+# Playback binaries: alsa-utils supplies aplay, mpg123 decodes online radio,
+# and espeak-ng synthesizes speech (Russian voice ru). Override only when the
+# binaries live outside PATH.
+aplay_command = "aplay"
+mpg123_command = "mpg123"
+speech_command = "espeak-ng"
 # Clips are pruned to the newest max_files and max_total_mb. An unwritable
 # directory leaves capture running and reports the storage error on the page.
 # Noise logs go to directory/noise: one CSV row per second plus short WAV
 # clips for loud events. Both keep their own quota, separate from the clips.
 # Runtime gain and VAD tuning from the page is saved as .audio-tuning.json in
-# this directory; compiled robot.toml [audio] values remain the defaults.
+# this directory; volume, the radio URL and speech phrases are saved as
+# .audio-playback.json. Compiled robot.toml [audio] values remain the defaults.
 directory = "/var/lib/xbot/recordings"
 max_files = 128
 max_total_mb = 64

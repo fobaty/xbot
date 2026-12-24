@@ -97,9 +97,11 @@ impl Default for LidarConfig {
     }
 }
 
-/// Capture-only microphone. The device is an ALSA PCM name, not a pin or a
-/// rate: the sample rate and the VAD gate live in `robot.toml`, and the
-/// `arecord` child is the only thing that knows about libasound.
+/// Microphone and amplifier on the shared I2S card. The device is an ALSA PCM
+/// name, not a pin or a rate: the sample rate and the VAD gate live in
+/// `robot.toml`, and the child processes are the only things that know about
+/// libasound. Playback commands are deployment facts so tests and images can
+/// point at another binary.
 #[derive(Clone, Debug, Deserialize)]
 pub struct AudioConfig {
     #[serde(default)]
@@ -112,6 +114,12 @@ pub struct AudioConfig {
     pub max_files: u32,
     #[serde(default = "default_audio_max_total_mb")]
     pub max_total_mb: u64,
+    #[serde(default = "default_audio_aplay_command")]
+    pub aplay_command: String,
+    #[serde(default = "default_audio_mpg123_command")]
+    pub mpg123_command: String,
+    #[serde(default = "default_audio_speech_command")]
+    pub speech_command: String,
 }
 
 fn default_audio_device() -> String {
@@ -132,6 +140,18 @@ fn default_audio_max_total_mb() -> u64 {
     64
 }
 
+fn default_audio_aplay_command() -> String {
+    "aplay".to_owned()
+}
+
+fn default_audio_mpg123_command() -> String {
+    "mpg123".to_owned()
+}
+
+fn default_audio_speech_command() -> String {
+    "espeak-ng".to_owned()
+}
+
 impl Default for AudioConfig {
     fn default() -> Self {
         Self {
@@ -140,6 +160,9 @@ impl Default for AudioConfig {
             directory: default_audio_directory(),
             max_files: default_audio_max_files(),
             max_total_mb: default_audio_max_total_mb(),
+            aplay_command: default_audio_aplay_command(),
+            mpg123_command: default_audio_mpg123_command(),
+            speech_command: default_audio_speech_command(),
         }
     }
 }
@@ -530,6 +553,15 @@ impl Config {
             if !(1..=4_096).contains(&self.audio.max_total_mb) {
                 return Err("[audio] max_total_mb must be in 1..=4096".to_owned());
             }
+            if self.audio.aplay_command.trim().is_empty() {
+                return Err("[audio] aplay_command must not be empty while enabled".to_owned());
+            }
+            if self.audio.mpg123_command.trim().is_empty() {
+                return Err("[audio] mpg123_command must not be empty while enabled".to_owned());
+            }
+            if self.audio.speech_command.trim().is_empty() {
+                return Err("[audio] speech_command must not be empty while enabled".to_owned());
+            }
         }
         if self.camera.enabled {
             if self.camera.device.trim().is_empty() {
@@ -722,6 +754,9 @@ name = "XBOT bench"
             config.audio.directory,
             PathBuf::from("/var/lib/xbot/recordings")
         );
+        assert_eq!(config.audio.aplay_command, "aplay");
+        assert_eq!(config.audio.mpg123_command, "mpg123");
+        assert_eq!(config.audio.speech_command, "espeak-ng");
     }
 
     #[test]
@@ -736,6 +771,32 @@ name = "XBOT bench"
         );
         let error = Config::parse(&text).unwrap_err();
         assert!(error.contains("[audio] directory"), "{error}");
+    }
+
+    #[test]
+    fn an_enabled_audio_section_needs_playback_commands() {
+        let cases = [
+            (
+                "aplay_command",
+                "aplay_command = \" \"\nmpg123_command = \"mpg123\"\nspeech_command = \"espeak-ng\"",
+            ),
+            (
+                "mpg123_command",
+                "aplay_command = \"aplay\"\nmpg123_command = \" \"\nspeech_command = \"espeak-ng\"",
+            ),
+            (
+                "speech_command",
+                "aplay_command = \"aplay\"\nmpg123_command = \"mpg123\"\nspeech_command = \" \"",
+            ),
+        ];
+        for (field, commands) in cases {
+            let text = format!(
+                "{}\n[audio]\nenabled = true\ndevice = \"plughw:0,0\"\ndirectory = \"/var/lib/xbot/recordings\"\n{commands}\n",
+                sample()
+            );
+            let error = Config::parse(&text).unwrap_err();
+            assert!(error.contains(field), "{error}");
+        }
     }
 
     #[test]

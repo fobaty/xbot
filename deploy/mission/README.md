@@ -63,9 +63,11 @@ invalidates the trust installed on every client.
   create a login account).
 - Wired mission link: Pico GP16 TX → Pi GPIO15 RX, Pico GP17 RX → Pi GPIO14 TX,
   common ground. See [`docs/wiring.md`](../../docs/wiring.md).
-- `alsa-utils` when `[audio] enabled = true`: the service spawns `arecord`, and
-  a missing binary shows as a capture error on the Settings card; `aplay` and
-  `speaker-test` come from the same package.
+- `alsa-utils` when `[audio] enabled = true`: the service spawns `arecord` and
+  `aplay`, and a missing binary shows as an error on the Settings card.
+- `mpg123` for online radio playback and `espeak-ng` (with the Russian `ru`
+  voice) for speech playback when radio and speech are used; a missing binary
+  is reported on the Settings card without stopping capture.
 - `device-tree-compiler` (`dtc`) when `[audio] enabled = true`: `install.sh`
   compiles `xbot-audio.dts` into `/boot/firmware/overlays/xbot-audio.dtbo`.
   Without `dtc` the installer keeps the existing audio configuration.
@@ -238,8 +240,11 @@ device = "plughw:CARD=xbotmic,DEV=0"
 ```
 
 Without it the service reports `disabled` on the Settings card and never starts
-`arecord`. The rate, VAD gate and clip cap come from `robot.toml [audio]` and
-need a rebuild to change. Noise logs use the same capture task and are
+`arecord`. The rate, VAD gate, clip cap and playback defaults come from
+`robot.toml [audio]` and need a rebuild to change. Playback command overrides
+(`aplay_command`, `mpg123_command`, `speech_command`) default to the binaries
+on `PATH`. Runtime gain, VAD, volume, the radio URL and the speech phrase list
+are saved under the recordings directory and survive a restart. Noise logs use the same capture task and are
 written to `/var/lib/xbot/recordings/noise`: one CSV row per second, stamped
 with the Pi's local time, plus short WAV clips for loud events, capped at 12
 hours. The event threshold comes from `robot.toml [audio] noise_event_*` and
@@ -259,7 +264,9 @@ sudo dmesg | grep voicehat
 The codec DAI runs 48 kHz stereo S32_LE and `plughw` resamples capture to
 16 kHz mono; playback starts with `voicehat-codec: Enabling audio amp...` and
 stops with `Disabling audio amp...` as `SD_MODE` on GPIO16 toggles. The service
-still runs only `arecord`; mission-service playback is not implemented yet.
+runs `mpg123` for online radio and `espeak-ng` for speech, scales PCM in
+software (the card exposes no mixer), and feeds raw PCM to `aplay`; only one
+playback source plays at a time while capture continues.
 
 ## Camera
 
@@ -604,6 +611,8 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Service restart | Page reconnects; robot is not armed automatically |
 | Microphone absent with `[audio] enabled = true` | Card shows `error` with the `arecord` reason and retries; balance and mission control unaffected |
 | `aplay` exits 0 but no speaker sound | Card and `voicehat` amp enable/disable logs are present; check MAX98357A `VIN` 5 V, speaker across `OUT+`/`OUT-` and `SD_MODE` GPIO16 |
+| Radio or speech fails to start | Settings card shows the missing-binary, `mpg123` stderr or WAV error; capture and mission control continue |
+| Radio stream stops or network drops | Playback returns to idle with the last decoder error on the card; press Play to retry |
 | Battery gauge absent or disabled | Header and Settings gauge card show `error` with the device/address and I2C reason; balance and mission control unaffected |
 | Battery gauge present | Header and Settings gauge card show voltage, current, average current, SOC, remaining/full capacity, temperature and decoded flags, refreshed every 2 s while the page is visible |
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |

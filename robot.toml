@@ -310,12 +310,12 @@ mirror = true
 scan_stale_ms = 300
 
 [audio]
-# Mission-computer audio. The service only captures from the I2S microphone;
-# the same card also carries MAX98357A playback, which no service code starts
-# yet. Perception, never authority: nothing in this path can arm, set a
-# setpoint or touch the Pico link. 16 kHz mono is the speech-recognition rate;
-# the `xbot-audio` codec link runs at 48 kHz stereo and plughw converts capture
-# to this rate.
+# Mission-computer audio. The service captures from the I2S microphone and
+# plays radio streams and synthesized speech through the MAX98357A amplifier on
+# the same card. Output is operator-requested, never authority: nothing in this
+# path can arm, set a setpoint or touch the Pico link. 16 kHz mono is the
+# speech-recognition rate; the `xbot-audio` codec link runs at 48 kHz stereo and
+# plughw converts capture to this rate.
 sample_rate_hz = 16000
 # Software gain applied to the 16-bit PCM before the level meter, VAD, clips
 # and noise log. The INMP441 has no ALSA gain control, so this is the default
@@ -341,6 +341,11 @@ noise_event_margin_db = 10.0
 noise_event_floor_dbfs = -65.0
 # One event clip, including 3 s of audio from before the trigger.
 noise_event_clip_seconds = 10.0
+# Default software playback volume and espeak-ng rate. The MAX98357A has no
+# ALSA mixer; the Settings card volume slider scales PCM in software and
+# persists the operator value, so this is only the first-run default.
+playback_volume = 60
+speech_rate_wpm = 150
 
 [navigation]
 # Pure-pursuit speed and lookahead. Unmeasured as of this writing: the bench

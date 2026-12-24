@@ -242,6 +242,22 @@ fn main() {
     output.push_str(&format!(
         "pub const AUDIO_NOISE_EVENT_CLIP_SECONDS: f32 = {noise_clip}f32;\n"
     ));
+    let playback_volume = integer("audio", "playback_volume");
+    assert!(
+        playback_volume <= 100,
+        "robot.toml: [audio] playback_volume is above 100"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_PLAYBACK_VOLUME: u8 = {playback_volume}u8;\n"
+    ));
+    let speech_rate = integer("audio", "speech_rate_wpm");
+    assert!(
+        (80..=450).contains(&speech_rate),
+        "robot.toml: [audio] speech_rate_wpm is outside 80..=450"
+    );
+    output.push_str(&format!(
+        "pub const AUDIO_SPEECH_RATE_WPM: u32 = {speech_rate}u32;\n"
+    ));
 
     // Camera capture and the advisory vision heuristic are perception only.
     // Geometry and rates live here because they are robot numbers; whether a
