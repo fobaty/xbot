@@ -121,7 +121,6 @@ const ui = {
   throttle: el("throttle"),
   steer: el("steer"),
   forward: el("forward"),
-  faults: el("faults"),
   wheelLGauge: el("wheel-l-gauge"),
   wheelL: el("wheel-l"),
   wheelLMark: el("wheel-l-mark"),
@@ -187,8 +186,6 @@ const ui = {
   alertBanner: el("alert-banner"),
   alertText: el("alert-text"),
   alertDismiss: el("alert-dismiss"),
-  lastFault: el("last-fault"),
-  faultCounters: el("fault-counters"),
   logList: el("log-list"),
   logStatus: el("log-status"),
   logLive: el("log-live"),
@@ -1497,8 +1494,6 @@ function render() {
 
   if (telemetry) {
     ui.forward.textContent = telemetry.forwardSpeedMps.toFixed(2) + " m/s";
-    ui.faults.textContent = String(telemetry.faults);
-    ui.faults.className = telemetry.faults ? "bad-text" : "";
     ui.wheelR.textContent = String(telemetry.speedRRpm);
     ui.wheelL.textContent = String(telemetry.speedLRpm);
     setWheelMark(ui.wheelRMark, telemetry.speedRRpm, limits.wheelSpeedLimitRpm);
@@ -1511,7 +1506,6 @@ function render() {
     }
   } else {
     ui.forward.textContent = "--";
-    ui.faults.textContent = "--";
     ui.wheelR.textContent = "--";
     ui.wheelL.textContent = "--";
     setWheelMark(ui.wheelRMark, 0, 1);
@@ -2777,12 +2771,6 @@ async function refreshClientLink() {
 function renderDetail(detail, telemetryStale) {
   const drift = snapshotDrift();
   const ageMs = detail ? snapshot.detailAgeMs + drift : 0;
-  // The last fault is history, not a live sample: it stays readable when the
-  // compass stream goes stale, which is exactly when it is needed.
-  ui.lastFault.textContent = detail ? detail.lastFault || "none" : "--";
-  // Counter-only guards never enter the fault log, so the totals are the only
-  // way to tell which of them is firing.
-  ui.faultCounters.textContent = detail ? counterSummary(detail) : "--";
   // DETAIL is produced at 10 Hz; two telemetry windows without one means the
   // firmware is old or the frame is lost, so the values must not look live.
   const fresh = detail && !telemetryStale && ageMs <= snapshot.limits.telemetryTimeoutMs * 2;
@@ -3048,16 +3036,6 @@ async function toggleMotionRecording() {
     motionRecordingBusy = false;
     if (snapshot) renderMotionRecording(snapshot.motionRecording, snapshot.motion);
   }
-}
-
-function counterSummary(detail) {
-  const rows = [
-    ["crc", detail.crcFailureCount],
-    ["imu", detail.imuTimeoutCount],
-    ["mb", detail.mainboardLinkLostCount],
-    ["radio", detail.radioFailsafeCount],
-  ].filter(([, total]) => total > 0);
-  return rows.length ? rows.map(([name, total]) => `${name} ${total}`).join(" · ") : "none";
 }
 
 // Human-readable meanings for the Pico fault labels in docs/protocol.md. The

@@ -550,15 +550,10 @@ input:focus, select:focus, button:focus-visible {
 
 /* The drive card carries the chassis telemetry too. Attitude already lives on
    the gyro gauge, so the wheels ride beside the stick instead of in their own
-   card. State and pack voltage live in the header and the fault total in the
-   fault row, so nothing here repeats. */
+   card. State and pack voltage live in the header, faults in the alert banner
+   and the diagnostics cards, so nothing here repeats. */
 .control-card { gap: 7px; }
 .control-card .small { font-size: 11px; }
-
-/* Arm authority and the fault history share one wrapping line instead of three
-   rows, which keeps the card's height with the gauges. */
-.fault-row { gap: 4px 6px; font-size: 12px; }
-.fault-row b { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
 .link-line {
   margin: 0;
@@ -1477,3 +1472,57 @@ input:focus, select:focus, button:focus-visible {
   color: var(--warn);
 }
 .bench-card .home-controls span { flex: 1 1 auto; min-width: 0; }
+
+/* Phone drive view: Camera & ToF sits above Drive so both cards fit the first
+   screen, with the joystick at the bottom. Hints, alignment settings and
+   secondary diagnostics stay on larger screens; only the live camera, ToF
+   readout and driving controls remain. */
+@media (max-width: 560px) {
+  .app { padding: 6px; gap: 6px; }
+
+  .chips {
+    display: flex;
+    flex-wrap: nowrap;
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
+  .chips::-webkit-scrollbar { display: none; }
+  .chips .chip { flex: 0 0 auto; }
+
+  .drive-col { gap: 6px; }
+  .drive-col > [data-collapse="camera"] { order: -1; }
+
+  .control-card,
+  .camera-card { padding: 7px; gap: 4px; }
+
+  .control-card > .hint,
+  .control-card > .detail-line,
+  .control-card > .link-line,
+  .control-card .drive-panels,
+  .control-card > .authority,
+  .camera-card > .hint,
+  .camera-card > .camera-rows,
+  .camera-card > .tof-overlay-legend,
+  .camera-card > .tof-calibration,
+  .camera-card > #camera-summary,
+  .camera-card > .camera-controls > .tof-toggle,
+  .camera-card > .camera-controls > #camera-last-snapshot,
+  .camera-card > .camera-controls > #camera-action-status,
+  .camera-card > .tof-overlay-bar > .tof-toggle { display: none; }
+  #camera-error:empty { display: none; }
+
+  .camera-card .camera-controls { gap: 4px; }
+  .camera-card .camera-controls button { min-height: 30px; padding: 2px 8px; font-size: 11px; }
+  .camera-stage { width: min(100%, calc(28dvh * 4 / 3)); }
+  .tof-overlay-bar { gap: 2px 6px; font-size: 10px; }
+
+  .drive-head { gap: 5px; }
+  .arm-row { gap: 4px; }
+  .arm-row button { min-height: 30px; padding: 0 7px; font-size: 11px; letter-spacing: 0.04em; }
+  .stick-wrap { flex: 0 1 min(190px, 22dvh); }
+  #stick { width: min(190px, 22dvh, 100%); }
+  .wheel-gauge { width: clamp(26px, 7.6vw, 40px); }
+  .stick-readout { gap: 1px 8px; font-size: 10px; }
+  .authority { font-size: 11px; gap: 4px; }
+  .authority .badge { padding: 2px 6px; font-size: 10px; }
+}
