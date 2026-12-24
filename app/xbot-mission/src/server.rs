@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioError;
 use crate::camera::{Camera, CameraError};
+use crate::motion_record::MotionStartError;
 use crate::network;
 use crate::protocol::{BenchGains, HomeMode};
 use crate::state::{ControlError, MissionState};
@@ -73,6 +74,9 @@ pub fn router(state: Arc<MissionState>) -> Router {
             "/api/camera/snapshots/:name/delete",
             post(camera_snapshot_delete),
         )
+        .route("/api/motion-recording", get(motion_recording_status))
+        .route("/api/motion-recording/start", post(motion_recording_start))
+        .route("/api/motion-recording/stop", post(motion_recording_stop))
         .route(
             "/api/ui/tof-overlay",
             get(tof_overlay_get).post(tof_overlay_set),
@@ -150,7 +154,7 @@ async fn style_css() -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::LoggingConfig;
+    use crate::config::{LoggingConfig, MotionRecordingConfig};
     use crate::mapview::MapView;
     use crate::state::ServiceOptions;
 
@@ -334,6 +338,76 @@ mod tests {
         let response = tof_overlay_set(State(state), session(), Json(bad)).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn motion_recording_routes_require_a_session_and_toggle_a_bounded_run() {
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "motion-server-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            motion_recording: MotionRecordingConfig {
+                directory: directory.display().to_string(),
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+
+        for response in [
+            motion_recording_status(State(state.clone()), HeaderMap::new()).await,
+            motion_recording_start(State(state.clone()), HeaderMap::new()).await,
+            motion_recording_stop(State(state.clone()), HeaderMap::new()).await,
+        ] {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = motion_recording_status(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+
+        let response = motion_recording_start(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert!(state.motion_recording().active);
+        let response = motion_recording_start(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let response = motion_recording_stop(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let info = state.motion_recording();
+        assert!(!info.active);
+        let path = info.path.expect("motion run path");
+        let content = std::fs::read_to_string(&path).expect("motion run file");
+        let lines: Vec<&str> = content.lines().collect();
+        assert!(lines.len() >= 2, "{content}");
+        let meta: serde_json::Value = serde_json::from_str(lines[0]).unwrap();
+        assert_eq!(meta["kind"], "meta");
+        assert_eq!(meta["v"], 1);
+        assert_eq!(meta["robotTomlHash"], crate::state::ROBOT_TOML_HASH);
+        assert_eq!(meta["imuMount"], crate::state::IMU_MOUNT);
+        assert!(
+            content.contains("motion recording started")
+                && content.contains("motion recording stopped"),
+            "{content}"
+        );
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[tokio::test]
@@ -1054,6 +1128,45 @@ async fn camera_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap)
         Ok(status) => Json(status).into_response(),
         Err(error) => camera_failure(error),
     }
+}
+
+async fn motion_recording_status(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.motion_recording()).into_response()
+}
+
+async fn motion_recording_start(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.start_motion_recording().await {
+        Ok(info) => Json(info).into_response(),
+        Err(MotionStartError::Busy) => {
+            api_error(StatusCode::CONFLICT, "motion recording is active")
+        }
+        Err(MotionStartError::Failed(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
+    }
+}
+
+async fn motion_recording_stop(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    state.stop_motion_recording().await;
+    Json(state.motion_recording()).into_response()
 }
 
 #[derive(Deserialize)]

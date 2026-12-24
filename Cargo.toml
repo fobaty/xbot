@@ -4,6 +4,7 @@ members = [
     "app/xbot-console",
     "app/xbot-lidar",
     "app/xbot-map",
+    "app/xbot-metrics",
     "app/xbot-mission",
     "app/xbot-nav-core",
     "app/xbot-node",

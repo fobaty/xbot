@@ -40,6 +40,9 @@ pub const TYPE_TOF_GRID: u8 = 0x0E;
 pub const TYPE_BENCH_MOTOR_CMD: u8 = 0x0F;
 /// Host request to install or clear the bench gain override.
 pub const TYPE_BENCH_TUNE_CMD: u8 = 0x10;
+/// 50 Hz motion diagnostics: state, IMU, feedback, ToF gate, applied setpoint,
+/// controller terms and hold offset.
+pub const TYPE_MOTION: u8 = 0x11;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.

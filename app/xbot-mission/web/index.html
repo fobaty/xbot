@@ -412,6 +412,38 @@
         </p>
       </section>
 
+      <section class="card settings-card motion-rec-card" data-collapse="motion-recording">
+        <div class="card-head">
+          <h2>Motion recording (50 Hz)</h2>
+          <span id="motion-rec-state" class="badge">--</span>
+        </div>
+        <p id="motion-rec-summary" class="muted small">Not checked yet.</p>
+        <div class="mb-rows">
+          <div class="mb-row"><span>run file</span><b id="motion-rec-path">--</b></div>
+          <div class="mb-row"><span>records</span><b id="motion-rec-written">0</b></div>
+          <div class="mb-row"><span>size / limit</span><b id="motion-rec-size">--</b></div>
+          <div class="mb-row"><span>dropped</span><b id="motion-rec-dropped">0</b></div>
+          <div class="mb-row"><span>duration limit</span><b id="motion-rec-duration">--</b></div>
+          <div class="mb-row"><span>motion frame</span><b id="motion-rec-frame">--</b></div>
+          <div class="mb-row"><span>robot.toml hash</span><b id="motion-rec-hash">--</b></div>
+          <div class="mb-row"><span>IMU mount</span><b id="motion-rec-mount">--</b></div>
+        </div>
+        <div class="home-controls">
+          <button id="motion-rec-toggle" class="ghost" type="button">Start motion recording</button>
+          <span id="motion-rec-status" class="muted small">--</span>
+        </div>
+        <p id="motion-rec-error" class="muted small bad-text"></p>
+        <p class="muted small hint">
+          Separate from the startup <code>[recording]</code> run and its
+          <code>REC</code> chart chip. Starting opens a new bounded JSONL file of
+          50 Hz <code>MOTION</code> frames, events and LiDAR references while
+          the robot moves. Frames go through a bounded non-blocking queue, so a
+          slow card increments the dropped counter instead of stalling the
+          link; stopping flushes and syncs the file. Recording never arms,
+          changes a setpoint or affects balance.
+        </p>
+      </section>
+
       <section class="card settings-card network-card" data-collapse="network">
         <div class="card-head">
           <h2>Network</h2>

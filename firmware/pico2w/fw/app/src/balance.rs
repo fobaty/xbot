@@ -10,7 +10,9 @@ use xbot_core::calibration::{
     HOME_AUTO_SETTLE_MS, HOME_AUTO_ZERO_COMMAND, HOLD_TRIM_LIMIT_DEG,
 };
 use xbot_core::config::RobotConfig;
-use xbot_core::control::{SpeedBalanceController, TiltSample};
+use xbot_core::control::{
+    SpeedBalanceController, TiltSample, PROFILE_INACTIVE, PROFILE_SPEED_CASCADE,
+};
 use xbot_core::error::CoreError;
 use xbot_core::state::{Event, State};
 use xbot_core::units::{degrees_to_radians, radians_to_degrees};
@@ -103,6 +105,12 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                         .tune
                         .or(BALANCE_CONFIG)
                         .and_then(|gains| SpeedBalanceController::new(gains).ok());
+                    runtime.clear_motion();
+                    runtime.controller_profile = if controller.is_some() {
+                        PROFILE_SPEED_CASCADE
+                    } else {
+                        PROFILE_INACTIVE
+                    };
                 }
                 // Freshness is an age question, not "did this tick deliver a
                 // frame": the IMU runs at `imu_period_ms` and the mainboard
@@ -183,6 +191,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                             Ok(wheels) if runtime.state == State::Balance => {
                                 command = command_from_wheels(wheels.left, wheels.right, true)
                                     .unwrap_or_else(|_| Command::disabled());
+                                runtime.applied_throttle = throttle;
+                                runtime.applied_steer = steering;
+                                runtime.controller_diagnostics = active.diagnostics();
                                 if command.enable {
                                     runtime.note_healthy_cycle();
                                 }
@@ -210,6 +221,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 if let Some(active) = controller.as_mut() {
                     active.reset();
                 }
+                runtime.clear_motion();
             }
 
             // Only BALANCE and a live bench test may keep the bridges on.
@@ -314,6 +326,10 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                     }
                 }
             }
+            runtime.hold_active = hold_active;
+            runtime.hold_offset_deg = hold.offset_deg();
+            runtime.applied_left_command = command.steer;
+            runtime.applied_right_command = command.speed;
         }
 
         // Latest value only: a full queue means an older command was superseded.

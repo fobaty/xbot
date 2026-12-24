@@ -4,10 +4,12 @@
 //! `docs/protocol.md` owns every byte. Values are normalised to `[-1, 1]`.
 
 use xbot_core::calibration::{HomeMode, HomePhase, HomeReject};
+use xbot_core::control::PROFILE_MAX;
 use xbot_core::error::CoreError;
 use xbot_core::protocol::CRSF_CHANNEL_COUNT;
+use xbot_core::state::State;
 use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_8X8};
-use xbot_core::units::{checked, clamp};
+use xbot_core::units::{checked, clamp, setpoint_axis};
 
 use crate::imu::{Calibration, OperationMode};
 
@@ -44,6 +46,23 @@ pub const TOF_BLOCKED: u8 = 0x02;
 /// TOF flag bit 2: the snapshot is inside `[tof] stale_ms`.
 pub const TOF_FRESH: u8 = 0x04;
 pub const COMMAND_SCALE: f32 = 1000.0;
+/// MOTION: state, IMU, feedback, ToF gate, applied setpoint, controller terms,
+/// hold offset and encoder/motor state in the frozen 53-byte payload ceiling.
+pub const MOTION_PAYLOAD_LEN: usize = 53;
+/// MOTION flag bit 0: the latest IMU sample is present.
+pub const MOTION_IMU_PRESENT: u8 = 0x01;
+/// MOTION flag bit 1: the latest mainboard feedback frame is present.
+pub const MOTION_FEEDBACK_PRESENT: u8 = 0x02;
+/// MOTION flag bit 2: the IMU sample is inside `command_timeout_ms`.
+pub const MOTION_IMU_FRESH: u8 = 0x04;
+/// MOTION flag bit 3: the mainboard feedback is inside `command_timeout_ms`.
+pub const MOTION_FEEDBACK_FRESH: u8 = 0x08;
+/// MOTION flag bit 4: the ToF frame is inside `[tof] stale_ms`.
+pub const MOTION_TOF_FRESH: u8 = 0x10;
+/// MOTION flag bit 5: the ToF gate removed forward motion.
+pub const MOTION_TOF_BLOCKED: u8 = 0x20;
+/// MOTION flag bit 6: zero-command equilibrium hold is active.
+pub const MOTION_HOLD_ACTIVE: u8 = 0x40;
 
 /// `last_fault` sentinel: no fault has been recorded since boot.
 pub const DETAIL_NO_FAULT: u8 = 0xFF;
@@ -665,6 +684,137 @@ pub fn encode_detail_payload(
     output[39..43].copy_from_slice(&snapshot.crc_failure.to_le_bytes());
     output[43..47].copy_from_slice(&snapshot.radio_failsafe.to_le_bytes());
     Ok(())
+}
+
+/// Values encoded into a MOTION payload. Absent IMU or feedback samples force
+/// their fields and flags to zero/clear; `tof_distance_mm = None` is the
+/// `0xFFFF` "no masked zone" sentinel.
+#[derive(Clone, Copy, Debug)]
+pub struct MotionSnapshot {
+    pub state: u8,
+    pub authority: u8,
+    pub profile: u8,
+    pub imu_present: bool,
+    pub imu_fresh: bool,
+    pub feedback_present: bool,
+    pub feedback_fresh: bool,
+    pub tof_fresh: bool,
+    pub tof_blocked: bool,
+    pub hold_active: bool,
+    pub pitch_deg: f32,
+    pub roll_deg: f32,
+    pub pitch_rate_mrad_s: f32,
+    pub roll_rate_mrad_s: f32,
+    pub yaw_rate_mrad_s: f32,
+    pub speed_r_rpm: i16,
+    pub speed_l_rpm: i16,
+    pub current_r_centi_a: i16,
+    pub current_l_centi_a: i16,
+    pub battery_centi_v: i16,
+    pub tof_distance_mm: Option<u16>,
+    pub throttle: f32,
+    pub steer: f32,
+    pub reference_tilt_deg: f32,
+    pub angle_integral: f32,
+    pub common: f32,
+    pub differential: f32,
+    pub wheel_left: i16,
+    pub wheel_right: i16,
+    pub hold_offset_deg: f32,
+    pub pos_r: i32,
+    pub pos_l: i32,
+    pub status_code: u8,
+}
+
+/// MOTION payload per `docs/protocol.md`. Contradictory flags, unknown state,
+/// authority or profile identifiers and out-of-range commands are rejected so
+/// a malformed snapshot never reaches the host as plausible motion data.
+pub fn encode_motion_payload(
+    snapshot: &MotionSnapshot,
+    output: &mut [u8; MOTION_PAYLOAD_LEN],
+) -> Result<(), CoreError> {
+    if State::from_tag(snapshot.state).is_none()
+        || snapshot.authority & !(0x01 | 0x02 | 0x04) != 0
+        || snapshot.profile > PROFILE_MAX
+        || (snapshot.imu_fresh && !snapshot.imu_present)
+        || (snapshot.feedback_fresh && !snapshot.feedback_present)
+        || (snapshot.tof_blocked && !snapshot.tof_fresh)
+        || (snapshot.hold_active && snapshot.state != State::Balance.tag())
+        || !(-1000..=1000).contains(&snapshot.wheel_left)
+        || !(-1000..=1000).contains(&snapshot.wheel_right)
+    {
+        return Err(CoreError::OutOfRange);
+    }
+
+    output.fill(0);
+    let mut flags = 0u8;
+    if snapshot.imu_present {
+        flags |= MOTION_IMU_PRESENT;
+    }
+    if snapshot.feedback_present {
+        flags |= MOTION_FEEDBACK_PRESENT;
+    }
+    if snapshot.imu_fresh {
+        flags |= MOTION_IMU_FRESH;
+    }
+    if snapshot.feedback_fresh {
+        flags |= MOTION_FEEDBACK_FRESH;
+    }
+    if snapshot.tof_fresh {
+        flags |= MOTION_TOF_FRESH;
+    }
+    if snapshot.tof_blocked {
+        flags |= MOTION_TOF_BLOCKED;
+    }
+    if snapshot.hold_active {
+        flags |= MOTION_HOLD_ACTIVE;
+    }
+    output[0] = flags;
+    output[1] = snapshot.state;
+    output[2] = snapshot.authority;
+    output[3] = snapshot.profile;
+
+    if snapshot.imu_present {
+        output[4..6].copy_from_slice(&to_centidegrees(snapshot.pitch_deg)?.to_le_bytes());
+        output[6..8].copy_from_slice(&to_centidegrees(snapshot.roll_deg)?.to_le_bytes());
+        output[8..10].copy_from_slice(&scaled_i16(snapshot.pitch_rate_mrad_s, 1.0)?.to_le_bytes());
+        output[10..12].copy_from_slice(&scaled_i16(snapshot.roll_rate_mrad_s, 1.0)?.to_le_bytes());
+        output[12..14].copy_from_slice(&scaled_i16(snapshot.yaw_rate_mrad_s, 1.0)?.to_le_bytes());
+    }
+    if snapshot.feedback_present {
+        output[14..16].copy_from_slice(&snapshot.speed_r_rpm.to_le_bytes());
+        output[16..18].copy_from_slice(&snapshot.speed_l_rpm.to_le_bytes());
+        output[18..20].copy_from_slice(&snapshot.current_r_centi_a.to_le_bytes());
+        output[20..22].copy_from_slice(&snapshot.current_l_centi_a.to_le_bytes());
+        output[22..24].copy_from_slice(&snapshot.battery_centi_v.to_le_bytes());
+    }
+    output[24..26].copy_from_slice(&snapshot.tof_distance_mm.unwrap_or(u16::MAX).to_le_bytes());
+    output[26..28].copy_from_slice(&command_axis(snapshot.throttle)?.to_le_bytes());
+    output[28..30].copy_from_slice(&command_axis(snapshot.steer)?.to_le_bytes());
+    output[30..32].copy_from_slice(&to_centidegrees(snapshot.reference_tilt_deg)?.to_le_bytes());
+    output[32..34].copy_from_slice(&milli_command(snapshot.angle_integral)?.to_le_bytes());
+    output[34..36].copy_from_slice(&milli_command(snapshot.common)?.to_le_bytes());
+    output[36..38].copy_from_slice(&milli_command(snapshot.differential)?.to_le_bytes());
+    output[38..40].copy_from_slice(&snapshot.wheel_left.to_le_bytes());
+    output[40..42].copy_from_slice(&snapshot.wheel_right.to_le_bytes());
+    output[42..44].copy_from_slice(&to_centidegrees(snapshot.hold_offset_deg)?.to_le_bytes());
+    if snapshot.feedback_present {
+        output[44..48].copy_from_slice(&snapshot.pos_r.to_le_bytes());
+        output[48..52].copy_from_slice(&snapshot.pos_l.to_le_bytes());
+        output[52] = snapshot.status_code;
+    }
+    Ok(())
+}
+
+/// Wire command axis: finite, inside `-1..=1`, encoded in milli-command.
+fn command_axis(value: f32) -> Result<i16, CoreError> {
+    let value = setpoint_axis(value)?;
+    scaled_i16(value, COMMAND_SCALE)
+}
+
+/// Controller milli-command field: finite and inside `i16` range.
+fn milli_command(value: f32) -> Result<i16, CoreError> {
+    scaled_i16(value, COMMAND_SCALE)
 }
 
 #[cfg(test)]
@@ -1488,6 +1638,199 @@ mod tests {
             decode_bench_motor_command(&beyond),
             Err(CoreError::OutOfRange)
         );
+    }
+
+    fn golden_motion_snapshot() -> MotionSnapshot {
+        MotionSnapshot {
+            state: State::Balance.tag(),
+            authority: 0x04,
+            profile: xbot_core::control::PROFILE_SPEED_CASCADE,
+            imu_present: true,
+            imu_fresh: true,
+            feedback_present: true,
+            feedback_fresh: true,
+            tof_fresh: true,
+            tof_blocked: false,
+            hold_active: true,
+            pitch_deg: 1.25,
+            roll_deg: -0.5,
+            pitch_rate_mrad_s: 120.0,
+            roll_rate_mrad_s: -34.0,
+            yaw_rate_mrad_s: 0.0,
+            speed_r_rpm: 12,
+            speed_l_rpm: -7,
+            current_r_centi_a: -250,
+            current_l_centi_a: 400,
+            battery_centi_v: 4200,
+            tof_distance_mm: Some(1234),
+            throttle: 1.0,
+            steer: -0.25,
+            reference_tilt_deg: 2.5,
+            angle_integral: 0.125,
+            common: -0.25,
+            differential: 0.1,
+            wheel_left: -150,
+            wheel_right: -350,
+            hold_offset_deg: -0.75,
+            pos_r: -123_456,
+            pos_l: 654_321,
+            status_code: 3,
+        }
+    }
+
+    #[test]
+    fn motion_payload_matches_the_documented_layout() {
+        let mut output = [0u8; MOTION_PAYLOAD_LEN];
+        encode_motion_payload(&golden_motion_snapshot(), &mut output).unwrap();
+        assert_eq!(
+            output,
+            [
+                0x5F, 0x03, 0x04, 0x01, 0x7D, 0x00, 0xCE, 0xFF, 0x78, 0x00, 0xDE, 0xFF, 0x00, 0x00,
+                0x0C, 0x00, 0xF9, 0xFF, 0x06, 0xFF, 0x90, 0x01, 0x68, 0x10, 0xD2, 0x04, 0xE8, 0x03,
+                0x06, 0xFF, 0xFA, 0x00, 0x7D, 0x00, 0x06, 0xFF, 0x64, 0x00, 0x6A, 0xFF, 0xA2, 0xFE,
+                0xB5, 0xFF, 0xC0, 0x1D, 0xFE, 0xFF, 0xF1, 0xFB, 0x09, 0x00, 0x03,
+            ]
+        );
+    }
+
+    #[test]
+    fn motion_zeroes_absent_sensor_fields_and_uses_no_mask_sentinel() {
+        let snapshot = MotionSnapshot {
+            state: State::Idle.tag(),
+            authority: 0,
+            profile: 0,
+            imu_present: false,
+            imu_fresh: false,
+            feedback_present: false,
+            feedback_fresh: false,
+            tof_fresh: false,
+            tof_blocked: false,
+            hold_active: false,
+            pitch_deg: 6.0,
+            roll_deg: 6.0,
+            pitch_rate_mrad_s: 500.0,
+            roll_rate_mrad_s: 500.0,
+            yaw_rate_mrad_s: 500.0,
+            speed_r_rpm: 99,
+            speed_l_rpm: 99,
+            current_r_centi_a: 99,
+            current_l_centi_a: 99,
+            battery_centi_v: 99,
+            tof_distance_mm: None,
+            throttle: 0.0,
+            steer: 0.0,
+            reference_tilt_deg: 0.0,
+            angle_integral: 0.0,
+            common: 0.0,
+            differential: 0.0,
+            wheel_left: 0,
+            wheel_right: 0,
+            hold_offset_deg: 0.0,
+            pos_r: 123,
+            pos_l: 123,
+            status_code: 5,
+        };
+        let mut output = [0u8; MOTION_PAYLOAD_LEN];
+        encode_motion_payload(&snapshot, &mut output).unwrap();
+        assert_eq!(output[0], 0);
+        assert!(output[4..24].iter().all(|&byte| byte == 0));
+        assert_eq!(&output[24..26], &u16::MAX.to_le_bytes());
+        assert!(output[44..].iter().all(|&byte| byte == 0));
+    }
+
+    #[test]
+    fn motion_rejects_contradictory_flags_and_out_of_range_fields() {
+        let mut output = [0u8; MOTION_PAYLOAD_LEN];
+        let cases = [
+            (
+                MotionSnapshot {
+                    imu_present: false,
+                    imu_fresh: true,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                MotionSnapshot {
+                    feedback_present: false,
+                    feedback_fresh: true,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                MotionSnapshot {
+                    tof_fresh: false,
+                    tof_blocked: true,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                MotionSnapshot {
+                    state: State::Idle.tag(),
+                    ..golden_motion_snapshot()
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                MotionSnapshot {
+                    authority: 0x08,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                MotionSnapshot {
+                    state: 99,
+                    hold_active: false,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                MotionSnapshot {
+                    profile: 2,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                MotionSnapshot {
+                    throttle: 1.1,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                MotionSnapshot {
+                    steer: f32::NAN,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::NonFiniteValue,
+            ),
+            (
+                MotionSnapshot {
+                    wheel_left: 1001,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                MotionSnapshot {
+                    hold_offset_deg: f32::INFINITY,
+                    ..golden_motion_snapshot()
+                },
+                CoreError::NonFiniteValue,
+            ),
+        ];
+        for (snapshot, expected) in cases {
+            assert_eq!(
+                encode_motion_payload(&snapshot, &mut output),
+                Err(expected),
+                "invalid motion snapshot must be refused"
+            );
+        }
     }
 
     #[test]

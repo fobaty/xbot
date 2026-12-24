@@ -17,7 +17,9 @@ use xbot_core::arm::{check_start, heartbeat_expired, ArmEvidence, ArmRejection};
 use xbot_core::bench::{self, MotorDemand, MotorOutput};
 use xbot_core::calibration::{HomeCalibration, HomeMode, HomePhase, HomeReject, HomeSample};
 use xbot_core::config::RobotConfig;
-use xbot_core::control::{SpeedBalanceConfig, SpeedBalanceController};
+use xbot_core::control::{
+    SpeedBalanceConfig, SpeedBalanceController, SpeedBalanceDiagnostics, PROFILE_INACTIVE,
+};
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
 use xbot_core::tof::{ObstacleGate, Zone, ZONES_8X8};
@@ -213,10 +215,10 @@ pub fn request_tof_standby(standby: bool) {
     TOF_STANDBY.signal(standby);
 }
 
-/// The producer may enqueue up to nine frames in one tick (telemetry, sleep,
-/// detail, home, home baseline, calibration, one ToF chunk, radio and radio
-/// channels), so the depth must exceed that burst or the trailing frames are
-/// discarded by `try_send` before the UART drains them.
+/// The producer may enqueue up to ten frames in one tick (telemetry, sleep,
+/// detail, home, home baseline, calibration, motion, one ToF chunk, radio and
+/// radio channels), so the depth must exceed that burst or the trailing frames
+/// are discarded by `try_send` before the UART drains them.
 pub static TELEMETRY_TX: Channel<CriticalSectionRawMutex, ([u8; 128], usize), 16> = Channel::new();
 
 /// One converted 8×8 frame from the ToF task.
@@ -323,6 +325,20 @@ pub struct RuntimeState {
     /// Bit mask of structured console telemetry sections.
     pub telemetry_sections: u8,
     pub log_stream: bool,
+    /// Last throttle/steer that actually reached the speed controller. Cleared
+    /// on session exit so motion telemetry cannot show a stale command.
+    pub applied_throttle: f32,
+    pub applied_steer: f32,
+    /// Active controller profile identifier for MOTION; 0 is inactive.
+    pub controller_profile: u8,
+    /// Behavior-neutral controller diagnostics, refreshed on successful update.
+    pub controller_diagnostics: SpeedBalanceDiagnostics,
+    /// Zero-command equilibrium hold state for MOTION.
+    pub hold_active: bool,
+    pub hold_offset_deg: f32,
+    /// Last wheel command sent to the mainboard, in raw milli-command units.
+    pub applied_left_command: i16,
+    pub applied_right_command: i16,
 }
 
 /// Arm intent carried by one accepted SETPOINT frame.
@@ -400,7 +416,28 @@ impl RuntimeState {
             mission_seq: None,
             telemetry_sections: 0,
             log_stream: false,
+            applied_throttle: 0.0,
+            applied_steer: 0.0,
+            controller_profile: PROFILE_INACTIVE,
+            controller_diagnostics: SpeedBalanceDiagnostics::ZERO,
+            hold_active: false,
+            hold_offset_deg: 0.0,
+            applied_left_command: 0,
+            applied_right_command: 0,
         }
+    }
+
+    /// Clears motion-only state when an armed session starts or ends. Control
+    /// outputs are unaffected because this only touches diagnostic mirrors.
+    pub fn clear_motion(&mut self) {
+        self.applied_throttle = 0.0;
+        self.applied_steer = 0.0;
+        self.controller_profile = PROFILE_INACTIVE;
+        self.controller_diagnostics = SpeedBalanceDiagnostics::default();
+        self.hold_active = false;
+        self.hold_offset_deg = 0.0;
+        self.applied_left_command = 0;
+        self.applied_right_command = 0;
     }
 
     pub fn apply(&mut self, event: Event) -> State {

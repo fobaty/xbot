@@ -74,6 +74,21 @@ pub const AUTHORITY_CONSOLE: u8 = 0x01;
 pub const AUTHORITY_RADIO: u8 = 0x02;
 pub const AUTHORITY_MISSION: u8 = 0x04;
 
+/// MOTION payload length per `docs/protocol.md`.
+pub const MOTION_PAYLOAD_LEN: usize = 53;
+pub const MOTION_IMU_PRESENT: u8 = 0x01;
+pub const MOTION_FEEDBACK_PRESENT: u8 = 0x02;
+pub const MOTION_IMU_FRESH: u8 = 0x04;
+pub const MOTION_FEEDBACK_FRESH: u8 = 0x08;
+pub const MOTION_TOF_FRESH: u8 = 0x10;
+pub const MOTION_TOF_BLOCKED: u8 = 0x20;
+pub const MOTION_HOLD_ACTIVE: u8 = 0x40;
+pub const PROFILE_INACTIVE: u8 = 0;
+pub const PROFILE_SPEED_CASCADE: u8 = 1;
+pub const PROFILE_MAX: u8 = PROFILE_SPEED_CASCADE;
+/// Wire sentinel for "no masked ToF zone has a valid distance".
+pub const MOTION_TOF_NONE: u16 = u16::MAX;
+
 /// Decoded TELEMETRY payload.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -151,6 +166,72 @@ impl Detail {
 
     pub fn compass_point(&self) -> &'static str {
         compass_point_of(self.heading_deg)
+    }
+}
+
+/// Decoded MOTION payload: the 50 Hz control-path trace used by offline
+/// analysis. Absent sensor blocks are decoded as zero, matching the wire, and
+/// `tof_distance_mm` is `None` for the documented `0xFFFF` sentinel.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Motion {
+    pub imu_present: bool,
+    pub imu_fresh: bool,
+    pub feedback_present: bool,
+    pub feedback_fresh: bool,
+    pub tof_fresh: bool,
+    pub tof_blocked: bool,
+    pub hold_active: bool,
+    pub state: u8,
+    pub authority: u8,
+    pub profile: u8,
+    pub pitch_deg: f32,
+    pub roll_deg: f32,
+    pub pitch_rate_mrad_s: i16,
+    pub roll_rate_mrad_s: i16,
+    pub yaw_rate_mrad_s: i16,
+    pub speed_r_rpm: i16,
+    pub speed_l_rpm: i16,
+    pub current_r_a: f32,
+    pub current_l_a: f32,
+    pub battery_v: f32,
+    pub tof_distance_mm: Option<u16>,
+    pub throttle: f32,
+    pub steer: f32,
+    pub reference_tilt_deg: f32,
+    /// Angle-loop integral term in wire milli-command units.
+    pub angle_integral: i16,
+    /// Common angle-loop output in wire milli-command units.
+    pub common: i16,
+    /// Differential output in wire milli-command units.
+    pub differential: i16,
+    /// Applied left wheel command in wire milli-command units.
+    pub wheel_left: i16,
+    /// Applied right wheel command in wire milli-command units.
+    pub wheel_right: i16,
+    pub hold_offset_deg: f32,
+    pub pos_r: i32,
+    pub pos_l: i32,
+    pub status_code: u8,
+}
+
+impl Motion {
+    pub fn state_name(&self) -> &'static str {
+        state_name(self.state)
+    }
+
+    pub fn profile_name(&self) -> &'static str {
+        profile_name(self.profile)
+    }
+}
+
+/// Compiled profile names used by recordings and reports. Unknown identifiers
+/// are named as such instead of being presented as a profile.
+pub fn profile_name(id: u8) -> &'static str {
+    match id {
+        PROFILE_INACTIVE => "inactive",
+        PROFILE_SPEED_CASCADE => "speed_cascade",
+        _ => "unknown",
     }
 }
 
@@ -1050,6 +1131,107 @@ pub fn decode_detail(payload: &[u8]) -> Result<Detail, CoreError> {
     })
 }
 
+/// Decodes a MOTION payload. Contradictory flags, unknown state, authority or
+/// profile identifiers, out-of-range commands, hold outside `BALANCE` and
+/// non-zero absent-sensor fields are rejected rather than read as live data.
+pub fn decode_motion(payload: &[u8]) -> Result<Motion, CoreError> {
+    if payload.len() != MOTION_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    let flags = payload[0];
+    if flags
+        & !(MOTION_IMU_PRESENT
+            | MOTION_FEEDBACK_PRESENT
+            | MOTION_IMU_FRESH
+            | MOTION_FEEDBACK_FRESH
+            | MOTION_TOF_FRESH
+            | MOTION_TOF_BLOCKED
+            | MOTION_HOLD_ACTIVE)
+        != 0
+    {
+        return Err(CoreError::OutOfRange);
+    }
+    let imu_present = flags & MOTION_IMU_PRESENT != 0;
+    let feedback_present = flags & MOTION_FEEDBACK_PRESENT != 0;
+    let imu_fresh = flags & MOTION_IMU_FRESH != 0;
+    let feedback_fresh = flags & MOTION_FEEDBACK_FRESH != 0;
+    let tof_fresh = flags & MOTION_TOF_FRESH != 0;
+    let tof_blocked = flags & MOTION_TOF_BLOCKED != 0;
+    let hold_active = flags & MOTION_HOLD_ACTIVE != 0;
+    if (imu_fresh && !imu_present)
+        || (feedback_fresh && !feedback_present)
+        || (tof_blocked && !tof_fresh)
+    {
+        return Err(CoreError::OutOfRange);
+    }
+    let state = payload[1];
+    if State::from_tag(state).is_none() {
+        return Err(CoreError::OutOfRange);
+    }
+    if hold_active && state != State::Balance.tag() {
+        return Err(CoreError::OutOfRange);
+    }
+    let authority = payload[2];
+    if authority & !(AUTHORITY_CONSOLE | AUTHORITY_RADIO | AUTHORITY_MISSION) != 0 {
+        return Err(CoreError::OutOfRange);
+    }
+    let profile = payload[3];
+    if profile > PROFILE_MAX {
+        return Err(CoreError::OutOfRange);
+    }
+    if !imu_present && payload[4..14].iter().any(|&byte| byte != 0) {
+        return Err(CoreError::OutOfRange);
+    }
+    if !feedback_present
+        && (payload[14..24].iter().any(|&byte| byte != 0)
+            || payload[44..53].iter().any(|&byte| byte != 0))
+    {
+        return Err(CoreError::OutOfRange);
+    }
+    let throttle_raw = i16::from_le_bytes([payload[26], payload[27]]);
+    let steer_raw = i16::from_le_bytes([payload[28], payload[29]]);
+    let limit = COMMAND_SCALE as i16;
+    if !(-limit..=limit).contains(&throttle_raw) || !(-limit..=limit).contains(&steer_raw) {
+        return Err(CoreError::OutOfRange);
+    }
+    let tof_raw = u16::from_le_bytes([payload[24], payload[25]]);
+    Ok(Motion {
+        imu_present,
+        imu_fresh,
+        feedback_present,
+        feedback_fresh,
+        tof_fresh,
+        tof_blocked,
+        hold_active,
+        state,
+        authority,
+        profile,
+        pitch_deg: f32::from(i16::from_le_bytes([payload[4], payload[5]])) / 100.0,
+        roll_deg: f32::from(i16::from_le_bytes([payload[6], payload[7]])) / 100.0,
+        pitch_rate_mrad_s: i16::from_le_bytes([payload[8], payload[9]]),
+        roll_rate_mrad_s: i16::from_le_bytes([payload[10], payload[11]]),
+        yaw_rate_mrad_s: i16::from_le_bytes([payload[12], payload[13]]),
+        speed_r_rpm: i16::from_le_bytes([payload[14], payload[15]]),
+        speed_l_rpm: i16::from_le_bytes([payload[16], payload[17]]),
+        current_r_a: f32::from(i16::from_le_bytes([payload[18], payload[19]])) / 100.0,
+        current_l_a: f32::from(i16::from_le_bytes([payload[20], payload[21]])) / 100.0,
+        battery_v: f32::from(i16::from_le_bytes([payload[22], payload[23]])) / 100.0,
+        tof_distance_mm: (tof_raw != MOTION_TOF_NONE).then_some(tof_raw),
+        throttle: f32::from(throttle_raw) / COMMAND_SCALE,
+        steer: f32::from(steer_raw) / COMMAND_SCALE,
+        reference_tilt_deg: f32::from(i16::from_le_bytes([payload[30], payload[31]])) / 100.0,
+        angle_integral: i16::from_le_bytes([payload[32], payload[33]]),
+        common: i16::from_le_bytes([payload[34], payload[35]]),
+        differential: i16::from_le_bytes([payload[36], payload[37]]),
+        wheel_left: i16::from_le_bytes([payload[38], payload[39]]),
+        wheel_right: i16::from_le_bytes([payload[40], payload[41]]),
+        hold_offset_deg: f32::from(i16::from_le_bytes([payload[42], payload[43]])) / 100.0,
+        pos_r: i32::from_le_bytes([payload[44], payload[45], payload[46], payload[47]]),
+        pos_l: i32::from_le_bytes([payload[48], payload[49], payload[50], payload[51]]),
+        status_code: payload[52],
+    })
+}
+
 /// Encodes a SETPOINT frame. `arm` sets the level-triggered arm heartbeat flag;
 /// `disarm` is the explicit stop edge and must never be combined with `arm`.
 pub fn encode_setpoint(
@@ -1211,6 +1393,126 @@ mod tests {
             encode_setpoint(1, 0, 0.0, 0.0, true, true, &mut output),
             Err(CoreError::OutOfRange)
         );
+    }
+
+    fn motion_golden() -> [u8; MOTION_PAYLOAD_LEN] {
+        [
+            0x5F, 0x03, 0x04, 0x01, 0x7D, 0x00, 0xCE, 0xFF, 0x78, 0x00, 0xDE, 0xFF, 0x00, 0x00,
+            0x0C, 0x00, 0xF9, 0xFF, 0x06, 0xFF, 0x90, 0x01, 0x68, 0x10, 0xD2, 0x04, 0xE8, 0x03,
+            0x06, 0xFF, 0xFA, 0x00, 0x7D, 0x00, 0x06, 0xFF, 0x64, 0x00, 0x6A, 0xFF, 0xA2, 0xFE,
+            0xB5, 0xFF, 0xC0, 0x1D, 0xFE, 0xFF, 0xF1, 0xFB, 0x09, 0x00, 0x03,
+        ]
+    }
+
+    #[test]
+    fn motion_decodes_the_documented_golden_vector() {
+        let motion = decode_motion(&motion_golden()).unwrap();
+        assert!(motion.imu_present && motion.imu_fresh);
+        assert!(motion.feedback_present && motion.feedback_fresh);
+        assert!(motion.tof_fresh && !motion.tof_blocked && motion.hold_active);
+        assert_eq!(motion.state_name(), "BALANCE");
+        assert_eq!(motion.authority, AUTHORITY_MISSION);
+        assert_eq!(motion.profile, PROFILE_SPEED_CASCADE);
+        assert_eq!(motion.pitch_deg, 1.25);
+        assert_eq!(motion.roll_deg, -0.5);
+        assert_eq!(motion.pitch_rate_mrad_s, 120);
+        assert_eq!(motion.roll_rate_mrad_s, -34);
+        assert_eq!(motion.yaw_rate_mrad_s, 0);
+        assert_eq!(motion.speed_r_rpm, 12);
+        assert_eq!(motion.speed_l_rpm, -7);
+        assert_eq!(motion.current_r_a, -2.5);
+        assert_eq!(motion.current_l_a, 4.0);
+        assert_eq!(motion.battery_v, 42.0);
+        assert_eq!(motion.tof_distance_mm, Some(1234));
+        assert_eq!(motion.throttle, 1.0);
+        assert_eq!(motion.steer, -0.25);
+        assert_eq!(motion.reference_tilt_deg, 2.5);
+        assert_eq!(motion.angle_integral, 125);
+        assert_eq!(motion.common, -250);
+        assert_eq!(motion.differential, 100);
+        assert_eq!(motion.wheel_left, -150);
+        assert_eq!(motion.wheel_right, -350);
+        assert_eq!(motion.hold_offset_deg, -0.75);
+        assert_eq!(motion.pos_r, -123_456);
+        assert_eq!(motion.pos_l, 654_321);
+        assert_eq!(motion.status_code, 3);
+    }
+
+    #[test]
+    fn motion_sentinel_and_absent_sensors_decode_as_zero() {
+        let mut payload = [0u8; MOTION_PAYLOAD_LEN];
+        payload[0] = MOTION_HOLD_ACTIVE;
+        payload[1] = State::Balance.tag();
+        payload[3] = PROFILE_SPEED_CASCADE;
+        payload[24..26].copy_from_slice(&MOTION_TOF_NONE.to_le_bytes());
+        let motion = decode_motion(&payload).unwrap();
+        assert!(!motion.imu_present && !motion.feedback_present);
+        assert_eq!(motion.tof_distance_mm, None);
+        assert!(motion.hold_active);
+        assert_eq!(motion.pos_r, 0);
+        assert_eq!(motion.status_code, 0);
+    }
+
+    #[test]
+    fn motion_rejects_malformed_payloads() {
+        assert_eq!(
+            decode_motion(&motion_golden()[..MOTION_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut payload = motion_golden();
+        payload[0] |= 0x80;
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+
+        // Fresh without present, blocked without fresh.
+        let mut payload = motion_golden();
+        payload[0] &= !MOTION_IMU_PRESENT;
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+        let mut payload = motion_golden();
+        payload[0] = MOTION_TOF_BLOCKED;
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+
+        // Unknown state, authority and profile.
+        let mut payload = motion_golden();
+        payload[1] = 8;
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+        let mut payload = motion_golden();
+        payload[2] = 0x08;
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+        let mut payload = motion_golden();
+        payload[3] = PROFILE_MAX + 1;
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+
+        // Hold outside BALANCE.
+        let mut payload = motion_golden();
+        payload[1] = State::Idle.tag();
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+
+        // Commands beyond +/-1000.
+        let mut payload = motion_golden();
+        payload[26..28].copy_from_slice(&1001i16.to_le_bytes());
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+        let mut payload = motion_golden();
+        payload[28..30].copy_from_slice(&(-1001i16).to_le_bytes());
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+
+        // Non-zero absent IMU or feedback blocks.
+        let mut payload = motion_golden();
+        payload[0] &= !(MOTION_IMU_PRESENT | MOTION_IMU_FRESH);
+        payload[4..14].fill(0);
+        assert!(decode_motion(&payload).is_ok());
+        payload[8] = 1;
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+
+        let mut payload = motion_golden();
+        payload[0] &= !(MOTION_FEEDBACK_PRESENT | MOTION_FEEDBACK_FRESH);
+        payload[14..24].fill(0);
+        payload[44..53].fill(0);
+        assert!(decode_motion(&payload).is_ok());
+        payload[52] = 1;
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+        payload[52] = 0;
+        payload[14] = 1;
+        assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
     }
 
     #[test]

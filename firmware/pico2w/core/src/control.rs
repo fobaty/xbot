@@ -243,6 +243,51 @@ pub struct SpeedBalanceConfig {
     pub drive_speed_limit_rpm: f32,
 }
 
+/// Controller profile identifiers carried in `MOTION`.
+pub const PROFILE_INACTIVE: u8 = 0;
+/// Compiled speed PID cascade from `robot.toml` / bench `TUNE`.
+pub const PROFILE_SPEED_CASCADE: u8 = 1;
+/// Highest profile identifier this firmware accepts on the wire.
+pub const PROFILE_MAX: u8 = PROFILE_SPEED_CASCADE;
+
+/// Behavior-neutral controller diagnostics exposed in `MOTION`.
+///
+/// Values are cleared on reset and refreshed only after a successful
+/// `update_with_rate`; reading them never changes control behavior.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpeedBalanceDiagnostics {
+    pub target_speed_rpm: f32,
+    pub lean_fraction: f32,
+    pub reference_tilt_deg: f32,
+    pub tilt_error_deg: f32,
+    pub angle_integral: f32,
+    pub common: f32,
+    pub differential: f32,
+    pub left: f32,
+    pub right: f32,
+}
+
+impl SpeedBalanceDiagnostics {
+    /// Zeroed diagnostics usable in `const` runtime initialization.
+    pub const ZERO: Self = Self {
+        target_speed_rpm: 0.0,
+        lean_fraction: 0.0,
+        reference_tilt_deg: 0.0,
+        tilt_error_deg: 0.0,
+        angle_integral: 0.0,
+        common: 0.0,
+        differential: 0.0,
+        left: 0.0,
+        right: 0.0,
+    };
+}
+
+impl Default for SpeedBalanceDiagnostics {
+    fn default() -> Self {
+        Self::ZERO
+    }
+}
+
 /// One tilt measurement: the fused angle and the rate that pairs with it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TiltSample {
@@ -263,6 +308,7 @@ pub struct SpeedBalanceController {
     steering_gain: f32,
     drive_tilt_limit_deg: f32,
     drive_speed_limit_rpm: f32,
+    diagnostics: SpeedBalanceDiagnostics,
 }
 
 impl SpeedBalanceController {
@@ -293,7 +339,14 @@ impl SpeedBalanceController {
             steering_gain: checked(config.steering_gain)?,
             drive_tilt_limit_deg: checked(config.drive_tilt_limit_deg)?,
             drive_speed_limit_rpm,
+            diagnostics: SpeedBalanceDiagnostics::default(),
         })
+    }
+
+    /// Latest successful-update diagnostics. Pure observation: reading this
+    /// never mutates controller or timing state.
+    pub const fn diagnostics(&self) -> SpeedBalanceDiagnostics {
+        self.diagnostics
     }
 
     /// Replaces the loop gains and clears the controller state.
@@ -380,11 +433,20 @@ impl SpeedBalanceController {
         let error_deg = tilt_deg - reference_deg;
         let common = self.angle_pid.update_with_rate(error_deg, rate_deg_s, dt)?;
         let differential = clamp(steering * self.steering_gain, -1.0, 1.0)?;
-
-        Ok(WheelOutput {
-            left: clamp(common + differential, -limit, limit)?,
-            right: clamp(common - differential, -limit, limit)?,
-        })
+        let left = clamp(common + differential, -limit, limit)?;
+        let right = clamp(common - differential, -limit, limit)?;
+        self.diagnostics = SpeedBalanceDiagnostics {
+            target_speed_rpm: target_speed,
+            lean_fraction,
+            reference_tilt_deg: reference_deg,
+            tilt_error_deg: error_deg,
+            angle_integral: self.angle_pid.integral(),
+            common,
+            differential,
+            left,
+            right,
+        };
+        Ok(WheelOutput { left, right })
     }
 
     /// Clears controller state, for example on a transition to `IDLE`.
@@ -392,6 +454,7 @@ impl SpeedBalanceController {
         self.angle_pid.reset();
         self.speed_pid.reset();
         self.previous_tilt_rad = None;
+        self.diagnostics = SpeedBalanceDiagnostics::default();
     }
 }
 
@@ -677,6 +740,66 @@ mod tests {
             }),
             Err(CoreError::InvalidConfiguration)
         ));
+    }
+
+    #[test]
+    fn diagnostics_track_successful_updates_without_changing_control() {
+        let mut controller = speed_controller();
+        assert_eq!(controller.diagnostics(), SpeedBalanceDiagnostics::default());
+        let output = controller
+            .update_with_rate(
+                TiltSample {
+                    angle_rad: 0.05,
+                    rate_rad_s: -0.2,
+                },
+                20.0,
+                0.5,
+                -0.25,
+                0.01,
+                0.75,
+            )
+            .unwrap();
+        let diagnostics = controller.diagnostics();
+        assert_eq!(diagnostics.left, output.left);
+        assert_eq!(diagnostics.right, output.right);
+        assert_eq!(
+            diagnostics.target_speed_rpm,
+            0.5 * speed_config().drive_speed_limit_rpm
+        );
+        assert_eq!(
+            diagnostics.reference_tilt_deg,
+            speed_config().drive_tilt_limit_deg * diagnostics.lean_fraction
+        );
+        assert_eq!(
+            diagnostics.tilt_error_deg,
+            0.05_f32.to_degrees() - diagnostics.reference_tilt_deg
+        );
+        assert_eq!(
+            diagnostics.differential,
+            -0.25 * speed_config().steering_gain
+        );
+        // Reading diagnostics repeatedly is pure observation.
+        assert_eq!(controller.diagnostics(), diagnostics);
+
+        let failed = controller.update_with_rate(
+            TiltSample {
+                angle_rad: 0.1,
+                rate_rad_s: f32::NAN,
+            },
+            0.0,
+            0.0,
+            0.0,
+            0.01,
+            1.0,
+        );
+        assert!(failed.is_err());
+        assert_eq!(controller.diagnostics(), diagnostics);
+
+        controller.reset();
+        assert_eq!(controller.diagnostics(), SpeedBalanceDiagnostics::default());
+
+        controller.set_gains(speed_config()).unwrap();
+        assert_eq!(controller.diagnostics(), SpeedBalanceDiagnostics::default());
     }
 
     #[test]

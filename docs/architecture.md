@@ -60,19 +60,21 @@ setpoint, a limit or the arm decision.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested; owns the ToF gate |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
-| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI over TLS with a local CA, UART transport, mission deadman, ToF grid reassembly, tuning snapshot, JSONL mission journal, read-only BQ34Z100-G1 gauge and history, LiDAR USB task, in-process navigation pump, lazy CSI camera, capture-only audio and noise log, SWD diagnostics |
+| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI over TLS with a local CA, UART transport, mission deadman, ToF grid reassembly, 50 Hz motion trace recorder, tuning snapshot, JSONL mission journal, read-only BQ34Z100-G1 gauge and history, LiDAR USB task, in-process navigation pump, lazy CSI camera, capture-only audio and noise log, SWD diagnostics |
 | `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
 | `xbot-lidar` | `app/xbot-lidar/` | I/O-free STL-27L frame parser and revolution builder; no dependencies, `forbid(unsafe_code)` |
 | `xbot-nav-core` | `app/xbot-nav-core/` | I/O-free odometry, scan matching, occupancy map, localisation, planning and following; no dependencies, `forbid(unsafe_code)` |
 | `xbot-map` | `app/xbot-map/` | Offline mapping pass and goal check: a recorded run in, a checksummed map out |
+| `xbot-metrics` | `app/xbot-metrics/` | Offline 50 Hz motion feature report and candidate set; never edits robot.toml, firmware or a recording |
 | `xbot-record` | `app/xbot-record/` | Versioned JSONL scan/odometry/health recording; no device access |
 
 `xbot-mission` serves an embedded single-page UI, keeps a session cookie and
 streams SETPOINT frames at the configured control period. It decodes
-TELEMETRY, DETAIL and chunked `TOF_GRID 0x0E` frames into one snapshot (the
-legacy `TOF 0x09` frame is expanded for older images); the snapshot also carries
-the compiled tuning/limits, home and IMU calibration, bench state, ToF overlay
-settings and navigation health. It archives telemetry and detail to a rotating
+TELEMETRY, DETAIL, MOTION, TOF and chunked `TOF_GRID 0x0E` frames into one
+snapshot (the legacy `TOF 0x09` frame is expanded for older images); the
+snapshot also carries the compiled tuning/limits, home and IMU calibration,
+bench state, ToF overlay settings, the latest motion trace state and
+navigation health. It archives telemetry and detail to a rotating
 JSONL file with a 1 Hz unified mode/sensor/energy journal and mirrors the tail
 to the page. An explicit stop travels as a short `MISSION_FLAG_DISARM`
 burst, retried until telemetry confirms `IDLE`. The browser sends a small tick

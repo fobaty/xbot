@@ -339,6 +339,19 @@ const ui = {
   cameraSnapshotsStatus: el("camera-snapshots-status"),
   cameraSnapshotList: el("camera-snapshot-list"),
   cameraSettingsError: el("camera-settings-error"),
+  motionRecState: el("motion-rec-state"),
+  motionRecSummary: el("motion-rec-summary"),
+  motionRecPath: el("motion-rec-path"),
+  motionRecWritten: el("motion-rec-written"),
+  motionRecSize: el("motion-rec-size"),
+  motionRecDropped: el("motion-rec-dropped"),
+  motionRecDuration: el("motion-rec-duration"),
+  motionRecFrame: el("motion-rec-frame"),
+  motionRecHash: el("motion-rec-hash"),
+  motionRecMount: el("motion-rec-mount"),
+  motionRecToggle: el("motion-rec-toggle"),
+  motionRecStatus: el("motion-rec-status"),
+  motionRecError: el("motion-rec-error"),
   noiseSummary: el("noise-summary"),
   noiseElapsed: el("noise-elapsed"),
   noiseRows: el("noise-rows"),
@@ -423,6 +436,7 @@ let cameraSnapshotsSignature = "";
 let cameraLastSnapshot = null;
 let cameraData = null;
 let noiseBusy = false;
+let motionRecordingBusy = false;
 // The saved-clip library is fetched on demand and after mutations; a fetch
 // already in flight queues one more pass so a rename never shows stale rows.
 let clipsRefreshInFlight = null;
@@ -1476,6 +1490,7 @@ function render() {
   renderLidar(snapshot.lidar);
   renderNavigation(snapshot.navigation);
   renderRecording(snapshot.recording);
+  renderMotionRecording(snapshot.motionRecording, snapshot.motion);
   renderAlert();
   renderHome(snapshot.home, limits);
   renderImuCalibration();
@@ -2854,6 +2869,114 @@ function renderRecording(recording) {
   ui.recChip.title =
     `${recording.path || "no file"} · ${recording.written} records` +
     (recording.lastError ? ` · ${recording.lastError}` : "");
+}
+
+function renderMotionRecording(recording, motion) {
+  if (!recording) {
+    ui.motionRecState.textContent = "--";
+    ui.motionRecState.className = "badge";
+    ui.motionRecSummary.textContent =
+      "Motion recording status is unavailable on this service build; redeploy xbot-mission.";
+    for (const field of [
+      ui.motionRecPath,
+      ui.motionRecSize,
+      ui.motionRecDuration,
+      ui.motionRecFrame,
+      ui.motionRecHash,
+      ui.motionRecMount,
+    ]) {
+      field.textContent = "--";
+    }
+    ui.motionRecWritten.textContent = "0";
+    ui.motionRecDropped.textContent = "0";
+    ui.motionRecToggle.disabled = true;
+    return;
+  }
+  const active = Boolean(recording.active);
+  const problem = recording.lastError || "";
+  ui.motionRecState.textContent = active ? "RECORDING" : problem ? "ERROR" : "IDLE";
+  ui.motionRecState.className =
+    "badge" + (problem ? " bad" : active ? " warn" : "");
+  ui.motionRecToggle.textContent = active
+    ? "Stop motion recording"
+    : "Start motion recording";
+  ui.motionRecToggle.disabled = motionRecordingBusy;
+  if (active) {
+    ui.motionRecSummary.textContent =
+      `Recording to ${recording.path || "new file"} · ${recording.written} records`;
+  } else if (recording.path) {
+    const reason = recording.stopReason ? ` · ${recording.stopReason}` : "";
+    ui.motionRecSummary.textContent =
+      `Last run ${formatBytes(recording.bytes || 0)} · ${recording.written} records${reason}`;
+  } else {
+    ui.motionRecSummary.textContent =
+      "Idle; start a bounded 50 Hz run when the chassis is ready to move.";
+  }
+  ui.motionRecPath.textContent = recording.path || "none";
+  ui.motionRecPath.title = recording.path || "";
+  ui.motionRecWritten.textContent = String(recording.written || 0);
+  ui.motionRecSize.textContent =
+    `${formatBytes(recording.bytes || 0)} / ${formatBytes(recording.maxFileBytes || 0)}`;
+  ui.motionRecDropped.textContent = String(recording.dropped || 0);
+  ui.motionRecDropped.className = recording.dropped > 0 ? "warn-text" : "";
+  ui.motionRecDuration.textContent = formatDuration(
+    Math.round((recording.maxDurationMs || 0) / 1000),
+  );
+  if (motion) {
+    const age = Math.round((motion.ageMs || 0) + snapshotDrift());
+    ui.motionRecFrame.textContent =
+      `${motion.stateName} · ${motion.profileName} · ` +
+      `${motion.holdActive ? "hold" : "free"} · ${age} ms` +
+      `${motion.stale ? " stale" : ""}`;
+    ui.motionRecFrame.className = motion.stale ? "warn-text" : "";
+    ui.motionRecFrame.title =
+      `IMU ${motion.imuFresh ? "fresh" : "stale"} · ` +
+      `mainboard ${motion.feedbackFresh ? "fresh" : "stale"} · ` +
+      `ToF ${motion.tofFresh ? (motion.tofBlocked ? "blocked" : "clear") : "stale"} · ` +
+      `profile ${motion.profile}`;
+  } else {
+    ui.motionRecFrame.textContent = "--";
+    ui.motionRecFrame.className = "";
+    ui.motionRecFrame.title = "";
+  }
+  ui.motionRecHash.textContent = recording.robotTomlHash || "--";
+  ui.motionRecHash.title = recording.robotTomlHash || "";
+  ui.motionRecMount.textContent = recording.imuMount || "--";
+  ui.motionRecError.textContent = problem;
+  ui.motionRecError.className = "muted small" + (problem ? " bad-text" : "");
+  ui.motionRecStatus.textContent = active
+    ? "writing"
+    : recording.stopReason
+      ? recording.stopReason
+      : problem
+        ? "error"
+        : "idle";
+}
+
+async function toggleMotionRecording() {
+  if (!loggedIn || motionRecordingBusy) return;
+  const active = Boolean(snapshot && snapshot.motionRecording && snapshot.motionRecording.active);
+  motionRecordingBusy = true;
+  ui.motionRecToggle.disabled = true;
+  ui.motionRecStatus.textContent = active ? "stopping…" : "starting…";
+  try {
+    const data = await api(
+      active ? "/api/motion-recording/stop" : "/api/motion-recording/start",
+      { method: "POST" },
+    );
+    if (snapshot) {
+      snapshot.motionRecording = data;
+      renderMotionRecording(data, snapshot.motion);
+    }
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    ui.motionRecError.textContent = error.message;
+    ui.motionRecError.className = "muted small bad-text";
+    ui.motionRecStatus.textContent = "error";
+  } finally {
+    motionRecordingBusy = false;
+    if (snapshot) renderMotionRecording(snapshot.motionRecording, snapshot.motion);
+  }
 }
 
 function counterSummary(detail) {
@@ -4863,6 +4986,7 @@ function bindEvents() {
     const button = row && row.querySelector('button[data-action="rename"]');
     if (row && button) renameClip(row, button, row.dataset.name);
   });
+  ui.motionRecToggle.addEventListener("click", toggleMotionRecording);
   ui.noiseToggle.addEventListener("click", toggleNoise);
   ui.noiseLive.addEventListener("click", unpinNoiseLog);
   ui.noiseList.addEventListener("click", handleNoiseLogAction);

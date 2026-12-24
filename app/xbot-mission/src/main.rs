@@ -12,6 +12,7 @@ mod gauge;
 mod lidar;
 mod link;
 mod mapview;
+mod motion_record;
 mod nav;
 mod network;
 mod odometry;
@@ -99,6 +100,7 @@ fn main() -> ExitCode {
             swd: config.swd.clone(),
             gauge: config.gauge.clone(),
             recording: config.recording.clone(),
+            motion_recording: config.motion_recording.clone(),
         });
         if config.audio.enabled {
             log::info!(

@@ -35,6 +35,8 @@ pub struct Config {
     #[serde(default)]
     pub recording: RecordingConfig,
     #[serde(default)]
+    pub motion_recording: MotionRecordingConfig,
+    #[serde(default)]
     pub navigation: NavigationConfig,
 }
 
@@ -290,6 +292,58 @@ impl Default for RecordingConfig {
     }
 }
 
+/// Runtime-toggled 50 Hz motion recorder. Unlike `[recording]`, nothing is
+/// written at startup: the page starts and stops a bounded JSONL run while
+/// the robot moves. The directory and hard bounds are deployment facts.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MotionRecordingConfig {
+    #[serde(default = "default_motion_recording_directory")]
+    pub directory: String,
+    #[serde(default = "default_motion_max_file_mb")]
+    pub max_file_mb: u64,
+    #[serde(default = "default_motion_max_files")]
+    pub max_files: u32,
+    #[serde(default = "default_motion_max_duration_s")]
+    pub max_duration_s: u64,
+}
+
+fn default_motion_recording_directory() -> String {
+    "/var/lib/xbot/motion-runs".to_owned()
+}
+
+fn default_motion_max_file_mb() -> u64 {
+    64
+}
+
+fn default_motion_max_files() -> u32 {
+    16
+}
+
+fn default_motion_max_duration_s() -> u64 {
+    600
+}
+
+impl Default for MotionRecordingConfig {
+    fn default() -> Self {
+        Self {
+            directory: default_motion_recording_directory(),
+            max_file_mb: default_motion_max_file_mb(),
+            max_files: default_motion_max_files(),
+            max_duration_s: default_motion_max_duration_s(),
+        }
+    }
+}
+
+impl MotionRecordingConfig {
+    pub fn max_file_bytes(&self) -> u64 {
+        self.max_file_mb.saturating_mul(1024 * 1024)
+    }
+
+    pub fn max_duration_ms(&self) -> u64 {
+        self.max_duration_s.saturating_mul(1000)
+    }
+}
+
 /// Waypoint navigation against a saved map. Off by default: the operator arms
 /// it from the page, and without a map the service keeps the manual path only.
 /// The map path and the enable flag are deployment facts; the speeds live in
@@ -538,6 +592,20 @@ impl Config {
         }
         if self.recording.enabled && self.recording.directory.trim().is_empty() {
             return Err("[recording] directory must not be empty while enabled".to_owned());
+        }
+        if self.motion_recording.directory.trim().is_empty()
+            || !Path::new(&self.motion_recording.directory).is_absolute()
+        {
+            return Err("[motion_recording] directory must be an absolute path".to_owned());
+        }
+        if !(1..=4_096).contains(&self.motion_recording.max_file_mb) {
+            return Err("[motion_recording] max_file_mb must be in 1..=4096".to_owned());
+        }
+        if !(1..=1_024).contains(&self.motion_recording.max_files) {
+            return Err("[motion_recording] max_files must be in 1..=1024".to_owned());
+        }
+        if !(1..=86_400).contains(&self.motion_recording.max_duration_s) {
+            return Err("[motion_recording] max_duration_s must be in 1..=86400".to_owned());
         }
         if self.navigation.enabled && self.navigation.map.trim().is_empty() {
             return Err("[navigation] map must not be empty while enabled".to_owned());

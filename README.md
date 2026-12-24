@@ -210,6 +210,7 @@ xbot/
 │   ├── xbot-console/       # Desktop bench console: telemetry, logs, setpoints
 │   ├── xbot-lidar/         # STL-27L frame parser and revolution builder
 │   ├── xbot-map/           # Offline mapping pass: recorded run in, map out
+│   ├── xbot-metrics/       # Offline 50 Hz motion features and candidate set
 │   ├── xbot-mission/       # RPi web UI, UART transport, deadman, gauge, camera, audio, LiDAR, nav
 │   ├── xbot-nav-core/      # Pose, odometry, mapping, planning, following, no I/O
 │   ├── xbot-node/          # First RPi setpoint-mapping prototype

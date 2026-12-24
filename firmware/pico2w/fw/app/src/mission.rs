@@ -10,8 +10,8 @@ use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{
     decode_mission_block, encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM,
     MISSION_FLAG_DISARM, TYPE_BENCH_MOTOR_CMD, TYPE_BENCH_TUNE_CMD, TYPE_DETAIL, TYPE_HOME,
-    TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_IMU_CALIBRATION, TYPE_RADIO, TYPE_RADIO_CHANNELS,
-    TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF_GRID,
+    TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_IMU_CALIBRATION, TYPE_MOTION, TYPE_RADIO,
+    TYPE_RADIO_CHANNELS, TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF_GRID,
 };
 use xbot_core::state::FaultCode;
 use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_8X8};
@@ -19,13 +19,15 @@ use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
     decode_bench_motor_command, decode_bench_tune_command, decode_home_command,
     decode_setpoint_payload, decode_sleep_command, encode_detail_payload, encode_home_base_payload,
-    encode_home_payload, encode_imu_calibration_payload, encode_radio_channels_payload,
-    encode_radio_payload, encode_sleep_payload, encode_telemetry_payload, encode_tof_grid_payload,
-    BenchMotorCommand, BenchTuneCommand, DetailSnapshot, HomeBaseSnapshot, HomeCommand,
-    HomeSnapshot, ImuCalibrationSnapshot, RadioChannelsSnapshot, RadioSnapshot, TelemetrySnapshot,
-    TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
-    IMU_CALIBRATION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN, SLEEP_PAYLOAD_LEN,
-    TELEMETRY_PAYLOAD_LEN, TOF_GRID_CHUNKS, TOF_GRID_PAYLOAD_LEN,
+    encode_home_payload, encode_imu_calibration_payload, encode_motion_payload,
+    encode_radio_channels_payload, encode_radio_payload, encode_sleep_payload,
+    encode_telemetry_payload, encode_tof_grid_payload, BenchMotorCommand, BenchTuneCommand,
+    DetailSnapshot, HomeBaseSnapshot, HomeCommand, HomeSnapshot, ImuCalibrationSnapshot,
+    MotionSnapshot, RadioChannelsSnapshot, RadioSnapshot, TelemetrySnapshot, TofSnapshot,
+    DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
+    IMU_CALIBRATION_PAYLOAD_LEN, MOTION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN,
+    RADIO_PAYLOAD_LEN, SLEEP_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_GRID_CHUNKS,
+    TOF_GRID_PAYLOAD_LEN,
 };
 
 use crate::shared::{request_tof_standby, HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
@@ -236,6 +238,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
     let map = crate::config::channel_map();
     let mut sequence = 0u16;
     let mut detail_sequence = 0u16;
+    let mut motion_sequence = 0u16;
     let mut radio_sequence = 0u16;
     let mut radio_channels_sequence = 0u16;
     let mut home_sequence = 0u16;
@@ -251,7 +254,17 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
         Timer::after(period).await;
         // Telemetry is independent of setpoint freshness: the web page must be
         // able to show state and arm rejection before it sends its first frame.
-        let (snapshot, detail, radio, radio_channels, home, tof, sleeping, imu_calibration) = {
+        let (
+            snapshot,
+            detail,
+            motion,
+            radio,
+            radio_channels,
+            home,
+            tof,
+            sleeping,
+            imu_calibration,
+        ) = {
             let runtime = RUNTIME.lock().await;
             let imu = runtime.last_imu;
             let feedback = runtime.last_feedback;
@@ -306,6 +319,44 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 mainboard_link_lost: runtime.faults.counters.mainboard_link_lost,
                 crc_failure: runtime.faults.counters.crc_failure,
                 radio_failsafe: runtime.faults.counters.radio_failsafe,
+            };
+            let command_timeout_ms = config.timing.command_timeout_ms as u32;
+            let diagnostics = runtime.controller_diagnostics;
+            let motion = MotionSnapshot {
+                state: runtime.state.tag(),
+                authority: runtime.authority_bits(),
+                profile: runtime.controller_profile,
+                imu_present: imu.is_some(),
+                imu_fresh: imu.is_some() && runtime.imu_age_ms() <= command_timeout_ms,
+                feedback_present: feedback.is_some(),
+                feedback_fresh: feedback.is_some()
+                    && runtime.mainboard_age_ms() <= command_timeout_ms,
+                tof_fresh: runtime.tof_fresh(config.tof.gate.stale_ms),
+                tof_blocked: runtime.tof_blocked,
+                hold_active: runtime.hold_active,
+                pitch_deg: pitch,
+                roll_deg: roll,
+                pitch_rate_mrad_s: imu.map_or(0.0, |sample| sample.pitch_rate_rad_s() * 1000.0),
+                roll_rate_mrad_s: imu.map_or(0.0, |sample| sample.gyro_y_rad_s * 1000.0),
+                yaw_rate_mrad_s: imu.map_or(0.0, |sample| sample.gyro_z_rad_s * 1000.0),
+                speed_r_rpm: speed_r,
+                speed_l_rpm: speed_l,
+                current_r_centi_a: feedback.map_or(0, |frame| frame.current_r_centi_a),
+                current_l_centi_a: feedback.map_or(0, |frame| frame.current_l_centi_a),
+                battery_centi_v: voltage,
+                tof_distance_mm: runtime.tof_distance_mm,
+                throttle: runtime.applied_throttle,
+                steer: runtime.applied_steer,
+                reference_tilt_deg: diagnostics.reference_tilt_deg,
+                angle_integral: diagnostics.angle_integral,
+                common: diagnostics.common,
+                differential: diagnostics.differential,
+                wheel_left: runtime.applied_left_command,
+                wheel_right: runtime.applied_right_command,
+                hold_offset_deg: runtime.hold_offset_deg,
+                pos_r: feedback.map_or(0, |frame| frame.pos_r),
+                pos_l: feedback.map_or(0, |frame| frame.pos_l),
+                status_code: feedback.map_or(0, |frame| frame.status_code),
             };
             let radio = RadioSnapshot {
                 present: runtime.radio_link.is_some(),
@@ -389,6 +440,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             (
                 snapshot,
                 detail,
+                motion,
                 radio,
                 radio_channels,
                 home,
@@ -430,6 +482,27 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
         if let Ok(length) = encode_mission(&sleep_header, &sleep_payload, &mut sleep_encoded) {
             let _ = TELEMETRY_TX.try_send((sleep_encoded, length));
             sleep_sequence = sleep_sequence.wrapping_add(1);
+        }
+
+        // Motion diagnostics repeat at the 50 Hz telemetry rate so the host can
+        // record a time-aligned trace of the balance loop, held offset and
+        // applied setpoint without changing control behavior.
+        let mut motion_payload = [0u8; MOTION_PAYLOAD_LEN];
+        if encode_motion_payload(&motion, &mut motion_payload).is_ok() {
+            let motion_header = MissionHeader {
+                version: xbot_core::protocol::MISSION_VERSION,
+                kind: TYPE_MOTION,
+                flags: 0,
+                seq: motion_sequence,
+                timestamp_us: Instant::now().as_micros() as u32,
+            };
+            let mut motion_encoded = [0u8; ENCODED_CAPACITY];
+            if let Ok(length) =
+                encode_mission(&motion_header, &motion_payload, &mut motion_encoded)
+            {
+                let _ = TELEMETRY_TX.try_send((motion_encoded, length));
+                motion_sequence = motion_sequence.wrapping_add(1);
+            }
         }
 
         // The compass and the mainboard detail do not need the full 50 Hz of

@@ -15,6 +15,17 @@ fn main() {
         panic!("cannot read {}: {error}", source.display());
     });
 
+    // Stable source identity for recordings. FNV-1a is enough to tell two
+    // robot.toml revisions apart and needs no extra build dependency.
+    let source_hash = {
+        let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+        for byte in text.as_bytes() {
+            hash ^= u64::from(*byte);
+            hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        format!("{hash:016x}")
+    };
+
     let mut sections: BTreeMap<String, BTreeMap<String, String>> = BTreeMap::new();
     let mut section = String::new();
     for (line_number, line) in text.lines().enumerate() {
@@ -83,6 +94,19 @@ fn main() {
     };
 
     let mut output = String::from("// Generated from robot.toml by build.rs. Do not edit.\n");
+    output.push_str(&format!(
+        "pub const ROBOT_TOML_HASH: &str = \"{source_hash}\";\n"
+    ));
+    let imu_mount_raw = get("imu", "mount");
+    let imu_mount = imu_mount_raw
+        .strip_prefix('"')
+        .and_then(|value| value.strip_suffix('"'))
+        .unwrap_or(&imu_mount_raw);
+    assert!(
+        !imu_mount.trim().is_empty(),
+        "robot.toml: [imu] mount must not be empty"
+    );
+    output.push_str(&format!("pub const IMU_MOUNT: &str = {imu_mount:?};\n"));
     let mission_baud = integer("links", "mission_baud");
     output.push_str(&format!(
         "pub const MISSION_BAUD: u32 = {mission_baud}u32;\n"

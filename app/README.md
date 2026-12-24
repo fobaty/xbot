@@ -118,7 +118,7 @@ cargo run -p xbot-lidar --release --example soak -- 30
 Raspberry Pi web service and mission-link transport. It serves an embedded
 single-page UI, opens `/dev/serial0` at `[links] mission_baud`, sends a SETPOINT
 frame every `[mission] control_period_ms` and decodes continuous TELEMETRY,
-DETAIL, TOF and chunked TOF_GRID frames into one JSON snapshot. A separate task owns the LiDAR USB port
+DETAIL, MOTION, TOF and chunked TOF_GRID frames into one JSON snapshot. A separate task owns the LiDAR USB port
 at `[links] lidar_baud`, publishes scan health into the same snapshot and never
 touches the mission link.
 
@@ -180,6 +180,15 @@ touches the mission link.
   raw odometry and health records described in
   [`docs/navigation.md`](../docs/navigation.md). Recording is off by default and
   a full queue drops records with a counter rather than slowing the LiDAR task.
+- The Settings **Motion recording (50 Hz)** card toggles a separate runtime
+  `motion-<ms>.jsonl` run under `[motion_recording] directory`. It records the
+  decoded `MOTION` frames, mission events and LiDAR references for offline
+  [`xbot-metrics`](#xbot-metrics) analysis; `GET /api/motion-recording` reports
+  the state and authenticated `/start` and `/stop` POSTs toggle it. The run is
+  bounded by `max_file_mb`/`max_duration_s`, pruned to `max_files`, and feeds a
+  bounded non-blocking queue so a slow card increments `dropped` instead of
+  stalling the link. It never arms or changes control and is distinct from the
+  startup `[recording]` run and its `REC` chip.
 - The LiDAR card shows health only: scan age and coverage, frames per second,
   revolutions, CRC errors, skipped bytes, implausible frames and port opens.
   `NO DEVICE` means the adapter is absent and the service is retrying; `STALE`
@@ -351,6 +360,24 @@ plans from the pose the run ended at with the robot's own planner and rules and
 prints the path length, or fails with the refusal. `--clearance M` is the
 distance the path must keep from a wall; pass `robot.toml [navigation]
 clearance_m` for the same answer the robot would give.
+
+## `xbot-metrics`
+
+Offline feature extractor for a 50 Hz motion recording written by
+`xbot-mission`. It reads the versioned JSONL file (meta, motion and event
+records), tolerates a crash-torn final line and rejects a malformed complete
+line. The report covers frame timing, sensor freshness, authority and profile
+transitions with fallbacks, zero-command hold, pitch and reference tracking,
+commanded versus measured wheel speed, estimated longitudinal slip, ToF gate
+blocked episodes, LiDAR forward clearance and power. `--format json` emits the
+machine-readable candidate set with the observed compiled profiles and notes
+about incomplete geometry or a disabled ToF. It never assigns pass/fail
+thresholds or modifies `robot.toml`, firmware or a recording.
+
+```sh
+cargo run -p xbot-metrics --release -- motion-1.jsonl
+cargo run -p xbot-metrics --release -- motion-1.jsonl --format json --out candidates.json
+```
 
 ## `xbot-node`
 

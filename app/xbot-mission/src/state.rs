@@ -23,15 +23,16 @@ use crate::mapview::MapView;
 use crate::audio::Audio;
 use crate::camera::Camera;
 use crate::config::{
-    AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, NavigationConfig,
-    RecordingConfig, SwdConfig,
+    AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, MotionRecordingConfig,
+    NavigationConfig, RecordingConfig, SwdConfig,
 };
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::gauge;
+use crate::motion_record::{LidarRef, MotionLog, MotionRunInfo, MotionStartError};
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
     BenchGains, BenchMotorCommand, BenchTuneCommand, Detail, HomeBaseStatus, HomeMode, HomeStatus,
-    ImuCalibration, RadioChannels, RadioLink, Telemetry, TofFrame, TofGridChunk,
+    ImuCalibration, Motion, RadioChannels, RadioLink, Telemetry, TofFrame, TofGridChunk,
     TofGridReassembler, TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
 };
 use crate::record::{telemetry_decimation, Recorder, SampleFields};
@@ -477,6 +478,8 @@ struct Inner {
     telemetry_at: Option<Instant>,
     detail: Option<Detail>,
     detail_at: Option<Instant>,
+    motion: Option<Motion>,
+    motion_at: Option<Instant>,
     radio: Option<RadioLink>,
     radio_at: Option<Instant>,
     radio_channels: Option<(RadioChannels, Instant)>,
@@ -511,6 +514,7 @@ struct Inner {
     events: VecDeque<EventEntry>,
     logger: Recorder,
     runs: RunLog,
+    motion_log: MotionLog,
     telemetry_every: u32,
     telemetry_frames: u64,
     journal_last_at: Option<Instant>,
@@ -529,6 +533,7 @@ struct Inner {
 }
 
 impl Inner {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         device: String,
         lidar: LidarStatus,
@@ -536,6 +541,7 @@ impl Inner {
         now: Instant,
         logger: Recorder,
         runs: RunLog,
+        motion_log: MotionLog,
         camera: Arc<Camera>,
     ) -> Self {
         let mut inner = Self {
@@ -544,6 +550,8 @@ impl Inner {
             telemetry_at: None,
             detail: None,
             detail_at: None,
+            motion: None,
+            motion_at: None,
             radio: None,
             radio_at: None,
             radio_channels: None,
@@ -581,6 +589,7 @@ impl Inner {
             telemetry_every: logger.telemetry_every().max(1),
             logger,
             runs,
+            motion_log,
             telemetry_frames: 0,
             journal_last_at: None,
             fault_window_started: None,
@@ -605,6 +614,8 @@ impl Inner {
             self.uptime_ms(now),
             format!("{level}: {text}"),
         ));
+        self.motion_log
+            .record_event(self.uptime_ms(now), level, &text);
         if self.events.len() == EVENT_CAPACITY {
             let _ = self.events.pop_front();
         }
@@ -1482,6 +1493,28 @@ impl Inner {
         self.tof_at = Some(now);
     }
 
+    fn update_motion(&mut self, now: Instant, motion: Motion) {
+        self.motion = Some(motion);
+        self.motion_at = Some(now);
+        let lidar = self.lidar_ref(now);
+        self.motion_log
+            .record_motion(self.uptime_ms(now), motion, lidar);
+    }
+
+    fn lidar_ref(&self, now: Instant) -> Option<LidarRef> {
+        let scan = self.lidar.scan.as_ref()?;
+        let at = self.lidar.scan_at?;
+        let age_ms = now.saturating_duration_since(at).as_millis() as u64;
+        Some(LidarRef {
+            stamp_ms: scan.stamp_ms,
+            age_ms,
+            stale: !self.lidar.enabled || age_ms > LIDAR_SCAN_STALE_MS,
+            points: scan.points,
+            coverage: scan.coverage(),
+            front_clearance_mm: front_clearance_mm(scan),
+        })
+    }
+
     fn update_home(&mut self, now: Instant, home: HomeStatus) {
         let changed = self.home.map(|old| (old.phase, old.reject, old.trim_deg))
             != Some((home.phase, home.reject, home.trim_deg));
@@ -1669,6 +1702,19 @@ impl Inner {
                     .map(|at| now.saturating_duration_since(at).as_millis() as u64)
                     .unwrap_or(0),
         });
+        let motion = self.motion.map(|motion| {
+            let age_ms = self
+                .motion_at
+                .map(|at| now.saturating_duration_since(at).as_millis() as u64)
+                .unwrap_or(u64::MAX);
+            MotionInfo {
+                age_ms,
+                stale: age_ms > COMMAND_TIMEOUT_MS.round() as u64,
+                state_name: motion.state_name(),
+                profile_name: motion.profile_name(),
+                motion,
+            }
+        });
         let home_base = self.home_base;
         let home = self.home.map(|home| HomeInfo {
             phase: home.phase,
@@ -1707,6 +1753,7 @@ impl Inner {
             },
             telemetry,
             detail: self.detail,
+            motion,
             radio,
             radio_channels,
             imu_calibration,
@@ -1733,6 +1780,7 @@ impl Inner {
                 scan_stamp_ms: self.navigation.scan_stamp_ms,
             },
             recording: self.runs.info(),
+            motion_recording: self.motion_log.info(),
             home,
             sleep: SleepInfo {
                 requested: self.sleep_requested_at.is_some(),
@@ -1828,6 +1876,8 @@ pub struct MissionState {
     pub logs: Recorder,
     /// Offline run recording; `send` is a no-op unless `[recording] enabled`.
     pub runs: RunLog,
+    /// Runtime-toggled 50 Hz motion recorder, independent of the startup run.
+    pub motion_log: MotionLog,
     /// Rasterised map published once by the navigation task. Kept outside the
     /// state lock because the snapshot is polled and the bitmap is fetched on
     /// demand.
@@ -1868,6 +1918,7 @@ pub struct ServiceOptions {
     pub swd: SwdConfig,
     pub gauge: GaugeConfig,
     pub recording: RecordingConfig,
+    pub motion_recording: MotionRecordingConfig,
 }
 
 impl ServiceOptions {
@@ -1886,6 +1937,7 @@ impl ServiceOptions {
             swd: SwdConfig::default(),
             gauge: GaugeConfig::default(),
             recording: RecordingConfig::default(),
+            motion_recording: MotionRecordingConfig::default(),
         }
     }
 }
@@ -1904,6 +1956,7 @@ impl MissionState {
             swd,
             gauge,
             recording,
+            motion_recording,
         } = options;
         // Logging is diagnostic, never a reason to keep the robot offline. A
         // read-only or missing directory downgrades to the in-memory tail only.
@@ -1913,6 +1966,7 @@ impl MissionState {
         );
         let lidar = LidarStatus::new(lidar.device, lidar.enabled);
         let runs = RunLog::start(&recording);
+        let motion_log = MotionLog::new(motion_recording);
         let audio = if audio.enabled {
             Audio::start(&audio)
         } else {
@@ -1934,6 +1988,7 @@ impl MissionState {
                 started,
                 logger.clone(),
                 runs.clone(),
+                motion_log.clone(),
                 camera.clone(),
             )),
             started,
@@ -1941,6 +1996,7 @@ impl MissionState {
             nav_view: RwLock::new(None),
             logs: logger,
             runs,
+            motion_log,
             swd,
             gauge,
             audio,
@@ -2154,6 +2210,35 @@ impl MissionState {
         self.inner.write().await.update_tof(now, tof);
     }
 
+    pub async fn update_motion(&self, now: Instant, motion: Motion) {
+        self.inner.write().await.update_motion(now, motion);
+    }
+
+    pub fn motion_recording(&self) -> MotionRunInfo {
+        self.motion_log.info()
+    }
+
+    pub async fn start_motion_recording(&self) -> Result<MotionRunInfo, MotionStartError> {
+        self.motion_log.start().await?;
+        let now = Instant::now();
+        self.inner
+            .write()
+            .await
+            .record_event(now, "info", "motion recording started");
+        Ok(self.motion_log.info())
+    }
+
+    pub async fn stop_motion_recording(&self) -> bool {
+        if self.motion_log.info().active {
+            let now = Instant::now();
+            self.inner
+                .write()
+                .await
+                .record_event(now, "info", "motion recording stopped");
+        }
+        self.motion_log.stop().await
+    }
+
     /// Adds one chunk of a chunked 8×8 TOF frame; returns the complete frame
     /// once all five chunks of its frame id have arrived.
     pub async fn push_tof_chunk(&self, chunk: TofGridChunk) -> Option<TofFrame> {
@@ -2338,7 +2423,7 @@ fn random_token() -> String {
 
 /// Compiled `[control]` gains shared by the bench card and the tuned working
 /// point card, so both read the same robot.toml values.
-fn compiled_gains() -> BenchGains {
+pub(crate) fn compiled_gains() -> BenchGains {
     BenchGains {
         tilt_kp: BENCH_DEFAULT_TILT_KP,
         tilt_ki: BENCH_DEFAULT_TILT_KI,
@@ -2347,6 +2432,39 @@ fn compiled_gains() -> BenchGains {
         speed_ki: BENCH_DEFAULT_SPEED_KI,
         speed_kd: BENCH_DEFAULT_SPEED_KD,
     }
+}
+
+/// Latest 50 Hz Pico motion frame plus host freshness. Nested in the snapshot
+/// as `motion`; `stale` is true once the frame is older than the Pico command
+/// timeout, even when the Pico marked its own inputs fresh at send time.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionInfo {
+    pub age_ms: u64,
+    pub stale: bool,
+    pub state_name: &'static str,
+    pub profile_name: &'static str,
+    #[serde(flatten)]
+    pub motion: Motion,
+}
+
+/// Closest valid return inside the +/-30 degree forward sector.
+fn front_clearance_mm(scan: &Scan) -> Option<u16> {
+    let bins = scan.bins();
+    if bins == 0 {
+        return None;
+    }
+    let mut nearest: Option<u16> = None;
+    for (index, &range) in scan.ranges_mm.iter().enumerate() {
+        if range == 0 {
+            continue;
+        }
+        let angle = scan.bin_angle_deg(index);
+        if angle.min(360.0 - angle) <= 30.0 {
+            nearest = Some(nearest.map_or(range, |current: u16| current.min(range)));
+        }
+    }
+    nearest
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -2367,6 +2485,8 @@ pub struct Snapshot {
     pub odometry: OdometryInfo,
     pub navigation: NavigationInfo,
     pub recording: RunInfo,
+    pub motion_recording: MotionRunInfo,
+    pub motion: Option<MotionInfo>,
     pub home: Option<HomeInfo>,
     /// Sleep mode: the page's intent and the Pico's confirmed state.
     pub sleep: SleepInfo,
@@ -2671,6 +2791,7 @@ mod tests {
             now,
             Recorder::disabled(),
             RunLog::disabled(),
+            MotionLog::new(MotionRecordingConfig::default()),
             Camera::disabled(),
         );
         inner.link.open = true;
@@ -2761,6 +2882,7 @@ mod tests {
             now,
             logger.clone(),
             RunLog::disabled(),
+            MotionLog::new(MotionRecordingConfig::default()),
             Camera::disabled(),
         );
         inner.link.open = true;
@@ -2823,6 +2945,7 @@ mod tests {
             now,
             Recorder::disabled(),
             RunLog::disabled(),
+            MotionLog::new(MotionRecordingConfig::default()),
             Camera::disabled(),
         );
 
@@ -2848,6 +2971,7 @@ mod tests {
             now,
             Recorder::disabled(),
             RunLog::disabled(),
+            MotionLog::new(MotionRecordingConfig::default()),
             Camera::disabled(),
         );
         inner.link.open = true;
@@ -3026,6 +3150,7 @@ mod tests {
             now,
             Recorder::disabled(),
             RunLog::disabled(),
+            MotionLog::new(MotionRecordingConfig::default()),
             Camera::disabled(),
         );
         inner.link.open = true;
@@ -3496,6 +3621,105 @@ mod tests {
             inner.take_bench_motor_command(now),
             Some(BenchMotorCommand::Off)
         );
+    }
+
+    #[test]
+    fn forward_clearance_ignores_side_returns_and_zeros() {
+        let mut scan = Scan {
+            ranges_mm: vec![1200, 800, 100, 0, 0, 0, 0, 0, 0, 0, 200, 500],
+            intensities: vec![0; 12],
+            stamp_ms: 7,
+            lidar_timestamp_ms: 0,
+            frames: 1,
+            points: 6,
+        };
+        assert_eq!(front_clearance_mm(&scan), Some(500));
+        scan.ranges_mm.fill(0);
+        assert_eq!(front_clearance_mm(&scan), None);
+    }
+
+    fn motion_frame() -> Motion {
+        let mut payload = [0u8; crate::protocol::MOTION_PAYLOAD_LEN];
+        payload[0] = crate::protocol::MOTION_IMU_PRESENT
+            | crate::protocol::MOTION_IMU_FRESH
+            | crate::protocol::MOTION_HOLD_ACTIVE;
+        payload[1] = State::Balance.tag();
+        payload[3] = crate::protocol::PROFILE_SPEED_CASCADE;
+        payload[4..6].copy_from_slice(&125i16.to_le_bytes());
+        payload[24..26].copy_from_slice(&crate::protocol::MOTION_TOF_NONE.to_le_bytes());
+        crate::protocol::decode_motion(&payload).unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_motion_recorder_records_frames_events_and_lidar_refs() {
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "state-motion-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            motion_recording: MotionRecordingConfig {
+                directory: directory.display().to_string(),
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let now = Instant::now();
+        let info = state.start_motion_recording().await.unwrap();
+        assert!(info.active);
+        state
+            .lidar_update(
+                now,
+                ParserStats::default(),
+                ScanStats::default(),
+                10,
+                Some(Scan {
+                    ranges_mm: vec![1200, 800, 100, 0, 0, 0, 0, 0, 0, 0, 200, 500],
+                    intensities: vec![0; 12],
+                    stamp_ms: 42,
+                    lidar_timestamp_ms: 0,
+                    frames: 1,
+                    points: 6,
+                }),
+            )
+            .await;
+        state.update_motion(now, motion_frame()).await;
+        let snapshot = state.snapshot(now).await;
+        let motion = snapshot.motion.expect("motion snapshot");
+        assert_eq!(motion.motion.pitch_deg, 1.25);
+        assert_eq!(motion.state_name, "BALANCE");
+        assert!(!motion.stale);
+        assert!(snapshot.motion_recording.active);
+        assert!(state.stop_motion_recording().await);
+        let info = state.motion_recording();
+        assert!(!info.active);
+        let content = std::fs::read_to_string(info.path.expect("run path")).expect("run file");
+        let mut lines = content.lines();
+        let meta: serde_json::Value = serde_json::from_str(lines.next().unwrap()).unwrap();
+        assert_eq!(meta["kind"], "meta");
+        assert_eq!(meta["profileName"], "speed_cascade");
+        assert!(content.contains("motion recording started"), "{content}");
+        let motion_line = content
+            .lines()
+            .find(|line| line.contains("\"kind\":\"motion\""))
+            .expect("motion line");
+        let motion: serde_json::Value = serde_json::from_str(motion_line).unwrap();
+        assert_eq!(motion["pitchDeg"], 1.25);
+        assert_eq!(motion["lidar"]["frontClearanceMm"], 500);
+        assert_eq!(motion["lidar"]["stampMs"], 42);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 
     #[test]

@@ -22,6 +22,7 @@ moment the page or the link is lost.
 | `/opt/xbot` | Installed `README.md` and the Wi-Fi manager's saved uplink |
 | `/var/lib/xbot/logs` | Rotating JSONL archive, created by `StateDirectory=xbot` |
 | `/var/lib/xbot/maps` | Saved occupancy maps for `[navigation]` |
+| `/var/lib/xbot/motion-runs` | Bounded 50 Hz motion traces toggled from the web UI, pruned by the service |
 | `/var/lib/xbot/recordings` | Bounded microphone clips, camera snapshots, plus the noise log CSV and event clips, created and pruned by the service |
 | `/var/lib/xbot/tls` | Local CA, HTTPS leaf certificate and private keys, created on first start |
 | `/var/lib/xbot/ui-settings.json` | Shared ToF overlay switches, 180° flip and camera alignment, created on first change |

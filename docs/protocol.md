@@ -221,6 +221,7 @@ Message types:
 | `0x0E` | TOF_GRID | one 15-zone chunk of an 8×8 forward ToF frame with the gate decision and frame id (53 bytes), one chunk per 20 ms tick, full frame at 10 Hz |
 | `0x0F` | BENCH_MOTOR_CMD | open-loop bench motor request (5 bytes): op `0` off / `1` apply, throttle and steer `i16` little-endian -1000..1000; off requires the remaining bytes to be zero |
 | `0x10` | BENCH_TUNE_CMD | bench balance-gain override (25 bytes): op `0` off / `1` apply, then six `f32` little-endian gains `tilt_kp`, `tilt_ki`, `tilt_kd`, `speed_kp`, `speed_ki`, `speed_kd` in finitely bounded `0..=1`; off requires the remaining bytes to be zero |
+| `0x11` | MOTION | 50 Hz motion diagnostics: state, authority, active profile, IMU, mainboard feedback, ToF gate, applied setpoint, controller terms, hold offset and wheel/encoder state (53 bytes) |
 
 SETPOINT flags:
 
@@ -374,8 +375,8 @@ offset toward zero mean speed: the mean magnitude must exceed 2 rpm, each
 window applies at most 0.2° with a 0.01°/rpm-s gain, and the offset is bounded to
 ±3° relative to the captured home trim. A command, capture or stale feedback pauses
 the window while keeping the current offset; leaving `BALANCE` or changing the
-home trim resets the offset. It never changes the stored or captured home trim,
-and the offset is not exposed on the wire yet. This keeps the P-only speed loop
+home trim resets the offset. It never changes the stored or captured home trim;
+the active offset is reported in MOTION offset 42. This keeps the P-only speed loop
 from settling at a small zero-throttle creep without reintroducing a speed
 integral.
 
@@ -529,7 +530,63 @@ A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 A0 0F FF  A0 0F FF  A0 0F FF  A0 0F FF
 ```
 
-A host that does not know type `0x05` through `0x10` ignores it, so the frames
+MOTION payload (`0x11`), offsets relative to the payload start. It repeats at
+the 50 Hz telemetry cadence so a host can record a time-aligned trace of the
+balance loop without changing control behavior. `milli-command` is a normalized
+wheel command times 1000, where ±1000 is full scale. Fields owned by an absent
+sensor are encoded zero:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | flags: bit 0 IMU sample present, bit 1 mainboard feedback present, bit 2 IMU fresh, bit 3 feedback fresh, bit 4 ToF fresh, bit 5 ToF blocked, bit 6 zero-command hold active, bit 7 reserved and must be zero. IMU and feedback freshness use `[time] command_timeout_ms`; ToF freshness uses `[tof] stale_ms`. Fresh implies present, and blocked implies fresh |
+| 1 | 1 | state: the TELEMETRY state code (`0..7`) |
+| 2 | 1 | authority bits, same layout as TELEMETRY (`0x01` console, `0x02` radio, `0x04` mission) |
+| 3 | 1 | controller/profile id: `0` inactive, `1` compiled speed PID cascade; other values are reserved |
+| 4 | 2 | pitch, `i16`, degrees * 100 |
+| 6 | 2 | roll, `i16`, degrees * 100 |
+| 8 | 2 | pitch rate, `i16`, mrad/s |
+| 10 | 2 | roll rate, `i16`, mrad/s |
+| 12 | 2 | yaw rate, `i16`, mrad/s |
+| 14 | 2 | right wheel speed, `i16`, rpm |
+| 16 | 2 | left wheel speed, `i16`, rpm |
+| 18 | 2 | right motor current, `i16`, A * 100 |
+| 20 | 2 | left motor current, `i16`, A * 100 |
+| 22 | 2 | battery, `i16`, V * 100 |
+| 24 | 2 | ToF gate distance, `u16`, mm; `0xFFFF` when no masked zone is valid |
+| 26 | 2 | applied throttle at the controller, `i16`, normalized * 1000, `-1000..=1000` |
+| 28 | 2 | applied steer at the controller, `i16`, normalized * 1000, `-1000..=1000` |
+| 30 | 2 | reference tilt, `i16`, degrees * 100 |
+| 32 | 2 | angle-loop integral term, `i16`, milli-command |
+| 34 | 2 | common angle-loop output, `i16`, milli-command |
+| 36 | 2 | differential output, `i16`, milli-command |
+| 38 | 2 | applied left wheel command, `i16`, milli-command |
+| 40 | 2 | applied right wheel command, `i16`, milli-command |
+| 42 | 2 | equilibrium hold offset, `i16`, degrees * 100 |
+| 44 | 4 | right wheel position, `i32`, encoder counts |
+| 48 | 4 | left wheel position, `i32`, encoder counts |
+| 52 | 1 | mainboard status code, raw |
+
+Validation is strict: a reserved flag bit, fresh without present (IMU or
+feedback), blocked without fresh (ToF), an unknown state, authority bits outside
+`0x01|0x02|0x04`, a profile id other than `0` or `1`, throttle or steer outside
+`-1000..=1000`, hold active outside `BALANCE`, or non-zero IMU/feedback fields
+without their present flag are all invalid. Gate distance `0xFFFF` is the
+legitimate "no masked zone" sentinel, not a missing value. Golden vector:
+flags present/fresh for IMU and feedback plus ToF fresh and hold active (`0x5F`),
+state `BALANCE` (3), mission authority (4), profile 1, pitch 1.25°, roll -0.50°,
+pitch rate 120 mrad/s, roll rate -34 mrad/s, yaw rate 0, speeds 12 / -7 rpm,
+currents -250 / 400 centiA, battery 4200 centiV, ToF distance 1234 mm, applied
+throttle 1000 / steer -250, reference tilt 2.50°, angle integral 125, common
+-250, differential 100, left wheel -150, right wheel -350, hold offset -0.75°,
+positions -123456 / 654321 and status 3:
+
+```
+5F 03 04 01  7D 00 CE FF 78 00 DE FF 00 00  0C 00 F9 FF 06 FF 90 01 68 10  D2 04
+E8 03 06 FF  FA 00 7D 00 06 FF 64 00  6A FF A2 FE  B5 FF  C0 1D FE FF  F1 FB 09 00
+03
+```
+
+A host that does not know type `0x05` through `0x11` ignores it, so the frames
 are additive to the existing version 2 mission link.
 
 Losing authority is not a stop. When the last authority (console heartbeat,

@@ -264,12 +264,39 @@ the motors.
 
 ### 8.1 Recording and features
 
-Every motion run is recorded through the existing 50 Hz state recorder and the
-mission journal. Offline analysis derives per-run features: pitch and pitch
-rate, commanded and measured wheel speed, follower tracking error, estimated
-slip, ToF gate state, LiDAR clearance, pack voltage and current, profile
-identifier and fallbacks. The analysis output is a human-readable report and
-a machine-readable candidate set, never a direct firmware change.
+The Pico emits a 50 Hz `MOTION` (`0x11`) frame with the motion-relevant
+telemetry: state, authority, active profile, IMU attitude and rates, mainboard
+speed/current/voltage, ToF gate distance, applied setpoint, controller terms,
+hold offset and wheel positions (see [`protocol.md`](protocol.md)). `xbot-mission`
+decodes it into the snapshot and a runtime-toggled recorder in the web UI writes
+a bounded JSONL run under `[motion_recording] directory` (default
+`/var/lib/xbot/motion-runs`, one `motion-<created_ms>.jsonl` file per start).
+This archive is separate from the startup `[recording]` SLAM run and its `REC`
+chip. Starting or stopping it never arms, changes a setpoint or blocks the link:
+frames enter a bounded non-blocking queue, a slow card increments a visible drop
+counter, and stopping flushes and syncs the file. Each run stops at
+`max_file_mb` or `max_duration_s` and old files are pruned to `max_files`.
+
+A run begins with a `meta` record carrying the schema version, a hash of the
+`robot.toml` used to build the service, compiled gains, geometry (including
+missing `wheelbase_m`/`ticks_per_rev` as null), IMU mount, active profile,
+drive and wheel speed limits, ToF/LiDAR configuration. Each following `motion`
+record is one 50 Hz frame with the same camelCase field names as the snapshot
+and an optional LiDAR reference (scan age, coverage, point count and forward
+clearance); `event` records carry mission events with timestamps. Every line is
+versioned, the first record must be `meta`, and a crash-torn final line is
+ignored while a malformed complete line is an error.
+
+`xbot-metrics` is the offline extractor for these runs. It derives per-run
+features: frame timing, sensor freshness, authority/profile transitions with
+fallbacks, hold activity and offset, pitch/reference tracking error and rates,
+commanded versus measured wheel speed, estimated longitudinal slip, ToF gate
+blocked episodes, LiDAR clearance, pack voltage/current and event counts. Its
+output is a human-readable report and a machine-readable candidate set that
+lists the observed compiled profile with the evidence and explicit notes for
+missing geometry or disabled ToF. It never assigns surface labels, applies
+pass/fail thresholds, edits `robot.toml`, firmware or a recording, and its
+candidate set is evidence for offline comparison, never a firmware change.
 
 ### 8.2 Offline optimiser and simulator
 
@@ -387,8 +414,13 @@ These are tracked as D14–D18 in [`plan.md`](plan.md):
 
 ## 13. Status
 
-Design only apart from the reworked auto-home and bounded zero-command
-equilibrium hold subset in §4.4. No explicit `HOLD` mode, ramp limiter, soft
-ToF braking, profile schema, hold-offset telemetry or simulator extension
-exists; implementation of the rest starts with P1 and P2 in `plan.md` after the
-open decisions above are closed.
+P1 diagnostics are in place: the Pico emits the 50 Hz `MOTION` (`0x11`) frame
+and the mission service decodes it, exposes the latest frame and freshness in
+`/api/state`, and records runtime-toggled bounded JSONL runs from the web UI.
+`xbot-metrics` reads those runs and emits the feature report and candidate set
+from §8.1. The bounded zero-command equilibrium hold subset of §4.4 is also
+implemented. No explicit `HOLD` mode, ramp limiter, soft ToF braking, profile
+schema or longitudinal simulator extension exists yet; implementation continues
+with P2 and P3 in `plan.md` after the open decisions above are closed. Missing
+geometry and the disabled forward ToF stay visible as extractor notes rather
+than being inferred.

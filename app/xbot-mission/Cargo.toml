@@ -31,6 +31,8 @@ xbot-record = { path = "../xbot-record" }
 zune-jpeg = "0.5"
 
 [dev-dependencies]
+# The recorder's on-disk schema is checked by the extractor that reads it.
+xbot-metrics = { path = "../xbot-metrics" }
 # `start_paused` in the LiDAR retry test needs the controllable clock.
 tokio = { version = "1", features = ["test-util"] }
 # The HTTPS test drives a real rustls client against the local CA; versions

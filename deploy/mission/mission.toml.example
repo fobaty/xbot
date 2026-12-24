@@ -110,6 +110,21 @@ history_file = "/var/lib/xbot/gauge-history.csv"
 enabled = false
 directory = "/var/lib/xbot/runs"
 
+[motion_recording]
+# Runtime-toggled 50 Hz motion traces, separate from [recording]. The Settings
+# card starts and stops a new motion-<ms>.jsonl file while the robot moves; it
+# holds 50 Hz MOTION frames, mission events and LiDAR references for offline
+# xbot-metrics analysis. Each run stops at max_file_mb or max_duration_s and old
+# files are pruned to max_files. Frames go through a bounded non-blocking queue,
+# so a slow card increments the visible dropped counter instead of stalling the
+# link; recording never arms or changes control. Validate: directory is an
+# absolute path; max_file_mb 1..=4096; max_files 1..=1024; max_duration_s
+# 1..=86400.
+directory = "/var/lib/xbot/motion-runs"
+max_file_mb = 64
+max_files = 16
+max_duration_s = 600
+
 [navigation]
 # Waypoint navigation against a saved map. Off by default: mapping is a
 # separate pass, and the page refuses a goal until a map exists. Speeds and

@@ -70,6 +70,13 @@ wheel_radius_m = 0.0825
 # ticks_per_rev =
 # wheelbase_m =
 
+[imu]
+# BNO055 module axes relative to the chassis: X points to the rear, Y to the
+# right and Z up (docs/hardware.md). Recorded in motion-run metadata so an
+# offline analysis never mixes a rotated IMU mount with an older run. Change it
+# here when the module is remounted and rebuild both sides.
+mount = "X rear, Y right, Z up"
+
 [links]
 radio_baud = 420000
 # 460800 lost about 5 % of mission SETPOINT frames under load; 230400 halves

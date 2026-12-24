@@ -13,15 +13,15 @@ use tokio::time::MissedTickBehavior;
 use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
-    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION, TYPE_RADIO,
-    TYPE_RADIO_CHANNELS, TYPE_SLEEP, TYPE_TELEMETRY, TYPE_TOF, TYPE_TOF_GRID,
+    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION, TYPE_MOTION,
+    TYPE_RADIO, TYPE_RADIO_CHANNELS, TYPE_SLEEP, TYPE_TELEMETRY, TYPE_TOF, TYPE_TOF_GRID,
 };
 
 use crate::protocol::{
-    decode_detail, decode_home, decode_home_base, decode_imu_calibration, decode_radio,
-    decode_radio_channels, decode_sleep, decode_telemetry, decode_tof, decode_tof_grid_chunk,
-    encode_bench_motor_command, encode_bench_tune_command, encode_home_command, encode_setpoint,
-    encode_sleep_command,
+    decode_detail, decode_home, decode_home_base, decode_imu_calibration, decode_motion,
+    decode_radio, decode_radio_channels, decode_sleep, decode_telemetry, decode_tof,
+    decode_tof_grid_chunk, encode_bench_motor_command, encode_bench_tune_command,
+    encode_home_command, encode_setpoint, encode_sleep_command,
 };
 use crate::state::{MissionState, MISSION_BAUD, MISSION_CONTROL_PERIOD_MS};
 
@@ -224,6 +224,24 @@ async fn process_frame(frame: &[u8], state: &MissionState) {
                 state.crc_error().await;
             }
         },
+        Ok(decoded) if decoded.header.kind == TYPE_MOTION => match decode_motion(decoded.payload) {
+            Ok(motion) => {
+                let now = Instant::now();
+                state.frame_received(now).await;
+                state.update_motion(now, motion).await;
+            }
+            Err(error) => {
+                if error == CoreError::InvalidLength {
+                    state
+                        .link_error(
+                            Instant::now(),
+                            "MOTION frame rejected: reflash the Pico with this build".to_owned(),
+                        )
+                        .await;
+                }
+                state.crc_error().await;
+            }
+        },
         Ok(decoded) if decoded.header.kind == TYPE_SLEEP => match decode_sleep(decoded.payload) {
             Ok(sleeping) => {
                 let now = Instant::now();
@@ -400,7 +418,7 @@ mod tests {
     use xbot_core::protocol::TYPE_HOME_CMD;
     use xbot_core::protocol::{
         encode_mission, MissionHeader, MISSION_VERSION, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION,
-        TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TOF_GRID,
+        TYPE_MOTION, TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TOF_GRID,
     };
 
     fn detail_payload() -> [u8; DETAIL_PAYLOAD_LEN] {
@@ -795,6 +813,78 @@ mod tests {
         assert_eq!(snapshot.link.crc_errors, 1);
         let text = snapshot.link.last_error.unwrap_or_default();
         assert!(text.contains("reflash the Pico"), "{text}");
+    }
+
+    fn motion_payload() -> [u8; crate::protocol::MOTION_PAYLOAD_LEN] {
+        let mut payload = [0u8; crate::protocol::MOTION_PAYLOAD_LEN];
+        payload[0] = crate::protocol::MOTION_IMU_PRESENT
+            | crate::protocol::MOTION_FEEDBACK_PRESENT
+            | crate::protocol::MOTION_IMU_FRESH
+            | crate::protocol::MOTION_FEEDBACK_FRESH
+            | crate::protocol::MOTION_HOLD_ACTIVE;
+        payload[1] = xbot_core::state::State::Balance.tag();
+        payload[2] = crate::protocol::AUTHORITY_MISSION;
+        payload[3] = crate::protocol::PROFILE_SPEED_CASCADE;
+        payload[4..6].copy_from_slice(&125i16.to_le_bytes());
+        payload[14..16].copy_from_slice(&12i16.to_le_bytes());
+        payload[24..26].copy_from_slice(&crate::protocol::MOTION_TOF_NONE.to_le_bytes());
+        payload
+    }
+
+    #[tokio::test]
+    async fn a_motion_frame_reaches_the_snapshot() {
+        let state = state();
+        let payload = motion_payload();
+        process_frame(&block(TYPE_MOTION, &payload), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        let info = snapshot.motion.expect("motion frame");
+        assert_eq!(info.motion.state_name(), "BALANCE");
+        assert_eq!(info.motion.profile_name(), "speed_cascade");
+        assert!(info.motion.imu_present && info.motion.imu_fresh);
+        assert!(info.motion.hold_active);
+        assert_eq!(info.motion.pitch_deg, 1.25);
+        assert_eq!(info.motion.speed_r_rpm, 12);
+        assert_eq!(info.motion.tof_distance_mm, None);
+        assert!(!info.stale);
+        assert_eq!(snapshot.link.frames, 1);
+        assert!(snapshot.telemetry.is_none());
+        assert!(snapshot.detail.is_none());
+
+        let later = Instant::now() + std::time::Duration::from_secs(1);
+        let stale = state.snapshot(later).await.motion.expect("motion frame");
+        assert!(stale.stale);
+    }
+
+    #[tokio::test]
+    async fn a_short_motion_frame_asks_for_a_reflash() {
+        let state = state();
+        let payload = motion_payload();
+        process_frame(
+            &block(
+                TYPE_MOTION,
+                &payload[..crate::protocol::MOTION_PAYLOAD_LEN - 1],
+            ),
+            &state,
+        )
+        .await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.motion.is_none());
+        assert_eq!(snapshot.link.crc_errors, 1);
+        let text = snapshot.link.last_error.unwrap_or_default();
+        assert!(text.contains("MOTION frame rejected"), "{text}");
+        assert!(text.contains("reflash the Pico"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn a_malformed_motion_frame_is_rejected() {
+        let state = state();
+        let mut payload = motion_payload();
+        payload[0] |= 0x80;
+        process_frame(&block(TYPE_MOTION, &payload), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.motion.is_none());
+        assert_eq!(snapshot.link.crc_errors, 1);
+        assert!(snapshot.link.last_error.is_none());
     }
 
     #[tokio::test]
