@@ -318,9 +318,10 @@ replacement is bought later for 50 A headroom, use a 1.5 mΩ FL-2 50A/75mV or a
 ### Raspberry Pi USB — LiDAR
 
 The 360° LiDAR hangs on the Pi micro-USB **OTG data port**, not the `PWR IN`
-port, through the kit adapter (CP2102 + ESP8266, USB ID `10c4:ea60`). The adapter
-is the only connection; no Pi GPIO, UART or PWM is used, so the GPIO14/15 mission
-link stays untouched.
+port, through the kit adapter (CP2102 only, USB ID `10c4:ea60`). The adapter
+carries USB↔UART and VBUS only; no Pi GPIO, UART or PWM is used, so the GPIO14/15
+mission link stays untouched. The adapter does not drive the LiDAR PWM pin 2;
+the motor runs from internal speed control at 10 Hz while pin 2 is low.
 
 | Connection | Peer | Note |
 |---|---|---|
@@ -328,7 +329,7 @@ link stays untouched.
 | adapter USB VBUS | LiDAR P5V, pin 4 | 5.0 V buck rail through the 2 A branch fuse |
 | adapter UART RX | LiDAR TX, pin 1 | 3.3 V, one-way, 921 600 8N1, no flow control |
 | adapter GND | LiDAR GND, pin 3 | Same supply domain through the Pi USB port |
-| adapter ESP8266 | LiDAR PWM, pin 2 | Motor speed; rotation commands `"0"`/`"1"` over USB |
+| — | LiDAR PWM, pin 2 | Not driven by the adapter; external 3.3 V PWM needed for speed/stop control |
 
 Sensor-side pinout, protocol and driver: [`lidar.md`](lidar.md). The adapter's
 ground arrives through the same Pi USB port, so it does not add a second return
@@ -459,7 +460,9 @@ SWDIO and PA14 is SWCLK, and OpenOCD writes the BIN at `0x08000000`.
 - Pico, mainboard and mission computer share one star-point ground, with no USB
   ground loop.
 - The LiDAR uses the Pi USB OTG data port only; its 5 V comes from the fused buck
-  rail through the adapter's VBUS, never from the Pi 3V3 rail.
+  rail through the adapter's VBUS, never from the Pi 3V3 rail. The CP2102-only
+  adapter does not drive the PWM pin 2; the motor runs at internal 10 Hz unless
+  an external 3.3 V PWM source is wired to it.
 - The adapter enumerates as `10c4:ea60` and is bound to `/dev/xbot-lidar`; the
   mission link keeps GPIO14/GPIO15.
 - The WS2812B strip takes `VDD` from the fused 5.0 V branch through a silicon

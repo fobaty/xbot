@@ -27,13 +27,13 @@ use crate::state::{MissionState, LIDAR_BAUD};
 const READ_BUFFER: usize = 4096;
 /// Frames collected from one read, before they are folded into the builder.
 const FRAME_CAPACITY: usize = READ_BUFFER / xbot_lidar::FRAME_LEN + 1;
-/// Rotation on. The adapter's ESP8266 turns this byte into the motor PWM.
+/// Legacy rotation-on byte from the vendor adapter protocol. The assembled
+/// CP2102-only adapter does not wire this byte to the LiDAR PWM input.
 const ROTATION_START: &[u8] = b"1";
-/// Rotation off, sent on shutdown so a parked service also parks the motor.
+/// Legacy rotation-off byte sent on shutdown; inert on the CP2102 adapter.
 const ROTATION_STOP: &[u8] = b"0";
-/// Re-assert the rotation command. The ESP8266 shares the adapter supply and
-/// can brown out on its own; without this the port stays open while the motor
-/// stays stopped and every counter looks healthy.
+/// Re-assert the legacy rotation byte on the schedule the vendor protocol
+/// expects; the assembled adapter does not act on it.
 const ROTATION_REASSERT: Duration = Duration::from_secs(5);
 const REOPEN_MIN: Duration = Duration::from_millis(500);
 const REOPEN_MAX: Duration = Duration::from_secs(4);
@@ -596,8 +596,8 @@ mod tests {
         let count = commands.read(&mut command).await.unwrap();
         assert_eq!(&command[..count], b"1");
 
-        // The adapter's ESP8266 can brown out and stop the motor without
-        // dropping the port; the command must come back on its own.
+        // The legacy rotation byte must come back on its own while the port
+        // stays open.
         tokio::time::advance(ROTATION_REASSERT).await;
         let count = tokio::time::timeout(Duration::from_secs(1), commands.read(&mut command))
             .await

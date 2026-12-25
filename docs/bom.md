@@ -21,7 +21,7 @@ Ownership: part specifications live in `docs/hardware.md`; pins and cables in
 | 14 | Multimeter | 1 | Owned | Required for `docs/wiring.md` verification |
 | 15 | Raspberry Pi Zero 2 W mission computer | 1 | Owned | Web UI and arm-flagged setpoint heartbeat; on the 5.0 V buck rail; the Pico decides |
 | 16 | VL53L5CX-class 8×8 ToF module | 1 | Owned | Forward assist on I2C0; 3.3 V I/O, onboard 5-pin LDO |
-| 17 | LDROBOT STL-27L (D800) 360° LiDAR with CP2102/ESP8266 adapter | 1 | Owned | Pi USB OTG, `/dev/xbot-lidar`; 5 V through adapter VBUS; [`lidar.md`](lidar.md) |
+| 17 | LDROBOT STL-27L (D800) 360° LiDAR with CP2102 USB adapter | 1 | Owned | Pi USB OTG, `/dev/xbot-lidar`; 5 V through adapter VBUS; no motor control over USB; [`lidar.md`](lidar.md) |
 | 18 | Silicon diode (1N4007) | 1 | Owned | Drops the WS2812B `VDD` rail so 3.3 V GP6 data meets the pixel input threshold |
 | 19 | INMP441-class I2S MEMS microphone | 1 | Owned | Mono, 3.3 V, Pi GPIO18/19/20, card `xbotmic`; capture-only, noise log |
 | 20 | TI BQ34Z100-G1 battery gauge | 1 | Owned | I²C `0x55` on Raspberry Pi I2C1; 10s2p configuration, voltage/current calibrated and sealed; [`bq34z100.md`](bq34z100.md) |
