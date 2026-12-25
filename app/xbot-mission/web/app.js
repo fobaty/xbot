@@ -2645,6 +2645,14 @@ function renderControlLink(control) {
   }
 }
 
+function mainboardFeedbackFresh(detail, limits) {
+  return (
+    Boolean(detail) &&
+    detail.mainboardAgeMs != null &&
+    detail.mainboardAgeMs <= limits.commandTimeoutMs
+  );
+}
+
 function renderLinkChips(detail, detailFresh, limits) {
   // Pico ↔ mainboard. The Pico refuses an arm when feedback is older than the
   // command timeout, so the chip uses the same threshold instead of guessing.
@@ -2660,17 +2668,19 @@ function renderLinkChips(detail, detailFresh, limits) {
     ui.mbChip.textContent = "MOTOR --";
     ui.mbChip.className = "chip bad";
     ui.mbChip.title = "Pico ↔ motor mainboard: no feedback frame";
-  } else if (detail.statusCode !== 0) {
-    ui.mbChip.textContent = "MOTOR FAULT";
-    ui.mbChip.className = "chip bad";
-    ui.mbChip.title =
-      `motor board reports ${detail.mainboardStatus || `code ${detail.statusCode}`}`;
-  } else if (detail.mainboardAgeMs <= limits.commandTimeoutMs) {
-    // Same shape as the HUB chip: a healthy link shows its feedback age
-    // instead of a bare OK, so a slowing mainboard is visible before it trips.
-    ui.mbChip.textContent = `MOTOR ${detail.mainboardAgeMs} ms`;
-    ui.mbChip.className = "chip ok";
-    ui.mbChip.title = `motor feedback ${detail.mainboardAgeMs} ms old; limit ${limits.commandTimeoutMs} ms`;
+  } else if (mainboardFeedbackFresh(detail, limits)) {
+    if (detail.statusCode !== 0) {
+      ui.mbChip.textContent = "MOTOR FAULT";
+      ui.mbChip.className = "chip bad";
+      ui.mbChip.title =
+        `motor board reports ${detail.mainboardStatus || `code ${detail.statusCode}`}`;
+    } else {
+      // Same shape as the HUB chip: a healthy link shows its feedback age
+      // instead of a bare OK, so a slowing mainboard is visible before it trips.
+      ui.mbChip.textContent = `MOTOR ${detail.mainboardAgeMs} ms`;
+      ui.mbChip.className = "chip ok";
+      ui.mbChip.title = `motor feedback ${detail.mainboardAgeMs} ms old; limit ${limits.commandTimeoutMs} ms`;
+    }
   } else {
     ui.mbChip.textContent = "MOTOR LATE";
     ui.mbChip.className = "chip warn";
@@ -2825,18 +2835,13 @@ function renderMainboard(detail, telemetry, limits, fresh, odometry) {
 
   const label = detail.mainboardStatus;
   const age = detail.mainboardAgeMs;
-  const linked = age != null && age <= limits.commandTimeoutMs;
+  const linked = mainboardFeedbackFresh(detail, limits);
   const sentence =
     detail.statusCode === 0
       ? "No fault reported by the mainboard."
       : `Mainboard reports ${label || `code ${detail.statusCode}`}: ` +
         `${label ? MAINBOARD_HINTS[label] : "unrecognised status code"}.`;
-  if (detail.statusCode !== 0) {
-    ui.mbState.textContent = label ? label.toUpperCase() : `CODE ${detail.statusCode}`;
-    ui.mbState.className = "badge bad";
-    ui.mbStatus.textContent = fresh ? sentence : `${sentence} DETAIL is stale.`;
-    ui.mbStatus.className = "small bad-text";
-  } else if (!fresh) {
+  if (!fresh) {
     ui.mbState.textContent = "STALE";
     ui.mbState.className = "badge";
     ui.mbStatus.textContent = "No fresh DETAIL frame; showing the last one received.";
@@ -2855,6 +2860,11 @@ function renderMainboard(detail, telemetry, limits, fresh, odometry) {
     ui.mbState.className = "badge bad";
     ui.mbStatus.textContent =
       `Last mainboard feedback is ${age} ms old; limit ${limits.commandTimeoutMs} ms.`;
+    ui.mbStatus.className = "small bad-text";
+  } else if (detail.statusCode !== 0) {
+    ui.mbState.textContent = label ? label.toUpperCase() : `CODE ${detail.statusCode}`;
+    ui.mbState.className = "badge bad";
+    ui.mbStatus.textContent = sentence;
     ui.mbStatus.className = "small bad-text";
   } else {
     ui.mbState.textContent = "OK";
@@ -3093,7 +3103,11 @@ function alertReason() {
   const fresh =
     detail &&
     snapshot.detailAgeMs + snapshotDrift() <= snapshot.limits.telemetryTimeoutMs * 2;
-  if (fresh && detail.statusCode !== 0) {
+  if (
+    fresh &&
+    mainboardFeedbackFresh(detail, snapshot.limits) &&
+    detail.statusCode !== 0
+  ) {
     const label = detail.mainboardStatus || `code ${detail.statusCode}`;
     return { level: "error", text: `Mainboard: ${label}`, at: null };
   }

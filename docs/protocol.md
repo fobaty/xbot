@@ -270,8 +270,8 @@ than trust the zero:
 | 22 | 2 | right motor current, `i16`, A * 100 |
 | 24 | 2 | left motor current, `i16`, A * 100 |
 | 26 | 2 | mainboard temperature, `i16`, degrees C * 10 |
-| 28 | 1 | mainboard status code, raw |
-| 29 | 1 | charging flag, 0 or 1 |
+| 28 | 1 | mainboard status code, raw; zero while feedback is stale |
+| 29 | 1 | charging flag, 0 or 1; zero while feedback is stale |
 | 30 | 1 | last fault index, `0xFF` when none; order is `imu_timeout`, `mainboard_link_lost`, `tilt_cutoff`, `watchdog_bite`, `battery_critical`, `radio_failsafe`, reserved, `crc_failure`; index 6 and values above 7 are reserved and decode as no fault |
 | 31 | 4 | `imu_timeout` counter total, `u32`, cumulative since boot |
 | 35 | 4 | `mainboard_link_lost` counter total, `u32`, cumulative since boot |
@@ -564,7 +564,7 @@ sensor are encoded zero:
 | 42 | 2 | equilibrium hold offset, `i16`, degrees * 100 |
 | 44 | 4 | right wheel position, `i32`, encoder counts |
 | 48 | 4 | left wheel position, `i32`, encoder counts |
-| 52 | 1 | mainboard status code, raw |
+| 52 | 1 | mainboard status code, raw; zero while feedback is stale |
 
 Validation is strict: a reserved flag bit, fresh without present (IMU or
 feedback), blocked without fresh (ToF), an unknown state, authority bits outside

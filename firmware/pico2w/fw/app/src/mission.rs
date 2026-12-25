@@ -254,6 +254,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
         Timer::after(period).await;
         // Telemetry is independent of setpoint freshness: the web page must be
         // able to show state and arm rejection before it sends its first frame.
+        let command_timeout_ms = config.timing.command_timeout_ms as u32;
         let (
             snapshot,
             detail,
@@ -268,6 +269,11 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             let runtime = RUNTIME.lock().await;
             let imu = runtime.last_imu;
             let feedback = runtime.last_feedback;
+            // A stale frame still supplies ages and diagnostic readings, but
+            // its status byte must not keep reporting a fault after the STM32
+            // has stopped talking.
+            let feedback_fresh =
+                feedback.is_some() && runtime.mainboard_age_ms() <= command_timeout_ms;
             let pitch = imu
                 .and_then(|sample| radians_to_degrees(sample.pitch_rad).ok())
                 .unwrap_or(0.0);
@@ -305,8 +311,16 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 current_r_centi_a: feedback.map_or(0, |frame| frame.current_r_centi_a),
                 current_l_centi_a: feedback.map_or(0, |frame| frame.current_l_centi_a),
                 board_temp_deci_c: feedback.map_or(0, |frame| frame.board_temp_deci_c),
-                status_code: feedback.map_or(0, |frame| frame.status_code),
-                charging: feedback.map_or(0, |frame| frame.charging),
+                status_code: if feedback_fresh {
+                    feedback.map_or(0, |frame| frame.status_code)
+                } else {
+                    0
+                },
+                charging: if feedback_fresh {
+                    feedback.map_or(0, |frame| frame.charging)
+                } else {
+                    0
+                },
                 // The host needs the reason behind a `FAULT` state; the total
                 // counter alone says something happened but not what.
                 last_fault: runtime
@@ -320,7 +334,6 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 crc_failure: runtime.faults.counters.crc_failure,
                 radio_failsafe: runtime.faults.counters.radio_failsafe,
             };
-            let command_timeout_ms = config.timing.command_timeout_ms as u32;
             let diagnostics = runtime.controller_diagnostics;
             let motion = MotionSnapshot {
                 state: runtime.state.tag(),
@@ -329,8 +342,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 imu_present: imu.is_some(),
                 imu_fresh: imu.is_some() && runtime.imu_age_ms() <= command_timeout_ms,
                 feedback_present: feedback.is_some(),
-                feedback_fresh: feedback.is_some()
-                    && runtime.mainboard_age_ms() <= command_timeout_ms,
+                feedback_fresh,
                 tof_fresh: runtime.tof_fresh(config.tof.gate.stale_ms),
                 tof_blocked: runtime.tof_blocked,
                 hold_active: runtime.hold_active,
@@ -356,7 +368,11 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 hold_offset_deg: runtime.hold_offset_deg,
                 pos_r: feedback.map_or(0, |frame| frame.pos_r),
                 pos_l: feedback.map_or(0, |frame| frame.pos_l),
-                status_code: feedback.map_or(0, |frame| frame.status_code),
+                status_code: if feedback_fresh {
+                    feedback.map_or(0, |frame| frame.status_code)
+                } else {
+                    0
+                },
             };
             let radio = RadioSnapshot {
                 present: runtime.radio_link.is_some(),
