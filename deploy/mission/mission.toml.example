@@ -145,6 +145,18 @@ max_duration_s = 600
 enabled = false
 map = "/var/lib/xbot/maps/room.map"
 
+[mapping]
+# Temporary live bench mapping for an uncalibrated test rig with only the
+# LiDAR connected. Off by default: this preview never feeds the navigator, and
+# the robot mapping path stays a recorded run replayed by xbot-map with wheel
+# odometry. mode = "handheld" matches consecutive revolutions; "stationary"
+# integrates every revolution at the start pose. The grid must contain (0, 0).
+enabled = false
+mode = "handheld"
+origin_m = [-6.0, -6.0]
+cells = [240, 240]
+resolution_m = 0.05
+
 [logging]
 # JSONL archive of telemetry, service events and the unified 1 Hz journal
 # sample (mode, sensors, fresh gauge reading and integrated energy). The service

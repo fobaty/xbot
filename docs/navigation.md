@@ -261,8 +261,16 @@ checks. Clicking the canvas fills the goal fields and posts the cell centre
 under the cursor; the text fields remain for an exact value.
 
 Mapping stays a separate pass: the service records the run, `xbot-map` turns
-that file into a map, and the robot only ever loads the result. There is no
-live mapping mode, so the reference cannot move under a plan.
+that file into a map, and the robot only ever loads the result. The navigation
+reference never moves under a plan. A separate opt-in bench mode,
+`mission.toml [mapping] enabled = true`, builds a live preview for an
+uncalibrated test rig with only the LiDAR: the task folds the newest revolution
+into a fixed-size map, publishes it on `GET /api/mapping/map` when the revision
+moves, and the Live map card draws it with the current pose marker. It never
+reads or writes the navigator, the saved map or control. `mode = "stationary"`
+integrates every revolution at `(0, 0, 0)`; `mode = "handheld"` reuses the same
+consecutive-scan matcher as `xbot-map --handheld` and skips weak or partial
+scans.
 
 ### Mapping pass
 
@@ -278,13 +286,43 @@ cargo run -p xbot-map --release -- run.jsonl room.map \
     --origin -10 -10 --cells 400 400 --resolution 0.05 --start 0 0 0
 ```
 
-The tool refuses a run whose meta line has no complete wheel geometry, a scan
-whose bin count disagrees with the meta line, and a file without complete
-scans. The encoded map is decoded before it replaces the output, so a map that
-cannot be read back never reaches the robot. `--origin`, `--cells` and
-`--resolution` bound the grid; beams that leave it are counted and reported so
-a cut-off map is visible, not silent. `--start` places the recording's first
-pose, with yaw in degrees.
+Two bench modes cover a rig without calibrated wheel geometry. `--handheld`
+matches consecutive revolutions by scan matching, ignoring recorded odometry,
+and skips a scan whose match lacks support. `--stationary` integrates every
+revolution at the `--start` pose for a single-point scan of a fixed position.
+Both need no wheel geometry in the meta line and are meant for the
+uncalibrated test Pi; the default wheel replay remains the robot path.
+
+The same two policies are available live in `xbot-mission` behind
+`mission.toml [mapping]` for a bench session that cannot wait for a recording.
+The task integrates the newest revolution as it arrives, counts skipped scans
+and out-of-grid beams, and publishes a preview bitmap at most four times a
+second. Its occupancy thresholds are tuned for the bench preview rather than
+the saved map: one return marks a cell occupied and clean passes clear it after
+a short trail, so an object or moving body crossing the beams stays visible
+between page refreshes. The saved map still uses the production thresholds.
+
+The preview also highlights moving returns. Endpoint cells that have not yet
+been hit on `PERSISTENT_HITS` scans are clustered in 8-connected groups; a
+cluster of at least four cells is tracked by nearest centroid, and its
+velocity is measured over a half-second window. Cells of a track moving faster
+than 0.12 m/s are painted orange and an arrow at the centroid points along the
+velocity, so a walking person or a carried object stands out from the white
+static walls. A body that stops long enough accumulates hits and becomes part
+of the static map; noise specks below the cluster size are ignored. The live
+map endpoint serves the moving mask (`motion`) and arrows beside the map
+bitmap, and the card's legend names them. The grid comes from `origin_m`, `cells` and `resolution_m` in that
+section and must contain the start pose; the card refreshes the bitmap at most
+once a second and only when `view_revision` changed. The live map is a bench
+aid and is never loaded by `[navigation]`.
+
+In the default wheel mode the tool refuses a run whose meta line has no
+complete wheel geometry, a scan whose bin count disagrees with the meta line,
+and a file without complete scans. The encoded map is decoded before it
+replaces the output, so a map that cannot be read back never reaches the robot.
+`--origin`, `--cells` and `--resolution` bound the grid; beams that leave it
+are counted and reported so a cut-off map is visible, not silent. `--start`
+places the recording's first pose, with yaw in degrees.
 
 The same command answers the question before the wheels move. `--goal X Y`
 plans from the pose the run ended at through the finished map, with the
@@ -347,10 +385,17 @@ a deliberate later change, not a tuning knob.
 - `xbot-map` replays a recording into a map with the service's odometry policy.
   The tests cover a straight step, a gyro turn, a rejected long gap, a scan
   integrated at the replayed pose rather than the origin, a wrong bin count, an
-  uncalibrated or unusable meta line, ignored health/event lines and a full
-  revolution that marks a ring of walls occupied while the centre stays free.
-  A synthetic run through the binary wrote and re-read an 80 × 80 map with the
-  expected counts.
+  uncalibrated or unusable meta line, ignored health/event lines, a full
+  revolution that marks a ring of walls occupied while the centre stays free,
+  and the two bench modes: handheld matching advances without wheel geometry
+  and ignores odometry, stationary mode keeps every scan at the start pose, and
+  handheld mode skips a scan with too few returns or a partial first
+  revolution. A synthetic run through the binary wrote and re-read an 80 × 80
+  map with the expected counts.
+  The live bench mapper shares that matcher: stationary mode integrates every
+  revolution at the start pose, handheld mode skips a weak scan and advances on
+  a match, and the task publishes a view and counters through the service
+  state.
 - The mission wiring is tested through the service state: a navigation setpoint
   needs an engaged goal and a live arm lease, a manual tick is refused while
   navigation owns the wheels, navigation stops cleanly, and a disabled section
@@ -395,9 +440,10 @@ a deliberate later change, not a tuning knob.
   figure is still pending: run the same example there.
 - The mission service integrates DETAIL into a pose with the same model. Until
   `[geometry] ticks_per_rev` and `wheelbase_m` are measured the pose reports
-  `calibrated: false` and stays at the origin; the raw wheel positions are still
-  recorded. The matcher is not wired into the service yet, because an
-  uncalibrated odometry prior cannot place a keyframe.
+  `calibrated: false` and stays at the origin; the raw wheel positions are
+  still recorded as `odom` lines for a replay on a calibrated build. The
+  matcher is not wired into the service yet, because an uncalibrated odometry
+  prior cannot place a keyframe.
 - `[recording] enabled = true` writes one file per service start: `meta` first,
   then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
   once per second and `event` on every operator-visible transition. A full queue

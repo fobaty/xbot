@@ -97,6 +97,56 @@ impl MapView {
     }
 }
 
+/// Arrow for a moving cluster, in floor metres and metres per second.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionArrow {
+    pub x_m: f64,
+    pub y_m: f64,
+    pub vx_mps: f64,
+    pub vy_mps: f64,
+}
+
+/// Live bench preview: the map plus the moving-return overlay. The overlay is
+/// one character per map pixel (`1` moving, `0` static) and is aligned with
+/// `map.pixels`, so the page can paint both from one response.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LiveMapView {
+    #[serde(flatten)]
+    pub map: MapView,
+    pub motion: String,
+    pub arrows: Vec<MotionArrow>,
+}
+
+impl LiveMapView {
+    pub fn build(
+        map: &OccupancyMap,
+        motion_cells: &[(usize, usize)],
+        arrows: Vec<MotionArrow>,
+    ) -> Self {
+        let map_view = MapView::build(map);
+        let spec = map.spec();
+        let width = map_view.width;
+        let height = map_view.height;
+        let scale = map_view.scale;
+        let mut motion = vec![b'0'; width * height];
+        for &(cell_x, cell_y) in motion_cells {
+            if cell_x >= spec.width() || cell_y >= spec.height() {
+                continue;
+            }
+            let px = cell_x / scale;
+            let py = cell_y / scale;
+            motion[py * width + px] = b'1';
+        }
+        Self {
+            map: map_view,
+            motion: String::from_utf8(motion).expect("ASCII motion mask"),
+            arrows,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

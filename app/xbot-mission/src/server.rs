@@ -103,6 +103,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/nav/goal", post(nav_goal))
         .route("/api/nav/stop", post(nav_stop))
         .route("/api/nav/map", get(nav_map))
+        .route("/api/mapping/map", get(mapping_map))
         .route("/api/network", get(network_snapshot))
         .route("/api/swd", get(swd_snapshot))
         .route("/api/gauge", get(gauge_snapshot))
@@ -1907,6 +1908,18 @@ async fn nav_map(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> 
     match state.navigation_view().await {
         Some(view) => Json(view).into_response(),
         None => api_error(StatusCode::NOT_FOUND, "no map loaded"),
+    }
+}
+
+/// The live bench map as a downsampled bitmap. The page refetches it when the
+/// snapshot revision moves, so the response describes a preview, not a file.
+async fn mapping_map(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.mapping_view().await {
+        Some(view) => Json(view).into_response(),
+        None => api_error(StatusCode::NOT_FOUND, "no map yet"),
     }
 }
 

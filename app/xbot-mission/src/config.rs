@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
+use xbot_nav_core::{GridSpec, Point};
 
 /// Minimum password length accepted by the service. The installer generates a
 /// longer random value; this guard only prevents an accidental empty login.
@@ -38,6 +39,8 @@ pub struct Config {
     pub motion_recording: MotionRecordingConfig,
     #[serde(default)]
     pub navigation: NavigationConfig,
+    #[serde(default)]
+    pub mapping: MappingConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -392,6 +395,67 @@ impl Default for NavigationConfig {
     }
 }
 
+/// Live bench mapping of the newest LiDAR revolutions. Off by default: this is
+/// an uncalibrated test-rig aid, while the robot mapping path stays the
+/// recorded run replayed through `xbot-map` with wheel odometry.
+#[derive(Clone, Debug, Deserialize)]
+pub struct MappingConfig {
+    #[serde(default)]
+    pub enabled: bool,
+    #[serde(default)]
+    pub mode: MappingMode,
+    #[serde(default = "default_mapping_origin_m")]
+    pub origin_m: [f64; 2],
+    #[serde(default = "default_mapping_cells")]
+    pub cells: [usize; 2],
+    #[serde(default = "default_mapping_resolution_m")]
+    pub resolution_m: f64,
+}
+
+/// How the live bench mapper places a revolution without wheel odometry.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum MappingMode {
+    /// Match consecutive revolutions by scan matching.
+    #[default]
+    Handheld,
+    /// Integrate every revolution at the start pose for a fixed point scan.
+    Stationary,
+}
+
+impl MappingMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Handheld => "handheld",
+            Self::Stationary => "stationary",
+        }
+    }
+}
+
+fn default_mapping_origin_m() -> [f64; 2] {
+    [-6.0, -6.0]
+}
+
+fn default_mapping_cells() -> [usize; 2] {
+    [240, 240]
+}
+
+fn default_mapping_resolution_m() -> f64 {
+    0.05
+}
+
+impl Default for MappingConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mode: MappingMode::Handheld,
+            origin_m: default_mapping_origin_m(),
+            cells: default_mapping_cells(),
+            resolution_m: default_mapping_resolution_m(),
+        }
+    }
+}
+
 /// Read-only SWD diagnostics for the Pico link. The device is the same SPI0
 /// node the deployment scripts flash on; the service only ever attaches.
 #[derive(Clone, Debug, Deserialize)]
@@ -642,6 +706,18 @@ impl Config {
         if self.navigation.enabled && self.navigation.map.trim().is_empty() {
             return Err("[navigation] map must not be empty while enabled".to_owned());
         }
+        if self.mapping.enabled {
+            let spec = GridSpec::new(
+                Point::new(self.mapping.origin_m[0], self.mapping.origin_m[1]),
+                self.mapping.resolution_m,
+                self.mapping.cells[0],
+                self.mapping.cells[1],
+            )
+            .map_err(|error| format!("[mapping] grid: {error}"))?;
+            if spec.index(Point::ORIGIN).is_none() {
+                return Err("[mapping] grid must contain the start pose (0, 0)".to_owned());
+            }
+        }
         Ok(())
     }
 
@@ -887,6 +963,47 @@ name = "XBOT bench"
         let text = format!("{}\n[navigation]\nenabled = true\nmap = \"  \"\n", sample());
         let error = Config::parse(&text).unwrap_err();
         assert!(error.contains("[navigation] map"), "{error}");
+    }
+
+    #[test]
+    fn mapping_is_off_until_the_bench_asks_for_it() {
+        let config = Config::parse(sample()).unwrap();
+        assert!(!config.mapping.enabled);
+        assert_eq!(config.mapping.mode, MappingMode::Handheld);
+        assert_eq!(config.mapping.origin_m, [-6.0, -6.0]);
+        assert_eq!(config.mapping.cells, [240, 240]);
+        assert_eq!(config.mapping.resolution_m, 0.05);
+
+        let text = format!(
+            "{}\n[mapping]\nenabled = true\nmode = \"stationary\"\n",
+            sample()
+        );
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.mapping.mode, MappingMode::Stationary);
+
+        let bad_mode = format!("{}\n[mapping]\nenabled = true\nmode = \"spin\"\n", sample());
+        assert!(Config::parse(&bad_mode).is_err());
+
+        let zero = format!(
+            "{}\n[mapping]\nenabled = true\ncells = [0, 240]\n",
+            sample()
+        );
+        let error = Config::parse(&zero).unwrap_err();
+        assert!(error.contains("[mapping]"), "{error}");
+
+        let outside = format!(
+            "{}\n[mapping]\nenabled = true\norigin_m = [1.0, 1.0]\n",
+            sample()
+        );
+        let error = Config::parse(&outside).unwrap_err();
+        assert!(error.contains("start pose"), "{error}");
+
+        let resolution = format!(
+            "{}\n[mapping]\nenabled = true\nresolution_m = 0.0\n",
+            sample()
+        );
+        let error = Config::parse(&resolution).unwrap_err();
+        assert!(error.contains("[mapping] grid"), "{error}");
     }
 
     #[test]

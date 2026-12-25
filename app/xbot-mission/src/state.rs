@@ -18,13 +18,13 @@ use xbot_lidar::{ParserStats, Scan, ScanStats};
 use xbot_nav_core::{Point, Pose};
 use xbot_record::Record;
 
-use crate::mapview::MapView;
+use crate::mapview::{LiveMapView, MapView};
 
 use crate::audio::Audio;
 use crate::camera::Camera;
 use crate::config::{
-    AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, MotionRecordingConfig,
-    NavigationConfig, RecordingConfig, SwdConfig,
+    AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, MappingConfig,
+    MotionRecordingConfig, NavigationConfig, RecordingConfig, SwdConfig,
 };
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
 use crate::gauge;
@@ -235,6 +235,27 @@ pub struct NavigationReport {
     pub steps: u64,
     pub holds: u64,
     pub scan_stamp_ms: Option<u64>,
+}
+
+/// What the live bench mapper last did, for the page.
+#[derive(Clone, Debug, Default)]
+pub struct MappingReport {
+    pub pose: Option<Pose>,
+    pub state: String,
+    pub scans: u64,
+    pub skipped_scans: u64,
+    pub rays: u64,
+    pub occupied_updates: u64,
+    pub free_updates: u64,
+    pub outside: u64,
+    pub occupied_cells: usize,
+    pub free_cells: usize,
+    pub moving_cells: usize,
+    pub moving_tracks: usize,
+    /// Bumped whenever a revolution was integrated into the map.
+    pub revision: u64,
+    /// Revision covered by the published map view.
+    pub view_revision: u64,
 }
 
 impl ControlState {
@@ -504,6 +525,9 @@ struct Inner {
     navigation: NavigationReport,
     navigation_enabled: bool,
     navigation_map: String,
+    mapping: MappingReport,
+    mapping_enabled: bool,
+    mapping_mode: String,
     /// Sleep mode as requested by the page and the time of that request.
     /// `None` once confirmed or abandoned; the Pico confirms it in SLEEP.
     sleep_requested_at: Option<Instant>,
@@ -538,6 +562,7 @@ impl Inner {
         device: String,
         lidar: LidarStatus,
         navigation: &NavigationConfig,
+        mapping: &MappingConfig,
         now: Instant,
         logger: Recorder,
         runs: RunLog,
@@ -581,6 +606,9 @@ impl Inner {
             navigation: NavigationReport::default(),
             navigation_enabled: navigation.enabled,
             navigation_map: navigation.map.clone(),
+            mapping: MappingReport::default(),
+            mapping_enabled: mapping.enabled,
+            mapping_mode: mapping.mode.label().to_owned(),
             sleep_requested_at: None,
             sleep_confirmed: None,
             stop_latched: false,
@@ -1452,11 +1480,16 @@ impl Inner {
     }
 
     fn update_detail(&mut self, now: Instant, detail: Detail) {
-        self.odometry.observe(
-            now,
-            &detail,
-            now.saturating_duration_since(self.started).as_millis() as u64,
-        );
+        let stamp_ms = self.uptime_ms(now);
+        // Raw inputs are recorded before calibration too: a hand-carried
+        // replay ignores them, while a calibrated run needs every sample.
+        self.runs.send(Record::odom(
+            stamp_ms,
+            detail.pos_l,
+            detail.pos_r,
+            detail.gyro_z_deg_s,
+        ));
+        self.odometry.observe(now, &detail, stamp_ms);
         let counters = detail.fault_counters().map(|(_, total)| total);
         if detail.last_fault != self.last_detail_fault {
             // The fault counter only grows; the label says which fault the Pico
@@ -1812,6 +1845,26 @@ impl Inner {
                 holds: self.navigation.holds,
                 scan_stamp_ms: self.navigation.scan_stamp_ms,
             },
+            mapping: MappingInfo {
+                enabled: self.mapping_enabled,
+                mode: self.mapping_mode.clone(),
+                state: self.mapping.state.clone(),
+                x_m: self.mapping.pose.map(|pose| pose.x_m),
+                y_m: self.mapping.pose.map(|pose| pose.y_m),
+                yaw_deg: self.mapping.pose.map(|pose| pose.yaw_rad.to_degrees()),
+                scans: self.mapping.scans,
+                skipped_scans: self.mapping.skipped_scans,
+                rays: self.mapping.rays,
+                occupied_updates: self.mapping.occupied_updates,
+                free_updates: self.mapping.free_updates,
+                outside: self.mapping.outside,
+                occupied_cells: self.mapping.occupied_cells,
+                free_cells: self.mapping.free_cells,
+                moving_cells: self.mapping.moving_cells,
+                moving_tracks: self.mapping.moving_tracks,
+                revision: self.mapping.revision,
+                view_revision: self.mapping.view_revision,
+            },
             recording: self.runs.info(),
             motion_recording: self.motion_log.info(),
             home,
@@ -1915,6 +1968,10 @@ pub struct MissionState {
     /// state lock because the snapshot is polled and the bitmap is fetched on
     /// demand.
     nav_view: RwLock<Option<MapView>>,
+    /// Rasterised map rebuilt by the live bench mapper on demand.
+    mapping_view: RwLock<Option<LiveMapView>>,
+    /// Wakes the bench mapper as soon as a new revolution is published.
+    scan_notify: Notify,
     /// Read-only diagnostics for the Pico link on SPI0.
     pub swd: SwdConfig,
     /// Read-only BQ34Z100-G1 pack gauge on the Pi I2C bus, with its history.
@@ -1949,6 +2006,7 @@ pub struct ServiceOptions {
     pub audio: AudioConfig,
     pub camera: CameraConfig,
     pub navigation: NavigationConfig,
+    pub mapping: MappingConfig,
     pub logging: LoggingConfig,
     pub swd: SwdConfig,
     pub gauge: GaugeConfig,
@@ -1968,6 +2026,7 @@ impl ServiceOptions {
             audio: AudioConfig::default(),
             camera: CameraConfig::default(),
             navigation: NavigationConfig::default(),
+            mapping: MappingConfig::default(),
             logging: LoggingConfig::default(),
             swd: SwdConfig::default(),
             gauge: GaugeConfig::default(),
@@ -1987,6 +2046,7 @@ impl MissionState {
             audio,
             camera,
             navigation,
+            mapping,
             logging,
             swd,
             gauge,
@@ -2021,6 +2081,7 @@ impl MissionState {
                 device,
                 lidar,
                 &navigation,
+                &mapping,
                 started,
                 logger.clone(),
                 runs.clone(),
@@ -2030,6 +2091,8 @@ impl MissionState {
             started,
             sessions: Mutex::new(HashMap::new()),
             nav_view: RwLock::new(None),
+            mapping_view: RwLock::new(None),
+            scan_notify: Notify::new(),
             logs: logger,
             runs,
             motion_log,
@@ -2205,6 +2268,27 @@ impl MissionState {
         self.nav_view.read().await.clone()
     }
 
+    /// Publishes the map the live bench mapper last built, for its card.
+    pub async fn set_mapping_view(&self, view: LiveMapView) {
+        *self.mapping_view.write().await = Some(view);
+    }
+
+    /// The live bench map, or `None` before the first scan was integrated.
+    pub async fn mapping_view(&self) -> Option<LiveMapView> {
+        self.mapping_view.read().await.clone()
+    }
+
+    /// Replaces the live bench mapper report for the page.
+    pub async fn update_mapping(&self, report: MappingReport) {
+        self.inner.write().await.mapping = report;
+    }
+
+    /// Resolves when a new revolution is published, or after a short wait so a
+    /// missed notification cannot stop the mapper.
+    pub async fn scan_ready(&self) {
+        self.scan_notify.notified().await;
+    }
+
     /// Newest complete revolution, whatever its age. The navigation task
     /// checks the stamp itself so a stale scan is a visible hold, not silence.
     pub async fn latest_scan(&self) -> Option<Scan> {
@@ -2360,10 +2444,14 @@ impl MissionState {
         frames_per_second: u32,
         scan: Option<Scan>,
     ) {
+        let has_scan = scan.is_some();
         self.inner
             .write()
             .await
             .lidar_update(now, parser, scan_stats, frames_per_second, scan);
+        if has_scan {
+            self.scan_notify.notify_one();
+        }
     }
 
     pub async fn clear_radio(&self) {
@@ -2526,6 +2614,7 @@ pub struct Snapshot {
     pub lidar: LidarInfo,
     pub odometry: OdometryInfo,
     pub navigation: NavigationInfo,
+    pub mapping: MappingInfo,
     pub recording: RunInfo,
     pub motion_recording: MotionRunInfo,
     pub motion: Option<MotionInfo>,
@@ -2773,6 +2862,32 @@ pub struct NavigationInfo {
     pub scan_stamp_ms: Option<u64>,
 }
 
+/// Live bench mapper status shown by the Map card. Off unless `[mapping]`
+/// enables the uncalibrated test-rig mode.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MappingInfo {
+    pub enabled: bool,
+    pub mode: String,
+    /// `waiting for scan`, `mapping`, or a `map error: ...` reason.
+    pub state: String,
+    pub x_m: Option<f64>,
+    pub y_m: Option<f64>,
+    pub yaw_deg: Option<f64>,
+    pub scans: u64,
+    pub skipped_scans: u64,
+    pub rays: u64,
+    pub occupied_updates: u64,
+    pub free_updates: u64,
+    pub outside: u64,
+    pub occupied_cells: usize,
+    pub free_cells: usize,
+    pub moving_cells: usize,
+    pub moving_tracks: usize,
+    pub revision: u64,
+    pub view_revision: u64,
+}
+
 /// Bench motor and tune status shown by the settings card. The demand is
 /// service-side intent; the Pico independently enforces IDLE, sensors, tilt
 /// and the hold timeout.
@@ -2830,6 +2945,7 @@ mod tests {
                 enabled: true,
                 ..NavigationConfig::default()
             },
+            &MappingConfig::default(),
             now,
             Recorder::disabled(),
             RunLog::disabled(),
@@ -2955,6 +3071,7 @@ mod tests {
             "/dev/null".to_owned(),
             LidarStatus::new("/dev/xbot-lidar".to_owned(), true),
             &NavigationConfig::default(),
+            &MappingConfig::default(),
             now,
             logger.clone(),
             RunLog::disabled(),
@@ -3018,6 +3135,7 @@ mod tests {
             "/dev/null".to_owned(),
             lidar,
             &NavigationConfig::default(),
+            &MappingConfig::default(),
             now,
             Recorder::disabled(),
             RunLog::disabled(),
@@ -3044,6 +3162,7 @@ mod tests {
             "/dev/null".to_owned(),
             lidar,
             &NavigationConfig::default(),
+            &MappingConfig::default(),
             now,
             Recorder::disabled(),
             RunLog::disabled(),
@@ -3223,6 +3342,7 @@ mod tests {
             "/dev/null".to_owned(),
             lidar,
             &NavigationConfig::default(),
+            &MappingConfig::default(),
             now,
             Recorder::disabled(),
             RunLog::disabled(),
@@ -3795,6 +3915,55 @@ mod tests {
         assert_eq!(motion["pitchDeg"], 1.25);
         assert_eq!(motion["lidar"]["frontClearanceMm"], 500);
         assert_eq!(motion["lidar"]["stampMs"], 42);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn detail_frames_are_recorded_as_odometry_samples() {
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "state-run-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            recording: RecordingConfig {
+                enabled: true,
+                directory: directory.display().to_string(),
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let mut sample = detail(None, 0);
+        sample.pos_l = 120;
+        sample.pos_r = -40;
+        sample.gyro_z_deg_s = 12.5;
+        state
+            .update_detail(state.started + Duration::from_millis(250), sample)
+            .await;
+        state.runs.close().await;
+
+        let info = state.runs.info();
+        let content = std::fs::read_to_string(info.path.expect("run path")).expect("run file");
+        let odom = content
+            .lines()
+            .find(|line| line.contains("\"kind\":\"odom\""))
+            .expect("odom line");
+        let odom: serde_json::Value = serde_json::from_str(odom).expect("json");
+        assert_eq!(odom["stamp_ms"], 250);
+        assert_eq!(odom["pos_l"], 120);
+        assert_eq!(odom["pos_r"], -40);
+        assert!((odom["gyro_z_dps"].as_f64().unwrap() - 12.5).abs() < 1e-4);
         let _ = std::fs::remove_dir_all(&directory);
     }
 

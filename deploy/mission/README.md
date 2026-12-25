@@ -482,10 +482,21 @@ sudo xbot-map /var/lib/xbot/runs/run-<created_ms>.jsonl \
 The tool replays the recorded wheel positions and gyro rate, integrates each
 revolution and prints the grid, the cell counts and the end pose. It refuses a
 run recorded before `[geometry]` carried the bench measurements, because a map
-drawn at an invented scale is worse than no map. Beams that leave the grid are
-counted: widen `--origin`/`--cells` and map again. `--start` places the first
-pose (metres and yaw in degrees). Point `mission.toml [navigation] map` at the
-saved file and restart the service.
+drawn at an invented scale is worse than no map. On an uncalibrated test rig,
+pass `--handheld` to match consecutive revolutions while carrying the LiDAR by
+hand, or `--stationary` to integrate every revolution at the start pose for a
+single fixed-point scan; both ignore recorded odometry. Beams that leave the
+grid are counted: widen `--origin`/`--cells` and map again. `--start` places the
+first pose (metres and yaw in degrees). Point `mission.toml [navigation] map` at
+the saved file and restart the service.
+
+For a live bench session without a recording, enable `mission.toml [mapping]`
+with `mode = "handheld"` or `mode = "stationary"` and open the **Live map**
+card. The service integrates the newest LiDAR revolution into a fixed grid
+(`origin_m`, `cells`, `resolution_m`) and refreshes the preview when the
+revision changes. Moving returns are painted orange with an arrow for their
+direction; static walls stay white. It is a temporary test-rig aid: nothing on the card feeds
+`[navigation]` or control, and the saved map above remains the robot path.
 
 Check the goals before driving to them. `--goal X Y` plans from the pose the run
 ended at through the saved map with the robot's planner and prints the path

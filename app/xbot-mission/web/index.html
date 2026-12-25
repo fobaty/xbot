@@ -307,6 +307,31 @@
         <p id="nav-note" class="muted small">--</p>
       </section>
 
+      <section class="card mapping-card" data-collapse="mapping">
+        <div class="card-head">
+          <h2>Live map</h2>
+          <span id="mapping-state" class="badge">--</span>
+        </div>
+        <div class="stats">
+          <div class="stat"><span>Mode</span><b id="mapping-mode">--</b></div>
+          <div class="stat"><span>Pose</span><b id="mapping-pose">--</b></div>
+          <div class="stat"><span>Scans</span><b id="mapping-scans">0</b></div>
+          <div class="stat"><span>Skipped</span><b id="mapping-skipped">0</b></div>
+        </div>
+        <div class="stats">
+          <div class="stat"><span>Occupied</span><b id="mapping-occupied">0</b></div>
+          <div class="stat"><span>Free</span><b id="mapping-free">0</b></div>
+          <div class="stat"><span>Outside</span><b id="mapping-outside">0</b></div>
+          <div class="stat"><span>Rays</span><b id="mapping-rays">0</b></div>
+        </div>
+        <div class="nav-map-box">
+          <div id="mapping-map-frame" class="nav-map-frame">
+            <canvas id="mapping-canvas" aria-label="Live bench map"></canvas>
+          </div>
+          <p id="mapping-note" class="muted small">--</p>
+        </div>
+      </section>
+
       <section class="card log-card card-wide" data-collapse="log">
         <div class="card-head">
           <h2>Mission log</h2>

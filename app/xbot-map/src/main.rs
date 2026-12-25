@@ -10,7 +10,7 @@ use std::io::{BufReader, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use xbot_map::{Replay, ReplayConfig};
+use xbot_map::{Replay, ReplayConfig, ReplayMode};
 use xbot_nav_core::{plan_path, GridSpec, MapConfig, OccupancyMap, PlanConfig, Point, Pose};
 use xbot_record::{Reader, Record};
 
@@ -20,13 +20,18 @@ usage: xbot-map <run.jsonl> <out.map> [options]
   --origin X Y       lower-left corner of the grid in metres (default -10 -10)
   --cells W H        grid size in cells (default 400 400)
   --resolution M     cell size in metres (default 0.05)
-  --start X Y YAW    robot pose at the start of the run, yaw in degrees
+  --start X Y YAW    pose at the start of the run, yaw in degrees
+  --handheld         match scans when wheel odometry is unavailable
+  --stationary       integrate every scan at the start pose (one fixed point)
   --goal X Y         after mapping, plan from the end pose to this goal
   --clearance M      distance the checked path must keep from a wall (default 0;
                      pass robot.toml [navigation] clearance_m for a real check)
 
-The run must carry the wheel geometry in its meta line; a recording made before
-the bench calibration can be read but cannot be mapped.
+By default the pose is recomputed from the recorded wheel positions and gyro
+rate. The run must then carry the wheel geometry in its meta line; a recording
+made before the bench calibration can be read but cannot be mapped. --handheld
+and --stationary are bench modes for an uncalibrated rig and need no wheel
+geometry; they ignore recorded odometry.
 
 The goal check reports what the planner in the robot would do with this map: the
 same code, the same rules, the same pose the run ended at. A refused goal is an
@@ -66,6 +71,7 @@ fn run() -> Result<(), String> {
                     grid: options.grid,
                     map: MapConfig::default(),
                     start: options.start,
+                    mode: options.mode,
                 };
                 replay =
                     Some(Replay::new(scan, odom, config).map_err(|error| {
@@ -101,9 +107,10 @@ fn run() -> Result<(), String> {
     let counts = map.counts();
     let spec = map.spec();
     println!(
-        "{}: {} scans, {} wheel samples ({} rejected), {} rays",
+        "{}: {} scans ({} skipped), {} wheel samples ({} rejected), {} rays",
         options.out.display(),
         stats.scans,
+        stats.skipped_scans,
         stats.odom_samples,
         stats.rejected_steps,
         stats.rays
@@ -177,6 +184,7 @@ struct Options {
     out: PathBuf,
     grid: GridSpec,
     start: Pose,
+    mode: ReplayMode,
     goal: Option<Point>,
     clearance_m: f64,
 }
@@ -188,6 +196,8 @@ impl Options {
         let mut cells = (400usize, 400usize);
         let mut resolution = 0.05;
         let mut start = (0.0, 0.0, 0.0);
+        let mut handheld = false;
+        let mut stationary = false;
         let mut goal = None;
         let mut clearance = 0.0;
 
@@ -222,6 +232,8 @@ impl Options {
                     start = (x, y, yaw);
                     index += 3;
                 }
+                "--handheld" => handheld = true,
+                "--stationary" => stationary = true,
                 "--goal" => {
                     let (x, y) = pair(arguments, index, "--goal")?;
                     goal = Some(Point::new(x, y));
@@ -245,6 +257,16 @@ impl Options {
         if positional.len() != 2 {
             return Err("expected a run file and an output map".to_owned());
         }
+        if handheld && stationary {
+            return Err("--handheld and --stationary are mutually exclusive".to_owned());
+        }
+        let mode = if stationary {
+            ReplayMode::Stationary
+        } else if handheld {
+            ReplayMode::Handheld
+        } else {
+            ReplayMode::Wheel
+        };
         let grid = GridSpec::new(origin, resolution, cells.0, cells.1)
             .map_err(|error| format!("grid: {error}"))?;
         Ok(Some(Self {
@@ -256,6 +278,7 @@ impl Options {
                 y_m: start.1,
                 yaw_rad: start.2.to_radians(),
             },
+            mode,
             goal,
             clearance_m: clearance,
         }))
@@ -392,9 +415,33 @@ mod tests {
             out: PathBuf::from("room.map"),
             grid: spec,
             start,
+            mode: ReplayMode::Wheel,
             goal,
             clearance_m: 0.15,
         }
+    }
+
+    #[test]
+    fn handheld_and_stationary_modes_are_exclusive() {
+        let default = Options::parse(&args(&["run.jsonl", "room.map"]))
+            .expect("parse")
+            .expect("not help");
+        assert_eq!(default.mode, ReplayMode::Wheel);
+        let handheld = Options::parse(&args(&["run.jsonl", "room.map", "--handheld"]))
+            .expect("parse")
+            .expect("not help");
+        assert_eq!(handheld.mode, ReplayMode::Handheld);
+        let stationary = Options::parse(&args(&["run.jsonl", "room.map", "--stationary"]))
+            .expect("parse")
+            .expect("not help");
+        assert_eq!(stationary.mode, ReplayMode::Stationary);
+        let both = Options::parse(&args(&[
+            "run.jsonl",
+            "room.map",
+            "--handheld",
+            "--stationary",
+        ]));
+        assert!(both.is_err());
     }
 
     #[test]

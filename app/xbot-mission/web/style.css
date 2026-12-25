@@ -1037,6 +1037,14 @@ input:focus, select:focus, button:focus-visible {
 .nav-goal-row input { flex: 1 1 56px; min-width: 0; }
 .nav-goal-row button { flex: 0 0 auto; }
 .nav-card .stat b { font-variant-numeric: tabular-nums; }
+.mapping-card .card-head .badge {
+  max-width: 62%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mapping-card .nav-map-frame canvas { cursor: default; }
+.mapping-card .stat b { font-variant-numeric: tabular-nums; }
 @container (min-width: 600px) {
   .nav-card {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

@@ -11,6 +11,7 @@ mod control;
 mod gauge;
 mod lidar;
 mod link;
+mod mapper;
 mod mapview;
 mod motion_record;
 mod nav;
@@ -97,6 +98,7 @@ fn main() -> ExitCode {
             audio: config.audio.clone(),
             camera: config.camera.clone(),
             navigation: config.navigation.clone(),
+            mapping: config.mapping.clone(),
             logging: config.logging.clone(),
             swd: config.swd.clone(),
             gauge: config.gauge.clone(),
@@ -179,6 +181,16 @@ fn main() -> ExitCode {
             log::info!("navigation disabled in [navigation]");
             None
         };
+        let mapping = if config.mapping.enabled {
+            Some(tokio::spawn(mapper::run(
+                state.clone(),
+                config.mapping.clone(),
+                shutdown.clone(),
+            )))
+        } else {
+            log::info!("bench mapping disabled in [mapping]");
+            None
+        };
         let served = server::bind(state.clone(), address, &tls).await;
         link.abort();
         // Park the motor and drop the map before the process exits; the shared
@@ -190,6 +202,9 @@ fn main() -> ExitCode {
         }
         if let Some(navigation) = navigation {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), navigation).await;
+        }
+        if let Some(mapping) = mapping {
+            let _ = tokio::time::timeout(std::time::Duration::from_secs(1), mapping).await;
         }
         if let Some(gauge) = gauge_monitor {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), gauge).await;

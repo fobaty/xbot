@@ -175,6 +175,18 @@ const ui = {
   navCanvas: el("nav-canvas"),
   navMapFrame: el("nav-map-frame"),
   navMapNote: el("nav-map-note"),
+  mappingState: el("mapping-state"),
+  mappingMode: el("mapping-mode"),
+  mappingPose: el("mapping-pose"),
+  mappingScans: el("mapping-scans"),
+  mappingSkipped: el("mapping-skipped"),
+  mappingOccupied: el("mapping-occupied"),
+  mappingFree: el("mapping-free"),
+  mappingOutside: el("mapping-outside"),
+  mappingRays: el("mapping-rays"),
+  mappingCanvas: el("mapping-canvas"),
+  mappingMapFrame: el("mapping-map-frame"),
+  mappingNote: el("mapping-note"),
   authConsole: el("auth-console"),
   authRadio: el("auth-radio"),
   authMission: el("auth-mission"),
@@ -418,6 +430,14 @@ let navBitmap = null;
 let navMapKey = "";
 let navMapLoading = false;
 let navMapRetryAt = 0;
+let mappingMap = null;
+let mappingBitmap = null;
+let mappingMotionBitmap = null;
+let mappingMapRevision = -1;
+let mappingMapLoading = false;
+let mappingMapRetryAt = 0;
+let mappingMapFetchedAt = 0;
+let mappingMapError = "";
 let tickInFlight = false;
 let pollTimer = null;
 let tickTimer = null;
@@ -1559,6 +1579,7 @@ function render() {
   renderTof(snapshot.tof);
   renderLidar(snapshot.lidar);
   renderNavigation(snapshot.navigation);
+  renderMapping(snapshot.mapping);
   renderRecording(snapshot.recording);
   renderMotionRecording(snapshot.motionRecording, snapshot.motion);
   renderAlert();
@@ -2039,6 +2060,178 @@ function navCanvasGoal(event) {
   ui.navX.value = x.toFixed(2);
   ui.navY.value = y.toFixed(2);
   sendGoal();
+}
+
+// ------------------------------------------------------- live bench map
+
+function renderMapping(mapping) {
+  if (!mapping) {
+    ui.mappingState.textContent = "--";
+    ui.mappingState.className = "badge";
+    ui.mappingNote.textContent = "No mapping block in this snapshot.";
+    return;
+  }
+  if (!mapping.enabled) {
+    ui.mappingState.textContent = "OFF";
+    ui.mappingState.className = "badge";
+    ui.mappingMode.textContent = "--";
+    ui.mappingPose.textContent = "--";
+    ui.mappingScans.textContent = "0";
+    ui.mappingSkipped.textContent = "0";
+    ui.mappingOccupied.textContent = "0";
+    ui.mappingFree.textContent = "0";
+    ui.mappingOutside.textContent = "0";
+    ui.mappingRays.textContent = "0";
+    ui.mappingNote.textContent =
+      "Enable [mapping] in mission.toml for the temporary live bench map.";
+    return;
+  }
+
+  const state = mapping.state || "waiting";
+  const failed = state.startsWith("map error");
+  ui.mappingState.textContent = failed ? "ERROR" : state.toUpperCase();
+  ui.mappingState.title = state;
+  ui.mappingState.className =
+    "badge" + (state === "mapping" ? " on" : failed ? " warn-text" : "");
+  ui.mappingMode.textContent = mapping.mode || "--";
+  ui.mappingPose.textContent =
+    mapping.xM == null
+      ? "--"
+      : `${mapping.xM.toFixed(2)}, ${mapping.yM.toFixed(2)} @ ${(mapping.yawDeg || 0).toFixed(0)}°`;
+  ui.mappingScans.textContent = String(mapping.scans);
+  ui.mappingSkipped.textContent = String(mapping.skippedScans);
+  ui.mappingOccupied.textContent = String(mapping.occupiedCells);
+  ui.mappingFree.textContent = String(mapping.freeCells);
+  ui.mappingOutside.textContent = String(mapping.outside);
+  ui.mappingRays.textContent = String(mapping.rays);
+  const origin =
+    mapping.mode === "handheld"
+      ? "Pose follows scan matching between revolutions; drift is unbounded and this is a bench aid, not wheel odometry."
+      : "Every revolution is integrated at the start pose; move the sensor only after switching mode.";
+  const moving = mapping.movingTracks || 0;
+  const motionNote =
+    moving > 0
+      ? `${moving} moving target${moving === 1 ? "" : "s"} (${mapping.movingCells} cells): orange with direction arrow.`
+      : "Orange cells and arrows mark returns detected as moving.";
+  ui.mappingNote.textContent = mappingMapError
+    ? `live map: ${mappingMapError}`
+    : `${origin} ${motionNote}`;
+  ensureMappingMap(mapping);
+  drawMappingMap(mapping);
+}
+
+// The live preview changes as scans arrive; two fetches per second keep a
+// moving return visible on the canvas while staying cheap for the uplink.
+const MAPPING_MAP_REFRESH_MS = 500;
+
+async function ensureMappingMap(mapping) {
+  if (!mapping || !mapping.enabled) return;
+  if (mapping.viewRevision < 1) return;
+  if (mappingMapRevision === mapping.viewRevision) return;
+  if (mappingMapLoading || Date.now() < mappingMapRetryAt) return;
+  if (Date.now() - mappingMapFetchedAt < MAPPING_MAP_REFRESH_MS) return;
+  mappingMapLoading = true;
+  mappingMapFetchedAt = Date.now();
+  try {
+    const view = await api("/api/mapping/map");
+    mappingMap = view;
+    mappingBitmap = drawMapBitmap(view);
+    mappingMotionBitmap = drawMotionBitmap(view);
+    mappingMapRevision = mapping.viewRevision;
+    mappingMapError = "";
+    ui.mappingMapFrame.style.aspectRatio = `${view.width} / ${view.height}`;
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    mappingMapError = error.message;
+    mappingMapRetryAt = Date.now() + 2000;
+  } finally {
+    mappingMapLoading = false;
+  }
+}
+
+function drawMotionBitmap(view) {
+  const canvas = document.createElement("canvas");
+  canvas.width = view.width;
+  canvas.height = view.height;
+  const ctx = canvas.getContext("2d");
+  const image = ctx.createImageData(view.width, view.height);
+  if (typeof view.motion !== "string") return canvas;
+  for (let row = 0; row < view.height; row += 1) {
+    for (let column = 0; column < view.width; column += 1) {
+      if (view.motion[row * view.width + column] !== "1") continue;
+      const offset = ((view.height - 1 - row) * view.width + column) * 4;
+      image.data[offset] = 255;
+      image.data[offset + 1] = 159;
+      image.data[offset + 2] = 28;
+      image.data[offset + 3] = 235;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
+function drawMappingMap(mapping) {
+  const frame = canvasFrame(ui.mappingCanvas);
+  if (!frame) return;
+  const { ctx, width, height } = frame;
+  ctx.clearRect(0, 0, width, height);
+  if (!mappingMap || !mappingBitmap || !mapping || !mapping.enabled) return;
+
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(mappingBitmap, 0, 0, width, height);
+  if (mappingMotionBitmap) ctx.drawImage(mappingMotionBitmap, 0, 0, width, height);
+  const pixelX = width / mappingMap.width;
+  const pixelY = height / mappingMap.height;
+  const metresPerPixel = mappingMap.resolutionM * mappingMap.scale;
+  const toCanvas = (xM, yM) => ({
+    x: ((xM - mappingMap.originXM) / metresPerPixel) * pixelX,
+    y: height - ((yM - mappingMap.originYM) / metresPerPixel) * pixelY,
+  });
+
+  // Arrows show the track's recent velocity; world y is up, canvas y down.
+  for (const arrow of mappingMap.arrows || []) {
+    const speed = Math.hypot(arrow.vxMps || 0, arrow.vyMps || 0);
+    if (!(speed > 1e-3)) continue;
+    const base = toCanvas(arrow.xM, arrow.yM);
+    const angle = Math.atan2(-arrow.vyMps, arrow.vxMps);
+    const length = Math.min(64, 16 + speed * 24);
+    const tipX = base.x + Math.cos(angle) * length;
+    const tipY = base.y + Math.sin(angle) * length;
+    ctx.strokeStyle = "#ff9f1c";
+    ctx.fillStyle = "#ff9f1c";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y);
+    ctx.lineTo(tipX, tipY);
+    ctx.stroke();
+    const head = Math.min(10, length * 0.45);
+    for (const offset of [-0.45, 0.45]) {
+      ctx.beginPath();
+      ctx.moveTo(tipX, tipY);
+      ctx.lineTo(
+        tipX - Math.cos(angle + offset) * head,
+        tipY - Math.sin(angle + offset) * head,
+      );
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(base.x, base.y, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (mapping.xM == null) return;
+  const px = toCanvas(mapping.xM, mapping.yM);
+  const heading = -((mapping.yawDeg || 0) * Math.PI) / 180;
+  ctx.fillStyle = "#3fb6ff";
+  ctx.beginPath();
+  ctx.arc(px.x, px.y, 4, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.strokeStyle = "#3fb6ff";
+  ctx.lineWidth = 2;
+  ctx.beginPath();
+  ctx.moveTo(px.x, px.y);
+  ctx.lineTo(px.x + Math.cos(heading) * 12, px.y + Math.sin(heading) * 12);
+  ctx.stroke();
 }
 
 const TOF_GRID_SIZE = 8;
@@ -4626,6 +4819,7 @@ function redrawExpandedCard() {
   redrawCanvases();
   renderTof(snapshot.tof);
   renderNavigation(snapshot.navigation);
+  renderMapping(snapshot.mapping);
   if (gaugeHistoryData) drawGaugeChart(gaugeHistoryData);
   if (noiseChartData) drawNoiseChart(noiseChartData);
   if (logHistoryData) drawMissionChart(logHistoryData);

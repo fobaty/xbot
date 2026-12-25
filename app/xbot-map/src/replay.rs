@@ -13,8 +13,8 @@
 //! sample, about a millimetre at mapping speed.
 
 use xbot_nav_core::{
-    points_from_ranges, GeometryError, GridSpec, MapConfig, MapError, OccupancyMap, Odometry, Pose,
-    WheelGeometry,
+    points_from_ranges, GeometryError, GridSpec, HandheldTracker, KeyframeError, MapConfig,
+    MapError, OccupancyMap, Odometry, Point, Pose, WheelGeometry,
 };
 use xbot_record::{OdomInfo, Record, ScanInfo};
 
@@ -24,6 +24,17 @@ const MAX_STEP_MS: u64 = 500;
 /// The furthest one step may claim. No wheel covers a metre between two DETAIL
 /// frames; a larger delta is a counter reset or a reboot.
 const MAX_STEP_M: f64 = 1.0;
+
+/// How the recording's poses are obtained.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReplayMode {
+    /// Recompute the pose from wheel ticks and the gyro, as the robot does.
+    Wheel,
+    /// Match consecutive revolutions when no wheel odometry is available.
+    Handheld,
+    /// Integrate every revolution at the start pose for a single-point scan.
+    Stationary,
+}
 
 /// Where the map lives and where the robot started.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -35,13 +46,17 @@ pub struct ReplayConfig {
     /// Pose at the start of the recording. A run that began at a known
     /// reference point keeps that point as the map origin.
     pub start: Pose,
+    /// How poses are recovered from the recording.
+    pub mode: ReplayMode,
 }
 
 /// What the replay did, for the operator.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ReplayStats {
-    /// Scan records read.
+    /// Scan records integrated into the map.
     pub scans: u64,
+    /// Scans ignored because a hand-carried match had too little support.
+    pub skipped_scans: u64,
     /// Wheel samples integrated as motion.
     pub odom_samples: u64,
     /// Wheel samples refused because the gap or the step was impossible.
@@ -61,12 +76,14 @@ pub struct ReplayStats {
 pub enum ReplayError {
     /// The meta line lacks a complete wheel geometry, so no metric pose can be
     /// recomputed. A run recorded before the bench measurements is readable but
-    /// not mappable.
+    /// not mappable in wheel mode.
     Uncalibrated,
     /// The start pose is not finite.
     Start,
     /// The geometry in the meta line cannot be used.
     Geometry(GeometryError),
+    /// A keyframe could not be built for a hand-carried scan.
+    Keyframe(KeyframeError),
     /// A scan's bin count differs from the meta line.
     Bins { expected: usize, found: usize },
     /// The grid or the map configuration is unusable.
@@ -77,10 +94,12 @@ impl core::fmt::Display for ReplayError {
     fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             ReplayError::Uncalibrated => formatter.write_str(
-                "the run has no complete wheel geometry; record it after the bench calibration",
+                "the run has no complete wheel geometry; record it after the bench calibration \
+                 or replay with --handheld/--stationary",
             ),
             ReplayError::Start => formatter.write_str("the start pose must be finite"),
             ReplayError::Geometry(error) => write!(formatter, "odometry geometry: {error:?}"),
+            ReplayError::Keyframe(error) => write!(formatter, "keyframe: {error}"),
             ReplayError::Bins { expected, found } => write!(
                 formatter,
                 "scan has {found} bins but the run declares {expected}"
@@ -95,37 +114,53 @@ impl std::error::Error for ReplayError {}
 /// A recording replayed into a map.
 #[derive(Clone, Debug)]
 pub struct Replay {
-    odometry: Odometry,
+    mode: ReplayMode,
+    odometry: Option<Odometry>,
     map: OccupancyMap,
     bins: usize,
+    tracker: Option<HandheldTracker>,
+    pose: Pose,
     last: Option<(u64, i32, i32)>,
     stats: ReplayStats,
 }
 
 impl Replay {
-    /// Builds a replay from the meta line. The geometry is the one the run was
-    /// recorded with, not the one this build has today.
+    /// Builds a replay from the meta line. Wheel mode uses the geometry the
+    /// run was recorded with, not the one this build has today. Handheld and
+    /// stationary mode do not require calibrated geometry.
     pub fn new(scan: ScanInfo, odom: OdomInfo, config: ReplayConfig) -> Result<Self, ReplayError> {
         if !config.start.is_finite() {
             return Err(ReplayError::Start);
         }
-        let (Some(radius), Some(wheelbase), Some(ticks)) =
-            (odom.wheel_radius_m, odom.wheelbase_m, odom.ticks_per_rev)
-        else {
-            return Err(ReplayError::Uncalibrated);
-        };
-        let geometry =
-            WheelGeometry::new(radius, wheelbase, ticks).map_err(ReplayError::Geometry)?;
         let map = OccupancyMap::new(config.grid, config.map).map_err(ReplayError::Map)?;
-        let mut odometry = Odometry::new(geometry);
-        odometry.reset(config.start);
+        let odometry = match config.mode {
+            ReplayMode::Wheel => {
+                let (Some(radius), Some(wheelbase), Some(ticks)) =
+                    (odom.wheel_radius_m, odom.wheelbase_m, odom.ticks_per_rev)
+                else {
+                    return Err(ReplayError::Uncalibrated);
+                };
+                let geometry =
+                    WheelGeometry::new(radius, wheelbase, ticks).map_err(ReplayError::Geometry)?;
+                let mut odometry = Odometry::new(geometry);
+                odometry.reset(config.start);
+                Some(odometry)
+            }
+            ReplayMode::Handheld | ReplayMode::Stationary => None,
+        };
+        let tracker = (config.mode == ReplayMode::Handheld)
+            .then(|| HandheldTracker::new(config.start, scan.bins, config.grid.resolution_m()));
         Ok(Self {
+            mode: config.mode,
             odometry,
             map,
             bins: scan.bins,
+            tracker,
+            pose: config.start,
             last: None,
             stats: ReplayStats {
                 scans: 0,
+                skipped_scans: 0,
                 odom_samples: 0,
                 rejected_steps: 0,
                 rays: 0,
@@ -148,15 +183,21 @@ impl Replay {
                     });
                 }
                 let points = points_from_ranges(ranges_mm);
-                let report = self
-                    .map
-                    .integrate(self.odometry.pose(), &points)
-                    .map_err(ReplayError::Map)?;
-                self.stats.scans += 1;
-                self.stats.rays += report.rays as u64;
-                self.stats.free_updates += report.free_updates as u64;
-                self.stats.occupied_updates += report.occupied_updates as u64;
-                self.stats.outside += report.outside as u64;
+                match self.mode {
+                    ReplayMode::Wheel => {
+                        let pose = self
+                            .odometry
+                            .as_ref()
+                            .expect("wheel replay has odometry")
+                            .pose();
+                        self.integrate(pose, &points)?;
+                    }
+                    ReplayMode::Handheld => self.push_handheld(&points)?,
+                    ReplayMode::Stationary => {
+                        let pose = self.pose;
+                        self.integrate(pose, &points)?;
+                    }
+                }
             }
             Record::Odom {
                 stamp_ms,
@@ -164,13 +205,46 @@ impl Replay {
                 pos_r,
                 gyro_z_dps,
                 ..
-            } => self.observe_odom(*stamp_ms, *pos_l, *pos_r, *gyro_z_dps),
-            Record::Meta { .. } | Record::Health { .. } | Record::Event { .. } => {}
+            } if self.mode == ReplayMode::Wheel => {
+                self.observe_odom(*stamp_ms, *pos_l, *pos_r, *gyro_z_dps);
+            }
+            Record::Meta { .. }
+            | Record::Odom { .. }
+            | Record::Health { .. }
+            | Record::Event { .. } => {}
         }
         Ok(())
     }
 
+    fn integrate(&mut self, pose: Pose, points: &[Point]) -> Result<(), ReplayError> {
+        let report = self.map.integrate(pose, points).map_err(ReplayError::Map)?;
+        self.stats.scans += 1;
+        self.stats.rays += report.rays as u64;
+        self.stats.free_updates += report.free_updates as u64;
+        self.stats.occupied_updates += report.occupied_updates as u64;
+        self.stats.outside += report.outside as u64;
+        Ok(())
+    }
+
+    fn push_handheld(&mut self, points: &[Point]) -> Result<(), ReplayError> {
+        let tracker = self
+            .tracker
+            .as_mut()
+            .expect("handheld replay has a tracker");
+        let Some(pose) = tracker.update(points).map_err(ReplayError::Keyframe)? else {
+            self.stats.skipped_scans += 1;
+            return Ok(());
+        };
+        self.pose = pose;
+        self.integrate(pose, points)?;
+        self.stats.pose = pose;
+        Ok(())
+    }
+
     fn observe_odom(&mut self, stamp_ms: u64, pos_l: i32, pos_r: i32, gyro_z_dps: f32) {
+        let Some(odometry) = self.odometry.as_mut() else {
+            return;
+        };
         let Some((at, left, right)) = self.last else {
             // The first sample only sets the baseline; no motion is claimed for
             // the interval that ended before the recording started.
@@ -188,7 +262,7 @@ impl Replay {
         let left_ticks = i64::from(pos_l.wrapping_sub(left));
         let right_ticks = i64::from(pos_r.wrapping_sub(right));
         let travel = left_ticks.unsigned_abs().max(right_ticks.unsigned_abs()) as f64
-            * self.odometry.geometry().meters_per_tick();
+            * odometry.geometry().meters_per_tick();
         if travel > MAX_STEP_M {
             self.last = Some((stamp_ms, pos_l, pos_r));
             self.stats.rejected_steps += 1;
@@ -196,11 +270,10 @@ impl Replay {
         }
 
         let yaw_delta = f64::from(gyro_z_dps).to_radians() * dt_ms as f64 / 1000.0;
-        self.odometry
-            .drive_with_yaw(left_ticks, right_ticks, yaw_delta);
+        odometry.drive_with_yaw(left_ticks, right_ticks, yaw_delta);
         self.last = Some((stamp_ms, pos_l, pos_r));
         self.stats.odom_samples += 1;
-        self.stats.pose = self.odometry.pose();
+        self.stats.pose = odometry.pose();
     }
 
     /// Ends the replay and yields the map with its counters.
@@ -240,7 +313,34 @@ mod tests {
             grid: GridSpec::new(Point::new(-4.0, -3.0), 0.05, 160, 120).expect("grid"),
             map: MapConfig::default(),
             start: Pose::ZERO,
+            mode: ReplayMode::Wheel,
         }
+    }
+
+    fn config_with_mode(mode: ReplayMode) -> ReplayConfig {
+        ReplayConfig { mode, ..config() }
+    }
+
+    fn uncalibrated_odom_info() -> OdomInfo {
+        OdomInfo {
+            wheel_radius_m: Some(0.0825),
+            wheelbase_m: None,
+            ticks_per_rev: None,
+        }
+    }
+
+    fn room_scan(pose: Pose) -> Record {
+        let room =
+            xbot_nav_core::synthetic::Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0))
+                .expect("room");
+        let origin = Point::new(pose.x_m, pose.y_m);
+        let ranges: Vec<u16> = (0..BINS)
+            .map(|beam| {
+                let angle = pose.yaw_rad + beam as f64 * TAU / BINS as f64;
+                (room.range(origin, angle) * 1000.0).round() as u16
+            })
+            .collect();
+        Record::scan(0, 0, 1, BINS as u32, ranges, vec![0; BINS])
     }
 
     fn replay() -> Replay {
@@ -362,6 +462,123 @@ mod tests {
         let (_, stats) = replay.finish();
         assert_eq!(stats.scans, 0);
         assert_eq!(stats.odom_samples, 0);
+    }
+
+    #[test]
+    fn handheld_matching_needs_no_wheel_geometry_and_ignores_odometry() {
+        let mut replay = Replay::new(
+            scan_info(),
+            uncalibrated_odom_info(),
+            config_with_mode(ReplayMode::Handheld),
+        )
+        .expect("handheld replay");
+        // A wild odometry sample must not move a hand-carried replay.
+        replay
+            .push(&Record::odom(100, 10_000, 10_000, 90.0))
+            .expect("odom ignored");
+
+        let truth = Pose {
+            x_m: 0.12,
+            y_m: 0.0,
+            yaw_rad: 0.03,
+        };
+        replay.push(&room_scan(Pose::ZERO)).expect("first scan");
+        replay.push(&room_scan(truth)).expect("second scan");
+        replay.push(&room_scan(truth)).expect("third scan");
+
+        let (map, stats) = replay.finish();
+        assert_eq!(stats.odom_samples, 0);
+        assert_eq!(stats.skipped_scans, 0);
+        assert_eq!(stats.scans, 3);
+        assert!(stats.pose.distance_to(&truth) < 0.02, "{:?}", stats.pose);
+        assert!(
+            stats.pose.turn_to(&truth).abs() < 1.0_f64.to_radians(),
+            "{:?}",
+            stats.pose
+        );
+        assert_eq!(
+            map.state(Point::new(3.0, 0.0)),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
+    }
+
+    #[test]
+    fn handheld_mode_skips_a_partial_first_revolution() {
+        let mut replay = Replay::new(
+            scan_info(),
+            uncalibrated_odom_info(),
+            config_with_mode(ReplayMode::Handheld),
+        )
+        .expect("handheld replay");
+        let mut partial = room_scan(Pose::ZERO);
+        if let Record::Scan { ranges_mm, .. } = &mut partial {
+            for range in &mut ranges_mm[BINS / 2..] {
+                *range = 0;
+            }
+        }
+        replay.push(&partial).expect("partial first scan");
+        for _ in 0..3 {
+            replay.push(&room_scan(Pose::ZERO)).expect("full scan");
+        }
+        let (map, stats) = replay.finish();
+        assert_eq!(stats.skipped_scans, 1);
+        assert_eq!(stats.scans, 3);
+        assert_eq!(
+            map.state(Point::new(3.0, 0.0)),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
+        assert_eq!(
+            map.state(Point::new(-3.0, 0.0)),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
+    }
+
+    #[test]
+    fn handheld_mode_skips_scans_with_too_few_returns() {
+        let mut replay = Replay::new(
+            scan_info(),
+            uncalibrated_odom_info(),
+            config_with_mode(ReplayMode::Handheld),
+        )
+        .expect("handheld replay");
+        replay.push(&room_scan(Pose::ZERO)).expect("first scan");
+        let empty = Record::scan(100, 0, 1, 0, vec![0; BINS], vec![0; BINS]);
+        replay.push(&empty).expect("empty scan");
+        let (_, stats) = replay.finish();
+        assert_eq!(stats.scans, 1);
+        assert_eq!(stats.skipped_scans, 1);
+    }
+
+    #[test]
+    fn stationary_mode_integrates_every_revolution_at_the_start_pose() {
+        let start = Pose {
+            x_m: 0.5,
+            y_m: 0.0,
+            yaw_rad: 0.0,
+        };
+        let config = ReplayConfig {
+            start,
+            mode: ReplayMode::Stationary,
+            ..config()
+        };
+        let mut replay =
+            Replay::new(scan_info(), uncalibrated_odom_info(), config).expect("stationary replay");
+        replay
+            .push(&Record::odom(0, 0, 0, 90.0))
+            .expect("odom ignored");
+        // In stationary mode the pose never moves: every revolution belongs to
+        // the point where the operator set the sensor down.
+        for _ in 0..3 {
+            replay.push(&room_scan(start)).expect("scan");
+        }
+        let (map, stats) = replay.finish();
+        assert_eq!(stats.odom_samples, 0);
+        assert_eq!(stats.scans, 3);
+        assert_eq!(stats.pose, start);
+        assert_eq!(
+            map.state(Point::new(3.0, 0.0)),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
     }
 
     #[test]
