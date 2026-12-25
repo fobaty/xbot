@@ -3322,11 +3322,12 @@ mod tests {
             Camera::disabled(),
         );
 
+        // Force the uncalibrated branch regardless of the compiled robot.toml
+        // geometry, so the snapshot contract is tested without bench numbers.
+        inner.odometry = OdomStatus::with_geometry(None);
         inner.update_detail(now, detail(None, 0));
         let snapshot = inner.snapshot(now, "test");
 
-        // robot.toml ships no bench geometry, so the pose must say so rather
-        // than publish a number derived from guessed ticks.
         assert!(!snapshot.odometry.calibrated);
         assert_eq!(snapshot.odometry.steps, 0);
         assert_eq!(snapshot.odometry.x_m, 0.0);

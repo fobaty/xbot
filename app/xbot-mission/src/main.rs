@@ -34,6 +34,7 @@ use std::sync::Arc;
 use config::Config;
 use state::{
     MissionState, LIDAR_BAUD, LIDAR_BINS, LIDAR_MAX_RANGE_MM, LIDAR_MIN_RANGE_MM, LIDAR_MIRROR,
+    LIDAR_MOUNT_YAW_DEG,
 };
 use xbot_lidar::ScanConfig;
 
@@ -60,6 +61,7 @@ fn main() -> ExitCode {
         min_range_mm: LIDAR_MIN_RANGE_MM,
         max_range_mm: LIDAR_MAX_RANGE_MM,
         mirror: LIDAR_MIRROR,
+        mount_yaw_deg: LIDAR_MOUNT_YAW_DEG,
     };
     if let Err(error) = scan.validate() {
         eprintln!("xbot-mission: invalid [lidar] geometry in robot.toml: {error:?}");

@@ -498,14 +498,18 @@ map** card. **Start building map** opens a fresh `mapping-<ms>.jsonl` there,
 clears the preview and records scans, raw odometry and health independently of
 `[recording]`; the service integrates the newest LiDAR revolution into a fixed
 grid (`origin_m`, `cells`, `resolution_m`) and refreshes the preview when the
-revision changes. Moving returns are painted orange with an arrow for their
-direction; static walls stay white. **Stop & save map** closes and flushes the
-session file, replays it with the configured mode into `map-<ms>.map` beside
-it using the production occupancy thresholds, validates the encoded map and
-shows the saved path, scan and cell counts or the replay error. It is a bench
-aid: nothing on the card feeds `[navigation]` or control. To navigate on a
-saved file, point `mission.toml [navigation] map` at it and restart the
-service; the calibrated wheel-odometry path above remains the robot path.
+revision changes. The live preview uses the same production occupancy
+thresholds as the saved map, so a static wall sharpens over three consistent
+hits instead of smearing on one noisy return; `handheld` holds a stable
+keyframe and a sub-cell pose gate so a stationary rig does not drift. Moving
+returns are painted orange with an arrow for their direction; static walls stay
+white. **Stop & save map** closes and flushes the session file, replays it
+with the configured mode into `map-<ms>.map` beside it using the production
+occupancy thresholds, validates the encoded map and shows the saved path, scan
+and cell counts or the replay error. It is a bench aid: nothing on the card
+feeds `[navigation]` or control. To navigate on a saved file, point
+`mission.toml [navigation] map` at it and restart the service; the calibrated
+wheel-odometry path above remains the robot path.
 
 Check the goals before driving to them. `--goal X Y` plans from the pose the run
 ended at through the saved map with the robot's planner and prints the path

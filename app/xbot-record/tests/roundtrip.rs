@@ -38,6 +38,7 @@ fn small_run() -> Vec<Record> {
                 min_range_mm: 30,
                 max_range_mm: 8000,
                 mirror: true,
+                mount_yaw_deg: 0.0,
             },
             OdomInfo {
                 wheel_radius_m: Some(0.0825),

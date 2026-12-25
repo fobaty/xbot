@@ -303,17 +303,16 @@ N2 is code-complete without hardware: the service integrates DETAIL into a pose
 (`xbot-nav-core`), the pose stays explicitly uncalibrated until the bench
 geometry exists, and `[recording]` writes scans, raw odometry and health into one
 JSONL file per start. `xbot-map` replays a file through the same odometry model
-and reports the end pose. What remains is the two measurements and the drift run
-on a known path.
+and reports the end pose. The bench geometry is now measured in `robot.toml`
+(see its `[geometry]` comments); what remains is the drift run on a known path.
 
 N3 is code-complete without hardware: `match_scan` aligns a scan against a
 keyframe distance field, `KeyframePolicy` decides when the reference scan must
 advance, and the synthetic room holds the pose within 2 cm and 1° in the tests.
 What remains is the Zero 2 W run of
 `cargo run -p xbot-nav-core --release --example scan_match_timing`; the host
-figure is not a substitute. Wiring the matched pose into the mission service
-waits for N2's calibration, because an uncalibrated prior cannot place a
-keyframe.
+figure is not a substitute. The mission service navigation loop is covered
+under N4; it now has calibrated wheel geometry to feed the matching prior.
 
 N4's algorithms are code-complete without hardware. `OccupancyMap` accumulates
 per-cell log odds from ray-traced beams, classifies cells at configured

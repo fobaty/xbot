@@ -91,8 +91,9 @@ window.
 I/O-free driver core for the LDROBOT STL-27L (D800) spinning LiDAR. It turns the
 921 600 8N1 byte stream into one polar scan per revolution: vendor CRC-8 with a
 test against the full vendor table, a resynchronising frame parser, angle
-interpolation across the 360-degree wrap, mirroring so bins grow
-counter-clockwise, nearest-return binning and range filtering.
+interpolation across the 360-degree wrap, mirroring and mount-yaw rotation so
+bin 0 is robot forward and bins grow counter-clockwise, nearest-return binning
+and range filtering.
 
 ```text
 bytes -> FrameParser -> ScanBuilder -> Scan { ranges_mm, intensities, stamp_ms }
@@ -217,7 +218,9 @@ touches the mission link.
   records scans, raw odometry and health independently of `[recording]`;
   **Stop & save map** flushes the session, replays it in the configured mode,
   validates and writes `map-<ms>.map` beside it with the production occupancy
-  thresholds, and shows the session/saved paths, counts or replay error.
+  thresholds, and shows the session/saved paths, counts or replay error. The
+  live preview uses those same production thresholds, so one noisy return
+  cannot paint a thick trail around a static wall.
   Authenticated `POST /api/mapping/start` and `/api/mapping/stop` drive the
   button. The preview marks moving returns orange with direction arrows.
   Neither a scan nor a mapping session affects balancing or the mission lease.

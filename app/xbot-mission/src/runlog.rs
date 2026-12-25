@@ -18,7 +18,9 @@ use tokio::sync::{mpsc, Notify};
 use xbot_record::{OdomInfo, Record, ScanInfo};
 
 use crate::config::RecordingConfig;
-use crate::state::{LIDAR_BINS, LIDAR_MAX_RANGE_MM, LIDAR_MIN_RANGE_MM, LIDAR_MIRROR};
+use crate::state::{
+    LIDAR_BINS, LIDAR_MAX_RANGE_MM, LIDAR_MIN_RANGE_MM, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG,
+};
 use crate::state::{WHEELBASE_M, WHEEL_RADIUS_M, WHEEL_TICKS_PER_REV};
 
 /// Records buffered before the writer falls behind. At 10 scans per second a
@@ -232,6 +234,7 @@ fn scan_info() -> ScanInfo {
         min_range_mm: LIDAR_MIN_RANGE_MM,
         max_range_mm: LIDAR_MAX_RANGE_MM,
         mirror: LIDAR_MIRROR,
+        mount_yaw_deg: LIDAR_MOUNT_YAW_DEG,
     }
 }
 

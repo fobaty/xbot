@@ -278,6 +278,11 @@ than trust the zero:
 | 39 | 4 | `crc_failure` counter total, `u32`, cumulative since boot |
 | 43 | 4 | `radio_failsafe` counter total, `u32`, cumulative since boot |
 
+Wire wheel positions keep the mainboard's mirrored motor signs: rolling the
+robot forward decreases raw `posR` and increases `posL`. The mission protocol
+decoders negate `posR` once at decode, so `Detail.pos_r`, `Motion.pos_r` and
+odometry recordings are forward-positive for both wheels.
+
 The last four fields are the guards that only bump a counter and never enter
 the fault log; the TELEMETRY `faults` total alone cannot say which one fired.
 Counters live in RAM and restart at zero on a Pico reboot.

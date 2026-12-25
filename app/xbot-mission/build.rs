@@ -150,6 +150,10 @@ fn main() {
         "pub const LIDAR_MIRROR: bool = {};\n",
         boolean("lidar", "mirror")
     ));
+    let lidar_mount_yaw = finite("lidar", "mount_yaw_deg");
+    output.push_str(&format!(
+        "pub const LIDAR_MOUNT_YAW_DEG: f64 = {lidar_mount_yaw:?}f64;\n"
+    ));
     output.push_str(&format!(
         "pub const LIDAR_SCAN_STALE_MS: u64 = {lidar_stale}u64;\n"
     ));

@@ -64,11 +64,13 @@ regen_soc_limit_percent = 90.0
 
 [geometry]
 wheel_radius_m = 0.0825
-# Odometry needs both keys below or neither; build.rs refuses half a geometry.
-# Measure them on the bench first (docs/navigation.md §2), never guess:
-# ticks_per_rev from ten hand turns, wheelbase_m from one full spin.
-# ticks_per_rev =
-# wheelbase_m =
+# Odometry needs both keys or neither; build.rs refuses half a geometry.
+# Measured on the bench first (docs/navigation.md §2), never guessed:
+# 10 hand turns gave 90 ticks/rev on each wheel; a 1.00 m straight roll
+# gave 174 ticks per wheel (82.5 mm radius confirmed); wheel centres are
+# 230 mm apart by tape.
+ticks_per_rev = 90
+wheelbase_m = 0.230
 
 [imu]
 # BNO055 module axes relative to the chassis: X points to the rear, Y to the
@@ -305,6 +307,10 @@ max_range_mm = 8000
 # The sensor reports clockwise angles. Mirroring gives counter-clockwise bins
 # in the right-handed robot frame; disabling it reverses every map left/right.
 mirror = true
+# Rotation of the sensor's 0 degree arrow from robot +x, degrees CCW positive.
+# The STL-27L arrow points to the robot's right, so scans are rotated -90
+# degrees into the robot frame. Re-measure after remounting the mast.
+mount_yaw_deg = -90.0
 # Consumers must treat a scan older than this as no scan. Three revolutions at
 # the nominal 10 Hz.
 scan_stale_ms = 300

@@ -36,19 +36,6 @@ const VIEW_PERIOD: Duration = Duration::from_millis(250);
 /// Fallback wake-up for the loop when a scan notification is missed.
 const POLL_PERIOD: Duration = Duration::from_millis(100);
 
-/// Occupancy thresholds for the bench preview. The production map needs three
-/// hits before a cell turns occupied, which hides a hand or a person crossing
-/// a beam for a scan or two; one return marks the cell here and a clean pass
-/// clears it after a short trail. The robot map keeps the default policy.
-const BENCH_MAP_CONFIG: MapConfig = MapConfig {
-    occupied_log_odds: 1.0,
-    free_log_odds: -0.1,
-    min_log_odds: -2.0,
-    max_log_odds: 2.0,
-    occupied_threshold: 0.5,
-    free_threshold: -0.8,
-};
-
 /// Hits after which an endpoint cell is treated as a static surface rather
 /// than part of a moving cluster. A walking body crosses a 5 cm cell in one
 /// or two scans; a wall is hit every scan.
@@ -322,8 +309,10 @@ impl LiveMapper {
         )
         .map_err(|error| format!("grid: {error}"))?;
         let cells = spec.width() * spec.height();
-        let map =
-            OccupancyMap::new(spec, BENCH_MAP_CONFIG).map_err(|error| format!("map: {error}"))?;
+        // The preview uses the same production thresholds as the saved map so
+        // one noisy return cannot paint a thick trail around every wall.
+        let map = OccupancyMap::new(spec, MapConfig::default())
+            .map_err(|error| format!("map: {error}"))?;
         let tracker = (config.mode == MappingMode::Handheld)
             .then(|| HandheldTracker::new(Pose::ZERO, bins, spec.resolution_m()));
         Ok(Self {
@@ -1070,7 +1059,7 @@ mod tests {
     }
 
     #[test]
-    fn a_single_return_is_visible_and_fades_after_clean_scans() {
+    fn a_noisy_single_return_cannot_paint_the_live_map() {
         let mut mapper =
             LiveMapper::new(&mapping_config(MappingMode::Stationary), BINS).expect("mapper");
         // Replace the beams that would reach the far wall around +x with a
@@ -1083,20 +1072,30 @@ mod tests {
             let close_to_x_axis = (angle.sin().abs()) < 0.08 && angle.cos() > 0.0;
             points.push(if close_to_x_axis { near } else { point });
         }
-        assert!(mapper.push(&points, 100).expect("object scan"));
         let target = Point::new(1.0, 0.0);
+        // One revolution is +0.4 against a 0.9 occupancy threshold.
+        assert!(mapper.push(&points, 100).expect("single scan"));
+        assert_ne!(
+            mapper.map.state(target),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
+        // The same target over three revolutions becomes a real wall.
+        assert!(mapper.push(&points, 200).expect("second scan"));
+        assert!(mapper.push(&points, 300).expect("third scan"));
         assert_eq!(
             mapper.map.state(target),
             Some(xbot_nav_core::CellState::Occupied)
         );
 
+        // Clean passes clear it: four hits are +1.2 and each pass is -0.4, so
+        // six clean scans take the cell below free and out of the map.
         let clean = room_points(Pose::ZERO);
-        for index in 2..=21u64 {
+        for index in 4..=9u64 {
             assert!(mapper.push(&clean, index * 100).expect("clean scan"));
         }
-        assert_ne!(
+        assert_eq!(
             mapper.map.state(target),
-            Some(xbot_nav_core::CellState::Occupied)
+            Some(xbot_nav_core::CellState::Free)
         );
     }
 

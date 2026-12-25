@@ -1081,6 +1081,18 @@ fn compass_point_of(heading_deg: f32) -> &'static str {
     POINTS[index]
 }
 
+/// Decodes the two wheel position counters into forward-positive ticks.
+///
+/// The right controller is mounted mirrored, so its raw counter decreases
+/// while rolling forward. Normalize it here, at the protocol boundary, so
+/// odometry, recordings and the dashboard all see the same sign convention.
+fn decode_wheel_positions(right: [u8; 4], left: [u8; 4]) -> (i32, i32) {
+    (
+        i32::from_le_bytes(right).wrapping_neg(),
+        i32::from_le_bytes(left),
+    )
+}
+
 /// Decodes a DETAIL payload. The age sentinel becomes `None` so a missing
 /// sensor cannot be mistaken for a healthy zero.
 pub fn decode_detail(payload: &[u8]) -> Result<Detail, CoreError> {
@@ -1096,6 +1108,10 @@ pub fn decode_detail(payload: &[u8]) -> Result<Detail, CoreError> {
         let raw = u16::from_le_bytes(bytes);
         (raw != AGE_NONE).then_some(u32::from(raw))
     };
+    let (pos_r, pos_l) = decode_wheel_positions(
+        [payload[14], payload[15], payload[16], payload[17]],
+        [payload[18], payload[19], payload[20], payload[21]],
+    );
     Ok(Detail {
         heading_deg,
         gyro_x_deg_s: gyro([payload[2], payload[3]]).to_degrees(),
@@ -1104,8 +1120,8 @@ pub fn decode_detail(payload: &[u8]) -> Result<Detail, CoreError> {
         imu_temp_c: f32::from(i16::from_le_bytes([payload[8], payload[9]])) / 100.0,
         imu_age_ms: age([payload[10], payload[11]]),
         mainboard_age_ms: age([payload[12], payload[13]]),
-        pos_r: i32::from_le_bytes([payload[14], payload[15], payload[16], payload[17]]),
-        pos_l: i32::from_le_bytes([payload[18], payload[19], payload[20], payload[21]]),
+        pos_r,
+        pos_l,
         current_r_a: f32::from(i16::from_le_bytes([payload[22], payload[23]])) / 100.0,
         current_l_a: f32::from(i16::from_le_bytes([payload[24], payload[25]])) / 100.0,
         board_temp_c: f32::from(i16::from_le_bytes([payload[26], payload[27]])) / 10.0,
@@ -1195,6 +1211,10 @@ pub fn decode_motion(payload: &[u8]) -> Result<Motion, CoreError> {
         return Err(CoreError::OutOfRange);
     }
     let tof_raw = u16::from_le_bytes([payload[24], payload[25]]);
+    let (pos_r, pos_l) = decode_wheel_positions(
+        [payload[44], payload[45], payload[46], payload[47]],
+        [payload[48], payload[49], payload[50], payload[51]],
+    );
     Ok(Motion {
         imu_present,
         imu_fresh,
@@ -1226,8 +1246,8 @@ pub fn decode_motion(payload: &[u8]) -> Result<Motion, CoreError> {
         wheel_left: i16::from_le_bytes([payload[38], payload[39]]),
         wheel_right: i16::from_le_bytes([payload[40], payload[41]]),
         hold_offset_deg: f32::from(i16::from_le_bytes([payload[42], payload[43]])) / 100.0,
-        pos_r: i32::from_le_bytes([payload[44], payload[45], payload[46], payload[47]]),
-        pos_l: i32::from_le_bytes([payload[48], payload[49], payload[50], payload[51]]),
+        pos_r,
+        pos_l,
         status_code: payload[52],
     })
 }
@@ -1433,7 +1453,7 @@ mod tests {
         assert_eq!(motion.wheel_left, -150);
         assert_eq!(motion.wheel_right, -350);
         assert_eq!(motion.hold_offset_deg, -0.75);
-        assert_eq!(motion.pos_r, -123_456);
+        assert_eq!(motion.pos_r, 123_456);
         assert_eq!(motion.pos_l, 654_321);
         assert_eq!(motion.status_code, 3);
     }
@@ -1599,7 +1619,9 @@ mod tests {
         assert_eq!(detail.imu_temp_c, 24.5);
         assert_eq!(detail.imu_age_ms, Some(18));
         assert_eq!(detail.mainboard_age_ms, None);
-        assert_eq!(detail.pos_r, -123_456);
+        // The golden wire bytes carry raw posR = -123456 and posL = 654321;
+        // the mirrored right controller is normalized at decode.
+        assert_eq!(detail.pos_r, 123_456);
         assert_eq!(detail.pos_l, 654_321);
         assert_eq!(detail.current_r_a, -1.2);
         assert_eq!(detail.current_l_a, 3.4);

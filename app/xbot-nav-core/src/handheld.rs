@@ -1,14 +1,16 @@
 //! Hand-carried pose tracking from consecutive revolutions.
 //!
 //! Without calibrated wheel odometry a scan mapper can still recover the pose
-//! by matching each revolution against the previous keyframe. This is a bench
-//! aid, not the robot path: the match is local, so drift accumulates and the
-//! result is only trusted while the inlier count, RMS and overlap stay inside
-//! the gates below. A weak scan is skipped instead of moving the pose.
+//! by matching each revolution against a held keyframe. This is a bench aid,
+//! not the robot path: the match is local, so drift accumulates between
+//! keyframes and the result is only trusted while the inlier count, RMS and
+//! overlap stay inside the gates below. A weak scan is skipped instead of
+//! moving the pose, and sub-cell jitter is held instead of walking a stationary
+//! rig across the map.
 
 use crate::geometry::{wrap, Point, Pose};
-use crate::keyframe::{Keyframe, KeyframeError};
-use crate::scan_match::MatchConfig;
+use crate::keyframe::{Keyframe, KeyframeError, KeyframePolicy};
+use crate::scan_match::{MatchConfig, MatchResult};
 
 /// Margin around a keyframe's endpoints for its distance field.
 const KEYFRAME_MARGIN_M: f64 = 0.3;
@@ -19,18 +21,29 @@ const MIN_HANDHELD_POINTS: usize = 50;
 /// Largest mean residual accepted for a hand-carried scan match.
 const HANDHELD_MAX_RMS_M: f64 = 0.10;
 
+/// Position change below this is scan noise, not motion. Keeping the held pose
+/// stops a stationary rig from jittering the live map and from feeding its own
+/// noise back as velocity. Two centimetres is under half a 5 cm map cell.
+const HOLD_TRANSLATION_M: f64 = 0.02;
+
+/// Heading change below this is scan noise. Half a degree is one bin of a
+/// 720-bin revolution.
+const HOLD_ROTATION_RAD: f64 = core::f64::consts::PI / 360.0;
+
 /// Tracks a hand-carried sensor pose by matching consecutive revolutions.
 ///
 /// The caller owns the occupancy map and integrates only the poses returned by
-/// [`HandheldTracker::update`]. The tracker keeps the latest keyframe, the last
-/// pose and the previous velocity so a scan that skips a revolution still has
-/// a plausible prior.
+/// [`HandheldTracker::update`]. The tracker keeps one reference keyframe until
+/// [`KeyframePolicy`] says the sensor has really moved, the last pose and the
+/// previous velocity so a scan that skips a revolution still has a plausible
+/// prior.
 #[derive(Clone, Debug)]
 pub struct HandheldTracker {
     bins: usize,
     resolution_m: f64,
     match_config: MatchConfig,
     keyframe: Option<Keyframe>,
+    policy: KeyframePolicy,
     velocity: Pose,
     pose: Pose,
 }
@@ -44,6 +57,7 @@ impl HandheldTracker {
             resolution_m,
             match_config: MatchConfig::default(),
             keyframe: None,
+            policy: KeyframePolicy::default(),
             velocity: Pose::ZERO,
             pose: start,
         }
@@ -77,20 +91,25 @@ impl HandheldTracker {
         let mut matched = None;
         {
             let keyframe = self.keyframe.as_ref().expect("checked above");
+            let min_inliers = (points.len() / 3).max(60);
             for factor in [1.0, 0.5, 0.0] {
                 let prior = compose(self.pose, scaled(self.velocity, factor));
                 let Ok(result) = keyframe.align(points, prior, &self.match_config) else {
                     continue;
                 };
-                let min_inliers = (points.len() / 3).max(60);
                 // The nearest-point field is piecewise constant at cell edges,
-                // so RMS and inlier counts are the trustworthy evidence.
-                if result.inliers >= min_inliers
+                // so RMS and inlier counts are the trustworthy evidence. Among
+                // the priors, the best fit wins; a stale velocity guess must
+                // not lock the tracker to a worse local minimum.
+                let trusted = result.inliers >= min_inliers
                     && result.inliers * 3 >= result.used
-                    && result.rms_m <= HANDHELD_MAX_RMS_M
+                    && result.rms_m <= HANDHELD_MAX_RMS_M;
+                if trusted
+                    && matched
+                        .as_ref()
+                        .is_none_or(|best: &MatchResult| result.rms_m < best.rms_m)
                 {
                     matched = Some(result);
-                    break;
                 }
             }
         }
@@ -98,11 +117,35 @@ impl HandheldTracker {
             return Ok(None);
         };
 
-        let pose = result.pose;
-        let keyframe = Keyframe::new(pose, points, self.resolution_m, KEYFRAME_MARGIN_M)?;
-        self.velocity = relative(self.pose, pose);
+        let previous = self.pose;
+        let candidate = result.pose;
+        let moved = candidate.distance_to(&previous) >= HOLD_TRANSLATION_M
+            || candidate.turn_to(&previous).abs() >= HOLD_ROTATION_RAD;
+        let pose = if moved { candidate } else { previous };
+
+        // Keep matching against the same keyframe until the sensor has really
+        // travelled: rebuilding it every revolution would fold each scan's
+        // noise into the next reference and walk a stationary map away.
+        let reference = self.keyframe.as_ref().expect("checked above").pose();
+        let replacement = if self.policy.is_distinct(&reference, &pose) {
+            Some(Keyframe::new(
+                pose,
+                points,
+                self.resolution_m,
+                KEYFRAME_MARGIN_M,
+            )?)
+        } else {
+            None
+        };
         self.pose = pose;
-        self.keyframe = Some(keyframe);
+        self.velocity = if moved {
+            relative(previous, pose)
+        } else {
+            Pose::ZERO
+        };
+        if let Some(keyframe) = replacement {
+            self.keyframe = Some(keyframe);
+        }
         Ok(Some(pose))
     }
 }
@@ -187,5 +230,71 @@ mod tests {
         let mut tracker = HandheldTracker::new(Pose::ZERO, BINS, 0.05);
         assert_eq!(tracker.update(&[]).unwrap(), None);
         assert_eq!(tracker.pose(), Pose::ZERO);
+    }
+
+    #[test]
+    fn a_stationary_sensor_against_a_wall_does_not_drift() {
+        let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
+        let truth = Pose {
+            x_m: 0.0,
+            y_m: 1.85,
+            yaw_rad: 0.0,
+        };
+        let mut tracker = HandheldTracker::new(truth, BINS, 0.05);
+        for index in 1..=150u64 {
+            // Fresh noise every revolution at the fixture the assembled robot
+            // leans against: the old per-scan keyframe drifted 0.77 m upward
+            // over 150 revolutions.
+            let scan = room.scan(truth, BINS, 0.01, index);
+            let pose = tracker.update(&scan).unwrap().expect("match");
+            assert!(
+                pose.distance_to(&truth) < HOLD_TRANSLATION_M,
+                "revolution {index} drifted to {pose:?}"
+            );
+            assert!(
+                pose.turn_to(&truth).abs() < HOLD_ROTATION_RAD,
+                "revolution {index} turned to {pose:?}"
+            );
+        }
+        assert_eq!(tracker.pose(), truth);
+    }
+
+    #[test]
+    fn advancing_keyframes_keeps_a_walk_on_track() {
+        assert_motion(|index| {
+            let step = index as f64 * 0.05;
+            Pose {
+                x_m: step,
+                y_m: 0.0,
+                yaw_rad: 0.0,
+            }
+        });
+    }
+
+    #[test]
+    fn a_turn_advances_the_keyframe_without_losing_heading() {
+        assert_motion(|index| Pose {
+            x_m: 0.0,
+            y_m: 0.0,
+            yaw_rad: index as f64 * 2.0_f64.to_radians(),
+        });
+    }
+
+    fn assert_motion(truth_at: impl Fn(u64) -> Pose) {
+        let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
+        let mut tracker = HandheldTracker::new(Pose::ZERO, BINS, 0.05);
+        for index in 0..=40u64 {
+            let truth = truth_at(index);
+            let scan = room.scan(truth, BINS, 0.01, index + 1);
+            let pose = tracker.update(&scan).unwrap().expect("match");
+            assert!(
+                pose.distance_to(&truth) < 0.05,
+                "revolution {index}: {pose:?} vs {truth:?}"
+            );
+            assert!(
+                pose.turn_to(&truth).abs() < 1.0_f64.to_radians(),
+                "revolution {index}: {pose:?} vs {truth:?}"
+            );
+        }
     }
 }

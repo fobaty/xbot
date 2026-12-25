@@ -13,14 +13,17 @@ special code on the robot.
 ## 1. Frame and conventions
 
 - Floor plane, `x` forward at start, `y` to the left, `yaw` counter-clockwise.
-- `yaw = 0` means the robot faces `+x`. This matches the mirrored LiDAR scan:
-  bin 0 is forward and bins grow counter-clockwise.
+- `yaw = 0` means the robot faces `+x`. This matches the mirrored and
+  mount-yaw-rotated LiDAR scan: bin 0 is robot forward and bins grow
+  counter-clockwise.
 - Lengths are metres, angles are radians in code and degrees only at the wire
   and in the UI.
 - Distances are positive forward for both wheels. The mainboard reports an
-  accumulated wheel position for each wheel; if a wheel counts negative when pushed
-  forward, the sign is corrected once, where the protocol is decoded, never in
-  the pose math.
+  accumulated wheel position for each wheel with mirrored motor signs: the
+  right counter decreases on a forward roll while the left increases. The
+  mission protocol decoder negates the right wheel once at the protocol edge,
+  never in the pose math, so odometry, recordings and the dashboard see
+  forward-positive positions for both wheels.
 
 ## 2. Odometry
 
@@ -51,6 +54,9 @@ type.
 | `[geometry] wheel_radius_m` | tyre radius under load | tape from the axle centre to the floor |
 | `[geometry] ticks_per_rev` | wheel position ticks per wheel revolution | lift the wheels, mark the tyre, turn it exactly 10 times by hand, divide the `pos_l`/`pos_r` delta by 10 |
 | `[geometry] wheelbase_m` | distance between wheel contact patches | spin the robot through exactly one full turn, then `b = (Δr − Δl) · meters_per_tick / 2π`; a tape measure is the sanity check |
+
+The delta is taken in magnitude when calibration is read from raw telemetry
+with mirrored wheel signs; decoded mission positions are already normalized.
 
 A straight 3 m run must then report `path_m ≈ 3.00 ± 0.03`; a full turn must end
 within 2° of the start heading. Record both numbers in `robot.toml` before a run
@@ -87,7 +93,12 @@ A keyframe covers the endpoints of one scan plus a margin, so a new scan is
 matched against the most recent reference. `KeyframePolicy` starts a new
 keyframe after 0.4 m of translation or 10° of turn by default: closer than
 that, the previous field still constrains the pose, and further apart, the
-overlap between the two scans shrinks.
+overlap between the two scans shrinks. The hand-carried tracker holds one
+keyframe until that policy asks for another, rejects a match outside the
+inlier and RMS gates, and holds the pose when a match moves by less than 2 cm
+or 0.5°. Without the hold, a stationary rig integrates noise into its own
+reference and the map walks away; without the policy, every scan folds its
+noise into the next keyframe.
 
 The field is a nearest-point lookup, not an interpolated scalar. Bilinear
 interpolation of a distance cone overestimates distance on diagonals and biases
@@ -309,11 +320,11 @@ second. Starting from the card records the walk in a dedicated
 `mapping-<ms>.jsonl` under `[mapping] directory`, independent of
 `[recording]`; stopping closes and flushes that file, replays it with the
 configured mapping mode into `map-<ms>.map` in the same directory, validates
-the encoded map and publishes the saved path and counts. The saved map uses
-the production occupancy thresholds on the mapping grid; the preview's looser
-thresholds apply only to the live bitmap: one return marks a cell occupied and
-clean passes clear it after a short trail, so an object or moving body crossing
-the beams stays visible between page refreshes.
+the encoded map and publishes the saved path and counts. The saved map and the live preview both use the production occupancy
+thresholds on the mapping grid: three consistent hits turn a cell occupied, so
+one noisy return or a body crossing a beam cannot paint a thick trail around a
+wall. A stationary noise gate on the handheld pose keeps a fixed rig from
+jittering the cells between revolutions.
 
 The preview also highlights moving returns. Endpoint cells that have not yet
 been hit on `PERSISTENT_HITS` scans are clustered in 8-connected groups; a
@@ -377,6 +388,10 @@ Rules:
 - Odometry is recorded as raw inputs, not as a pose. Replay recomputes the pose
   with the same model, which is the point of keeping the calibration in the
   header.
+- `meta.scan` records the bin count, range limits, mirror flag and
+  `mount_yaw_deg`. Stored ranges are already in the robot frame; recordings
+  made before `mount_yaw_deg` was recorded read the field as zero and keep the
+  unrotated legacy frame.
 - A torn last line is end of file: the writer may have died mid-line. A
   malformed line that ends with a newline is an error, not something to skip.
 
@@ -454,16 +469,16 @@ a deliberate later change, not a tuning knob.
   `cargo run -p xbot-nav-core --release --example scan_match_timing` reports
   0.42 ms per match (10 iterations) on the development host. The Zero 2 W
   figure is still pending: run the same example there.
-- The mission service integrates DETAIL into a pose with the same model. Until
-  `[geometry] ticks_per_rev` and `wheelbase_m` are measured the pose reports
-  `calibrated: false` and stays at the origin; the raw wheel positions are
-  still recorded as `odom` lines for a replay on a calibrated build. The
-  matcher is not wired into the service yet, because an uncalibrated odometry
-  prior cannot place a keyframe.
+- The mission service integrates DETAIL into a pose with the same model. With
+  `[geometry] ticks_per_rev` and `wheelbase_m` compiled in, the pose is
+  calibrated and feeds the `[navigation]` prior; without them it reports
+  `calibrated: false` and stays at the origin. Wheel positions are still
+  recorded as `odom` lines for a replay on a calibrated build. The live bench
+  mapper uses the same matcher in a hand-carried loop without wheel geometry.
 - `[recording] enabled = true` writes one file per service start: `meta` first,
   then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
   once per second and `event` on every operator-visible transition. A full queue
   drops records and counts them instead of stalling the LiDAR read loop.
-- Still open for N2: the two bench measurements and the drift run on a known
-  path. `xbot-map` already replays a file through the same odometry model and
-  reports the pose it reaches.
+- Still open for N2: the drift run on a known path with the measured geometry.
+  `xbot-map` already replays a file through the same odometry model and reports
+  the pose it reaches.

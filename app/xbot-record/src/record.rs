@@ -18,6 +18,11 @@ pub struct ScanInfo {
     pub min_range_mm: u16,
     pub max_range_mm: u16,
     pub mirror: bool,
+    /// Sensor 0 degree mark from robot +x in degrees, CCW positive. Ranges are
+    /// recorded after this rotation, so replay needs the value only as
+    /// provenance; older runs without it are read as zero.
+    #[serde(default)]
+    pub mount_yaw_deg: f64,
 }
 
 /// Calibration used for odometry. Fields are optional because a run recorded
@@ -217,7 +222,10 @@ impl Record {
     /// Rejects a sample that JSON cannot represent without losing it.
     fn check_values(&self) -> Result<(), RecordError> {
         match self {
-            Record::Meta { odom, .. } => {
+            Record::Meta { scan, odom, .. } => {
+                if !scan.mount_yaw_deg.is_finite() {
+                    return Err(RecordError::NotFinite("mount_yaw_deg"));
+                }
                 for (name, value) in [
                     ("wheel_radius_m", odom.wheel_radius_m),
                     ("wheelbase_m", odom.wheelbase_m),
@@ -292,6 +300,7 @@ mod tests {
             min_range_mm: 30,
             max_range_mm: 8000,
             mirror: true,
+            mount_yaw_deg: 0.0,
         }
     }
 

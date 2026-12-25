@@ -83,7 +83,7 @@ Rules the driver relies on:
 - **CRC-8** is the vendor table: MSB-first, polynomial `0x4D`, initial value 0.
   `app/xbot-lidar/src/crc.rs` implements it bitwise and its tests compare against
   the whole vendor table, so a transcription error cannot slip in.
-- **Angles grow clockwise** from the forward mark on the housing.
+- **Angles grow clockwise** from the 0° mark (the small arrow) on the housing.
 - The 12 points are linearly interpolated between `start_angle` and
   `end_angle`; a frame spans about 2° at 10 Hz.
 - A CRC-valid frame whose span exceeds `speed × 12 / 21600 × 1.5` is rejected:
@@ -108,11 +108,14 @@ inert and do not start or stop the motor.
 
 ## 5. Angle convention
 
-The sensor reports clockwise angles, robotics expects counter-clockwise angles in
-a right-handed frame. The scan builder mirrors by default (`360 − raw`), so bin
-`i` of a 720-bin scan is centred on `i × 0.5°` counter-clockwise from forward.
-Without the mirror the map is left-right reversed and every later pose bug looks
-mysterious.
+The sensor reports clockwise angles from its 0° mark. Robotics expects
+counter-clockwise angles in a right-handed frame, so the scan builder mirrors by
+default (`360 − raw`) and then adds `[lidar] mount_yaw_deg`. With the mirror on
+the map is not left-right reversed; with the mount yaw right, bin 0 faces robot
+forward. The assembled robot has the sensor arrow pointing to the robot's
+**right**, so `robot.toml` sets `mount_yaw_deg = -90.0`: bin `i` of a 720-bin
+scan is centred on `i × 0.5°` counter-clockwise from robot forward. Re-measure
+that yaw when the mast is remounted.
 
 Mounting rules:
 
@@ -121,9 +124,10 @@ Mounting rules:
   softening the mast.
 - Scan plane above the wheels and the top plate, around 0.4–0.5 m, with the mast
   outside the plane or a static mask sector documented.
-- The 0° mark faces forward and is recorded in the mounting note. The
-  LiDAR-to-`base_link` transform (x, y, z, yaw) is measured, not assumed zero: it
-  is the N2 calibration value and lives with the scan configuration.
+- Record where the 0° arrow points (this robot: robot-right) in `robot.toml`
+  `[lidar] mount_yaw_deg`. The LiDAR-to-`base_link` transform (x, y, z, yaw) is
+  measured, not assumed zero: it is the N2 calibration value, and the yaw is the
+  value the scan builder rotates bins by.
 - 0.167° is finer than a 5 cm map needs. Decimating to 0.5° cuts CPU and Wi-Fi
   traffic by a factor of three with no visible map change.
 
@@ -136,7 +140,7 @@ Mounting rules:
 | `crc` | Vendor CRC-8, verified against the vendor table |
 | `Frame`, `decode` | One 47-byte frame, angle interpolation, plausibility |
 | `FrameParser` | Byte-stream resynchronisation and health counters |
-| `Scan`, `ScanBuilder` | Revolution assembly, mirroring, binning, range filter |
+| `Scan`, `ScanBuilder` | Revolution assembly, mirroring, mount-yaw rotation, binning, range filter |
 | `ParserStats`, `ScanStats` | CRC errors, skipped bytes, implausible frames, coverage |
 
 The builder yields a scan when the reported start angle wraps past zero. A bin
@@ -170,8 +174,8 @@ Health counters are mandatory in the dashboard: `crc_errors`, `skipped`,
 from `/api/state`; the scan itself stays in shared state for navigation and
 recording. A scan older than `scan_stale_ms` or with poor coverage must be
 treated as "no scan" by anything that consumes it. `robot.toml [lidar]` owns the
-bin count, the range limits, the mirror flag and that window; the device path is
-a deployment fact in `mission.toml`.
+bin count, the range limits, the mirror flag, the mount yaw and that window; the
+device path is a deployment fact in `mission.toml`.
 
 Recovery is a test, not a claim. The retry loop takes the port from a closure,
 so a test replugs a duplex pipe where the robot replugs a USB adapter, and the
@@ -201,8 +205,8 @@ consumer may drive on a scan that fails these checks.
 
 | Value | How |
 |---|---|
-| Mount transform | Measure x, y, z from the drive axle midpoint and yaw from the 0° mark |
-| Angular offset | Drive a straight line past a flat wall; rotate the scan by the measured residual |
+| Mount transform | Measure x, y, z from the drive axle midpoint and yaw from the 0° mark; set yaw in `robot.toml [lidar] mount_yaw_deg` |
+| Angular offset | Drive a straight line past a flat wall; rotate the scan by any residual left after `mount_yaw_deg` |
 | Range bias | Compare a 1 m and a 3 m wall against a tape; correct in the map layer, not in the driver |
 | Time offset | Compare scan timestamps against the telemetry clock; keep residual under 20 ms |
 

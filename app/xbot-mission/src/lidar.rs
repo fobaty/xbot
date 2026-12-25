@@ -292,6 +292,7 @@ mod tests {
             min_range_mm: 30,
             max_range_mm: 8000,
             mirror: true,
+            mount_yaw_deg: 0.0,
         }
     }
 

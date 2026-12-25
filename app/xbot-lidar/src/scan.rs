@@ -6,10 +6,11 @@
 //!
 //! Two conventions are owned here:
 //!
-//! * The sensor reports angles clockwise from the forward mark. Robotics
-//!   software expects counter-clockwise angles in a right-handed frame, so the
-//!   default configuration mirrors the angle (`360 - raw`). Without it every map
-//!   is mirrored and every later bug hunt is wasted.
+//! * The sensor reports angles clockwise from its 0 degree mark. Robotics
+//!   software expects counter-clockwise angles in a right-handed robot frame,
+//!   so the default configuration mirrors the angle (`360 - raw`) and then adds
+//!   the configured mounting yaw. Without the mirror every map is reversed;
+//!   without the mount yaw a sensor mounted sideways draws the room rotated.
 //! * A bin keeps the *nearest* valid return, so a thin table leg in front of a
 //!   wall is not overwritten by the wall.
 
@@ -31,7 +32,8 @@ pub struct Scan {
     /// Distance per bin in millimetres; zero means no return.
     ///
     /// Bin `i` is centred on `i * 360 / bins` degrees, counter-clockwise from
-    /// forward when mirroring is enabled.
+    /// robot forward; [`ScanBuilder`] applies the mirror and mount yaw before
+    /// binning the return.
     pub ranges_mm: Vec<u16>,
     /// Intensity of the return kept in each bin.
     pub intensities: Vec<u8>,
@@ -70,8 +72,14 @@ impl Scan {
     }
 }
 
+/// Generic sensor-frame default for the 0 degree mark relative to robot `+x`,
+/// in degrees, counter-clockwise positive. The assembled robot's STL-27L arrow
+/// points to the robot's right, so `robot.toml [lidar] mount_yaw_deg` sets
+/// `-90.0` for the mission service.
+pub const DEFAULT_MOUNT_YAW_DEG: f64 = 0.0;
+
 /// Tuning for [`ScanBuilder`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ScanConfig {
     /// Angular bins per revolution.
     pub bins: usize,
@@ -80,8 +88,12 @@ pub struct ScanConfig {
     /// Returns beyond this are discarded; glare from windows and the floor at a
     /// tilted scan plane are the usual culprits.
     pub max_range_mm: u16,
-    /// Mirror the angle so bin 0 grows counter-clockwise from forward.
+    /// Mirror the angle so bins grow counter-clockwise.
     pub mirror: bool,
+    /// Rotation of the sensor's 0 degree mark from robot `+x`, in degrees,
+    /// counter-clockwise positive. Applied after mirroring, so bin 0 is always
+    /// robot forward.
+    pub mount_yaw_deg: f64,
 }
 
 impl Default for ScanConfig {
@@ -91,6 +103,7 @@ impl Default for ScanConfig {
             min_range_mm: MIN_RANGE_MM,
             max_range_mm: 8000,
             mirror: true,
+            mount_yaw_deg: DEFAULT_MOUNT_YAW_DEG,
         }
     }
 }
@@ -102,6 +115,8 @@ pub enum ScanConfigError {
     Bins,
     /// `min_range_mm` is not below `max_range_mm`.
     Range,
+    /// `mount_yaw_deg` is not finite.
+    MountYaw,
 }
 
 impl ScanConfig {
@@ -112,6 +127,9 @@ impl ScanConfig {
         }
         if self.min_range_mm >= self.max_range_mm {
             return Err(ScanConfigError::Range);
+        }
+        if !self.mount_yaw_deg.is_finite() {
+            return Err(ScanConfigError::MountYaw);
         }
         Ok(())
     }
@@ -230,12 +248,13 @@ impl ScanBuilder {
     }
 
     fn bin_for(&self, angle_deg: f32) -> usize {
-        let angle = if self.config.mirror {
+        let mirrored = if self.config.mirror {
             (360.0 - angle_deg).rem_euclid(360.0)
         } else {
             angle_deg.rem_euclid(360.0)
         };
-        let bin = (angle * self.config.bins as f32 / 360.0).round() as usize;
+        let angle = (f64::from(mirrored) + self.config.mount_yaw_deg).rem_euclid(360.0);
+        let bin = (angle * self.config.bins as f64 / 360.0).round() as usize;
         bin % self.config.bins
     }
 
@@ -371,6 +390,28 @@ mod tests {
     }
 
     #[test]
+    fn applies_the_mount_yaw_after_mirroring() {
+        let mut builder = ScanBuilder::new(ScanConfig {
+            mount_yaw_deg: -90.0,
+            ..ScanConfig::default()
+        })
+        .unwrap();
+        let frames = revolution(|frame, point| match (frame, point) {
+            (0, 0) => 1500,
+            (45, 0) => 1200,
+            _ => 0,
+        });
+        let scan = push_revolution(&mut builder, &frames);
+
+        // Raw 0 degrees is the sensor arrow, which points right: bin 540 is
+        // 270 degrees counter-clockwise from robot forward. Raw 90 degrees is
+        // 90 degrees clockwise from the arrow, i.e. behind the robot: bin 360.
+        assert_eq!(scan.ranges_mm[540], 1500);
+        assert_eq!(scan.ranges_mm[360], 1200);
+        assert_eq!(scan.covered(), 2);
+    }
+
+    #[test]
     fn can_keep_the_sensor_angle() {
         let mut builder = ScanBuilder::new(ScanConfig {
             mirror: false,
@@ -481,6 +522,14 @@ mod tests {
             })
             .err(),
             Some(ScanConfigError::Range)
+        );
+        assert_eq!(
+            ScanBuilder::new(ScanConfig {
+                mount_yaw_deg: f64::NAN,
+                ..ScanConfig::default()
+            })
+            .err(),
+            Some(ScanConfigError::MountYaw)
         );
     }
 
