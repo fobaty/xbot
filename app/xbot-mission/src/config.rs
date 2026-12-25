@@ -410,6 +410,9 @@ pub struct MappingConfig {
     pub cells: [usize; 2],
     #[serde(default = "default_mapping_resolution_m")]
     pub resolution_m: f64,
+    /// Where mapping session JSONL files and finished `.map` files are saved.
+    #[serde(default = "default_mapping_directory")]
+    pub directory: String,
 }
 
 /// How the live bench mapper places a revolution without wheel odometry.
@@ -444,6 +447,10 @@ fn default_mapping_resolution_m() -> f64 {
     0.05
 }
 
+fn default_mapping_directory() -> String {
+    "/var/lib/xbot/maps".to_owned()
+}
+
 impl Default for MappingConfig {
     fn default() -> Self {
         Self {
@@ -452,6 +459,7 @@ impl Default for MappingConfig {
             origin_m: default_mapping_origin_m(),
             cells: default_mapping_cells(),
             resolution_m: default_mapping_resolution_m(),
+            directory: default_mapping_directory(),
         }
     }
 }
@@ -707,6 +715,11 @@ impl Config {
             return Err("[navigation] map must not be empty while enabled".to_owned());
         }
         if self.mapping.enabled {
+            if self.mapping.directory.trim().is_empty()
+                || !Path::new(&self.mapping.directory).is_absolute()
+            {
+                return Err("[mapping] directory must be an absolute path".to_owned());
+            }
             let spec = GridSpec::new(
                 Point::new(self.mapping.origin_m[0], self.mapping.origin_m[1]),
                 self.mapping.resolution_m,
@@ -973,6 +986,7 @@ name = "XBOT bench"
         assert_eq!(config.mapping.origin_m, [-6.0, -6.0]);
         assert_eq!(config.mapping.cells, [240, 240]);
         assert_eq!(config.mapping.resolution_m, 0.05);
+        assert_eq!(config.mapping.directory, "/var/lib/xbot/maps");
 
         let text = format!(
             "{}\n[mapping]\nenabled = true\nmode = \"stationary\"\n",
@@ -1004,6 +1018,13 @@ name = "XBOT bench"
         );
         let error = Config::parse(&resolution).unwrap_err();
         assert!(error.contains("[mapping] grid"), "{error}");
+
+        let relative = format!(
+            "{}\n[mapping]\nenabled = true\ndirectory = \"maps\"\n",
+            sample()
+        );
+        let error = Config::parse(&relative).unwrap_err();
+        assert!(error.contains("[mapping] directory"), "{error}");
     }
 
     #[test]

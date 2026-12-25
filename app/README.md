@@ -205,11 +205,20 @@ touches the mission link.
   bounded non-blocking queue so a slow card increments `dropped` instead of
   stalling the link. It never arms or changes control and is distinct from the
   startup `[recording]` run and its `REC` chip.
-- The LiDAR card shows health only: scan age and coverage, frames per second,
-  revolutions, CRC errors, skipped bytes, implausible frames and port opens.
-  `NO DEVICE` means the adapter is absent and the service is retrying; `STALE`
-  means no revolution arrived within `[lidar] scan_stale_ms`. Both are "no scan"
-  for navigation and neither affects balancing or the mission lease.
+- The merged **360° LiDAR & Live map** card overlays LiDAR health (scan age and
+  coverage, frames per second, revolutions, CRC errors, skipped bytes,
+  implausible frames and port opens) and the live bench map readouts directly on
+  the map; `NO DEVICE` means the adapter is absent and the service is retrying,
+  and `STALE` means no revolution arrived within `[lidar] scan_stale_ms`. With
+  `[mapping] enabled = true`, **Start building map** opens a fresh
+  `mapping-<ms>.jsonl` under `[mapping] directory`, clears the preview and
+  records scans, raw odometry and health independently of `[recording]`;
+  **Stop & save map** flushes the session, replays it in the configured mode,
+  validates and writes `map-<ms>.map` beside it with the production occupancy
+  thresholds, and shows the session/saved paths, counts or replay error.
+  Authenticated `POST /api/mapping/start` and `/api/mapping/stop` drive the
+  button. The preview marks moving returns orange with direction arrows.
+  Neither a scan nor a mapping session affects balancing or the mission lease.
 - The Navigation card posts a goal in map metres and shows the matched pose,
   path length, wheel speeds, holds and the last plan refusal. The card also
   draws the loaded map; a click fills the goal fields with the cell centre under

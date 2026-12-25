@@ -187,6 +187,9 @@ const ui = {
   mappingCanvas: el("mapping-canvas"),
   mappingMapFrame: el("mapping-map-frame"),
   mappingNote: el("mapping-note"),
+  mappingToggle: el("mapping-toggle"),
+  mappingControlStatus: el("mapping-control-status"),
+  mappingSaveStatus: el("mapping-save-status"),
   authConsole: el("auth-console"),
   authRadio: el("auth-radio"),
   authMission: el("auth-mission"),
@@ -438,6 +441,8 @@ let mappingMapLoading = false;
 let mappingMapRetryAt = 0;
 let mappingMapFetchedAt = 0;
 let mappingMapError = "";
+let mappingAction = "";
+let mappingActionError = "";
 let tickInFlight = false;
 let pollTimer = null;
 let tickTimer = null;
@@ -2069,11 +2074,17 @@ function renderMapping(mapping) {
     ui.mappingState.textContent = "--";
     ui.mappingState.className = "badge";
     ui.mappingNote.textContent = "No mapping block in this snapshot.";
+    ui.mappingToggle.hidden = true;
+    ui.mappingControlStatus.textContent = "--";
+    ui.mappingSaveStatus.textContent = "";
     return;
   }
   if (!mapping.enabled) {
     ui.mappingState.textContent = "OFF";
     ui.mappingState.className = "badge";
+    ui.mappingToggle.hidden = true;
+    ui.mappingControlStatus.textContent = "disabled";
+    ui.mappingSaveStatus.textContent = "";
     ui.mappingMode.textContent = "--";
     ui.mappingPose.textContent = "--";
     ui.mappingScans.textContent = "0";
@@ -2083,16 +2094,30 @@ function renderMapping(mapping) {
     ui.mappingOutside.textContent = "0";
     ui.mappingRays.textContent = "0";
     ui.mappingNote.textContent =
-      "Enable [mapping] in mission.toml for the temporary live bench map.";
+      "Enable [mapping] in mission.toml to build and save maps from this card.";
     return;
   }
 
-  const state = mapping.state || "waiting";
-  const failed = state.startsWith("map error");
-  ui.mappingState.textContent = failed ? "ERROR" : state.toUpperCase();
-  ui.mappingState.title = state;
+  const state = mapping.state || "idle";
+  const active = Boolean(mapping.active);
+  const busy = Boolean(mapping.busy);
+  const failed = state.startsWith("map error") || Boolean(mapping.error);
+  let badge = "IDLE";
+  if (failed) badge = "ERROR";
+  else if (busy) badge = "SAVING";
+  else if (active) badge = state === "waiting for scan" ? "ARMED" : "MAPPING";
+  else if (state === "saved map") badge = "SAVED";
+  ui.mappingState.textContent = badge;
+  ui.mappingState.title = failed && mapping.error ? `${state}: ${mapping.error}` : state;
   ui.mappingState.className =
-    "badge" + (state === "mapping" ? " on" : failed ? " warn-text" : "");
+    "badge" +
+    (failed
+      ? " bad"
+      : busy
+        ? " warn"
+        : (active && state === "mapping") || state === "saved map"
+          ? " on"
+          : "");
   ui.mappingMode.textContent = mapping.mode || "--";
   ui.mappingPose.textContent =
     mapping.xM == null
@@ -2104,6 +2129,46 @@ function renderMapping(mapping) {
   ui.mappingFree.textContent = String(mapping.freeCells);
   ui.mappingOutside.textContent = String(mapping.outside);
   ui.mappingRays.textContent = String(mapping.rays);
+
+  ui.mappingToggle.hidden = false;
+  ui.mappingToggle.disabled = Boolean(mappingAction) || busy;
+  ui.mappingToggle.textContent =
+    mappingAction === "start"
+      ? "Starting…"
+      : mappingAction === "stop"
+        ? "Saving map…"
+        : busy
+          ? "Saving map…"
+          : active
+            ? "Stop & save map"
+            : "Start building map";
+  ui.mappingControlStatus.textContent = mappingAction
+    ? mappingAction === "start"
+      ? "opening session…"
+      : "stopping and saving…"
+    : busy
+      ? "replaying and saving…"
+      : active
+        ? "recording scans and odometry"
+        : mapping.savedPath
+          ? "map saved"
+          : "idle";
+
+  const problem = mappingActionError || mapping.error || "";
+  let saveText = problem ? `Mapping error: ${problem}` : "";
+  if (!problem && mapping.savedPath) {
+    saveText =
+      `Saved ${mapping.savedPath}: ${mapping.savedScans} scans ` +
+      `(${mapping.savedSkippedScans} skipped), ${mapping.savedOccupiedCells} occupied / ` +
+      `${mapping.savedFreeCells} free cells, ${mapping.savedOutside} outside.`;
+  }
+  if (mapping.sessionPath) {
+    saveText += `${saveText ? " " : ""}Session file ${mapping.sessionPath}.`;
+  }
+  ui.mappingSaveStatus.textContent = saveText || "No mapping session yet.";
+  ui.mappingSaveStatus.className =
+    "muted small" + (problem ? " bad-text" : "");
+
   const origin =
     mapping.mode === "handheld"
       ? "Pose follows scan matching between revolutions; drift is unbounded and this is a bench aid, not wheel odometry."
@@ -2120,13 +2185,53 @@ function renderMapping(mapping) {
   drawMappingMap(mapping);
 }
 
+function resetMappingPreview() {
+  mappingMap = null;
+  mappingBitmap = null;
+  mappingMotionBitmap = null;
+  mappingMapRevision = -1;
+  mappingMapLoading = false;
+  mappingMapRetryAt = 0;
+  mappingMapFetchedAt = 0;
+  mappingMapError = "";
+}
+
+async function toggleMapping() {
+  if (!loggedIn || mappingAction) return;
+  const active = Boolean(snapshot && snapshot.mapping && snapshot.mapping.active);
+  mappingAction = active ? "stop" : "start";
+  mappingActionError = "";
+  if (snapshot && snapshot.mapping) renderMapping(snapshot.mapping);
+  try {
+    const data = await api(
+      active ? "/api/mapping/stop" : "/api/mapping/start",
+      { method: "POST" },
+    );
+    if (!active) resetMappingPreview();
+    if (snapshot) {
+      snapshot.mapping = data;
+      renderMapping(data);
+    }
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    mappingActionError = error.message;
+    if (snapshot && snapshot.mapping) renderMapping(snapshot.mapping);
+  } finally {
+    mappingAction = "";
+    if (snapshot && snapshot.mapping) renderMapping(snapshot.mapping);
+  }
+}
+
 // The live preview changes as scans arrive; two fetches per second keep a
 // moving return visible on the canvas while staying cheap for the uplink.
 const MAPPING_MAP_REFRESH_MS = 500;
 
 async function ensureMappingMap(mapping) {
   if (!mapping || !mapping.enabled) return;
-  if (mapping.viewRevision < 1) return;
+  if (mapping.viewRevision < 1) {
+    if (mappingMapRevision !== -1) resetMappingPreview();
+    return;
+  }
   if (mappingMapRevision === mapping.viewRevision) return;
   if (mappingMapLoading || Date.now() < mappingMapRetryAt) return;
   if (Date.now() - mappingMapFetchedAt < MAPPING_MAP_REFRESH_MS) return;
@@ -5331,6 +5436,7 @@ function bindEvents() {
     const button = row && row.querySelector('button[data-action="rename"]');
     if (row && button) renameClip(row, button, row.dataset.name);
   });
+  ui.mappingToggle.addEventListener("click", toggleMapping);
   ui.motionRecToggle.addEventListener("click", toggleMotionRecording);
   ui.noiseToggle.addEventListener("click", toggleNoise);
   ui.noiseLive.addEventListener("click", unpinNoiseLog);

@@ -617,6 +617,19 @@ input:focus, select:focus, button:focus-visible {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.8);
 }
 .lidar-map-notes p { margin: 0; font-size: 9px; line-height: 1.2; overflow-wrap: anywhere; }
+.mapping-control-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  pointer-events: auto;
+}
+.mapping-control-row button {
+  min-height: 26px;
+  padding: 2px 9px;
+  font-size: 11px;
+  background: rgba(10, 16, 22, 0.78);
+}
 @container (max-width: 340px) {
   .lidar-map-card .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

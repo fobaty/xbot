@@ -260,18 +260,25 @@ from the ordinary snapshot, so a click is placed in the same frame the planner
 checks. Clicking the canvas fills the goal fields and posts the cell centre
 under the cursor; the text fields remain for an exact value.
 
-Mapping stays a separate pass: the service records the run, `xbot-map` turns
-that file into a map, and the robot only ever loads the result. The navigation
-reference never moves under a plan. A separate opt-in bench mode,
-`mission.toml [mapping] enabled = true`, builds a live preview for an
-uncalibrated test rig with only the LiDAR: the task folds the newest revolution
-into a fixed-size map, publishes it on `GET /api/mapping/map` when the revision
-moves, and the combined 360° LiDAR & Live map card draws it with the current
-pose marker. It never reads or writes the navigator, the saved map or control.
+Mapping is a separate pass from navigation: the robot only ever loads a saved
+map and the navigation reference never moves under a plan. For the calibrated
+robot path the service records a run, `xbot-map` turns that file into a map,
+and the robot loads the result. A separate opt-in bench mode,
+`mission.toml [mapping] enabled = true`, adds a **Start building map / Stop &
+save map** control to the combined 360° LiDAR & Live map card for an
+uncalibrated test rig with only the LiDAR. Start opens a fresh
+`mapping-<ms>.jsonl` in `[mapping] directory` independently of `[recording]`,
+clears the preview and records scans, raw odometry and health while the task
+folds the newest revolution into a fixed-size map and publishes it on
+`GET /api/mapping/map` when the revision moves. Stop closes and flushes the
+session file, replays it with the configured mode into a validated
+`map-<ms>.map` beside it using the production occupancy thresholds, and shows
+the session and saved paths, scan and cell counts, or the replay error. The
+same controls are exposed as authenticated `POST /api/mapping/start` and
+`POST /api/mapping/stop`; neither drives the navigator or control.
 `mode = "stationary"` integrates every revolution at `(0, 0, 0)`;
-`mode = "handheld"` reuses the same
-consecutive-scan matcher as `xbot-map --handheld` and skips weak or partial
-scans.
+`mode = "handheld"` reuses the same consecutive-scan matcher as
+`xbot-map --handheld` and skips weak or partial scans.
 
 ### Mapping pass
 
@@ -298,10 +305,15 @@ The same two policies are available live in `xbot-mission` behind
 `mission.toml [mapping]` for a bench session that cannot wait for a recording.
 The task integrates the newest revolution as it arrives, counts skipped scans
 and out-of-grid beams, and publishes a preview bitmap at most four times a
-second. Its occupancy thresholds are tuned for the bench preview rather than
-the saved map: one return marks a cell occupied and clean passes clear it after
-a short trail, so an object or moving body crossing the beams stays visible
-between page refreshes. The saved map still uses the production thresholds.
+second. Starting from the card records the walk in a dedicated
+`mapping-<ms>.jsonl` under `[mapping] directory`, independent of
+`[recording]`; stopping closes and flushes that file, replays it with the
+configured mapping mode into `map-<ms>.map` in the same directory, validates
+the encoded map and publishes the saved path and counts. The saved map uses
+the production occupancy thresholds on the mapping grid; the preview's looser
+thresholds apply only to the live bitmap: one return marks a cell occupied and
+clean passes clear it after a short trail, so an object or moving body crossing
+the beams stays visible between page refreshes.
 
 The preview also highlights moving returns. Endpoint cells that have not yet
 been hit on `PERSISTENT_HITS` scans are clustered in 8-connected groups; a
@@ -396,7 +408,10 @@ a deliberate later change, not a tuning knob.
   The live bench mapper shares that matcher: stationary mode integrates every
   revolution at the start pose, handheld mode skips a weak scan and advances on
   a match, and the task publishes a view and counters through the service
-  state.
+  state. A started session opens a fresh mapping recording, resets the preview
+  and records scans and raw odometry independently of `[recording]`; stopping
+  replays the file into a validated `.map`, reports saved counts and rejects an
+  empty session, while a start without a running mapper fails fast.
 - The mission wiring is tested through the service state: a navigation setpoint
   needs an engaged goal and a live arm lease, a manual tick is refused while
   navigation owns the wheels, navigation stops cleanly, and a disabled section

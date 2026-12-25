@@ -182,11 +182,18 @@ fn main() -> ExitCode {
             None
         };
         let mapping = if config.mapping.enabled {
-            Some(tokio::spawn(mapper::run(
-                state.clone(),
-                config.mapping.clone(),
-                shutdown.clone(),
-            )))
+            match state.take_mapping_commands().await {
+                Some(commands) => Some(tokio::spawn(mapper::run(
+                    state.clone(),
+                    config.mapping.clone(),
+                    commands,
+                    shutdown.clone(),
+                ))),
+                None => {
+                    log::error!("mapping command channel is unavailable");
+                    None
+                }
+            }
         } else {
             log::info!("bench mapping disabled in [mapping]");
             None

@@ -6,7 +6,8 @@
 //! reason to stall a read loop: a full queue drops records and counts them
 //! instead of waiting.
 
-use std::path::PathBuf;
+use std::fs::File;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -88,7 +89,7 @@ impl RunLog {
         }
         let created_ms = unix_ms();
         let path = directory.join(format!("run-{created_ms}.jsonl"));
-        let file = match std::fs::File::create(&path) {
+        let file = match File::create(&path) {
             Ok(file) => file,
             Err(error) => {
                 log::error!(
@@ -99,7 +100,49 @@ impl RunLog {
             }
         };
         log::info!("recording the run to {}", path.display());
+        Self::spawn(path, file, created_ms)
+    }
 
+    /// Opens a fresh named JSONL file for a runtime session such as mapping.
+    /// Unlike `start`, failure is returned because the operator asked for this
+    /// recording and a silently disabled session would hide the problem.
+    pub fn create_new(
+        directory: &Path,
+        prefix: &str,
+        created_ms: u64,
+    ) -> Result<(Self, PathBuf), String> {
+        std::fs::create_dir_all(directory)
+            .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+        for suffix in 0u32..1000 {
+            let name = if suffix == 0 {
+                format!("{prefix}-{created_ms}.jsonl")
+            } else {
+                format!("{prefix}-{created_ms}-{suffix}.jsonl")
+            };
+            let path = directory.join(name);
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+            {
+                Ok(file) => {
+                    log::info!("recording the run to {}", path.display());
+                    let path_copy = path.clone();
+                    return Ok((Self::spawn(path, file, created_ms), path_copy));
+                }
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(error) => {
+                    return Err(format!("cannot create {}: {error}", path.display()));
+                }
+            }
+        }
+        Err(format!(
+            "cannot create a {prefix} recording in {}: too many files share this timestamp",
+            directory.display()
+        ))
+    }
+
+    fn spawn(path: PathBuf, file: File, created_ms: u64) -> Self {
         let written = Arc::new(AtomicU64::new(0));
         let bytes = Arc::new(AtomicU64::new(0));
         let error = Arc::new(Mutex::new(None));
@@ -200,7 +243,7 @@ fn odom_info() -> OdomInfo {
     }
 }
 
-fn unix_ms() -> u64 {
+pub(crate) fn unix_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |elapsed| elapsed.as_millis() as u64)

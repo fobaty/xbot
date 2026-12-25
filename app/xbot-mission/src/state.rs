@@ -18,6 +18,9 @@ use xbot_lidar::{ParserStats, Scan, ScanStats};
 use xbot_nav_core::{Point, Pose};
 use xbot_record::Record;
 
+use crate::mapper::{
+    MappingCommand, MappingControl, MappingRecorder, MappingStartError, MappingStopError, SavedMap,
+};
 use crate::mapview::{LiveMapView, MapView};
 
 use crate::audio::Audio;
@@ -256,6 +259,21 @@ pub struct MappingReport {
     pub revision: u64,
     /// Revision covered by the published map view.
     pub view_revision: u64,
+}
+
+/// Lifecycle of a runtime mapping session, separate from the live preview.
+#[derive(Clone, Debug, Default)]
+pub struct MappingSessionStatus {
+    pub active: bool,
+    pub busy: bool,
+    pub session_path: Option<String>,
+    pub saved_path: Option<String>,
+    pub saved_scans: u64,
+    pub saved_skipped_scans: u64,
+    pub saved_occupied_cells: usize,
+    pub saved_free_cells: usize,
+    pub saved_outside: u64,
+    pub error: Option<String>,
 }
 
 impl ControlState {
@@ -526,6 +544,7 @@ struct Inner {
     navigation_enabled: bool,
     navigation_map: String,
     mapping: MappingReport,
+    mapping_session: MappingSessionStatus,
     mapping_enabled: bool,
     mapping_mode: String,
     /// Sleep mode as requested by the page and the time of that request.
@@ -539,6 +558,7 @@ struct Inner {
     logger: Recorder,
     runs: RunLog,
     motion_log: MotionLog,
+    mapping_log: MappingRecorder,
     telemetry_every: u32,
     telemetry_frames: u64,
     journal_last_at: Option<Instant>,
@@ -567,6 +587,7 @@ impl Inner {
         logger: Recorder,
         runs: RunLog,
         motion_log: MotionLog,
+        mapping_log: MappingRecorder,
         camera: Arc<Camera>,
     ) -> Self {
         let mut inner = Self {
@@ -606,7 +627,11 @@ impl Inner {
             navigation: NavigationReport::default(),
             navigation_enabled: navigation.enabled,
             navigation_map: navigation.map.clone(),
-            mapping: MappingReport::default(),
+            mapping: MappingReport {
+                state: "idle".to_owned(),
+                ..MappingReport::default()
+            },
+            mapping_session: MappingSessionStatus::default(),
             mapping_enabled: mapping.enabled,
             mapping_mode: mapping.mode.label().to_owned(),
             sleep_requested_at: None,
@@ -618,6 +643,7 @@ impl Inner {
             logger,
             runs,
             motion_log,
+            mapping_log,
             telemetry_frames: 0,
             journal_last_at: None,
             fault_window_started: None,
@@ -1483,12 +1509,13 @@ impl Inner {
         let stamp_ms = self.uptime_ms(now);
         // Raw inputs are recorded before calibration too: a hand-carried
         // replay ignores them, while a calibrated run needs every sample.
-        self.runs.send(Record::odom(
-            stamp_ms,
-            detail.pos_l,
-            detail.pos_r,
-            detail.gyro_z_deg_s,
-        ));
+        let odom = || Record::odom(stamp_ms, detail.pos_l, detail.pos_r, detail.gyro_z_deg_s);
+        if self.runs.enabled() {
+            self.runs.send(odom());
+        }
+        if self.mapping_log.enabled() {
+            self.mapping_log.send(odom());
+        }
         self.odometry.observe(now, &detail, stamp_ms);
         let counters = detail.fault_counters().map(|(_, total)| total);
         if detail.last_fault != self.last_detail_fault {
@@ -1849,6 +1876,16 @@ impl Inner {
                 enabled: self.mapping_enabled,
                 mode: self.mapping_mode.clone(),
                 state: self.mapping.state.clone(),
+                active: self.mapping_session.active,
+                busy: self.mapping_session.busy,
+                session_path: self.mapping_session.session_path.clone(),
+                saved_path: self.mapping_session.saved_path.clone(),
+                saved_scans: self.mapping_session.saved_scans,
+                saved_skipped_scans: self.mapping_session.saved_skipped_scans,
+                saved_occupied_cells: self.mapping_session.saved_occupied_cells,
+                saved_free_cells: self.mapping_session.saved_free_cells,
+                saved_outside: self.mapping_session.saved_outside,
+                error: self.mapping_session.error.clone(),
                 x_m: self.mapping.pose.map(|pose| pose.x_m),
                 y_m: self.mapping.pose.map(|pose| pose.y_m),
                 yaw_deg: self.mapping.pose.map(|pose| pose.yaw_rad.to_degrees()),
@@ -1964,6 +2001,9 @@ pub struct MissionState {
     pub runs: RunLog,
     /// Runtime-toggled 50 Hz motion recorder, independent of the startup run.
     pub motion_log: MotionLog,
+    /// Runtime mapping session and its dedicated recording.
+    mapping_control: MappingControl,
+    mapping_log: MappingRecorder,
     /// Rasterised map published once by the navigation task. Kept outside the
     /// state lock because the snapshot is polled and the bitmap is fetched on
     /// demand.
@@ -2062,6 +2102,8 @@ impl MissionState {
         let lidar = LidarStatus::new(lidar.device, lidar.enabled);
         let runs = RunLog::start(&recording);
         let motion_log = MotionLog::new(motion_recording);
+        let mapping_control = MappingControl::new(&mapping);
+        let mapping_log = mapping_control.recorder();
         let audio = if audio.enabled {
             Audio::start(&audio)
         } else {
@@ -2086,6 +2128,7 @@ impl MissionState {
                 logger.clone(),
                 runs.clone(),
                 motion_log.clone(),
+                mapping_log.clone(),
                 camera.clone(),
             )),
             started,
@@ -2096,6 +2139,8 @@ impl MissionState {
             logs: logger,
             runs,
             motion_log,
+            mapping_control,
+            mapping_log,
             swd,
             gauge,
             rpi,
@@ -2283,6 +2328,96 @@ impl MissionState {
         self.inner.write().await.mapping = report;
     }
 
+    /// Serialises start/stop against the mapper task.
+    pub async fn start_mapping(&self) -> Result<(), MappingStartError> {
+        self.mapping_control.start().await
+    }
+
+    pub async fn stop_mapping(&self) -> Result<(), MappingStopError> {
+        self.mapping_control.stop().await
+    }
+
+    pub async fn take_mapping_commands(
+        &self,
+    ) -> Option<tokio::sync::mpsc::Receiver<MappingCommand>> {
+        self.mapping_control.take_commands().await
+    }
+
+    pub fn mapping_recorder(&self) -> MappingRecorder {
+        self.mapping_control.recorder()
+    }
+
+    /// Resets the live preview and records a fresh session in the snapshot.
+    pub async fn begin_mapping_session(&self, report: MappingReport, session_path: String) {
+        *self.mapping_view.write().await = None;
+        let mut inner = self.inner.write().await;
+        inner.mapping = report;
+        inner.mapping_session = MappingSessionStatus {
+            active: true,
+            session_path: Some(session_path),
+            ..MappingSessionStatus::default()
+        };
+    }
+
+    /// Publishes that a stopped session is being replayed into a `.map` file.
+    pub async fn mark_mapping_saving(&self, report: MappingReport) {
+        let mut inner = self.inner.write().await;
+        inner.mapping = report;
+        inner.mapping_session.active = false;
+        inner.mapping_session.busy = true;
+        inner.mapping_session.error = None;
+        inner.mapping_session.saved_path = None;
+    }
+
+    /// Publishes the outcome of the replay and automatic save.
+    pub async fn finish_mapping_session(
+        &self,
+        report: MappingReport,
+        result: Result<SavedMap, String>,
+    ) {
+        let mut inner = self.inner.write().await;
+        inner.mapping = report;
+        let session = &mut inner.mapping_session;
+        session.active = false;
+        session.busy = false;
+        match result {
+            Ok(saved) => {
+                session.saved_path = Some(saved.path);
+                session.saved_scans = saved.scans;
+                session.saved_skipped_scans = saved.skipped_scans;
+                session.saved_occupied_cells = saved.occupied_cells;
+                session.saved_free_cells = saved.free_cells;
+                session.saved_outside = saved.outside;
+                session.error = None;
+            }
+            Err(message) => {
+                session.saved_path = None;
+                session.saved_scans = 0;
+                session.saved_skipped_scans = 0;
+                session.saved_occupied_cells = 0;
+                session.saved_free_cells = 0;
+                session.saved_outside = 0;
+                session.error = Some(message);
+            }
+        }
+    }
+
+    /// Reports why a start request could not open a session.
+    pub async fn fail_mapping_start(&self, message: String) {
+        let mut inner = self.inner.write().await;
+        inner.mapping_session.active = false;
+        inner.mapping_session.busy = false;
+        inner.mapping_session.error = Some(message.clone());
+        inner.mapping.state = format!("map error: {message}");
+    }
+
+    /// Clears the active flag when the service shuts down mid-session.
+    pub async fn cancel_mapping_session(&self) {
+        let mut inner = self.inner.write().await;
+        inner.mapping_session.active = false;
+        inner.mapping_session.busy = false;
+    }
+
     /// Resolves when a new revolution is published, or after a short wait so a
     /// missed notification cannot stop the mapper.
     pub async fn scan_ready(&self) {
@@ -2385,20 +2520,31 @@ impl MissionState {
         now.saturating_duration_since(self.started).as_millis() as u64
     }
 
-    /// Copies the finished revolution into the run file. Called once per scan,
-    /// so a recording always holds the same ranges the dashboard shows.
+    /// Copies the finished revolution into the run file and any active mapping
+    /// session. Called once per scan, so a recording always holds the same
+    /// ranges the dashboard shows.
     pub fn record_scan(&self, scan: &Scan) {
-        if !self.runs.enabled() {
+        let runs = self.runs.enabled();
+        let mapping = self.mapping_log.enabled();
+        if !runs && !mapping {
             return;
         }
-        self.runs.send(Record::scan(
-            scan.stamp_ms,
-            scan.lidar_timestamp_ms,
-            scan.frames,
-            scan.points,
-            scan.ranges_mm.clone(),
-            scan.intensities.clone(),
-        ));
+        let make = || {
+            Record::scan(
+                scan.stamp_ms,
+                scan.lidar_timestamp_ms,
+                scan.frames,
+                scan.points,
+                scan.ranges_mm.clone(),
+                scan.intensities.clone(),
+            )
+        };
+        if runs {
+            self.runs.send(make());
+        }
+        if mapping {
+            self.mapping_log.send(make());
+        }
     }
 
     /// Samples the driver counters about once per second.
@@ -2410,18 +2556,28 @@ impl MissionState {
         frames_per_second: u32,
         coverage: f32,
     ) {
-        if !self.runs.enabled() {
+        let runs = self.runs.enabled();
+        let mapping = self.mapping_log.enabled();
+        if !runs && !mapping {
             return;
         }
-        self.runs.send(Record::health(
-            self.uptime_ms(now),
-            parser.crc_errors,
-            parser.skipped,
-            parser.implausible,
-            frames_per_second,
-            scan_stats.revolutions,
-            coverage,
-        ));
+        let make = || {
+            Record::health(
+                self.uptime_ms(now),
+                parser.crc_errors,
+                parser.skipped,
+                parser.implausible,
+                frames_per_second,
+                scan_stats.revolutions,
+                coverage,
+            )
+        };
+        if runs {
+            self.runs.send(make());
+        }
+        if mapping {
+            self.mapping_log.send(make());
+        }
     }
 
     pub async fn lidar_opened(&self, now: Instant, device: &str) {
@@ -2869,8 +3025,21 @@ pub struct NavigationInfo {
 pub struct MappingInfo {
     pub enabled: bool,
     pub mode: String,
-    /// `waiting for scan`, `mapping`, or a `map error: ...` reason.
+    /// `idle`, `waiting for scan`, `mapping`, `saving map`, `saved map`, or
+    /// a `map error: ...` reason.
     pub state: String,
+    /// True while a mapping session records scans and updates the preview.
+    pub active: bool,
+    /// True while a stopped session is replayed and saved.
+    pub busy: bool,
+    pub session_path: Option<String>,
+    pub saved_path: Option<String>,
+    pub saved_scans: u64,
+    pub saved_skipped_scans: u64,
+    pub saved_occupied_cells: usize,
+    pub saved_free_cells: usize,
+    pub saved_outside: u64,
+    pub error: Option<String>,
     pub x_m: Option<f64>,
     pub y_m: Option<f64>,
     pub yaw_deg: Option<f64>,
@@ -2950,6 +3119,7 @@ mod tests {
             Recorder::disabled(),
             RunLog::disabled(),
             MotionLog::new(MotionRecordingConfig::default()),
+            MappingRecorder::default(),
             Camera::disabled(),
         );
         inner.link.open = true;
@@ -3076,6 +3246,7 @@ mod tests {
             logger.clone(),
             RunLog::disabled(),
             MotionLog::new(MotionRecordingConfig::default()),
+            MappingRecorder::default(),
             Camera::disabled(),
         );
         inner.link.open = true;
@@ -3140,6 +3311,7 @@ mod tests {
             Recorder::disabled(),
             RunLog::disabled(),
             MotionLog::new(MotionRecordingConfig::default()),
+            MappingRecorder::default(),
             Camera::disabled(),
         );
 
@@ -3167,6 +3339,7 @@ mod tests {
             Recorder::disabled(),
             RunLog::disabled(),
             MotionLog::new(MotionRecordingConfig::default()),
+            MappingRecorder::default(),
             Camera::disabled(),
         );
         inner.link.open = true;
@@ -3347,6 +3520,7 @@ mod tests {
             Recorder::disabled(),
             RunLog::disabled(),
             MotionLog::new(MotionRecordingConfig::default()),
+            MappingRecorder::default(),
             Camera::disabled(),
         );
         inner.link.open = true;

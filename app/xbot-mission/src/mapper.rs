@@ -1,24 +1,32 @@
 //! Live bench mapping of the newest LiDAR revolutions.
 //!
-//! This is a temporary test-rig aid for a bare LiDAR on the test Pi, not the
-//! robot mapping path: without calibrated wheel odometry it either integrates
-//! every revolution at the start pose or tracks the sensor with the same
-//! hand-carried matcher `xbot-map --handheld` uses. The robot path stays a
-//! recorded run replayed with wheel odometry. The task never touches control
-//! and only publishes a preview and counters for the page.
+//! This is a test-rig aid for a bare LiDAR on the test Pi, not the calibrated
+//! robot mapping path: without wheel odometry it either integrates every
+//! revolution at the start pose or tracks the sensor with the same hand-carried
+//! matcher `xbot-map --handheld` uses. The task stays idle until the page starts
+//! a session, records the walk in a dedicated JSONL file, publishes the live
+//! preview, and on stop replays the closed file into a production-threshold
+//! `.map` saved beside it. The task never touches control.
 
 use std::collections::{HashSet, VecDeque};
-use std::sync::Arc;
+use std::fs;
+use std::io::{BufReader, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
 
-use tokio::sync::Notify;
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
+use xbot_map::{Replay, ReplayConfig, ReplayMode};
 use xbot_nav_core::{
     points_from_ranges, GridSpec, HandheldTracker, MapConfig, OccupancyMap, Point, Pose,
 };
+use xbot_record::{Reader, Record};
 
 use crate::config::{MappingConfig, MappingMode};
 use crate::mapview::{LiveMapView, MotionArrow};
+use crate::runlog::{unix_ms, RunInfo, RunLog};
 use crate::state::{MappingReport, MissionState, LIDAR_BINS};
 
 /// How often the bitmap is rebuilt while scans keep arriving. The page polls
@@ -70,6 +78,195 @@ const MOTION_MIN_SPAN_MS: u64 = 150;
 
 /// Speed above which a track is drawn as moving with a direction arrow.
 const MOTION_MIN_SPEED_MPS: f64 = 0.12;
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MappingStartError {
+    Disabled,
+    Busy,
+    Failed(String),
+}
+
+impl std::fmt::Display for MappingStartError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disabled => formatter.write_str("live mapping is disabled in mission.toml"),
+            Self::Busy => formatter.write_str("a mapping session is already active"),
+            Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for MappingStartError {}
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum MappingStopError {
+    Disabled,
+    NotActive,
+    Failed(String),
+}
+
+impl std::fmt::Display for MappingStopError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disabled => formatter.write_str("live mapping is disabled in mission.toml"),
+            Self::NotActive => formatter.write_str("no mapping session is active"),
+            Self::Failed(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for MappingStopError {}
+
+pub enum MappingCommand {
+    Start {
+        reply: oneshot::Sender<Result<(), MappingStartError>>,
+    },
+    Stop {
+        reply: oneshot::Sender<Result<(), MappingStopError>>,
+    },
+}
+
+/// A finished map saved by a mapping session.
+#[derive(Clone, Debug)]
+pub struct SavedMap {
+    pub path: String,
+    pub scans: u64,
+    pub skipped_scans: u64,
+    pub occupied_cells: usize,
+    pub free_cells: usize,
+    pub outside: u64,
+}
+
+/// Holds the live session recording independently of the startup run log.
+#[derive(Clone, Default)]
+pub struct MappingRecorder {
+    current: Arc<StdMutex<Option<RunLog>>>,
+}
+
+impl MappingRecorder {
+    pub fn enabled(&self) -> bool {
+        self.current
+            .lock()
+            .expect("mapping recorder lock")
+            .is_some()
+    }
+
+    pub fn start(&self, directory: &Path, created_ms: u64) -> Result<PathBuf, String> {
+        let mut guard = self.current.lock().expect("mapping recorder lock");
+        if guard.is_some() {
+            return Err("a mapping recording is already active".to_owned());
+        }
+        let (run, path) = RunLog::create_new(directory, "mapping", created_ms)?;
+        *guard = Some(run);
+        Ok(path)
+    }
+
+    pub fn send(&self, record: Record) {
+        let guard = self.current.lock().expect("mapping recorder lock");
+        if let Some(run) = guard.as_ref() {
+            run.send(record);
+        }
+    }
+
+    pub async fn close(&self) -> Option<RunInfo> {
+        let run = self.current.lock().expect("mapping recorder lock").take()?;
+        run.close().await;
+        Some(run.info())
+    }
+}
+
+/// Serialises session commands and wakes the mapper task without owning it.
+pub struct MappingControl {
+    enabled: bool,
+    recorder: MappingRecorder,
+    lifecycle: Mutex<()>,
+    sender: Option<mpsc::Sender<MappingCommand>>,
+    receiver: Mutex<Option<mpsc::Receiver<MappingCommand>>>,
+    /// Set once a mapper task has taken the command receiver, so a request
+    /// without a running task fails fast instead of waiting for a reply.
+    online: AtomicBool,
+}
+
+impl MappingControl {
+    pub fn new(config: &MappingConfig) -> Self {
+        let (sender, receiver) = if config.enabled {
+            let (sender, receiver) = mpsc::channel(4);
+            (Some(sender), Some(receiver))
+        } else {
+            (None, None)
+        };
+        Self {
+            enabled: config.enabled,
+            recorder: MappingRecorder::default(),
+            lifecycle: Mutex::new(()),
+            sender,
+            receiver: Mutex::new(receiver),
+            online: AtomicBool::new(false),
+        }
+    }
+
+    pub fn recorder(&self) -> MappingRecorder {
+        self.recorder.clone()
+    }
+
+    pub async fn take_commands(&self) -> Option<mpsc::Receiver<MappingCommand>> {
+        let receiver = self.receiver.lock().await.take();
+        if receiver.is_some() {
+            self.online.store(true, Ordering::Release);
+        }
+        receiver
+    }
+
+    pub async fn start(&self) -> Result<(), MappingStartError> {
+        let _guard = self.lifecycle.lock().await;
+        if !self.enabled {
+            return Err(MappingStartError::Disabled);
+        }
+        if !self.online.load(Ordering::Acquire) {
+            return Err(MappingStartError::Failed(
+                "mapping task is not running".to_owned(),
+            ));
+        }
+        let sender = self
+            .sender
+            .as_ref()
+            .ok_or(MappingStartError::Disabled)?
+            .clone();
+        let (reply, reply_rx) = oneshot::channel();
+        sender
+            .send(MappingCommand::Start { reply })
+            .await
+            .map_err(|_| MappingStartError::Failed("mapping task is not running".to_owned()))?;
+        reply_rx
+            .await
+            .map_err(|_| MappingStartError::Failed("mapping task stopped".to_owned()))?
+    }
+
+    pub async fn stop(&self) -> Result<(), MappingStopError> {
+        let _guard = self.lifecycle.lock().await;
+        if !self.enabled {
+            return Err(MappingStopError::Disabled);
+        }
+        if !self.online.load(Ordering::Acquire) {
+            return Err(MappingStopError::Failed(
+                "mapping task is not running".to_owned(),
+            ));
+        }
+        let sender = self
+            .sender
+            .as_ref()
+            .ok_or(MappingStopError::Disabled)?
+            .clone();
+        let (reply, reply_rx) = oneshot::channel();
+        sender
+            .send(MappingCommand::Stop { reply })
+            .await
+            .map_err(|_| MappingStopError::Failed("mapping task is not running".to_owned()))?;
+        reply_rx
+            .await
+            .map_err(|_| MappingStopError::Failed("mapping task stopped".to_owned()))?
+    }
+}
 
 /// A connected group of transient return cells in the latest scan.
 struct MotionCluster {
@@ -387,81 +584,402 @@ fn update_track(track: &mut MotionTrack, stamp_ms: u64) {
     }
 }
 
-/// Runs until shutdown, folding the newest revolution into the live map.
-pub async fn run(state: Arc<MissionState>, config: MappingConfig, shutdown: Arc<Notify>) {
-    let mut mapper = match LiveMapper::new(&config, LIDAR_BINS) {
+/// State for one active live mapping session.
+struct ActiveMapping {
+    mapper: LiveMapper,
+    last_stamp: Option<u64>,
+    last_view: Option<Instant>,
+    last_error: Option<String>,
+    occupied_cells: usize,
+    free_cells: usize,
+    view_revision: u64,
+}
+
+impl ActiveMapping {
+    fn final_report(&mut self, state: String) -> MappingReport {
+        let counts = self.mapper.map.counts();
+        self.occupied_cells = counts.occupied;
+        self.free_cells = counts.free;
+        self.mapper.report(
+            state,
+            self.occupied_cells,
+            self.free_cells,
+            self.view_revision,
+        )
+    }
+}
+
+fn replay_mode(mode: MappingMode) -> ReplayMode {
+    match mode {
+        MappingMode::Handheld => ReplayMode::Handheld,
+        MappingMode::Stationary => ReplayMode::Stationary,
+    }
+}
+
+/// Replays the closed session file into a production map and saves it next to
+/// the recording. Runs on the blocking pool so a long walk never stalls scans.
+fn save_mapping_file(
+    session_path: &Path,
+    config: &MappingConfig,
+    saved_ms: u64,
+) -> Result<SavedMap, String> {
+    let file = fs::File::open(session_path)
+        .map_err(|error| format!("cannot open {}: {error}", session_path.display()))?;
+    let grid = GridSpec::new(
+        Point::new(config.origin_m[0], config.origin_m[1]),
+        config.resolution_m,
+        config.cells[0],
+        config.cells[1],
+    )
+    .map_err(|error| format!("grid: {error}"))?;
+    let mut reader = Reader::new(BufReader::new(file));
+    let mut replay = None;
+    let mut line = 0u64;
+    while let Some(record) = reader.next_record() {
+        line += 1;
+        let record =
+            record.map_err(|error| format!("{} line {line}: {error}", session_path.display()))?;
+        match record {
+            Record::Meta { scan, odom, .. } => {
+                replay = Some(
+                    Replay::new(
+                        scan,
+                        odom,
+                        ReplayConfig {
+                            grid,
+                            map: MapConfig::default(),
+                            start: Pose::ZERO,
+                            mode: replay_mode(config.mode),
+                        },
+                    )
+                    .map_err(|error| format!("{} line {line}: {error}", session_path.display()))?,
+                );
+            }
+            record => {
+                let replay = replay.as_mut().ok_or_else(|| {
+                    format!(
+                        "{} line {line}: the recording starts without a meta line",
+                        session_path.display()
+                    )
+                })?;
+                replay
+                    .push(&record)
+                    .map_err(|error| format!("{} line {line}: {error}", session_path.display()))?;
+            }
+        }
+    }
+    let Some(replay) = replay else {
+        return Err("the recording is empty".to_owned());
+    };
+    let (map, stats) = replay.finish();
+    if stats.scans == 0 {
+        return Err("the recording contains no complete scans".to_owned());
+    }
+    let counts = map.counts();
+    let bytes = map.encode();
+    // Validate before writing so a damaged encoding never replaces a good map.
+    OccupancyMap::decode(&bytes).map_err(|error| format!("encoded map is invalid: {error}"))?;
+    let path = unique_map_path(Path::new(&config.directory), saved_ms)?;
+    write_map_atomic(&path, &bytes)?;
+    Ok(SavedMap {
+        path: path.display().to_string(),
+        scans: stats.scans,
+        skipped_scans: stats.skipped_scans,
+        occupied_cells: counts.occupied,
+        free_cells: counts.free,
+        outside: stats.outside,
+    })
+}
+
+fn unique_map_path(directory: &Path, stamp_ms: u64) -> Result<PathBuf, String> {
+    fs::create_dir_all(directory)
+        .map_err(|error| format!("cannot create {}: {error}", directory.display()))?;
+    for suffix in 0u32..1000 {
+        let name = if suffix == 0 {
+            format!("map-{stamp_ms}.map")
+        } else {
+            format!("map-{stamp_ms}-{suffix}.map")
+        };
+        let path = directory.join(name);
+        if !path.exists() {
+            return Ok(path);
+        }
+    }
+    Err(format!(
+        "cannot name a map in {}: too many files share this timestamp",
+        directory.display()
+    ))
+}
+
+fn write_map_atomic(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("map");
+    let temp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    let _ = fs::remove_file(&temp);
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .map_err(|error| format!("cannot create {}: {error}", temp.display()))?;
+    if let Err(error) = file.write_all(bytes).and_then(|_| file.sync_all()) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot write {}: {error}", temp.display()));
+    }
+    drop(file);
+    if let Err(error) = fs::rename(&temp, path) {
+        let _ = fs::remove_file(&temp);
+        return Err(format!("cannot replace {}: {error}", path.display()));
+    }
+    Ok(())
+}
+
+async fn start_mapping_session(
+    state: &MissionState,
+    recorder: &MappingRecorder,
+    config: &MappingConfig,
+) -> Result<ActiveMapping, MappingStartError> {
+    let mapper = match LiveMapper::new(config, LIDAR_BINS) {
         Ok(mapper) => mapper,
         Err(message) => {
-            log::error!("bench mapping unavailable: {message}");
-            state
-                .update_mapping(MappingReport {
-                    state: format!("map error: {message}"),
-                    ..MappingReport::default()
-                })
-                .await;
-            return;
+            state.fail_mapping_start(message.clone()).await;
+            return Err(MappingStartError::Failed(message));
         }
     };
-    log::info!("bench mapping enabled in {} mode", config.mode.label());
-
-    let mut occupied_cells = 0;
-    let mut free_cells = 0;
-    let mut view_revision = 0;
+    let session_path = match recorder.start(Path::new(&config.directory), unix_ms()) {
+        Ok(path) => path,
+        Err(message) => {
+            log::error!("mapping session cannot start: {message}");
+            state.fail_mapping_start(message.clone()).await;
+            return Err(MappingStartError::Failed(message));
+        }
+    };
+    // Only revolutions newer than this point feed the preview. While the
+    // recording closes, one scan published before the file opened may be
+    // skipped from the preview; it is safer than previewing a scan the saved
+    // file does not hold.
+    let start_after = state.latest_scan().await.map(|scan| scan.stamp_ms);
+    log::info!("mapping session recording to {}", session_path.display());
+    let report = mapper.report("waiting for scan".to_owned(), 0, 0, 0);
     state
-        .update_mapping(mapper.report("waiting for scan".to_owned(), 0, 0, 0))
+        .begin_mapping_session(report, session_path.display().to_string())
         .await;
+    Ok(ActiveMapping {
+        mapper,
+        last_stamp: start_after,
+        last_view: None,
+        last_error: None,
+        occupied_cells: 0,
+        free_cells: 0,
+        view_revision: 0,
+    })
+}
 
+async fn stop_mapping_session(
+    state: &MissionState,
+    recorder: &MappingRecorder,
+    config: &MappingConfig,
+    mut current: ActiveMapping,
+) -> Result<(), MappingStopError> {
+    let Some(info) = recorder.close().await else {
+        let message = "mapping recording was not active".to_owned();
+        let report = current.final_report(format!("map error: {message}"));
+        state
+            .finish_mapping_session(report, Err(message.clone()))
+            .await;
+        return Err(MappingStopError::Failed(message));
+    };
+    if let Some(error) = info.last_error {
+        let message = format!("mapping recording failed: {error}");
+        log::error!("{message}");
+        let report = current.final_report(format!("map error: {message}"));
+        state
+            .finish_mapping_session(report, Err(message.clone()))
+            .await;
+        return Err(MappingStopError::Failed(message));
+    }
+    if info.dropped > 0 {
+        let message = format!("mapping recording dropped {} records", info.dropped);
+        log::error!("{message}");
+        let report = current.final_report(format!("map error: {message}"));
+        state
+            .finish_mapping_session(report, Err(message.clone()))
+            .await;
+        return Err(MappingStopError::Failed(message));
+    }
+    let Some(session_path) = info.path.map(PathBuf::from) else {
+        let message = "mapping recording has no path".to_owned();
+        let report = current.final_report(format!("map error: {message}"));
+        state
+            .finish_mapping_session(report, Err(message.clone()))
+            .await;
+        return Err(MappingStopError::Failed(message));
+    };
+    let report = current.final_report("saving map".to_owned());
+    state.mark_mapping_saving(report).await;
+    log::info!(
+        "mapping session stopped; replaying {} into a map",
+        session_path.display()
+    );
+    let replay_config = config.clone();
+    let replay_path = session_path.clone();
+    let saved_ms = unix_ms();
+    let result = match tokio::task::spawn_blocking(move || {
+        save_mapping_file(&replay_path, &replay_config, saved_ms)
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(error) => Err(format!("map replay task failed: {error}")),
+    };
+    match &result {
+        Ok(saved) => log::info!(
+            "mapping session saved {}: {} scans ({} skipped), {} occupied / {} free cells",
+            saved.path,
+            saved.scans,
+            saved.skipped_scans,
+            saved.occupied_cells,
+            saved.free_cells
+        ),
+        Err(message) => log::error!("mapping session save failed: {message}"),
+    }
+    let report = current.final_report(match &result {
+        Ok(_) => "saved map".to_owned(),
+        Err(message) => format!("map error: {message}"),
+    });
+    state.finish_mapping_session(report, result.clone()).await;
+    result.map(|_| ()).map_err(MappingStopError::Failed)
+}
+
+async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping) {
+    let Some(scan) = state.latest_scan().await else {
+        return;
+    };
+    if current.last_stamp.is_some_and(|last| scan.stamp_ms <= last) {
+        return;
+    }
+    current.last_stamp = Some(scan.stamp_ms);
+    let points = points_from_ranges(&scan.ranges_mm);
+    let label = match current.mapper.push(&points, scan.stamp_ms) {
+        Ok(changed) => {
+            current.last_error = None;
+            if changed {
+                let now = Instant::now();
+                let due = current
+                    .last_view
+                    .is_none_or(|at| now.saturating_duration_since(at) >= VIEW_PERIOD);
+                if due {
+                    let counts = current.mapper.map.counts();
+                    current.occupied_cells = counts.occupied;
+                    current.free_cells = counts.free;
+                    state.set_mapping_view(current.mapper.view()).await;
+                    current.view_revision = current.mapper.revision;
+                    current.last_view = Some(now);
+                }
+            }
+            "mapping".to_owned()
+        }
+        Err(message) => {
+            let text = format!("map error: {message}");
+            if current.last_error.as_deref() != Some(message.as_str()) {
+                log::error!("bench mapping: {message}");
+                current.last_error = Some(message);
+            }
+            text
+        }
+    };
+    state
+        .update_mapping(current.mapper.report(
+            label,
+            current.occupied_cells,
+            current.free_cells,
+            current.view_revision,
+        ))
+        .await;
+}
+
+/// Runs until shutdown. The session stays idle until the page starts it,
+/// records scans and odometry while active, and replays the closed file into a
+/// ready `.map` on stop.
+pub async fn run(
+    state: Arc<MissionState>,
+    config: MappingConfig,
+    mut commands: mpsc::Receiver<MappingCommand>,
+    shutdown: Arc<Notify>,
+) {
+    let recorder = state.mapping_recorder();
+    state
+        .update_mapping(MappingReport {
+            state: "idle".to_owned(),
+            ..MappingReport::default()
+        })
+        .await;
+    log::info!("bench mapping armed in {} mode", config.mode.label());
+
+    let mut active: Option<ActiveMapping> = None;
     let mut ticker = tokio::time::interval(POLL_PERIOD);
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
-    let mut last_stamp = None;
-    let mut last_view: Option<Instant> = None;
-    let mut last_error: Option<String> = None;
-    let mut label: String;
 
     loop {
-        tokio::select! {
-            _ = shutdown.notified() => return,
-            _ = state.scan_ready() => {}
-            _ = ticker.tick() => {}
-        }
-        let Some(scan) = state.latest_scan().await else {
-            continue;
-        };
-        if last_stamp == Some(scan.stamp_ms) {
-            continue;
-        }
-        last_stamp = Some(scan.stamp_ms);
-        let points = points_from_ranges(&scan.ranges_mm);
-        match mapper.push(&points, scan.stamp_ms) {
-            Ok(changed) => {
-                last_error = None;
-                label = "mapping".to_owned();
-                if changed {
-                    let now = Instant::now();
-                    let due =
-                        last_view.is_none_or(|at| now.saturating_duration_since(at) >= VIEW_PERIOD);
-                    if due {
-                        let counts = mapper.map.counts();
-                        occupied_cells = counts.occupied;
-                        free_cells = counts.free;
-                        state.set_mapping_view(mapper.view()).await;
-                        view_revision = mapper.revision;
-                        last_view = Some(now);
+        if active.is_some() {
+            tokio::select! {
+                _ = shutdown.notified() => {
+                    let _ = recorder.close().await;
+                    state.cancel_mapping_session().await;
+                    return;
+                }
+                command = commands.recv() => {
+                    match command {
+                        Some(MappingCommand::Start { reply }) => {
+                            let _ = reply.send(Err(MappingStartError::Busy));
+                        }
+                        Some(MappingCommand::Stop { reply }) => {
+                            let current = active.take().expect("active mapping session");
+                            let outcome = stop_mapping_session(&state, &recorder, &config, current).await;
+                            let _ = reply.send(outcome);
+                        }
+                        None => {
+                            let _ = recorder.close().await;
+                            return;
+                        }
+                    }
+                }
+                _ = state.scan_ready() => {
+                    if let Some(current) = active.as_mut() {
+                        process_mapping_scan(&state, current).await;
+                    }
+                }
+                _ = ticker.tick() => {
+                    if let Some(current) = active.as_mut() {
+                        process_mapping_scan(&state, current).await;
                     }
                 }
             }
-            Err(message) => {
-                let text = format!("map error: {message}");
-                if last_error.as_deref() != Some(message.as_str()) {
-                    log::error!("bench mapping: {message}");
-                    last_error = Some(message);
+        } else {
+            tokio::select! {
+                _ = shutdown.notified() => return,
+                command = commands.recv() => {
+                    match command {
+                        Some(MappingCommand::Start { reply }) => {
+                            let outcome = start_mapping_session(&state, &recorder, &config).await;
+                            let result = match outcome {
+                                Ok(current) => {
+                                    active = Some(current);
+                                    Ok(())
+                                }
+                                Err(error) => Err(error),
+                            };
+                            let _ = reply.send(result);
+                        }
+                        Some(MappingCommand::Stop { reply }) => {
+                            let _ = reply.send(Err(MappingStopError::NotActive));
+                        }
+                        None => return,
+                    }
                 }
-                label = text;
             }
         }
-        state
-            .update_mapping(mapper.report(label.clone(), occupied_cells, free_cells, view_revision))
-            .await;
     }
 }
 
@@ -481,6 +999,7 @@ mod tests {
             origin_m: [-4.0, -3.0],
             cells: [160, 120],
             resolution_m: 0.05,
+            directory: "/var/lib/xbot/maps".to_owned(),
         }
     }
 
@@ -655,11 +1174,96 @@ mod tests {
         );
     }
 
+    fn temp_dir(name: &str) -> PathBuf {
+        // Unit tests run with the crate as the working directory; keep the
+        // scratch files under the workspace target so nothing lands in /tmp.
+        let mut path = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        path.push("../../target/tmp");
+        path.push(name);
+        let _ = fs::remove_dir_all(&path);
+        path
+    }
+
+    fn session_config(mode: MappingMode, directory: &Path) -> MappingConfig {
+        MappingConfig {
+            directory: directory.display().to_string(),
+            ..mapping_config(mode)
+        }
+    }
+
+    fn detail() -> crate::protocol::Detail {
+        crate::protocol::Detail {
+            heading_deg: 0.0,
+            gyro_x_deg_s: 0.0,
+            gyro_y_deg_s: 0.0,
+            gyro_z_deg_s: 0.0,
+            imu_temp_c: 24.0,
+            imu_age_ms: Some(8),
+            mainboard_age_ms: Some(8),
+            pos_r: 0,
+            pos_l: 0,
+            current_r_a: 0.0,
+            current_l_a: 0.0,
+            board_temp_c: 30.0,
+            status_code: 0,
+            mainboard_status: None,
+            compass_point: "N",
+            charging: false,
+            last_fault: None,
+            imu_timeout_count: 0,
+            mainboard_link_lost_count: 0,
+            crc_failure_count: 0,
+            radio_failsafe_count: 0,
+        }
+    }
+
+    async fn spawn_mapper(
+        state: &Arc<MissionState>,
+        config: MappingConfig,
+    ) -> (Arc<Notify>, tokio::task::JoinHandle<()>) {
+        let commands = state
+            .take_mapping_commands()
+            .await
+            .expect("mapping commands");
+        let shutdown = Arc::new(Notify::new());
+        let task = tokio::spawn(run(state.clone(), config, commands, shutdown.clone()));
+        (shutdown, task)
+    }
+
+    async fn wait_for_scans(state: &Arc<MissionState>, scans: u64) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            let snapshot = state.snapshot(Instant::now()).await;
+            if snapshot.mapping.scans >= scans {
+                return;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "mapper did not integrate {scans} scans"
+            );
+            tokio::time::sleep(StdDuration::from_millis(10)).await;
+        }
+    }
+
+    async fn publish_scan(state: &Arc<MissionState>, scan: Scan) {
+        state.record_scan(&scan);
+        state
+            .lidar_update(
+                Instant::now(),
+                ParserStats::default(),
+                ScanStats::default(),
+                0,
+                Some(scan),
+            )
+            .await;
+    }
+
     #[tokio::test]
     async fn the_task_publishes_a_live_map_and_report() {
         use crate::state::ServiceOptions;
 
-        let config = mapping_config(MappingMode::Stationary);
+        let directory = temp_dir("mapping-live-preview");
+        let config = session_config(MappingMode::Stationary, &directory);
         let state = MissionState::new(ServiceOptions {
             mapping: config.clone(),
             logging: crate::config::LoggingConfig {
@@ -672,36 +1276,29 @@ mod tests {
                 "/dev/null".to_owned(),
             )
         });
-        let shutdown = Arc::new(Notify::new());
-        let task = tokio::spawn(run(state.clone(), config, shutdown.clone()));
+        let (shutdown, task) = spawn_mapper(&state, config).await;
+
+        let idle = state.snapshot(Instant::now()).await;
+        assert!(!idle.mapping.active);
+        assert_eq!(idle.mapping.state, "idle");
+
+        // A scan published before start must not leak into the fresh session.
+        publish_scan(&state, scan_record(Pose::ZERO, 50)).await;
+        tokio::time::sleep(StdDuration::from_millis(120)).await;
+        state.start_mapping().await.expect("start mapping");
+        tokio::time::sleep(StdDuration::from_millis(150)).await;
+        assert_eq!(state.snapshot(Instant::now()).await.mapping.scans, 0);
 
         for stamp in 1..=3u64 {
-            let scan = scan_record(Pose::ZERO, stamp * 100);
-            state
-                .lidar_update(
-                    Instant::now(),
-                    ParserStats::default(),
-                    ScanStats::default(),
-                    0,
-                    Some(scan),
-                )
-                .await;
-            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
-            loop {
-                let snapshot = state.snapshot(Instant::now()).await;
-                if snapshot.mapping.scans >= stamp {
-                    assert!(snapshot.mapping.enabled);
-                    assert_eq!(snapshot.mapping.mode, "stationary");
-                    assert_eq!(snapshot.mapping.state, "mapping");
-                    assert!(snapshot.mapping.view_revision >= 1);
-                    break;
-                }
-                assert!(
-                    tokio::time::Instant::now() < deadline,
-                    "mapper did not integrate scan {stamp}"
-                );
-                tokio::time::sleep(StdDuration::from_millis(10)).await;
-            }
+            let scan = scan_record(Pose::ZERO, 100 + stamp * 100);
+            publish_scan(&state, scan).await;
+            wait_for_scans(&state, stamp).await;
+            let snapshot = state.snapshot(Instant::now()).await;
+            assert!(snapshot.mapping.enabled);
+            assert!(snapshot.mapping.active);
+            assert_eq!(snapshot.mapping.mode, "stationary");
+            assert_eq!(snapshot.mapping.state, "mapping");
+            assert!(snapshot.mapping.view_revision >= 1);
         }
 
         let snapshot = state.snapshot(Instant::now()).await;
@@ -712,7 +1309,186 @@ mod tests {
         assert!(view.map.pixels.contains('2'));
         assert_eq!(view.motion.len(), view.map.width * view.map.height);
 
+        state.stop_mapping().await.expect("stop mapping");
+        let saved = state.snapshot(Instant::now()).await;
+        assert!(!saved.mapping.active);
+        assert!(!saved.mapping.busy);
+        assert_eq!(saved.mapping.state, "saved map");
+        assert_eq!(saved.mapping.saved_scans, 3);
+
         shutdown.notify_waiters();
         let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn stop_records_the_walk_and_saves_a_valid_map() {
+        use crate::state::ServiceOptions;
+
+        let directory = temp_dir("mapping-session-save");
+        let config = session_config(MappingMode::Stationary, &directory);
+        let state = MissionState::new(ServiceOptions {
+            mapping: config.clone(),
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let (shutdown, task) = spawn_mapper(&state, config).await;
+
+        state.start_mapping().await.expect("start mapping");
+        assert!(matches!(
+            state.start_mapping().await,
+            Err(MappingStartError::Busy)
+        ));
+        state.update_detail(Instant::now(), detail()).await;
+
+        for stamp in 1..=3u64 {
+            let scan = scan_record(Pose::ZERO, stamp * 100);
+            publish_scan(&state, scan).await;
+            wait_for_scans(&state, stamp).await;
+        }
+
+        let active = state.snapshot(Instant::now()).await;
+        assert!(active.mapping.active);
+        assert!(!active.mapping.busy);
+        let session_path = PathBuf::from(active.mapping.session_path.expect("session path"));
+        assert!(session_path.exists());
+        assert!(active.mapping.view_revision >= 1);
+        assert!(state.mapping_view().await.is_some());
+
+        state.stop_mapping().await.expect("stop and save");
+        let snapshot = state.snapshot(Instant::now()).await;
+        let mapping = snapshot.mapping;
+        assert!(!mapping.active);
+        assert!(!mapping.busy);
+        assert_eq!(mapping.state, "saved map");
+        assert_eq!(mapping.error, None);
+        assert_eq!(mapping.saved_scans, 3);
+        assert_eq!(mapping.saved_skipped_scans, 0);
+        assert_eq!(mapping.saved_outside, 0);
+        let saved_path = PathBuf::from(mapping.saved_path.expect("saved path"));
+        assert!(saved_path.exists());
+        assert_eq!(
+            saved_path.parent(),
+            Some(directory.as_path()),
+            "map is saved beside the session recording"
+        );
+
+        let bytes = fs::read(&saved_path).expect("map bytes");
+        let decoded = OccupancyMap::decode(&bytes).expect("saved map decodes");
+        let spec = decoded.spec();
+        assert_eq!((spec.width(), spec.height()), (160, 120));
+        let counts = decoded.counts();
+        assert_eq!(mapping.saved_occupied_cells, counts.occupied);
+        assert_eq!(mapping.saved_free_cells, counts.free);
+        assert!(counts.occupied > 0);
+
+        // The session file is independent of the startup [recording] run and
+        // holds the meta line, scans and raw odometry for offline replay.
+        let content = fs::read_to_string(&session_path).expect("session file");
+        let kinds: Vec<String> = content
+            .lines()
+            .map(|line| {
+                let record: serde_json::Value = serde_json::from_str(line).expect("JSON line");
+                record["kind"].as_str().expect("record kind").to_owned()
+            })
+            .collect();
+        assert_eq!(kinds[0], "meta");
+        assert_eq!(
+            kinds.iter().filter(|kind| kind.as_str() == "scan").count(),
+            3
+        );
+        assert_eq!(
+            kinds.iter().filter(|kind| kind.as_str() == "odom").count(),
+            1
+        );
+
+        // A fresh session clears the preview and the previous saved metadata.
+        state.start_mapping().await.expect("second start");
+        let fresh = state.snapshot(Instant::now()).await;
+        assert!(fresh.mapping.active);
+        assert_eq!(fresh.mapping.saved_path, None);
+        assert_eq!(fresh.mapping.saved_scans, 0);
+        assert_eq!(fresh.mapping.scans, 0);
+        assert!(fresh.mapping.session_path.is_some());
+        assert!(state.mapping_view().await.is_none());
+        state.stop_mapping().await.expect_err("empty session fails");
+
+        shutdown.notify_waiters();
+        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn an_empty_mapping_session_reports_no_scans() {
+        let directory = temp_dir("mapping-session-empty");
+        let config = session_config(MappingMode::Stationary, &directory);
+        let state = MissionState::new(crate::state::ServiceOptions {
+            mapping: config.clone(),
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..crate::state::ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let (shutdown, task) = spawn_mapper(&state, config).await;
+
+        state.start_mapping().await.expect("start mapping");
+        let outcome = tokio::time::timeout(Duration::from_secs(5), state.stop_mapping())
+            .await
+            .expect("stop completes");
+        assert!(matches!(outcome, Err(MappingStopError::Failed(_))));
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(!snapshot.mapping.active);
+        assert!(!snapshot.mapping.busy);
+        assert_eq!(snapshot.mapping.saved_path, None);
+        assert_eq!(snapshot.mapping.saved_scans, 0);
+        assert!(snapshot.mapping.state.starts_with("map error:"));
+        assert!(snapshot
+            .mapping
+            .error
+            .as_deref()
+            .is_some_and(|message| message.contains("no complete scans")));
+
+        shutdown.notify_waiters();
+        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn start_fails_fast_without_a_mapper_task() {
+        let directory = temp_dir("mapping-no-task");
+        let config = session_config(MappingMode::Stationary, &directory);
+        let state = MissionState::new(crate::state::ServiceOptions {
+            mapping: config,
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..crate::state::ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let outcome = tokio::time::timeout(Duration::from_secs(1), state.start_mapping())
+            .await
+            .expect("start does not wait for a missing task");
+        assert_eq!(
+            outcome,
+            Err(MappingStartError::Failed(
+                "mapping task is not running".to_owned()
+            ))
+        );
     }
 }

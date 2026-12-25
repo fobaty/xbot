@@ -22,6 +22,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioError;
 use crate::camera::{Camera, CameraError};
+use crate::mapper::{MappingStartError, MappingStopError};
 use crate::motion_record::MotionStartError;
 use crate::network;
 use crate::protocol::{BenchGains, HomeMode};
@@ -104,6 +105,8 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/nav/stop", post(nav_stop))
         .route("/api/nav/map", get(nav_map))
         .route("/api/mapping/map", get(mapping_map))
+        .route("/api/mapping/start", post(mapping_start))
+        .route("/api/mapping/stop", post(mapping_stop))
         .route("/api/network", get(network_snapshot))
         .route("/api/swd", get(swd_snapshot))
         .route("/api/gauge", get(gauge_snapshot))
@@ -165,7 +168,7 @@ async fn style_css() -> impl IntoResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::{LoggingConfig, MotionRecordingConfig};
+    use crate::config::{LoggingConfig, MappingConfig, MappingMode, MotionRecordingConfig};
     use crate::mapview::MapView;
     use crate::state::ServiceOptions;
 
@@ -419,6 +422,121 @@ mod tests {
             "{content}"
         );
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[tokio::test]
+    async fn mapping_routes_require_a_session_and_save_on_stop() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |elapsed| elapsed.as_nanos());
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("mapping-server-{}-{stamp}", std::process::id()));
+        let config = MappingConfig {
+            enabled: true,
+            mode: MappingMode::Stationary,
+            origin_m: [-4.0, -3.0],
+            cells: [160, 120],
+            resolution_m: 0.05,
+            directory: directory.display().to_string(),
+        };
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            mapping: config.clone(),
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let commands = state
+            .take_mapping_commands()
+            .await
+            .expect("mapping commands");
+        let shutdown = Arc::new(tokio::sync::Notify::new());
+        let task = tokio::spawn(crate::mapper::run(
+            state.clone(),
+            config,
+            commands,
+            shutdown.clone(),
+        ));
+
+        for response in [
+            mapping_start(State(state.clone()), HeaderMap::new()).await,
+            mapping_stop(State(state.clone()), HeaderMap::new()).await,
+        ] {
+            assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        }
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = mapping_stop(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let response = mapping_start(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["active"], true);
+        assert!(json["sessionPath"].is_string());
+
+        let response = mapping_start(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let bins = crate::state::LIDAR_BINS;
+        let scan = xbot_lidar::Scan {
+            ranges_mm: vec![1200; bins],
+            intensities: vec![0; bins],
+            stamp_ms: 100,
+            lidar_timestamp_ms: 0,
+            frames: 1,
+            points: bins as u32,
+        };
+        state.record_scan(&scan);
+        state
+            .lidar_update(
+                Instant::now(),
+                xbot_lidar::ParserStats::default(),
+                xbot_lidar::ScanStats::default(),
+                0,
+                Some(scan),
+            )
+            .await;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
+        loop {
+            if state.snapshot(Instant::now()).await.mapping.scans >= 1 {
+                break;
+            }
+            assert!(tokio::time::Instant::now() < deadline, "scan not mapped");
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        let response = mapping_stop(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["active"], false);
+        assert_eq!(json["busy"], false);
+        assert_eq!(json["savedScans"], 1);
+        assert_eq!(json["error"], serde_json::Value::Null);
+        let saved_path = std::path::PathBuf::from(json["savedPath"].as_str().expect("saved path"));
+        assert!(saved_path.exists());
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert_eq!(snapshot.mapping.saved_path.as_deref(), saved_path.to_str());
+
+        shutdown.notify_waiters();
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(1), task).await;
+        let _ = std::fs::remove_dir_all(directory);
     }
 
     #[tokio::test]
@@ -1908,6 +2026,44 @@ async fn nav_map(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> 
     match state.navigation_view().await {
         Some(view) => Json(view).into_response(),
         None => api_error(StatusCode::NOT_FOUND, "no map loaded"),
+    }
+}
+
+async fn mapping_start(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.start_mapping().await {
+        Ok(()) => Json(state.snapshot(Instant::now()).await.mapping).into_response(),
+        Err(MappingStartError::Disabled) => api_error(
+            StatusCode::CONFLICT,
+            "live mapping is disabled in mission.toml",
+        ),
+        Err(MappingStartError::Busy) => {
+            api_error(StatusCode::CONFLICT, "a mapping session is already active")
+        }
+        Err(MappingStartError::Failed(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
+    }
+}
+
+async fn mapping_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.stop_mapping().await {
+        Ok(()) => Json(state.snapshot(Instant::now()).await.mapping).into_response(),
+        Err(MappingStopError::Disabled) => api_error(
+            StatusCode::CONFLICT,
+            "live mapping is disabled in mission.toml",
+        ),
+        Err(MappingStopError::NotActive) => {
+            api_error(StatusCode::CONFLICT, "no mapping session is active")
+        }
+        Err(MappingStopError::Failed(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
     }
 }
 

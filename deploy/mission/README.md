@@ -469,7 +469,8 @@ an open mission link and fresh telemetry.
 
 ## Mapping
 
-Mapping is a separate pass; the page never starts it. Record a slow drive with
+Mapping is a separate pass from navigation; a map never changes under a plan.
+For the calibrated robot path, record a slow drive with
 `[recording] enabled = true`, then turn the file into the map the navigator
 loads:
 
@@ -491,12 +492,20 @@ first pose (metres and yaw in degrees). Point `mission.toml [navigation] map` at
 the saved file and restart the service.
 
 For a live bench session without a recording, enable `mission.toml [mapping]`
-with `mode = "handheld"` or `mode = "stationary"` and open the **360° LiDAR
-& Live map** card. The service integrates the newest LiDAR revolution into a
-fixed grid (`origin_m`, `cells`, `resolution_m`) and refreshes the preview when
-the revision changes. Moving returns are painted orange with an arrow for their
-direction; static walls stay white. It is a temporary test-rig aid: nothing on the card feeds
-`[navigation]` or control, and the saved map above remains the robot path.
+with `mode = "handheld"` or `mode = "stationary"`, a writable absolute
+`directory` (default `/var/lib/xbot/maps`), and open the **360° LiDAR & Live
+map** card. **Start building map** opens a fresh `mapping-<ms>.jsonl` there,
+clears the preview and records scans, raw odometry and health independently of
+`[recording]`; the service integrates the newest LiDAR revolution into a fixed
+grid (`origin_m`, `cells`, `resolution_m`) and refreshes the preview when the
+revision changes. Moving returns are painted orange with an arrow for their
+direction; static walls stay white. **Stop & save map** closes and flushes the
+session file, replays it with the configured mode into `map-<ms>.map` beside
+it using the production occupancy thresholds, validates the encoded map and
+shows the saved path, scan and cell counts or the replay error. It is a bench
+aid: nothing on the card feeds `[navigation]` or control. To navigate on a
+saved file, point `mission.toml [navigation] map` at it and restart the
+service; the calibrated wheel-odometry path above remains the robot path.
 
 Check the goals before driving to them. `--goal X Y` plans from the pose the run
 ended at through the saved map with the robot's planner and prints the path
