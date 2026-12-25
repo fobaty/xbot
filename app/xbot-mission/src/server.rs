@@ -25,6 +25,7 @@ use crate::camera::{Camera, CameraError};
 use crate::motion_record::MotionStartError;
 use crate::network;
 use crate::protocol::{BenchGains, HomeMode};
+use crate::rpi;
 use crate::state::{ControlError, MissionState};
 use crate::swd;
 use crate::tls::TlsPaths;
@@ -106,6 +107,8 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/swd", get(swd_snapshot))
         .route("/api/gauge", get(gauge_snapshot))
         .route("/api/gauge/history", get(gauge_history))
+        .route("/api/rpi", get(rpi_snapshot))
+        .route("/api/rpi/shutdown", post(rpi_shutdown))
         .route("/api/client-link", get(client_link))
         .route("/api/network/scan", post(network_scan))
         .route("/api/network/connect", post(network_connect))
@@ -1934,6 +1937,33 @@ async fn gauge_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderM
     Json(state.gauge.snapshot().await).into_response()
 }
 
+/// Read-only Raspberry Pi host telemetry for the Settings page. Missing procfs
+/// or sysfs files are reported per field with `available` false when the core
+/// CPU and memory sources cannot be read.
+async fn rpi_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.rpi.snapshot().await).into_response()
+}
+
+/// Powers off the Pi only when the robot cannot be left balancing without the
+/// mission service's telemetry and deadman. systemd runs the stop
+/// asynchronously so this request can still answer before the host goes down.
+async fn rpi_shutdown(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    if let Some(reason) = state.shutdown_blocker(Instant::now()).await {
+        return api_error(StatusCode::CONFLICT, reason);
+    }
+    log::warn!("web request accepted: Raspberry Pi shutdown");
+    match rpi::poweroff().await {
+        Ok(()) => Json(LoginResponse { ok: true }).into_response(),
+        Err(message) => api_error(StatusCode::SERVICE_UNAVAILABLE, &message),
+    }
+}
+
 #[derive(Deserialize, Default)]
 struct GaugeHistoryQuery {
     from: Option<u64>,
@@ -2162,5 +2192,94 @@ mod bench_tests {
         for response in unauthorized {
             assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         }
+    }
+}
+
+#[cfg(test)]
+mod rpi_tests {
+    use super::*;
+    use crate::state::ServiceOptions;
+    use std::time::Duration;
+
+    fn state() -> Arc<MissionState> {
+        MissionState::new(ServiceOptions {
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        })
+    }
+
+    fn session() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("xbot_session=test-token"),
+        );
+        headers
+    }
+
+    async fn login(state: &MissionState) -> HeaderMap {
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        session()
+    }
+
+    #[tokio::test]
+    async fn rpi_endpoints_need_a_session() {
+        let state = state();
+        let response = rpi_snapshot(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = rpi_shutdown(State(state), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn rpi_shutdown_refuses_while_the_robot_is_not_safe() {
+        let state = state();
+        let headers = login(&state).await;
+        // An open Pico link without fresh IDLE telemetry must keep the Pi up.
+        state.link_opened(Instant::now()).await;
+        let response = rpi_shutdown(State(state.clone()), headers.clone()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let now = Instant::now();
+        state
+            .update_telemetry(
+                now,
+                crate::protocol::Telemetry {
+                    state: 2,
+                    pitch_deg: 0.0,
+                    roll_deg: 0.0,
+                    speed_r_rpm: 0,
+                    speed_l_rpm: 0,
+                    battery_v: 40.0,
+                    faults: 0,
+                    authority: 0,
+                    rejection: 0,
+                },
+            )
+            .await;
+        assert_eq!(state.shutdown_blocker(now).await, None);
+
+        // A stale sample blocks again because the gate cannot vouch for the Pico.
+        let stale = now + Duration::from_millis(6000);
+        assert!(state.shutdown_blocker(stale).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn rpi_snapshot_reports_missing_procfs_without_failing_the_request() {
+        let state = state();
+        let headers = login(&state).await;
+        let response = rpi_snapshot(State(state), headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
     }
 }

@@ -1000,6 +1000,38 @@
         </p>
       </section>
 
+      <section class="card settings-card rpi-card" data-collapse="rpi">
+        <div class="card-head">
+          <h2>Raspberry Pi</h2>
+          <span id="rpi-state" class="badge">--</span>
+        </div>
+        <p id="rpi-summary" class="muted small">Not checked yet.</p>
+        <div class="mb-rows">
+          <div class="mb-row"><span>hostname</span><b id="rpi-hostname">--</b></div>
+          <div class="mb-row"><span>model</span><b id="rpi-model">--</b></div>
+          <div class="mb-row"><span>OS</span><b id="rpi-os">--</b></div>
+          <div class="mb-row"><span>kernel</span><b id="rpi-kernel">--</b></div>
+          <div class="mb-row"><span>uptime</span><b id="rpi-uptime">--</b></div>
+          <div class="mb-row"><span>load average</span><b id="rpi-load">--</b></div>
+          <div class="mb-row"><span>CPU</span><b id="rpi-cpu">--</b></div>
+          <div class="mb-row"><span>temperature</span><b id="rpi-temperature">--</b></div>
+          <div class="mb-row"><span>memory</span><b id="rpi-memory">--</b></div>
+          <div class="mb-row"><span>swap</span><b id="rpi-swap">--</b></div>
+          <div class="mb-row"><span>disk (/)</span><b id="rpi-disk">--</b></div>
+        </div>
+        <div class="home-controls">
+          <button id="rpi-shutdown" class="danger" type="button">Shutdown</button>
+          <span id="rpi-status" class="muted small">--</span>
+        </div>
+        <p id="rpi-error" class="muted small bad-text"></p>
+        <p class="muted small hint">
+          Read-only host telemetry from procfs and sysfs. Shutdown asks systemd
+          to power off the Pi and is refused while the robot is armed,
+          balancing, navigating or holding a bench demand. A closed Pico link
+          is already offline and does not block shutdown.
+        </p>
+      </section>
+
       <section class="card settings-card swd-card" data-collapse="swd">
         <div class="card-head">
           <h2>Hub SWD (Pico2w)</h2>

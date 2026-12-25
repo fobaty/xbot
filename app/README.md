@@ -180,6 +180,14 @@ touches the mission link.
   persisted multi-day history; the Settings **Audio (I2S)** card drives
   capture-only clips and the noise log through `arecord`. Both are monitor or
   perception only and never enter the control path.
+- The Settings **Raspberry Pi** card polls `GET /api/rpi` every 2 s while the
+  page is visible and shows hostname, model, OS, kernel, uptime, load average,
+  CPU cores/usage, temperature, memory, swap and root disk space from procfs,
+  sysfs and `df`. Its Shutdown button posts to `/api/rpi/shutdown`
+  (session-authenticated) and asks systemd to power off the Pi; the service
+  refuses while the robot is armed or balancing, navigation is engaged, a
+  bench demand is held or the Pico link is open without fresh IDLE telemetry.
+  A closed link is already offline and does not block shutdown.
 - Odometry integrates the STM32 wheel positions and gyro Z from DETAIL into a
   pose with the `xbot-nav-core` model. It reports `uncalibrated` until
   `[geometry]` carries the measured `ticks_per_rev` and `wheelbase_m`; a bench

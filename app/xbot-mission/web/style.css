@@ -672,6 +672,7 @@ input:focus, select:focus, button:focus-visible {
   container-type: inline-size;
 }
 .gauge-card { grid-template-columns: minmax(0, 1fr); }
+.rpi-card .home-controls #rpi-status { flex: 1 1 auto; min-width: 0; }
 
 /* Network lists stay in one readable column on narrow cards and split into
    two columns only when the card is wide enough for the rows to breathe. */

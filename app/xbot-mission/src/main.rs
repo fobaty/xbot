@@ -18,6 +18,7 @@ mod network;
 mod odometry;
 mod protocol;
 mod record;
+mod rpi;
 mod runlog;
 mod server;
 mod state;

@@ -332,6 +332,23 @@ hold offset is ephemeral in the Pico and is not exposed in `/api/state` yet.
 Use the card to confirm that the Pico image and mission service were built from
 the same `robot.toml`.
 
+## Raspberry Pi telemetry and shutdown
+
+The Settings **Raspberry Pi** card polls `GET /api/rpi` every 2 s while the
+page is visible. It reads procfs/sysfs for hostname, Pi model, OS, kernel,
+uptime, load average, CPU cores and usage delta, CPU temperature, RAM, swap and
+root filesystem usage from `df -Pk /`. Missing optional files show as `--`; a
+host without `/proc/stat` or `/proc/meminfo` reports `available: false` with an
+error string instead of failing the request.
+
+The Shutdown button confirms in the browser, then posts to authenticated
+`POST /api/rpi/shutdown`. The service refuses with `409` while mission arming
+is requested or active, while the Pico reports BALANCE/DAMPING or non-IDLE, while
+navigation is engaged, while a bench motor demand is pending, or while the Pico
+link is open without fresh IDLE telemetry. An already closed link is offline
+and allowed. When allowed, the service runs `systemctl --no-block poweroff` as
+root and reports a `503` if the command fails.
+
 ## Network behaviour
 
 `wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and selects one of
@@ -616,6 +633,8 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Radio stream stops or network drops | Playback returns to idle with the last decoder error on the card; press Play to retry |
 | Battery gauge absent or disabled | Header and Settings gauge card show `error` with the device/address and I2C reason; balance and mission control unaffected |
 | Battery gauge present | Header and Settings gauge card show voltage, current, average current, SOC, remaining/full capacity, temperature and decoded flags, refreshed every 2 s while the page is visible |
+| Settings → Raspberry Pi | Card shows hostname, model, OS, kernel, uptime, load, CPU cores/usage, temperature, memory, swap and root disk, refreshed every 2 s while the page is visible |
+| Settings → Raspberry Pi Shutdown | Refused while armed, balancing, navigating, holding a bench demand or open without fresh IDLE telemetry; confirmed and accepted only when disarmed/IDLE or the Pico link is closed |
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |
 | Noise log running | One CSV row per second with the Pi's local time; a loud event adds a clip under `recordings/noise`, pruned separately from the request clips |
 | Service restart while logging | Earlier rows stay in the CSV, but the page loses the session name; start a new log |

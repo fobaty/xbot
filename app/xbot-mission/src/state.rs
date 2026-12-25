@@ -745,6 +745,39 @@ impl Inner {
         })
     }
 
+    /// Refusal reason for powering off the Raspberry Pi. Shutting the mission
+    /// host down must not cut telemetry and the deadman while the robot is
+    /// armed or balancing; a closed link is already offline and safe to leave.
+    fn shutdown_blocker(&self, now: Instant) -> Option<&'static str> {
+        if self.control.arm_requested {
+            return Some("disarm mission authority before shutdown");
+        }
+        if self.control.bench_motor.is_some() || self.control.bench_motor_off > 0 {
+            return Some("release the bench motor demand before shutdown");
+        }
+        if self.nav.authorized {
+            return Some("stop navigation before shutdown");
+        }
+        if !self.link.open {
+            return None;
+        }
+        if !self.telemetry_fresh(now) {
+            return Some("wait for fresh Pico telemetry before shutdown");
+        }
+        let Some(telemetry) = self.telemetry else {
+            return Some("wait for fresh Pico telemetry before shutdown");
+        };
+        let state = State::from_tag(telemetry.state);
+        let armed = telemetry.mission_armed() || telemetry.authority != 0;
+        if armed || matches!(state, Some(State::Balance | State::Damping)) {
+            return Some("robot is armed or balancing; disarm and wait for IDLE");
+        }
+        if state != Some(State::Idle) {
+            return Some("Pico is not IDLE; wait until the robot is idle");
+        }
+        None
+    }
+
     fn release_arm(&mut self, now: Instant, reason: &str) {
         if self.control.arm_requested || self.control.lease_until.is_some() {
             self.control.arm_requested = false;
@@ -1886,6 +1919,8 @@ pub struct MissionState {
     pub swd: SwdConfig,
     /// Read-only BQ34Z100-G1 pack gauge on the Pi I2C bus, with its history.
     pub gauge: Arc<gauge::Monitor>,
+    /// Read-only Raspberry Pi host telemetry for the Settings page.
+    pub rpi: Arc<crate::rpi::Monitor>,
     /// Capture-only microphone. Independent of the control path: the request
     /// path can save a clip, never a setpoint.
     pub audio: Arc<Audio>,
@@ -1979,6 +2014,7 @@ impl MissionState {
             Camera::disabled()
         };
         let gauge = gauge::Monitor::new(gauge);
+        let rpi = Arc::new(crate::rpi::Monitor::new());
         let started = Instant::now();
         Arc::new(Self {
             inner: RwLock::new(Inner::new(
@@ -1999,6 +2035,7 @@ impl MissionState {
             motion_log,
             swd,
             gauge,
+            rpi,
             audio,
             camera,
             tof_reassembler: Mutex::new(TofGridReassembler::default()),
@@ -2039,6 +2076,11 @@ impl MissionState {
 
     pub async fn snapshot(&self, now: Instant) -> Snapshot {
         self.inner.read().await.snapshot(now, &self.name)
+    }
+
+    /// Reason the Pi must stay powered, or `None` when poweroff is safe.
+    pub async fn shutdown_blocker(&self, now: Instant) -> Option<&'static str> {
+        self.inner.read().await.shutdown_blocker(now)
     }
 
     pub async fn arm(&self, now: Instant) -> Result<(), ControlError> {
@@ -2863,6 +2905,40 @@ mod tests {
         let stale =
             now + Duration::from_millis(MISSION_TELEMETRY_TIMEOUT_MS) + Duration::from_millis(1);
         assert_eq!(inner.mode(stale), "offline");
+    }
+
+    #[test]
+    fn shutdown_is_allowed_only_when_idle_and_disarmed_or_offline() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        assert!(
+            inner.shutdown_blocker(now).is_some(),
+            "console authority must block shutdown"
+        );
+
+        inner.update_telemetry(now, telemetry(2, 0, 0));
+        assert_eq!(inner.shutdown_blocker(now), None);
+
+        inner.update_telemetry(now, telemetry(3, 0, 0));
+        assert!(inner.shutdown_blocker(now).is_some());
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_MISSION, 0));
+        assert!(inner.shutdown_blocker(now).is_some());
+
+        inner.arm(now).unwrap();
+        assert!(inner.shutdown_blocker(now).is_some());
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        assert!(inner.shutdown_blocker(now).is_some());
+
+        inner.disarm(now);
+        inner.update_telemetry(now, telemetry(2, 0, 0));
+        assert_eq!(inner.shutdown_blocker(now), None);
+
+        inner.link.open = false;
+        assert_eq!(inner.shutdown_blocker(now), None);
+        let stale =
+            now + Duration::from_millis(MISSION_TELEMETRY_TIMEOUT_MS) + Duration::from_millis(1);
+        inner.link.open = true;
+        assert!(inner.shutdown_blocker(stale).is_some());
     }
 
     #[test]

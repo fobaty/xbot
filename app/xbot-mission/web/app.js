@@ -6,6 +6,7 @@
 
 const TICK_MS = 50;
 const POLL_MS = 250;
+const RPI_POLL_MS = 2000;
 // The bench motor demand is a deadman: the page refreshes it at 10 Hz while the
 // hold control is down and releases it on every loss of pointer, focus or view.
 const BENCH_REFRESH_MS = 100;
@@ -262,6 +263,22 @@ const ui = {
   radioChannels: el("radio-channels"),
   swdStatus: el("swd-status"),
   swdRefresh: el("swd-refresh"),
+  rpiState: el("rpi-state"),
+  rpiSummary: el("rpi-summary"),
+  rpiHostname: el("rpi-hostname"),
+  rpiModel: el("rpi-model"),
+  rpiOs: el("rpi-os"),
+  rpiKernel: el("rpi-kernel"),
+  rpiUptime: el("rpi-uptime"),
+  rpiLoad: el("rpi-load"),
+  rpiCpu: el("rpi-cpu"),
+  rpiTemperature: el("rpi-temperature"),
+  rpiMemory: el("rpi-memory"),
+  rpiSwap: el("rpi-swap"),
+  rpiDisk: el("rpi-disk"),
+  rpiShutdown: el("rpi-shutdown"),
+  rpiStatus: el("rpi-status"),
+  rpiError: el("rpi-error"),
   gaugeState: el("gauge-state"),
   gaugeSummary: el("gauge-summary"),
   gaugeVoltage: el("gauge-voltage"),
@@ -406,6 +423,10 @@ let pollTimer = null;
 let tickTimer = null;
 let clockTimer = null;
 let networkTimer = null;
+let rpiTimer = null;
+let rpiInFlight = false;
+let rpiShutdownBusy = false;
+let rpiShutdownRequested = false;
 let gaugeTimer = null;
 let audioTimer = null;
 let cameraTimer = null;
@@ -637,6 +658,10 @@ function enterApp() {
   networkTimer = setInterval(() => {
     if (document.visibilityState === "visible" && settingsVisible()) refreshInterfaces();
   }, 20000);
+  clearInterval(rpiTimer);
+  rpiTimer = setInterval(() => {
+    if (document.visibilityState === "visible" && settingsVisible()) refreshRpi();
+  }, RPI_POLL_MS);
   clearInterval(gaugeTimer);
   gaugeTimer = setInterval(() => {
     if (document.visibilityState === "visible") refreshGauge();
@@ -689,6 +714,8 @@ function showView(view) {
     layoutSettingsCards();
     refreshInterfaces();
     refreshSwd();
+    rpiShutdownRequested = false;
+    refreshRpi();
     refreshGauge();
     refreshAudio();
     refreshClips();
@@ -716,6 +743,8 @@ function showLogin(message) {
   clearInterval(pollTimer);
   clearInterval(tickTimer);
   clearInterval(networkTimer);
+  clearInterval(rpiTimer);
+  rpiTimer = null;
   clearInterval(gaugeTimer);
   clearInterval(cameraTimer);
   cameraTimer = null;
@@ -4963,6 +4992,7 @@ function bindEvents() {
   ui.netScan.addEventListener("click", scanNetworks);
   ui.netConnect.addEventListener("click", connectNetwork);
   ui.swdRefresh.addEventListener("click", refreshSwd);
+  ui.rpiShutdown.addEventListener("click", shutdownRpi);
   ui.benchMotorHold.addEventListener("pointerdown", startBenchMotorHold);
   ui.benchMotorHold.addEventListener("pointerup", () => releaseBenchMotor());
   ui.benchMotorHold.addEventListener("pointercancel", () => releaseBenchMotor());
@@ -7432,6 +7462,171 @@ function drawNoiseChart(data) {
   ui.noiseChartNote.textContent = `${points.length} points · ${formatDuration(
     Math.max(bucket, 1),
   )} each · ${clock(start)}–${clock(end)}`;
+}
+
+// -------------------------------------------------------------------- rpi
+
+async function refreshRpi() {
+  if (!loggedIn || rpiInFlight || rpiShutdownRequested) return;
+  rpiInFlight = true;
+  try {
+    renderRpi(await api("/api/rpi"));
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      setRpiBadge("error");
+      ui.rpiSummary.textContent = "Raspberry Pi telemetry unavailable";
+      clearRpiReadings();
+      ui.rpiStatus.textContent = "--";
+      ui.rpiStatus.className = "muted small";
+      ui.rpiError.textContent = error.message;
+      ui.rpiError.className = "muted small bad-text";
+    }
+  } finally {
+    rpiInFlight = false;
+  }
+}
+
+function renderRpi(data) {
+  if (!data.available) {
+    setRpiBadge("error");
+    ui.rpiSummary.textContent = "Raspberry Pi telemetry unavailable";
+    clearRpiReadings();
+    ui.rpiError.textContent = data.error || "telemetry unavailable";
+    ui.rpiError.className = "muted small bad-text";
+    return;
+  }
+
+  setRpiBadge("ok");
+  ui.rpiSummary.textContent =
+    [data.hostname, data.model].filter(Boolean).join(" · ") || "Raspberry Pi";
+  ui.rpiHostname.textContent = data.hostname || "--";
+  ui.rpiModel.textContent = data.model || "--";
+  ui.rpiOs.textContent = data.os || "--";
+  ui.rpiKernel.textContent = data.kernel || "--";
+  ui.rpiUptime.textContent =
+    data.uptimeS != null ? formatUptime(data.uptimeS * 1000) : "--";
+
+  const load = data.loadAverage;
+  ui.rpiLoad.textContent =
+    Array.isArray(load) && load.length === 3
+      ? load.map((value) => Number(value).toFixed(2)).join(" / ")
+      : "--";
+
+  const cpu = [];
+  if (data.cores != null) cpu.push(`${data.cores} cores`);
+  cpu.push(
+    data.cpuUsagePercent != null
+      ? `${Number(data.cpuUsagePercent).toFixed(0)} %`
+      : "usage --",
+  );
+  ui.rpiCpu.textContent = cpu.join(" · ");
+
+  if (data.temperatureC != null) {
+    const temperature = Number(data.temperatureC);
+    ui.rpiTemperature.textContent = `${temperature.toFixed(1)} °C`;
+    ui.rpiTemperature.className =
+      temperature >= 80 ? "bad-text" : temperature >= 70 ? "warn-text" : "";
+  } else {
+    ui.rpiTemperature.textContent = "--";
+    ui.rpiTemperature.className = "";
+  }
+
+  ui.rpiMemory.textContent = rpiUsage(
+    rpiKbToBytes(data.memoryUsedKb),
+    rpiKbToBytes(data.memoryTotalKb),
+    rpiKbToBytes(data.memoryAvailableKb),
+  );
+  ui.rpiSwap.textContent =
+    data.swapTotalKb === 0
+      ? "none"
+      : rpiUsage(
+          rpiKbToBytes(data.swapUsedKb),
+          rpiKbToBytes(data.swapTotalKb),
+        );
+  ui.rpiDisk.textContent = rpiUsage(
+    data.diskUsedBytes,
+    data.diskTotalBytes,
+    data.diskAvailableBytes,
+  );
+  ui.rpiError.textContent = "";
+  ui.rpiError.className = "muted small";
+}
+
+function rpiKbToBytes(kb) {
+  return kb == null ? null : Number(kb) * 1024;
+}
+
+function formatRpiBytes(bytes) {
+  if (bytes == null) return "--";
+  if (bytes < 1024 * 1024) return formatBytes(bytes);
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
+}
+
+function rpiUsage(used, total, available) {
+  if (used == null || total == null) return "--";
+  const percent = total > 0 ? ` · ${Math.round((used / total) * 100)}%` : "";
+  const free =
+    available != null ? ` · ${formatRpiBytes(available)} free` : "";
+  return `${formatRpiBytes(used)} / ${formatRpiBytes(total)}${percent}${free}`;
+}
+
+function clearRpiReadings() {
+  for (const element of [
+    ui.rpiHostname,
+    ui.rpiModel,
+    ui.rpiOs,
+    ui.rpiKernel,
+    ui.rpiUptime,
+    ui.rpiLoad,
+    ui.rpiCpu,
+    ui.rpiTemperature,
+    ui.rpiMemory,
+    ui.rpiSwap,
+    ui.rpiDisk,
+  ]) {
+    element.textContent = "--";
+    element.className = "";
+  }
+}
+
+function setRpiBadge(state) {
+  ui.rpiState.textContent = state === "ok" ? "ok" : state === "error" ? "error" : "--";
+  ui.rpiState.className =
+    "badge" + (state === "ok" ? " on" : state === "error" ? " bad" : "");
+}
+
+async function shutdownRpi() {
+  if (rpiShutdownBusy) return;
+  if (
+    !window.confirm(
+      "Power off the Raspberry Pi?\n\nThe mission service and web UI will stop until the Pi is powered back on.",
+    )
+  ) {
+    return;
+  }
+  rpiShutdownBusy = true;
+  ui.rpiShutdown.disabled = true;
+  ui.rpiStatus.textContent = "shutting down…";
+  ui.rpiStatus.className = "muted small";
+  ui.rpiError.textContent = "";
+  ui.rpiError.className = "muted small";
+  try {
+    await api("/api/rpi/shutdown", { method: "POST" });
+    rpiShutdownRequested = true;
+    ui.rpiStatus.textContent = "shutdown requested; the Pi is going down";
+    ui.rpiStatus.className = "muted small warn-text";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.rpiStatus.textContent = "shutdown refused";
+      ui.rpiStatus.className = "muted small bad-text";
+      ui.rpiError.textContent = error.message;
+      ui.rpiError.className = "muted small bad-text";
+    }
+  } finally {
+    rpiShutdownBusy = false;
+    ui.rpiShutdown.disabled = false;
+  }
 }
 
 // ----------------------------------------------------------------- network
