@@ -38,6 +38,14 @@ const ROTATION_REASSERT: Duration = Duration::from_secs(5);
 const REOPEN_MIN: Duration = Duration::from_millis(500);
 const REOPEN_MAX: Duration = Duration::from_secs(4);
 const RATE_WINDOW: Duration = Duration::from_secs(1);
+/// How often an open session checks that the sensor is still producing valid
+/// frames. A port opened during boot can stay open while the stream is at the
+/// wrong framing or absent; without this watchdog it would never recover.
+const WATCHDOG_PERIOD: Duration = Duration::from_millis(500);
+/// No valid frame for this long means the open port is not usable and must be
+/// reopened. It stays above the 5 s legacy rotation reassert so a quiet port
+/// still gets its scheduled command before the session is recycled.
+const NO_FRAMES_TIMEOUT: Duration = Duration::from_secs(6);
 
 /// Why a session ended. `Shutdown` is deliberate and must not be retried.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -148,6 +156,9 @@ where
         ROTATION_REASSERT,
     );
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut watchdog = tokio::time::interval(WATCHDOG_PERIOD);
+    watchdog.set_missed_tick_behavior(MissedTickBehavior::Delay);
+    let mut last_valid = tokio::time::Instant::now();
     let mut rate_at = Instant::now();
     let mut rate_frames = 0u64;
     let mut frames_per_second = 0u32;
@@ -164,6 +175,14 @@ where
                     return SessionEnd::Lost(format!("rotation reassert: {error}"));
                 }
             }
+            _ = watchdog.tick() => {
+                if last_valid.elapsed() >= NO_FRAMES_TIMEOUT {
+                    return SessionEnd::Lost(format!(
+                        "no valid frames for {} ms",
+                        NO_FRAMES_TIMEOUT.as_millis()
+                    ));
+                }
+            }
             result = reader.read(&mut buffer) => {
                 let count = match result {
                     Ok(0) => return SessionEnd::Lost("port closed".to_owned()),
@@ -172,6 +191,9 @@ where
                 };
                 frames.clear();
                 parser.feed(&buffer[..count], &mut frames);
+                if !frames.is_empty() {
+                    last_valid = tokio::time::Instant::now();
+                }
                 let now = Instant::now();
                 let now_ms = state.uptime_ms(now);
                 let mut scan = None;
@@ -575,6 +597,52 @@ mod tests {
             Some("cannot open /dev/test: no such file")
         );
         assert_eq!(snapshot.lidar.reconnects, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_port_without_valid_frames_is_reopened() {
+        let state = state();
+        let shutdown = Arc::new(Notify::new());
+        let (first, first_feed) = tokio::io::duplex(64 * 1024);
+        let (second, second_feed) = tokio::io::duplex(64 * 1024);
+        let mut ports = vec![first, second].into_iter();
+        let task_state = state.clone();
+        let task_shutdown = shutdown.clone();
+        let task = tokio::spawn(async move {
+            drive(
+                task_state,
+                "/dev/test",
+                config(),
+                task_shutdown,
+                move || ports.next().ok_or_else(|| "no more ports".to_owned()),
+            )
+            .await
+        });
+
+        // The first port opens but only delivers bytes that never form a valid
+        // frame, as happens when the adapter is opened at the wrong moment.
+        let mut first_feed = first_feed;
+        first_feed.write_all(b"not a lidar stream").await.unwrap();
+        first_feed.flush().await.unwrap();
+        // The replacement port is already streaming when it gets opened.
+        let mut second_feed = second_feed;
+        second_feed.write_all(&revolution_bytes()).await.unwrap();
+        second_feed.flush().await.unwrap();
+
+        tokio::time::sleep(NO_FRAMES_TIMEOUT + REOPEN_MIN + Duration::from_secs(1)).await;
+        assert!(
+            wait_revolutions(&state, 1).await,
+            "the reopened port produced no scan"
+        );
+
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.lidar.open);
+        assert_eq!(snapshot.lidar.reconnects, 2);
+        assert_eq!(snapshot.lidar.revolutions, 1);
+        assert_eq!(snapshot.lidar.last_error, None);
+
+        shutdown.notify_one();
+        assert_eq!(task.await.unwrap(), ());
     }
 
     #[tokio::test(start_paused = true)]

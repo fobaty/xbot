@@ -179,8 +179,8 @@ suite covers the paths that only a pulled cable exercises: a lost port reopened
 with the legacy rotation byte re-sent and every counter kept, that byte
 re-asserted on the 5 s tick with the port still open, a half
 revolution before the unplug that must not merge into the next scan, a shutdown
-while the device is missing, and the backoff that doubles from 0.5 s to 4 s read
-off a paused clock. A regression in the failure path is therefore caught on the
+while the device is missing, an open port delivering garbage that is reopened,
+and the backoff that doubles from 0.5 s to 4 s read off a paused clock. A regression in the failure path is therefore caught on the
 host, with the sensor lying in a drawer.
 
 ## 7. Failure policy
@@ -189,6 +189,7 @@ host, with the sensor lying in a drawer.
 |---|---|
 | Port missing at boot | Keep the mission service up; retry with backoff; LiDAR tile shows `NO DEVICE` |
 | Replug or device reset | Reopen, resend legacy `"1"`, reset parser state; counters keep growing |
+| Port open but no valid frame for 6 s | Reopen with backoff instead of staying open on a mis-framed or silent stream |
 | CRC errors rising | Report, keep the last good scan briefly, then treat as stale |
 | No revolution for `scan_stale_ms` | Consumers must produce zero motion |
 | Pi reboot | LiDAR restarts in internal 10 Hz mode; driver reopens and sends legacy `"1"` |
