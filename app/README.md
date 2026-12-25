@@ -137,7 +137,8 @@ touches the mission link.
   the pack remains that path.
 - The header has one status chip for the firmware state, arm authority and
   sleep mode; `IDLE` already means disarmed, so only armed and sleep states add a
-  label. The `RADIO` chip hides while the XR1 is absent, the Wi-Fi feedback is
+  label. The `RADIO` chip hides while the XR1 is absent or before the Pico
+  link reports channel frames, the Wi-Fi feedback is
   split into `ROUTER` (Pi↔router station uplink), `AP` (access point↔this
   browser when control uses that channel) and `WEB` (browser↔Pi round-trip
   latency).

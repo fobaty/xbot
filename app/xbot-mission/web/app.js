@@ -3018,9 +3018,10 @@ function renderLinkChips(detail, detailFresh, limits) {
   const channels = snapshot.radioChannels;
   // No bytes since boot means the receiver is not wired, not that the radio
   // link is failing: hide the chip when the module is absent instead of
-  // leaving a neutral RADIO OFF badge in the header.
+  // leaving a neutral RADIO OFF badge in the header. Without a channel frame
+  // the Pico link itself is down, so there is no radio information to show.
   const radioAbsent =
-    channels != null && !channels.present && channels.lastRxAgeMs == null;
+    channels == null || (!channels.present && channels.lastRxAgeMs == null);
   ui.radioChip.hidden = radioAbsent;
   if (radioAbsent) {
     ui.radioChip.textContent = "RADIO";
