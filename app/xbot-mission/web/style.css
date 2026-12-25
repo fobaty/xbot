@@ -1396,6 +1396,13 @@ input:focus, select:focus, button:focus-visible {
   text-decoration: none;
 }
 .camera-controls a:hover { background: #223040; }
+/* The primary camera actions ride in the card header so the title, state and
+   both buttons share one row; keep them from wrapping on narrow cards. */
+.camera-card .card-head > button:not(.card-toggle),
+.camera-card .card-head .badge {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
 .camera-rows { margin-top: 2px; }
 .camera-row .clip-info { grid-column: 1 / -1; }
 .camera-thumb {
@@ -1475,8 +1482,8 @@ input:focus, select:focus, button:focus-visible {
 
 /* Phone drive view: Camera & ToF sits above Drive so both cards fit the first
    screen, with the joystick at the bottom. Hints, alignment settings and
-   secondary diagnostics stay on larger screens; only the live camera, ToF
-   readout and driving controls remain. */
+   secondary diagnostics stay on larger screens; the live camera, ToF readout,
+   the two gyro/compass blocks and the driving controls remain. */
 @media (max-width: 560px) {
   .app { padding: 6px; gap: 6px; }
 
@@ -1498,21 +1505,33 @@ input:focus, select:focus, button:focus-visible {
   .control-card > .hint,
   .control-card > .detail-line,
   .control-card > .link-line,
-  .control-card .drive-panels,
   .control-card > .authority,
   .camera-card > .hint,
   .camera-card > .camera-rows,
   .camera-card > .tof-overlay-legend,
   .camera-card > .tof-calibration,
   .camera-card > #camera-summary,
-  .camera-card > .camera-controls > .tof-toggle,
-  .camera-card > .camera-controls > #camera-last-snapshot,
-  .camera-card > .camera-controls > #camera-action-status,
+  .camera-card > .camera-controls,
   .camera-card > .tof-overlay-bar > .tof-toggle { display: none; }
   #camera-error:empty { display: none; }
 
-  .camera-card .camera-controls { gap: 4px; }
-  .camera-card .camera-controls button { min-height: 30px; padding: 2px 8px; font-size: 11px; }
+  .camera-card .card-head { gap: 2px; }
+  .camera-card .card-head h2 {
+    flex: 0 0 auto;
+    font-size: 10px;
+    letter-spacing: 0.1em;
+    white-space: nowrap;
+  }
+  .camera-card .card-head > button:not(.card-toggle) {
+    min-height: 30px;
+    padding: 2px 5px;
+    font-size: 10px;
+  }
+  .camera-card .card-head .badge {
+    padding: 1px 4px;
+    font-size: 8px;
+    letter-spacing: 0.04em;
+  }
   .camera-stage { width: min(100%, calc(28dvh * 4 / 3)); }
   .tof-overlay-bar { gap: 2px 6px; font-size: 10px; }
 
@@ -1521,8 +1540,17 @@ input:focus, select:focus, button:focus-visible {
   .arm-row button { min-height: 30px; padding: 0 7px; font-size: 11px; letter-spacing: 0.04em; }
   .stick-wrap { flex: 0 1 min(190px, 22dvh); }
   #stick { width: min(190px, 22dvh, 100%); }
+  /* Scale the gyro and compass blocks with viewport height so the stick and
+     its readout stay inside the first phone screen. */
+  .control-card .gauge-panel { max-width: min(104px, 9.5dvh); }
   .wheel-gauge { width: clamp(26px, 7.6vw, 40px); }
   .stick-readout { gap: 1px 8px; font-size: 10px; }
   .authority { font-size: 11px; gap: 4px; }
   .authority .badge { padding: 2px 6px; font-size: 10px; }
+}
+
+/* Tiny phones cannot fit the title, both camera buttons and the state badge
+   on one line; the button labels and error text still carry the state. */
+@media (max-width: 340px) {
+  .camera-card .card-head .badge { display: none; }
 }
