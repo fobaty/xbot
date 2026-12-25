@@ -1063,8 +1063,9 @@
         <p class="muted small hint">
           Read-only host telemetry from procfs and sysfs. Shutdown asks systemd
           to power off the Pi and is refused while the robot is armed,
-          balancing, navigating or holding a bench demand. A closed Pico link
-          is already offline and does not block shutdown.
+          balancing, navigating or holding a bench demand. A closed link or a
+          Pico without fresh telemetry is already offline and does not block
+          shutdown.
         </p>
       </section>
 

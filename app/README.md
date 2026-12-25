@@ -187,8 +187,9 @@ touches the mission link.
   sysfs and `df`. Its Shutdown button posts to `/api/rpi/shutdown`
   (session-authenticated) and asks systemd to power off the Pi; the service
   refuses while the robot is armed or balancing, navigation is engaged, a
-  bench demand is held or the Pico link is open without fresh IDLE telemetry.
-  A closed link is already offline and does not block shutdown.
+  bench demand is held or fresh telemetry reports a non-IDLE Pico. A closed
+  link or missing fresh telemetry is already offline and does not block
+  shutdown.
 - Odometry integrates the STM32 wheel positions and gyro Z from DETAIL into a
   pose with the `xbot-nav-core` model. It reports `uncalibrated` until
   `[geometry]` carries the measured `ticks_per_rev` and `wheelbase_m`; a bench

@@ -801,7 +801,9 @@ impl Inner {
 
     /// Refusal reason for powering off the Raspberry Pi. Shutting the mission
     /// host down must not cut telemetry and the deadman while the robot is
-    /// armed or balancing; a closed link is already offline and safe to leave.
+    /// armed or balancing; a closed link or missing fresh telemetry is already
+    /// offline and safe to leave. A disconnected Pico leaves the Pi UART device
+    /// open, so freshness is what distinguishes it from a live robot.
     fn shutdown_blocker(&self, now: Instant) -> Option<&'static str> {
         if self.control.arm_requested {
             return Some("disarm mission authority before shutdown");
@@ -815,12 +817,7 @@ impl Inner {
         if !self.link.open {
             return None;
         }
-        if !self.telemetry_fresh(now) {
-            return Some("wait for fresh Pico telemetry before shutdown");
-        }
-        let Some(telemetry) = self.telemetry else {
-            return Some("wait for fresh Pico telemetry before shutdown");
-        };
+        let telemetry = self.telemetry.filter(|_| self.telemetry_fresh(now))?;
         let state = State::from_tag(telemetry.state);
         let armed = telemetry.mission_armed() || telemetry.authority != 0;
         if armed || matches!(state, Some(State::Balance | State::Damping)) {
@@ -3224,7 +3221,17 @@ mod tests {
         let stale =
             now + Duration::from_millis(MISSION_TELEMETRY_TIMEOUT_MS) + Duration::from_millis(1);
         inner.link.open = true;
-        assert!(inner.shutdown_blocker(stale).is_some());
+        assert_eq!(inner.shutdown_blocker(stale), None);
+    }
+
+    #[test]
+    fn shutdown_is_allowed_without_any_pico_telemetry() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.telemetry = None;
+        inner.telemetry_at = None;
+        inner.link.open = true;
+        assert_eq!(inner.shutdown_blocker(now), None);
     }
 
     #[test]

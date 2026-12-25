@@ -2150,6 +2150,7 @@ async fn rpi_shutdown(State(state): State<Arc<MissionState>>, headers: HeaderMap
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
     if let Some(reason) = state.shutdown_blocker(Instant::now()).await {
+        log::warn!("web request refused: Raspberry Pi shutdown: {reason}");
         return api_error(StatusCode::CONFLICT, reason);
     }
     log::warn!("web request accepted: Raspberry Pi shutdown");
@@ -2441,33 +2442,34 @@ mod rpi_tests {
     async fn rpi_shutdown_refuses_while_the_robot_is_not_safe() {
         let state = state();
         let headers = login(&state).await;
-        // An open Pico link without fresh IDLE telemetry must keep the Pi up.
-        state.link_opened(Instant::now()).await;
-        let response = rpi_shutdown(State(state.clone()), headers.clone()).await;
-        assert_eq!(response.status(), StatusCode::CONFLICT);
-
         let now = Instant::now();
-        state
-            .update_telemetry(
-                now,
-                crate::protocol::Telemetry {
-                    state: 2,
-                    pitch_deg: 0.0,
-                    roll_deg: 0.0,
-                    speed_r_rpm: 0,
-                    speed_l_rpm: 0,
-                    battery_v: 40.0,
-                    faults: 0,
-                    authority: 0,
-                    rejection: 0,
-                },
-            )
-            .await;
+        // An open Pico link without fresh telemetry is offline and allowed.
+        state.link_opened(now).await;
         assert_eq!(state.shutdown_blocker(now).await, None);
 
-        // A stale sample blocks again because the gate cannot vouch for the Pico.
+        let idle = crate::protocol::Telemetry {
+            state: 2,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            speed_r_rpm: 0,
+            speed_l_rpm: 0,
+            battery_v: 40.0,
+            faults: 0,
+            authority: 0,
+            rejection: 0,
+        };
+        state.update_telemetry(now, idle).await;
+        assert_eq!(state.shutdown_blocker(now).await, None);
+
+        state
+            .update_telemetry(now, crate::protocol::Telemetry { state: 3, ..idle })
+            .await;
+        let response = rpi_shutdown(State(state.clone()), headers).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        // A stale sample is offline again because the Pico link is gone.
         let stale = now + Duration::from_millis(6000);
-        assert!(state.shutdown_blocker(stale).await.is_some());
+        assert_eq!(state.shutdown_blocker(stale).await, None);
     }
 
     #[tokio::test]

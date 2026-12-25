@@ -452,6 +452,7 @@ let rpiTimer = null;
 let rpiInFlight = false;
 let rpiShutdownBusy = false;
 let rpiShutdownRequested = false;
+let rpiShutdownRefused = false;
 let gaugeTimer = null;
 let audioTimer = null;
 let cameraTimer = null;
@@ -741,6 +742,7 @@ function showView(view) {
     refreshInterfaces();
     refreshSwd();
     rpiShutdownRequested = false;
+    rpiShutdownRefused = false;
     refreshRpi();
     refreshGauge();
     refreshAudio();
@@ -7850,8 +7852,10 @@ function renderRpi(data) {
     data.diskTotalBytes,
     data.diskAvailableBytes,
   );
-  ui.rpiError.textContent = "";
-  ui.rpiError.className = "muted small";
+  if (!rpiShutdownRefused) {
+    ui.rpiError.textContent = "";
+    ui.rpiError.className = "muted small";
+  }
 }
 
 function rpiKbToBytes(kb) {
@@ -7908,6 +7912,7 @@ async function shutdownRpi() {
     return;
   }
   rpiShutdownBusy = true;
+  rpiShutdownRefused = false;
   ui.rpiShutdown.disabled = true;
   ui.rpiStatus.textContent = "shutting down…";
   ui.rpiStatus.className = "muted small";
@@ -7920,6 +7925,7 @@ async function shutdownRpi() {
     ui.rpiStatus.className = "muted small warn-text";
   } catch (error) {
     if (error.message !== "unauthorized") {
+      rpiShutdownRefused = true;
       ui.rpiStatus.textContent = "shutdown refused";
       ui.rpiStatus.className = "muted small bad-text";
       ui.rpiError.textContent = error.message;
