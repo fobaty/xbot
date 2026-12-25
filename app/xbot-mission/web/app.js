@@ -628,6 +628,7 @@ const TICK_TIMEOUT_MS = 400;
 async function api(path, options = {}) {
   const response = await fetch(path, {
     credentials: "same-origin",
+    cache: "no-store",
     headers: options.body ? { "Content-Type": "application/json" } : undefined,
     ...options,
   });

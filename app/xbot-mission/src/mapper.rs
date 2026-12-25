@@ -301,8 +301,11 @@ struct LiveMapper {
     free_updates: u64,
     outside: u64,
     revision: u64,
-    /// Per-cell endpoint hits, saturated at `PERSISTENT_HITS`.
+    /// Per-cell endpoint hits in consecutive scans, saturated at
+    /// `PERSISTENT_HITS`.
     hit_counts: Vec<u16>,
+    /// Last integrated scan number that hit each cell.
+    last_hit: Vec<u64>,
     /// Cells currently belonging to a moving track.
     motion_cells: Vec<(usize, usize)>,
     tracks: Vec<MotionTrack>,
@@ -336,6 +339,7 @@ impl LiveMapper {
             outside: 0,
             revision: 0,
             hit_counts: vec![0; cells],
+            last_hit: vec![0; cells],
             motion_cells: Vec::new(),
             tracks: Vec::new(),
             arrows: Vec::new(),
@@ -408,9 +412,18 @@ impl LiveMapper {
         hit_cells.sort_unstable();
         hit_cells.dedup();
 
+        let scan = self.scans;
         for &index in &hit_cells {
-            let slot = &mut self.hit_counts[index as usize];
-            *slot = (*slot + 1).min(PERSISTENT_HITS);
+            let cell = index as usize;
+            let slot = &mut self.hit_counts[cell];
+            // A gap means the endpoint moved on; count the cell as fresh when
+            // something returns later instead of treating history as static.
+            if self.last_hit[cell] + 1 == scan {
+                *slot = (*slot + 1).min(PERSISTENT_HITS);
+            } else {
+                *slot = 1;
+            }
+            self.last_hit[cell] = scan;
         }
         if self.scans <= WARMUP_SCANS {
             self.tracks.clear();
@@ -1147,6 +1160,57 @@ mod tests {
         }
         assert!(mapper.arrows.is_empty());
         assert!(mapper.motion_cells.is_empty());
+    }
+
+    #[test]
+    fn a_revisited_cell_is_moving_again_after_a_clear_scan() {
+        let mut mapper =
+            LiveMapper::new(&mapping_config(MappingMode::Stationary), BINS).expect("mapper");
+        let clean = room_points(Pose::ZERO);
+        let mut stamp = 0u64;
+        for _ in 0..20 {
+            stamp += 100;
+            mapper.push(&clean, stamp).expect("warmup");
+        }
+
+        // Hold a vertical surface at +x long enough for every cell on it to be
+        // treated as static.
+        let x = 1.0;
+        let pole: Vec<Point> = (0..26)
+            .map(|step| Point::new(x, -0.5 + 0.04 * step as f64))
+            .collect();
+        for _ in 0..PERSISTENT_HITS + 2 {
+            stamp += 100;
+            let mut points = clean.clone();
+            points.extend(pole.iter().copied());
+            mapper.push(&points, stamp).expect("pole");
+        }
+        let spec = mapper.map.spec();
+        let (cx, cy) = spec.cell_of(Point::new(x, 0.0)).expect("pole cell");
+        assert_eq!(mapper.hit_counts[cy * spec.width() + cx], PERSISTENT_HITS);
+
+        // Once it leaves, a later body crossing the same empty cells must be
+        // detected again instead of inheriting the old static history.
+        for _ in 0..3 {
+            stamp += 100;
+            mapper.push(&clean, stamp).expect("clear");
+        }
+        let mut offset = -0.2;
+        let mut detected = false;
+        for _ in 0..12 {
+            stamp += 100;
+            let mut points = clean.clone();
+            for step in 0..8 {
+                points.push(Point::new(x, offset - 0.15 + 0.04 * step as f64));
+            }
+            mapper.push(&points, stamp).expect("moving");
+            if mapper.arrows.len() == 1 && mapper.motion_cells.len() >= MIN_CLUSTER_CELLS {
+                detected = true;
+                break;
+            }
+            offset += 0.06;
+        }
+        assert!(detected, "moving body after a cleared area was not tracked");
     }
 
     #[test]

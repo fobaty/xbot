@@ -11,8 +11,9 @@ use std::time::Instant;
 
 use axum::body::Body;
 use axum::extract::connect_info::ConnectInfo;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
+use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -122,6 +123,22 @@ pub fn router(state: Arc<MissionState>) -> Router {
         )
         .route("/api/network/profiles/delete", post(network_profile_delete))
         .with_state(state)
+        .layer(middleware::from_fn(no_store))
+}
+
+/// Live API responses describe the current process, so no browser or proxy may
+/// reuse an older copy. The live map endpoint returns the same URL on every
+/// fetch and changes in place, which heuristic caches on mobile browsers can
+/// freeze without this header.
+async fn no_store(request: Request, next: Next) -> Response {
+    add_no_store(next.run(request).await)
+}
+
+fn add_no_store(mut response: Response) -> Response {
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
 }
 
 async fn shutdown_signal() {
@@ -245,6 +262,15 @@ mod tests {
                 "no-store"
             );
         }
+    }
+
+    #[test]
+    fn dynamic_responses_disable_caching() {
+        let response = add_no_store(StatusCode::OK.into_response());
+        assert_eq!(
+            response.headers().get(header::CACHE_CONTROL).unwrap(),
+            "no-store"
+        );
     }
 
     #[tokio::test]
