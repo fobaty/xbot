@@ -525,13 +525,100 @@ input:focus, select:focus, button:focus-visible {
 
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 @media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-.lidar-card { container-type: inline-size; }
-.lidar-card .stats { grid-template-columns: repeat(4, minmax(0, 1fr)); }
-@container (max-width: 340px) {
-  .lidar-card .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* The LiDAR health and live bench map share one card: the map spans the whole
+   card width and the readouts sit directly over the map in opposite corners,
+   like the ToF grid over the camera image. */
+.lidar-map-card { container-type: inline-size; }
+.lidar-map-card .card-head { flex-wrap: wrap; }
+.lidar-map-card .card-head h2 { min-width: 0; }
+.lidar-map-badges {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 4px;
+  min-width: 0;
+  margin-left: auto;
 }
-@container (min-width: 640px) {
-  .lidar-card .stats { grid-template-columns: repeat(8, minmax(0, 1fr)); }
+.lidar-map-badges .badge {
+  min-width: 0;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.lidar-map-grid { position: relative; display: grid; min-width: 0; }
+.lidar-map-box { grid-area: 1 / 1; min-width: 0; }
+.lidar-map-stats {
+  position: absolute;
+  inset: 6px;
+  z-index: 1;
+  display: grid;
+  align-content: start;
+  gap: 5px;
+  pointer-events: none;
+}
+.lidar-map-stats .stat-group { width: 100%; min-width: 0; }
+.stat-group { display: grid; gap: 2px; min-width: 0; }
+.stat-group h3 {
+  margin: 0;
+  font-size: 9px;
+  line-height: 1.2;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--muted);
+  font-weight: 600;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+.lidar-map-card .stats {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px 6px;
+}
+.lidar-map-card .stat {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 3px;
+  padding: 0 2px;
+  border: 0;
+  border-radius: 0;
+  background: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.8);
+}
+.lidar-map-card .stat span {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-size: 8px;
+  line-height: 1.15;
+  letter-spacing: 0.05em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lidar-map-card .stat b {
+  flex: 0 1 auto;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.15;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.lidar-map-card .nav-map-frame { width: 100%; max-width: none; margin: 0; }
+.lidar-map-card .nav-map-frame canvas { cursor: default; }
+.lidar-map-notes {
+  position: absolute;
+  inset: auto 6px 6px;
+  z-index: 1;
+  display: grid;
+  gap: 1px;
+  min-width: 0;
+  pointer-events: none;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.8);
+}
+.lidar-map-notes p { margin: 0; font-size: 9px; line-height: 1.2; overflow-wrap: anywhere; }
+@container (max-width: 340px) {
+  .lidar-map-card .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 .stat {
   padding: 6px 9px;
@@ -1037,14 +1124,6 @@ input:focus, select:focus, button:focus-visible {
 .nav-goal-row input { flex: 1 1 56px; min-width: 0; }
 .nav-goal-row button { flex: 0 0 auto; }
 .nav-card .stat b { font-variant-numeric: tabular-nums; }
-.mapping-card .card-head .badge {
-  max-width: 62%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.mapping-card .nav-map-frame canvas { cursor: default; }
-.mapping-card .stat b { font-variant-numeric: tabular-nums; }
 @container (min-width: 600px) {
   .nav-card {
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);

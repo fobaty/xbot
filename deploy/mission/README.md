@@ -491,10 +491,10 @@ first pose (metres and yaw in degrees). Point `mission.toml [navigation] map` at
 the saved file and restart the service.
 
 For a live bench session without a recording, enable `mission.toml [mapping]`
-with `mode = "handheld"` or `mode = "stationary"` and open the **Live map**
-card. The service integrates the newest LiDAR revolution into a fixed grid
-(`origin_m`, `cells`, `resolution_m`) and refreshes the preview when the
-revision changes. Moving returns are painted orange with an arrow for their
+with `mode = "handheld"` or `mode = "stationary"` and open the **360° LiDAR
+& Live map** card. The service integrates the newest LiDAR revolution into a
+fixed grid (`origin_m`, `cells`, `resolution_m`) and refreshes the preview when
+the revision changes. Moving returns are painted orange with an arrow for their
 direction; static walls stay white. It is a temporary test-rig aid: nothing on the card feeds
 `[navigation]` or control, and the saved map above remains the robot path.
 

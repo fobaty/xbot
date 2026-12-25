@@ -266,9 +266,10 @@ reference never moves under a plan. A separate opt-in bench mode,
 `mission.toml [mapping] enabled = true`, builds a live preview for an
 uncalibrated test rig with only the LiDAR: the task folds the newest revolution
 into a fixed-size map, publishes it on `GET /api/mapping/map` when the revision
-moves, and the Live map card draws it with the current pose marker. It never
-reads or writes the navigator, the saved map or control. `mode = "stationary"`
-integrates every revolution at `(0, 0, 0)`; `mode = "handheld"` reuses the same
+moves, and the combined 360° LiDAR & Live map card draws it with the current
+pose marker. It never reads or writes the navigator, the saved map or control.
+`mode = "stationary"` integrates every revolution at `(0, 0, 0)`;
+`mode = "handheld"` reuses the same
 consecutive-scan matcher as `xbot-map --handheld` and skips weak or partial
 scans.
 
