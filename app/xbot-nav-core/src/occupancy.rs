@@ -31,6 +31,12 @@ const HEADER_LEN: usize = SIZE_AT + 8;
 /// Log-odds units per stored cell value.
 const LOG_ODDS_SCALE: f32 = 100.0;
 
+/// A cell already classified occupied keeps most of its evidence against a
+/// single beam that crosses it. Pose noise or a tilted scan can put free rays
+/// through a wall cell; without this hysteresis one bad revolution erases it.
+/// Four such passes still outweigh one hit, so a removed obstacle still fades.
+const PROTECTED_FREE_SCALE: f32 = 0.25;
+
 /// How much one update moves a cell, and where the evidence is clamped.
 ///
 /// The defaults are algorithm defaults, not robot numbers: a hit is worth
@@ -339,8 +345,15 @@ impl OccupancyMap {
 
     fn bump(&mut self, cell: (isize, isize), delta: f32) {
         let index = cell.1 as usize * self.spec.width() + cell.0 as usize;
-        let scaled = (delta * LOG_ODDS_SCALE).round() as i32;
         let current = i32::from(self.cells[index]);
+        let effective = if delta < 0.0
+            && f32::from(self.cells[index]) / LOG_ODDS_SCALE >= self.config.occupied_threshold
+        {
+            delta * PROTECTED_FREE_SCALE
+        } else {
+            delta
+        };
+        let scaled = (effective * LOG_ODDS_SCALE).round() as i32;
         let next = (current + scaled).clamp(self.min_scaled, self.max_scaled);
         self.cells[index] = next as i16;
     }
@@ -556,6 +569,29 @@ mod tests {
         assert_eq!(map.state(Point::new(1.02, 0.02)), Some(CellState::Occupied));
         // Three metres out is behind the return and stays unobserved.
         assert_eq!(map.state(Point::new(3.0, 0.02)), Some(CellState::Unknown));
+    }
+
+    #[test]
+    fn a_crossing_beam_does_not_erase_a_confirmed_wall_in_one_pass() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        let wall = Point::new(1.0, 0.0);
+        map.integrate(Pose::ZERO, &[wall]).expect("hit");
+        assert_eq!(map.state(Point::new(1.02, 0.02)), Some(CellState::Occupied));
+
+        // A noisy pose can make a beam pass through the wall cell. One pass
+        // costs only a fraction of the wall's evidence instead of flipping it.
+        for _ in 0..2 {
+            map.integrate(Pose::ZERO, &[Point::new(1.5, 0.0)])
+                .expect("crossing beam");
+            assert_eq!(map.state(Point::new(1.02, 0.02)), Some(CellState::Occupied));
+        }
+
+        // Enough genuinely clear passes still remove a moved obstacle.
+        for _ in 0..12 {
+            map.integrate(Pose::ZERO, &[Point::new(1.5, 0.0)])
+                .expect("crossing beam");
+        }
+        assert_ne!(map.state(Point::new(1.02, 0.02)), Some(CellState::Occupied));
     }
 
     #[test]

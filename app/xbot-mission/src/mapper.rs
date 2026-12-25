@@ -20,14 +20,15 @@ use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_map::{Replay, ReplayConfig, ReplayMode};
 use xbot_nav_core::{
-    points_from_ranges, GridSpec, HandheldTracker, MapConfig, OccupancyMap, Point, Pose,
+    points_from_ranges, points_from_ranges_deskewed, scan_period_s, GridSpec, HandheldTracker,
+    MapConfig, OccupancyMap, Point, Pose,
 };
 use xbot_record::{Reader, Record};
 
 use crate::config::{MappingConfig, MappingMode};
 use crate::mapview::{LiveMapView, MotionArrow};
 use crate::runlog::{unix_ms, RunInfo, RunLog};
-use crate::state::{MappingReport, MissionState, LIDAR_BINS};
+use crate::state::{MappingReport, MissionState, LIDAR_BINS, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG};
 
 /// How often the bitmap is rebuilt while scans keep arriving. The page polls
 /// at 4 Hz and only needs a preview, while building the view walks every cell.
@@ -280,6 +281,9 @@ struct LiveMapper {
     mode: MappingMode,
     map: OccupancyMap,
     tracker: Option<HandheldTracker>,
+    /// Service odometry pose when the session opened. Wheel mode maps poses
+    /// relative to it so the live frame matches the zero-origin replay.
+    odom_base: Pose,
     pose: Pose,
     scans: u64,
     skipped_scans: u64,
@@ -313,12 +317,13 @@ impl LiveMapper {
         // one noisy return cannot paint a thick trail around every wall.
         let map = OccupancyMap::new(spec, MapConfig::default())
             .map_err(|error| format!("map: {error}"))?;
-        let tracker = (config.mode == MappingMode::Handheld)
+        let tracker = matches!(config.mode, MappingMode::Handheld | MappingMode::Wheel)
             .then(|| HandheldTracker::new(Pose::ZERO, bins, spec.resolution_m()));
         Ok(Self {
             mode: config.mode,
             map,
             tracker,
+            odom_base: Pose::ZERO,
             pose: Pose::ZERO,
             scans: 0,
             skipped_scans: 0,
@@ -336,11 +341,41 @@ impl LiveMapper {
     }
 
     /// Feeds one revolution and reports whether the map changed.
+    #[cfg(test)]
     fn push(&mut self, points: &[Point], stamp_ms: u64) -> Result<bool, String> {
+        self.push_with_prior(points, stamp_ms, None)
+    }
+
+    /// Feeds one revolution with the current service odometry pose when the
+    /// mode uses wheel odometry as its matching prior.
+    fn push_with_prior(
+        &mut self,
+        points: &[Point],
+        stamp_ms: u64,
+        odometry: Option<Pose>,
+    ) -> Result<bool, String> {
         match self.mode {
             MappingMode::Stationary => {
                 self.integrate(self.pose, points)?;
                 self.detect_motion(self.pose, points, stamp_ms);
+                Ok(true)
+            }
+            MappingMode::Wheel => {
+                let prior = match odometry {
+                    Some(pose) if pose.is_finite() => relative_pose(self.odom_base, pose),
+                    _ => self.pose,
+                };
+                let tracker = self.tracker.as_mut().expect("wheel mapper has a tracker");
+                let pose = tracker
+                    .update_with_prior(points, prior)
+                    .map_err(|error| format!("keyframe: {error}"))?;
+                let Some(pose) = pose else {
+                    self.skipped_scans += 1;
+                    return Ok(false);
+                };
+                self.pose = pose;
+                self.integrate(pose, points)?;
+                self.detect_motion(pose, points, stamp_ms);
                 Ok(true)
             }
             MappingMode::Handheld => {
@@ -611,8 +646,19 @@ impl ActiveMapping {
     }
 }
 
+/// Expresses an absolute odometry pose in the session's zero-origin frame.
+fn relative_pose(base: Pose, current: Pose) -> Pose {
+    let point = base.inverse_transform(Point::new(current.x_m, current.y_m));
+    Pose {
+        x_m: point.x_m,
+        y_m: point.y_m,
+        yaw_rad: base.turn_to(&current),
+    }
+}
+
 fn replay_mode(mode: MappingMode) -> ReplayMode {
     match mode {
+        MappingMode::Wheel => ReplayMode::WheelMatched,
         MappingMode::Handheld => ReplayMode::Handheld,
         MappingMode::Stationary => ReplayMode::Stationary,
     }
@@ -742,13 +788,21 @@ async fn start_mapping_session(
     recorder: &MappingRecorder,
     config: &MappingConfig,
 ) -> Result<ActiveMapping, MappingStartError> {
-    let mapper = match LiveMapper::new(config, LIDAR_BINS) {
+    let mut mapper = match LiveMapper::new(config, LIDAR_BINS) {
         Ok(mapper) => mapper,
         Err(message) => {
             state.fail_mapping_start(message.clone()).await;
             return Err(MappingStartError::Failed(message));
         }
     };
+    if config.mode == MappingMode::Wheel {
+        let Some(base) = state.localization_prior().await else {
+            let message = "wheel mapping needs calibrated wheel geometry".to_owned();
+            state.fail_mapping_start(message.clone()).await;
+            return Err(MappingStartError::Failed(message));
+        };
+        mapper.odom_base = base;
+    }
     let session_path = match recorder.start(Path::new(&config.directory), unix_ms()) {
         Ok(path) => path,
         Err(message) => {
@@ -861,9 +915,31 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping)
     if current.last_stamp.is_some_and(|last| scan.stamp_ms <= last) {
         return;
     }
+    let period_s = scan_period_s(current.last_stamp, scan.stamp_ms);
     current.last_stamp = Some(scan.stamp_ms);
-    let points = points_from_ranges(&scan.ranges_mm);
-    let label = match current.mapper.push(&points, scan.stamp_ms) {
+    let points = if current.mapper.mode == MappingMode::Wheel {
+        // Wheel mapping replays with deskew enabled; the live preview applies
+        // the same correction so the operator sees the pose the saved map will
+        // use. Bench modes have no wheel prior and stay undeskewed in replay.
+        let yaw_rate = state
+            .gyro_yaw_rate_rad_s(Instant::now())
+            .await
+            .unwrap_or(0.0);
+        points_from_ranges_deskewed(
+            &scan.ranges_mm,
+            yaw_rate,
+            period_s,
+            LIDAR_MOUNT_YAW_DEG,
+            LIDAR_MIRROR,
+        )
+    } else {
+        points_from_ranges(&scan.ranges_mm)
+    };
+    let odometry = state.localization_prior().await;
+    let label = match current
+        .mapper
+        .push_with_prior(&points, scan.stamp_ms, odometry)
+    {
         Ok(changed) => {
             current.last_error = None;
             if changed {
@@ -1237,6 +1313,64 @@ mod tests {
         );
     }
 
+    fn composed(base: Pose, local: Pose) -> Pose {
+        let point = base.transform(Point::new(local.x_m, local.y_m));
+        Pose {
+            x_m: point.x_m,
+            y_m: point.y_m,
+            yaw_rad: base.yaw_rad + local.yaw_rad,
+        }
+    }
+
+    #[test]
+    fn relative_pose_removes_the_session_start_odometry_pose() {
+        let base = Pose {
+            x_m: 1.2,
+            y_m: -0.4,
+            yaw_rad: 0.7,
+        };
+        let local = Pose {
+            x_m: 0.2,
+            y_m: -0.1,
+            yaw_rad: -0.2,
+        };
+        let relative = relative_pose(base, composed(base, local));
+        assert!(relative.distance_to(&local) < 1e-12, "{relative:?}");
+        assert!(relative.turn_to(&local).abs() < 1e-12, "{relative:?}");
+    }
+
+    #[test]
+    fn wheel_mode_uses_odometry_as_the_matching_prior() {
+        let mut mapper =
+            LiveMapper::new(&mapping_config(MappingMode::Wheel), BINS).expect("mapper");
+        let base = Pose {
+            x_m: 0.8,
+            y_m: 1.3,
+            yaw_rad: 0.4,
+        };
+        mapper.odom_base = base;
+        assert!(mapper
+            .push_with_prior(&room_points(Pose::ZERO), 100, Some(base))
+            .expect("first"));
+        assert_eq!(mapper.pose, Pose::ZERO);
+
+        let truth = Pose {
+            x_m: 0.12,
+            y_m: 0.03,
+            yaw_rad: 0.05,
+        };
+        assert!(mapper
+            .push_with_prior(&room_points(truth), 200, Some(composed(base, truth)),)
+            .expect("second"));
+        assert_eq!(mapper.scans, 2);
+        assert!(mapper.pose.distance_to(&truth) < 0.02, "{:?}", mapper.pose);
+        assert!(
+            mapper.pose.turn_to(&truth).abs() < 1.0_f64.to_radians(),
+            "{:?}",
+            mapper.pose
+        );
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         // Unit tests run with the crate as the working directory; keep the
         // scratch files under the workspace target so nothing lands in /tmp.
@@ -1482,6 +1616,62 @@ mod tests {
         assert!(fresh.mapping.session_path.is_some());
         assert!(state.mapping_view().await.is_none());
         state.stop_mapping().await.expect_err("empty session fails");
+
+        shutdown.notify_waiters();
+        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn wheel_mapping_replays_byte_identical_odometry_and_saves_a_map() {
+        use crate::state::ServiceOptions;
+
+        let directory = temp_dir("mapping-wheel-save");
+        let config = session_config(MappingMode::Wheel, &directory);
+        let state = MissionState::new(ServiceOptions {
+            mapping: config.clone(),
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let (shutdown, task) = spawn_mapper(&state, config).await;
+
+        state.start_mapping().await.expect("start mapping");
+        let start = Instant::now();
+        let mut position = 0i32;
+        state.update_detail(start, detail()).await;
+        tokio::time::sleep(StdDuration::from_millis(60)).await;
+
+        let per_tick = std::f64::consts::TAU * 0.0825 / 90.0;
+        for scan_index in 1..=2u64 {
+            position += 15;
+            let mut sample = detail();
+            sample.pos_l = position;
+            sample.pos_r = position;
+            state
+                .update_detail(start + StdDuration::from_millis(60 * scan_index), sample)
+                .await;
+            let truth = Pose {
+                x_m: per_tick * f64::from(position),
+                y_m: 0.0,
+                yaw_rad: 0.0,
+            };
+            publish_scan(&state, scan_record(truth, 100 * scan_index)).await;
+            wait_for_scans(&state, scan_index).await;
+        }
+
+        state.stop_mapping().await.expect("stop and save");
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert_eq!(snapshot.mapping.state, "saved map");
+        assert_eq!(snapshot.mapping.saved_scans, 2);
+        assert_eq!(snapshot.mapping.saved_skipped_scans, 0);
+        assert!(snapshot.mapping.saved_path.is_some());
 
         shutdown.notify_waiters();
         let _ = tokio::time::timeout(Duration::from_secs(1), task).await;

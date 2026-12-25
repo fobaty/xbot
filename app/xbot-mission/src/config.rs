@@ -415,12 +415,15 @@ pub struct MappingConfig {
     pub directory: String,
 }
 
-/// How the live bench mapper places a revolution without wheel odometry.
+/// How the live mapper places a revolution.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum MappingMode {
-    /// Match consecutive revolutions by scan matching.
+    /// Calibrated wheel + gyro odometry corrected by scan matching against
+    /// the last keyframe; falls back to the odometry pose on a weak match.
     #[default]
+    Wheel,
+    /// Match consecutive revolutions by scan matching when odometry is absent.
     Handheld,
     /// Integrate every revolution at the start pose for a fixed point scan.
     Stationary,
@@ -429,6 +432,7 @@ pub enum MappingMode {
 impl MappingMode {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Wheel => "wheel",
             Self::Handheld => "handheld",
             Self::Stationary => "stationary",
         }
@@ -436,11 +440,11 @@ impl MappingMode {
 }
 
 fn default_mapping_origin_m() -> [f64; 2] {
-    [-6.0, -6.0]
+    [-12.0, -12.0]
 }
 
 fn default_mapping_cells() -> [usize; 2] {
-    [240, 240]
+    [480, 480]
 }
 
 fn default_mapping_resolution_m() -> f64 {
@@ -455,7 +459,7 @@ impl Default for MappingConfig {
     fn default() -> Self {
         Self {
             enabled: false,
-            mode: MappingMode::Handheld,
+            mode: MappingMode::Wheel,
             origin_m: default_mapping_origin_m(),
             cells: default_mapping_cells(),
             resolution_m: default_mapping_resolution_m(),
@@ -982,9 +986,9 @@ name = "XBOT bench"
     fn mapping_is_off_until_the_bench_asks_for_it() {
         let config = Config::parse(sample()).unwrap();
         assert!(!config.mapping.enabled);
-        assert_eq!(config.mapping.mode, MappingMode::Handheld);
-        assert_eq!(config.mapping.origin_m, [-6.0, -6.0]);
-        assert_eq!(config.mapping.cells, [240, 240]);
+        assert_eq!(config.mapping.mode, MappingMode::Wheel);
+        assert_eq!(config.mapping.origin_m, [-12.0, -12.0]);
+        assert_eq!(config.mapping.cells, [480, 480]);
         assert_eq!(config.mapping.resolution_m, 0.05);
         assert_eq!(config.mapping.directory, "/var/lib/xbot/maps");
 

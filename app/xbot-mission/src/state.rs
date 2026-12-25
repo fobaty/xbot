@@ -29,7 +29,7 @@ use crate::config::{
     AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, MappingConfig,
     MotionRecordingConfig, NavigationConfig, RecordingConfig, SwdConfig,
 };
-use crate::control::{apply_deadband, clamp_axis, forward_speed_mps};
+use crate::control::{apply_deadband, clamp_axis, forward_speed_mps, MappingDriveSmoother};
 use crate::gauge;
 use crate::motion_record::{LidarRef, MotionLog, MotionRunInfo, MotionStartError};
 use crate::odometry::{OdomStatus, OdometryInfo};
@@ -539,6 +539,9 @@ struct Inner {
     last_detail_fault: Option<&'static str>,
     link: LinkStatus,
     control: ControlState,
+    /// Mission-layer ramp for manual setpoints while a mapping session is
+    /// active. Reset by any stop, disarm or navigation takeover.
+    mapping_drive: MappingDriveSmoother,
     nav: NavState,
     navigation: NavigationReport,
     navigation_enabled: bool,
@@ -623,6 +626,7 @@ impl Inner {
                 reconnects: 0,
             },
             control: ControlState::new(),
+            mapping_drive: MappingDriveSmoother::default(),
             nav: NavState::default(),
             navigation: NavigationReport::default(),
             navigation_enabled: navigation.enabled,
@@ -835,6 +839,7 @@ impl Inner {
             self.control.arm_requested_at = None;
             self.control.lease_until = None;
             self.control.zero();
+            self.mapping_drive.reset();
             self.clear_navigation();
             self.record_event(now, "warn", reason);
         }
@@ -872,6 +877,7 @@ impl Inner {
             Some(now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64));
         self.control.clear_disarm();
         self.control.zero();
+        self.mapping_drive.reset();
         self.record_event(now, "warn", "ARM requested by web operator");
         Ok(())
     }
@@ -1091,6 +1097,7 @@ impl Inner {
         self.control.last_tick_at = None;
         self.control.lease_until = None;
         self.control.zero();
+        self.mapping_drive.reset();
         self.control.request_disarm();
         self.clear_navigation();
         self.stop_latched = false;
@@ -1104,6 +1111,7 @@ impl Inner {
         self.control.last_tick_at = None;
         self.control.lease_until = None;
         self.control.zero();
+        self.mapping_drive.reset();
         self.control.request_disarm();
         self.clear_navigation();
         self.stop_latched = true;
@@ -1185,6 +1193,7 @@ impl Inner {
         let steer = clamp_axis(steer).map_err(|_| ControlError::OutOfRange)?;
         // No deadband: the follower is already slow near the goal, and a
         // deadband would turn its final approach into a series of jumps.
+        self.mapping_drive.reset();
         self.control.throttle = throttle;
         self.control.steer = steer;
         self.control.last_setpoint_at = Some(now);
@@ -1236,8 +1245,16 @@ impl Inner {
             // heartbeat without one leaves the stick usable.
             self.nav.authorized = self.nav.goal.is_some();
         } else {
-            self.control.throttle = apply_deadband(throttle, MISSION_DEADBAND_FRACTION);
-            self.control.steer = apply_deadband(steer, MISSION_DEADBAND_FRACTION);
+            let throttle = apply_deadband(throttle, MISSION_DEADBAND_FRACTION);
+            let steer = apply_deadband(steer, MISSION_DEADBAND_FRACTION);
+            let (throttle, steer) = if self.mapping_session.active {
+                self.mapping_drive.step(now, throttle, steer)
+            } else {
+                self.mapping_drive.reset();
+                (throttle, steer)
+            };
+            self.control.throttle = throttle;
+            self.control.steer = steer;
             self.control.last_setpoint_at = Some(now);
         }
         self.control.lease_until =
@@ -1265,6 +1282,7 @@ impl Inner {
             return (0.0, 0.0, false, disarm);
         }
         if self.stop_latched || !self.control.arm_requested {
+            self.mapping_drive.reset();
             return (0.0, 0.0, false, disarm);
         }
         if !self.telemetry_fresh(now) {
@@ -1307,6 +1325,7 @@ impl Inner {
                 return (0.0, 0.0, false, false);
             }
             // Keep the heartbeat running while the Pico evaluates the request.
+            self.mapping_drive.reset();
             return (0.0, 0.0, true, false);
         }
         let setpoint_fresh = self.control.last_setpoint_at.is_some_and(|at| {
@@ -1316,6 +1335,7 @@ impl Inner {
         if setpoint_fresh {
             (self.control.throttle, self.control.steer, true, false)
         } else {
+            self.mapping_drive.reset();
             (0.0, 0.0, true, false)
         }
     }
@@ -2354,6 +2374,7 @@ impl MissionState {
             session_path: Some(session_path),
             ..MappingSessionStatus::default()
         };
+        inner.mapping_drive.reset();
     }
 
     /// Publishes that a stopped session is being replayed into a `.map` file.
@@ -2364,6 +2385,7 @@ impl MissionState {
         inner.mapping_session.busy = true;
         inner.mapping_session.error = None;
         inner.mapping_session.saved_path = None;
+        inner.mapping_drive.reset();
     }
 
     /// Publishes the outcome of the replay and automatic save.
@@ -2374,6 +2396,7 @@ impl MissionState {
     ) {
         let mut inner = self.inner.write().await;
         inner.mapping = report;
+        inner.mapping_drive.reset();
         let session = &mut inner.mapping_session;
         session.active = false;
         session.busy = false;
@@ -2404,6 +2427,7 @@ impl MissionState {
         let mut inner = self.inner.write().await;
         inner.mapping_session.active = false;
         inner.mapping_session.busy = false;
+        inner.mapping_drive.reset();
         inner.mapping_session.error = Some(message.clone());
         inner.mapping.state = format!("map error: {message}");
     }
@@ -2413,6 +2437,7 @@ impl MissionState {
         let mut inner = self.inner.write().await;
         inner.mapping_session.active = false;
         inner.mapping_session.busy = false;
+        inner.mapping_drive.reset();
     }
 
     /// Resolves when a new revolution is published, or after a short wait so a
@@ -2432,6 +2457,22 @@ impl MissionState {
     pub async fn localization_prior(&self) -> Option<Pose> {
         let inner = self.inner.read().await;
         inner.odometry.calibrated().then(|| inner.odometry.pose())
+    }
+
+    /// Fresh gyro yaw rate for per-scan deskew, in radians per second CCW.
+    /// `None` when DETAIL is missing or stale: an old rate would keep bending
+    /// new scans after the robot had already stopped.
+    pub async fn gyro_yaw_rate_rad_s(&self, now: Instant) -> Option<f64> {
+        let inner = self.inner.read().await;
+        let detail = inner.detail?;
+        let at = inner.detail_at?;
+        if now.saturating_duration_since(at) > Duration::from_millis(250)
+            || detail.imu_age_ms.is_some_and(|age| age > 250)
+            || !detail.gyro_z_deg_s.is_finite()
+        {
+            return None;
+        }
+        Some(f64::from(detail.gyro_z_deg_s).to_radians())
     }
 
     pub async fn next_frame(&self, now: Instant) -> (f32, f32, bool, bool) {

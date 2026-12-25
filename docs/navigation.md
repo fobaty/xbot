@@ -117,7 +117,11 @@ occupied evidence to its endpoint cell and free evidence to every cell it
 crosses first; the cell that contains the sensor is left alone, because the
 robot body sits in it. Evidence accumulates in log odds and is clamped to ±4, so
 one stray return cannot become a permanent wall, and a moved chair fades back to
-unknown instead of sticking for the rest of the run.
+unknown instead of sticking for the rest of the run. A cell already classified
+occupied takes only a quarter of a free update (`PROTECTED_FREE_SCALE = 0.25`)
+instead of the full pass, so pose noise or a tilted scan plane cannot erase a
+wall in one revolution; four such passes still outweigh one hit, so a removed
+obstacle still fades.
 
 Cells are `i16` hundredths of a log-odds unit: half the memory of `f32` on the
 Zero 2 W, and one hundredth is far below the noise of a single update. Defaults
@@ -274,22 +278,55 @@ under the cursor; the text fields remain for an exact value.
 Mapping is a separate pass from navigation: the robot only ever loads a saved
 map and the navigation reference never moves under a plan. For the calibrated
 robot path the service records a run, `xbot-map` turns that file into a map,
-and the robot loads the result. A separate opt-in bench mode,
-`mission.toml [mapping] enabled = true`, adds a **Start building map / Stop &
-save map** control to the combined 360° LiDAR & Live map card for an
-uncalibrated test rig with only the LiDAR. Start opens a fresh
-`mapping-<ms>.jsonl` in `[mapping] directory` independently of `[recording]`,
-clears the preview and records scans, raw odometry and health while the task
-folds the newest revolution into a fixed-size map and publishes it on
-`GET /api/mapping/map` when the revision moves. Stop closes and flushes the
-session file, replays it with the configured mode into a validated
-`map-<ms>.map` beside it using the production occupancy thresholds, and shows
-the session and saved paths, scan and cell counts, or the replay error. The
-same controls are exposed as authenticated `POST /api/mapping/start` and
-`POST /api/mapping/stop`; neither drives the navigator or control.
-`mode = "stationary"` integrates every revolution at `(0, 0, 0)`;
-`mode = "handheld"` reuses the same consecutive-scan matcher as
-`xbot-map --handheld` and skips weak or partial scans.
+and the robot loads the result. A live session, `mission.toml [mapping]
+enabled = true`, adds a **Start building map / Stop & save map** control to
+the combined 360° LiDAR & Live map card. It defaults to `mode = "wheel"` on a
+24 m × 24 m grid (`origin_m = [-12.0, -12.0]`, `cells = [480, 480]`, 5 cm
+cells, about 0.5 MB). Start opens a fresh `mapping-<ms>.jsonl` in
+`[mapping] directory` independently of `[recording]`, clears the preview and
+records scans, raw odometry and health while the task folds the newest
+revolution into the fixed-size map and publishes it on `GET /api/mapping/map`
+when the revision moves. Stop closes and flushes the session file, replays it
+with the configured mode into a validated `map-<ms>.map` beside it using the
+production occupancy thresholds, and shows the session and saved paths, scan
+and cell counts, or the replay error. The same controls are exposed as
+authenticated `POST /api/mapping/start` and `POST /api/mapping/stop`; neither
+drives the navigator or control.
+
+In `mode = "wheel"` the service takes the calibrated odometry pose at session
+start as the origin and feeds the current relative wheel+gyro pose to the scan
+matcher as its prior. A trusted match corrects the prior when it stays within
+`PRIOR_MATCH_GATE_M = 0.5` m and `PRIOR_MATCH_GATE_RAD = π/6` of it; a weak or
+out-of-gate match falls back to the odometry pose instead of dropping the
+revolution, and only partial or too-sparse scans are skipped. Start fails with
+`"wheel mapping needs calibrated wheel geometry"` when `[geometry]` is not
+calibrated. A map is saved by replaying the same session through
+`ReplayMode::WheelMatched`, so the preview and the saved file share the prior,
+gate, deskew and occupancy policy.
+
+Two bench modes cover a rig without calibrated wheel geometry.
+`mode = "handheld"` reuses the consecutive-scan matcher as
+`xbot-map --handheld`, ignoring recorded odometry and skipping weak or partial
+scans; `mode = "stationary"` integrates every revolution at `(0, 0, 0)`. Both
+are bench aids and never feed `[navigation]`.
+
+Per-scan yaw deskew uses the newest finite DETAIL gyro rate and the actual
+period between revolution stamps (clamped to plausible spin gaps, 20–200 ms,
+with a 100 ms nominal fallback). Each bin is rotated back to the
+end-of-revolution frame that stamps the scan using `mirror` and
+`mount_yaw_deg`, so a turning robot does not smear a wall across a revolution.
+The correction assumes a constant yaw rate over the revolution and has no
+per-point timestamps; the total rotation credited to one scan is capped at
+60°, and bench modes stay undeskewed. Tilt compensation is not done: the 2D
+plane remains the map, and the mount height/extrinsics are unmeasured.
+
+While a mapping session is active, the mission service also ramps manual stick
+commands through `robot.toml [mapping]`: `max_throttle`, `max_steer`,
+`max_rate_per_s`, `max_accel_per_s2` and `max_jerk_per_s3` bound the approach
+to a stick command. Zero, any reduction, STOP, DISARM, arm loss or session end
+is written immediately with no ramp delay. The Pico balance controller and its
+safety limits are untouched; the profile is a bench-tunable starting point and
+must be validated with the wheels lifted before a floor run.
 
 ### Mapping pass
 
@@ -302,29 +339,31 @@ never spread over one interval.
 
 ```
 cargo run -p xbot-map --release -- run.jsonl room.map \
-    --origin -10 -10 --cells 400 400 --resolution 0.05 --start 0 0 0
+    --origin -12 -12 --cells 480 480 --resolution 0.05 --start 0 0 0
 ```
 
-Two bench modes cover a rig without calibrated wheel geometry. `--handheld`
-matches consecutive revolutions by scan matching, ignoring recorded odometry,
-and skips a scan whose match lacks support. `--stationary` integrates every
-revolution at the `--start` pose for a single-point scan of a fixed position.
-Both need no wheel geometry in the meta line and are meant for the
-uncalibrated test Pi; the default wheel replay remains the robot path.
+`--matched` replays a calibrated run with `ReplayMode::WheelMatched`: the same
+wheel+gyro odometry is the prior, and scan matching against the last keyframe
+corrects it inside the prior gate, falling back to odometry on a weak or
+out-of-gate match. `--handheld` and `--stationary` are the bench modes for a
+rig without calibrated wheel geometry; both need no wheel geometry in the meta
+line, ignore recorded odometry, and cannot be combined with `--matched` or
+each other.
 
-The same two policies are available live in `xbot-mission` behind
-`mission.toml [mapping]` for a bench session that cannot wait for a recording.
-The task integrates the newest revolution as it arrives, counts skipped scans
-and out-of-grid beams, and publishes a preview bitmap at most four times a
-second. Starting from the card records the walk in a dedicated
-`mapping-<ms>.jsonl` under `[mapping] directory`, independent of
-`[recording]`; stopping closes and flushes that file, replays it with the
-configured mapping mode into `map-<ms>.map` in the same directory, validates
-the encoded map and publishes the saved path and counts. The saved map and the live preview both use the production occupancy
-thresholds on the mapping grid: three consistent hits turn a cell occupied, so
-one noisy return or a body crossing a beam cannot paint a thick trail around a
-wall. A stationary noise gate on the handheld pose keeps a fixed rig from
-jittering the cells between revolutions.
+The same three policies are available live in `xbot-mission` behind
+`mission.toml [mapping]` for a session that cannot wait for a recording. The
+task integrates the newest revolution as it arrives, counts skipped scans and
+out-of-grid beams, and publishes a preview bitmap at most four times a second.
+Starting from the card records the walk in a dedicated `mapping-<ms>.jsonl`
+under `[mapping] directory`; stopping closes and flushes that file, replays it
+with the configured mapping mode into `map-<ms>.map` in the same directory,
+validates the encoded map and publishes the saved path and counts. The saved
+map and the live preview both use the production occupancy thresholds on the
+mapping grid: three consistent hits turn a cell occupied, so one noisy return
+or a body crossing a beam cannot paint a thick trail around a wall. A cell
+already classified occupied takes only a quarter of a free update, and a
+stationary noise gate on the handheld pose keeps a fixed rig from jittering the
+cells between revolutions.
 
 The preview also highlights moving returns. Endpoint cells that have not yet
 been hit on `PERSISTENT_HITS` scans are clustered in 8-connected groups; a
@@ -335,10 +374,13 @@ velocity, so a walking person or a carried object stands out from the white
 static walls. A body that stops long enough accumulates hits and becomes part
 of the static map; noise specks below the cluster size are ignored. The live
 map endpoint serves the moving mask (`motion`) and arrows beside the map
-bitmap, and the card's legend names them. The grid comes from `origin_m`, `cells` and `resolution_m` in that
-section and must contain the start pose; the card refreshes the bitmap at most
-once a second and only when `view_revision` changed. The live map is a bench
-aid and is never loaded by `[navigation]`.
+bitmap, and the card's legend names them. The grid comes from `origin_m`,
+`cells` and `resolution_m` in that section and must contain the start pose;
+the card refreshes the bitmap at most once a second and only when
+`view_revision` changed. The map view auto-fits the known cells by default and
+offers Fit, zoom in/out and drag/wheel pan; zooming or panning only changes the
+viewport, never the stored grid. The live map is a bench aid and is never
+loaded by `[navigation]`.
 
 In the default wheel mode the tool refuses a run whose meta line has no
 complete wheel geometry, a scan whose bin count disagrees with the meta line,
@@ -418,21 +460,30 @@ a deliberate later change, not a tuning knob.
   and the two bench modes: handheld matching advances without wheel geometry
   and ignores odometry, stationary mode keeps every scan at the start pose, and
   handheld mode skips a scan with too few returns or a partial first
-  revolution. A synthetic run through the binary wrote and re-read an 80 × 80
-  map with the expected counts.
+  revolution. The tests also cover gyro-rate deskew timing and sign, the 60°
+  deskew cap, `--matched` correcting a small odometry error, and the
+  protected-occupied occupancy hysteresis. A synthetic run through the binary
+  wrote and re-read an 80 × 80 map with the expected counts.
   The live bench mapper shares that matcher: stationary mode integrates every
   revolution at the start pose, handheld mode skips a weak scan and advances on
-  a match, and the task publishes a view and counters through the service
-  state. A started session opens a fresh mapping recording, resets the preview
-  and records scans and raw odometry independently of `[recording]`; stopping
-  replays the file into a validated `.map`, reports saved counts and rejects an
-  empty session, while a start without a running mapper fails fast.
+  a match, wheel mode uses the session-relative calibrated odometry pose as the
+  matching prior and falls back to odometry when a match is weak, and the task
+  publishes a view and counters through the service state. A started session
+  opens a fresh mapping recording, resets the preview and records scans and raw
+  odometry independently of `[recording]`; stopping replays the file into a
+  validated `.map`, reports saved counts and rejects an empty session, while a
+  start without a running mapper fails fast and wheel start fails without
+  calibrated geometry.
 - The mission wiring is tested through the service state: a navigation setpoint
   needs an engaged goal and a live arm lease, a manual tick is refused while
   navigation owns the wheels, navigation stops cleanly, and a disabled section
   refuses a goal. The wheel-speed conversion is tested on its own: equal wheels
   give throttle without steer, an in-place turn keeps throttle at zero, both
-  axes clamp, and a non-finite or unusable scale yields zeros.
+  axes clamp, and a non-finite or unusable scale yields zeros. The mapping
+  drive smoother is unit-tested for jerk, acceleration and rate caps, immediate
+  release and reversal through zero, non-finite inputs, broken compiled limits
+  and capped stalled-loop steps; it applies only while a mapping session is
+  active and resets on every arm, stop or navigation transition.
 - N4 evidence so far: a synthetic 6 m × 4 m room scan marks the walls occupied,
   the floor free and leaves the far side of a wall unknown; a map survives an
   encode/decode round trip byte for byte, and every damaged-file case is a
@@ -473,8 +524,9 @@ a deliberate later change, not a tuning knob.
   `[geometry] ticks_per_rev` and `wheelbase_m` compiled in, the pose is
   calibrated and feeds the `[navigation]` prior; without them it reports
   `calibrated: false` and stays at the origin. Wheel positions are still
-  recorded as `odom` lines for a replay on a calibrated build. The live bench
-  mapper uses the same matcher in a hand-carried loop without wheel geometry.
+  recorded as `odom` lines for a replay on a calibrated build. The live mapper
+  uses the calibrated odometry pose as its matching prior in default wheel mode
+  and the same hand-carried loop in handheld mode.
 - `[recording] enabled = true` writes one file per service start: `meta` first,
   then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
   once per second and `event` on every operator-visible transition. A full queue

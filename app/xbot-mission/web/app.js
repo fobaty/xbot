@@ -188,6 +188,9 @@ const ui = {
   mappingMapFrame: el("mapping-map-frame"),
   mappingNote: el("mapping-note"),
   mappingToggle: el("mapping-toggle"),
+  mappingFit: el("mapping-fit"),
+  mappingZoomOut: el("mapping-zoom-out"),
+  mappingZoomIn: el("mapping-zoom-in"),
   mappingControlStatus: el("mapping-control-status"),
   mappingSaveStatus: el("mapping-save-status"),
   authConsole: el("auth-console"),
@@ -441,6 +444,8 @@ let mappingMapLoading = false;
 let mappingMapRetryAt = 0;
 let mappingMapFetchedAt = 0;
 let mappingMapError = "";
+let mappingViewport = null;
+let mappingDrag = null;
 let mappingAction = "";
 let mappingActionError = "";
 let tickInFlight = false;
@@ -2078,6 +2083,7 @@ function renderMapping(mapping) {
     ui.mappingState.className = "badge";
     ui.mappingNote.textContent = "No mapping block in this snapshot.";
     ui.mappingToggle.hidden = true;
+    setMappingTools(false);
     ui.mappingControlStatus.textContent = "--";
     ui.mappingSaveStatus.textContent = "";
     return;
@@ -2086,6 +2092,7 @@ function renderMapping(mapping) {
     ui.mappingState.textContent = "OFF";
     ui.mappingState.className = "badge";
     ui.mappingToggle.hidden = true;
+    setMappingTools(false);
     ui.mappingControlStatus.textContent = "disabled";
     ui.mappingSaveStatus.textContent = "";
     ui.mappingMode.textContent = "--";
@@ -2134,6 +2141,7 @@ function renderMapping(mapping) {
   ui.mappingRays.textContent = String(mapping.rays);
 
   ui.mappingToggle.hidden = false;
+  setMappingTools(Boolean(mappingMap && mappingBitmap));
   ui.mappingToggle.disabled = Boolean(mappingAction) || busy;
   ui.mappingToggle.textContent =
     mappingAction === "start"
@@ -2173,9 +2181,11 @@ function renderMapping(mapping) {
     "muted small" + (problem ? " bad-text" : "");
 
   const origin =
-    mapping.mode === "handheld"
-      ? "Pose follows scan matching between revolutions; drift is unbounded and this is a bench aid, not wheel odometry."
-      : "Every revolution is integrated at the start pose; move the sensor only after switching mode.";
+    mapping.mode === "wheel"
+      ? "Wheel + gyro odometry corrected by scan matching, with per-scan yaw deskew and wall protection."
+      : mapping.mode === "handheld"
+        ? "Pose follows scan matching between revolutions; drift is unbounded and this is a bench aid, not wheel odometry."
+        : "Every revolution is integrated at the start pose; move the sensor only after switching mode.";
   const moving = mapping.movingTracks || 0;
   const motionNote =
     moving > 0
@@ -2188,6 +2198,128 @@ function renderMapping(mapping) {
   drawMappingMap(mapping);
 }
 
+function setMappingTools(visible) {
+  for (const button of [ui.mappingFit, ui.mappingZoomOut, ui.mappingZoomIn]) {
+    button.hidden = !visible;
+    button.disabled = !visible;
+  }
+}
+
+// World metres covered by one preview pixel.
+function mappingPixelMetres(view = mappingMap) {
+  return view.resolutionM * view.scale;
+}
+
+// Extent of known cells (free or occupied), or the whole grid when nothing is
+// mapped yet. Unknown grid padding should not shrink a real room to a speck.
+function mappingKnownBounds(view = mappingMap) {
+  const pm = mappingPixelMetres(view);
+  let minColumn = view.width;
+  let maxColumn = -1;
+  let minRow = view.height;
+  let maxRow = -1;
+  for (let row = 0; row < view.height; row += 1) {
+    const base = row * view.width;
+    for (let column = 0; column < view.width; column += 1) {
+      if (view.pixels.charCodeAt(base + column) === 48) continue;
+      if (column < minColumn) minColumn = column;
+      if (column > maxColumn) maxColumn = column;
+      if (row < minRow) minRow = row;
+      if (row > maxRow) maxRow = row;
+    }
+  }
+  if (maxColumn < minColumn || maxRow < minRow) {
+    return {
+      minX: view.originXM,
+      maxX: view.originXM + view.width * pm,
+      minY: view.originYM,
+      maxY: view.originYM + view.height * pm,
+    };
+  }
+  return {
+    minX: view.originXM + minColumn * pm,
+    maxX: view.originXM + (maxColumn + 1) * pm,
+    minY: view.originYM + minRow * pm,
+    maxY: view.originYM + (maxRow + 1) * pm,
+  };
+}
+
+const MAPPING_MIN_SPAN_M = 0.4;
+const MAPPING_FIT_PADDING = 1.15;
+
+function mappingMaxSpan(view = mappingMap) {
+  // The canvas matches the grid aspect, so covering the grid height also
+  // covers its full width; only a little margin beyond that is useful.
+  return view.height * mappingPixelMetres(view) * 1.25;
+}
+
+function fitMappingView() {
+  if (!mappingMap) return;
+  const bounds = mappingKnownBounds();
+  const view = mappingMap;
+  const aspect = view.width / view.height;
+  const widthM = bounds.maxX - bounds.minX;
+  const heightM = bounds.maxY - bounds.minY;
+  let spanY = Math.max(heightM, widthM / aspect) * MAPPING_FIT_PADDING;
+  spanY = clamp(spanY, MAPPING_MIN_SPAN_M, mappingMaxSpan(view));
+  const spanX = spanY * aspect;
+  mappingViewport = {
+    centerX: (bounds.minX + bounds.maxX) / 2,
+    centerY: (bounds.minY + bounds.maxY) / 2,
+    spanX,
+    spanY,
+    manual: false,
+  };
+}
+
+function resetMappingViewport() {
+  mappingViewport = null;
+  mappingDrag = null;
+  ui.mappingCanvas.classList.remove("dragging");
+}
+
+function mappingScreenToWorld(clientX, clientY) {
+  const rect = ui.mappingCanvas.getBoundingClientRect();
+  const fx = clamp((clientX - rect.left) / rect.width, 0, 1);
+  const fy = clamp((clientY - rect.top) / rect.height, 0, 1);
+  const { centerX, centerY, spanX, spanY } = mappingViewport;
+  return {
+    x: centerX + (fx - 0.5) * spanX,
+    y: centerY + (0.5 - fy) * spanY,
+    fx,
+    fy,
+  };
+}
+
+function zoomMappingAt(factor, clientX, clientY) {
+  if (!mappingMap || !mappingViewport) return;
+  const aspect = mappingMap.width / mappingMap.height;
+  const maxSpanY = mappingMaxSpan();
+  let spanY = clamp(mappingViewport.spanY * factor, MAPPING_MIN_SPAN_M, maxSpanY);
+  const spanX = spanY * aspect;
+  let centerX = mappingViewport.centerX;
+  let centerY = mappingViewport.centerY;
+  if (Number.isFinite(clientX) && Number.isFinite(clientY)) {
+    const world = mappingScreenToWorld(clientX, clientY);
+    centerX = world.x - (world.fx - 0.5) * spanX;
+    centerY = world.y - (0.5 - world.fy) * spanY;
+  }
+  mappingViewport = {
+    centerX,
+    centerY,
+    spanX,
+    spanY,
+    manual: true,
+  };
+  if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
+}
+
+function zoomMappingCenter(factor) {
+  if (!mappingMap || !mappingViewport) return;
+  const rect = ui.mappingCanvas.getBoundingClientRect();
+  zoomMappingAt(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+}
+
 function resetMappingPreview() {
   mappingMap = null;
   mappingBitmap = null;
@@ -2197,6 +2329,7 @@ function resetMappingPreview() {
   mappingMapRetryAt = 0;
   mappingMapFetchedAt = 0;
   mappingMapError = "";
+  resetMappingViewport();
 }
 
 async function toggleMapping() {
@@ -2248,6 +2381,8 @@ async function ensureMappingMap(mapping) {
     mappingMapRevision = mapping.viewRevision;
     mappingMapError = "";
     ui.mappingMapFrame.style.aspectRatio = `${view.width} / ${view.height}`;
+    if (!mappingViewport || !mappingViewport.manual) fitMappingView();
+    if (mapping.enabled) setMappingTools(true);
   } catch (error) {
     if (error.message === "unauthorized") return;
     mappingMapError = error.message;
@@ -2284,17 +2419,54 @@ function drawMappingMap(mapping) {
   const { ctx, width, height } = frame;
   ctx.clearRect(0, 0, width, height);
   if (!mappingMap || !mappingBitmap || !mapping || !mapping.enabled) return;
+  if (!mappingViewport) fitMappingView();
+  const { centerX, centerY, spanX, spanY } = mappingViewport;
 
-  ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(mappingBitmap, 0, 0, width, height);
-  if (mappingMotionBitmap) ctx.drawImage(mappingMotionBitmap, 0, 0, width, height);
-  const pixelX = width / mappingMap.width;
-  const pixelY = height / mappingMap.height;
-  const metresPerPixel = mappingMap.resolutionM * mappingMap.scale;
   const toCanvas = (xM, yM) => ({
-    x: ((xM - mappingMap.originXM) / metresPerPixel) * pixelX,
-    y: height - ((yM - mappingMap.originYM) / metresPerPixel) * pixelY,
+    x: (xM - (centerX - spanX / 2)) / spanX * width,
+    y: height - (yM - (centerY - spanY / 2)) / spanY * height,
   });
+
+  // The bitmap is the whole fixed grid; the viewport crops it to the known
+  // room and applies zoom/pan without changing the map data or cell scale.
+  const pixelMetres = mappingPixelMetres();
+  const topLeft = toCanvas(
+    mappingMap.originXM,
+    mappingMap.originYM + mappingMap.height * pixelMetres,
+  );
+  const bottomRight = toCanvas(
+    mappingMap.originXM + mappingMap.width * pixelMetres,
+    mappingMap.originYM,
+  );
+  ctx.imageSmoothingEnabled = false;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, width, height);
+  ctx.clip();
+  ctx.drawImage(
+    mappingBitmap,
+    0,
+    0,
+    mappingMap.width,
+    mappingMap.height,
+    topLeft.x,
+    topLeft.y,
+    bottomRight.x - topLeft.x,
+    bottomRight.y - topLeft.y,
+  );
+  if (mappingMotionBitmap) {
+    ctx.drawImage(
+      mappingMotionBitmap,
+      0,
+      0,
+      mappingMap.width,
+      mappingMap.height,
+      topLeft.x,
+      topLeft.y,
+      bottomRight.x - topLeft.x,
+      bottomRight.y - topLeft.y,
+    );
+  }
 
   // Arrows show the track's recent velocity; world y is up, canvas y down.
   for (const arrow of mappingMap.arrows || []) {
@@ -2327,7 +2499,10 @@ function drawMappingMap(mapping) {
     ctx.fill();
   }
 
-  if (mapping.xM == null) return;
+  if (mapping.xM == null) {
+    ctx.restore();
+    return;
+  }
   const px = toCanvas(mapping.xM, mapping.yM);
   const heading = -((mapping.yawDeg || 0) * Math.PI) / 180;
   ctx.fillStyle = "#3fb6ff";
@@ -2340,6 +2515,7 @@ function drawMappingMap(mapping) {
   ctx.moveTo(px.x, px.y);
   ctx.lineTo(px.x + Math.cos(heading) * 12, px.y + Math.sin(heading) * 12);
   ctx.stroke();
+  ctx.restore();
 }
 
 const TOF_GRID_SIZE = 8;
@@ -3505,6 +3681,7 @@ function redrawCanvases() {
   drawHorizon(telemetry, stale);
   drawCompass(snapshot.detail, stale);
   drawStick();
+  if (snapshot.mapping) drawMappingMap(snapshot.mapping);
 }
 
 function stateClass(telemetry, stale) {
@@ -5174,6 +5351,67 @@ function bindEvents() {
   ui.navGo.addEventListener("click", sendGoal);
   ui.navStop.addEventListener("click", stopNavigation);
   ui.navCanvas.addEventListener("click", navCanvasGoal);
+  ui.mappingFit.addEventListener("click", () => {
+    mappingViewport = null;
+    if (snapshot && snapshot.mapping) {
+      fitMappingView();
+      drawMappingMap(snapshot.mapping);
+    }
+  });
+  ui.mappingZoomIn.addEventListener("click", () => zoomMappingCenter(0.8));
+  ui.mappingZoomOut.addEventListener("click", () => zoomMappingCenter(1.25));
+  const mappingCanvas = ui.mappingCanvas;
+  mappingCanvas.addEventListener("contextmenu", (event) => event.preventDefault());
+  mappingCanvas.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (!mappingMap || !mappingViewport) return;
+    event.preventDefault();
+    mappingCanvas.setPointerCapture(event.pointerId);
+    mappingDrag = {
+      pointer: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      centerX: mappingViewport.centerX,
+      centerY: mappingViewport.centerY,
+    };
+    mappingCanvas.classList.add("dragging");
+  });
+  mappingCanvas.addEventListener("pointermove", (event) => {
+    if (!mappingDrag || mappingDrag.pointer !== event.pointerId) return;
+    event.preventDefault();
+    const rect = mappingCanvas.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return;
+    const dx = event.clientX - mappingDrag.x;
+    const dy = event.clientY - mappingDrag.y;
+    mappingViewport = {
+      ...mappingViewport,
+      centerX: mappingDrag.centerX - (dx / rect.width) * mappingViewport.spanX,
+      centerY: mappingDrag.centerY + (dy / rect.height) * mappingViewport.spanY,
+      manual: true,
+    };
+    if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
+  });
+  const releaseMappingDrag = (event) => {
+    if (!mappingDrag || mappingDrag.pointer !== event.pointerId) return;
+    mappingDrag = null;
+    mappingCanvas.classList.remove("dragging");
+  };
+  mappingCanvas.addEventListener("pointerup", releaseMappingDrag);
+  mappingCanvas.addEventListener("pointercancel", releaseMappingDrag);
+  mappingCanvas.addEventListener("lostpointercapture", () => {
+    mappingDrag = null;
+    mappingCanvas.classList.remove("dragging");
+  });
+  mappingCanvas.addEventListener(
+    "wheel",
+    (event) => {
+      if (!mappingMap || !mappingViewport) return;
+      event.preventDefault();
+      const factor = Math.exp(event.deltaY * 0.0015);
+      zoomMappingAt(factor, event.clientX, event.clientY);
+    },
+    { passive: false },
+  );
   ui.homeCalibrate.addEventListener("click", calibrateHome);
   ui.homeRestore.addEventListener("click", restoreHome);
   ui.imuStart.addEventListener("click", startImuGuide);

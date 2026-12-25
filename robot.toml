@@ -370,6 +370,21 @@ arrival_m = 0.08
 # cell diagonal, so 0.15 m is about one hull radius plus the map quantisation.
 clearance_m = 0.15
 
+[mapping]
+# Live mapping drive profile for the mission service. While a mapping session
+# is active, manual stick commands are capped and ramped through these
+# normalized command limits instead of jumping to the full stick. Initial
+# values for a slow hand-driven pass: bench-validate them with the wheels
+# lifted and then on the floor before trusting a room run. The Pico balance
+# controller and its speed/tilt guards are untouched, and a zero command,
+# STOP, DISARM or stale heartbeat is still written as zero immediately with
+# no ramp delay.
+max_throttle = 0.35
+max_steer = 0.30
+max_rate_per_s = 0.6
+max_accel_per_s2 = 1.2
+max_jerk_per_s3 = 6.0
+
 [bench]
 # Open-loop motor test driven from the console. The demand is normalised
 # -1..=1 and scaled by this limit, so the app cannot ask for more wheel speed

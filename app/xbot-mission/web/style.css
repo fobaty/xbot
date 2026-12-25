@@ -606,6 +606,8 @@ input:focus, select:focus, button:focus-visible {
 }
 .lidar-map-card .nav-map-frame { width: 100%; max-width: none; margin: 0; }
 .lidar-map-card .nav-map-frame canvas { cursor: default; }
+#mapping-canvas { cursor: grab; touch-action: none; }
+#mapping-canvas.dragging { cursor: grabbing; }
 .lidar-map-notes {
   position: absolute;
   inset: auto 6px 6px;

@@ -507,6 +507,27 @@ fn main() {
         output.push_str(&format!("pub const {constant}: f64 = {value}f64;\n"));
     }
 
+    for (constant, key) in [
+        ("MAPPING_DRIVE_MAX_THROTTLE", "max_throttle"),
+        ("MAPPING_DRIVE_MAX_STEER", "max_steer"),
+    ] {
+        let value = finite("mapping", key);
+        assert!(
+            (0.0..=1.0).contains(&value) && value > 0.0,
+            "robot.toml: [mapping] {key} must be in (0, 1]"
+        );
+        output.push_str(&format!("pub const {constant}: f32 = {value}f32;\n"));
+    }
+    for (constant, key) in [
+        ("MAPPING_DRIVE_MAX_RATE_PER_S", "max_rate_per_s"),
+        ("MAPPING_DRIVE_MAX_ACCEL_PER_S2", "max_accel_per_s2"),
+        ("MAPPING_DRIVE_MAX_JERK_PER_S3", "max_jerk_per_s3"),
+    ] {
+        let value = finite("mapping", key);
+        assert!(value > 0.0, "robot.toml: [mapping] {key} must be positive");
+        output.push_str(&format!("pub const {constant}: f32 = {value}f32;\n"));
+    }
+
     let deadband = finite("mission", "deadband_fraction");
     assert!(
         (0.0..1.0).contains(&deadband),

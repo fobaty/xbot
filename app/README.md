@@ -219,11 +219,19 @@ touches the mission link.
   **Stop & save map** flushes the session, replays it in the configured mode,
   validates and writes `map-<ms>.map` beside it with the production occupancy
   thresholds, and shows the session/saved paths, counts or replay error. The
-  live preview uses those same production thresholds, so one noisy return
-  cannot paint a thick trail around a static wall.
-  Authenticated `POST /api/mapping/start` and `/api/mapping/stop` drive the
-  button. The preview marks moving returns orange with direction arrows.
-  Neither a scan nor a mapping session affects balancing or the mission lease.
+  default `mode = "wheel"` uses calibrated wheel+gyro odometry from the session
+  start as the scan-matching prior with per-scan yaw deskew and wall
+  protection; `handheld` and `stationary` remain bench modes for an uncalibrated
+  rig. The default grid is 480 × 480 cells at 5 cm (24 m × 24 m). The live
+  preview uses the same production thresholds as the saved map, so one noisy
+  return cannot paint a thick trail around a static wall and an occupied cell
+  takes only a quarter of a free update. The card's map view auto-fits the
+  known cells and supports Fit, zoom and drag/wheel pan. Authenticated
+  `POST /api/mapping/start` and `/api/mapping/stop` drive the button. While a
+  session is active, manual stick commands are capped and ramped by
+  `robot.toml [mapping]`; zero and reductions stay immediate. The preview marks
+  moving returns orange with direction arrows. Neither a scan nor a mapping
+  session affects balancing or the mission lease.
 - The Navigation card posts a goal in map metres and shows the matched pose,
   path length, wheel speeds, holds and the last plan refusal. The card also
   draws the loaded map; a click fills the goal fields with the cell centre under
@@ -376,8 +384,14 @@ robot.
 
 ```
 cargo run -p xbot-map --release -- run.jsonl room.map \
-    --origin -10 -10 --cells 400 400 --resolution 0.05 --start 0 0 0
+    --origin -12 -12 --cells 480 480 --resolution 0.05 --start 0 0 0
 ```
+
+The default wheel replay uses per-scan yaw deskew from the recorded gyro rate.
+`--matched` corrects the wheel+gyro odometry with scan matching against the
+last keyframe inside the prior gate, falling back to odometry on a weak match.
+`--handheld` and `--stationary` are bench modes for a rig without calibrated
+wheel geometry and ignore recorded odometry.
 
 A run recorded before the bench geometry cannot be mapped: the tool refuses it
 instead of inventing a scale. A scan whose bin count disagrees with the meta

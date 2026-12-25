@@ -30,6 +30,12 @@ const HOLD_TRANSLATION_M: f64 = 0.02;
 /// 720-bin revolution.
 const HOLD_ROTATION_RAD: f64 = core::f64::consts::PI / 360.0;
 
+/// How far a scan match may move an external (wheel + gyro) prior. A larger
+/// correction is more likely a wrong local minimum against a symmetric wall
+/// than real odometry error, so the prior wins until the next scan.
+const PRIOR_MATCH_GATE_M: f64 = 0.5;
+const PRIOR_MATCH_GATE_RAD: f64 = core::f64::consts::PI / 6.0;
+
 /// Tracks a hand-carried sensor pose by matching consecutive revolutions.
 ///
 /// The caller owns the occupancy map and integrates only the poses returned by
@@ -73,6 +79,34 @@ impl HandheldTracker {
     /// Returns `Some(pose)` when the scan should be integrated at that pose, and
     /// `None` when the scan was skipped as partial, too sparse or unmatched.
     pub fn update(&mut self, points: &[Point]) -> Result<Option<Pose>, KeyframeError> {
+        self.update_inner(points, None)
+    }
+
+    /// Feeds one revolution together with an external odometry prior (wheel
+    /// translation and gyro heading).
+    ///
+    /// A trusted scan match corrects the prior when it stays inside the prior
+    /// gate. If matching fails or jumps too far, the odometry pose is kept
+    /// instead of dropping the revolution; the keyframe still advances once the
+    /// policy says the robot has moved far enough, so a weak match cannot leave
+    /// a stale field behind. Partial and too-sparse revolutions are still
+    /// skipped.
+    pub fn update_with_prior(
+        &mut self,
+        points: &[Point],
+        prior: Pose,
+    ) -> Result<Option<Pose>, KeyframeError> {
+        if !prior.is_finite() {
+            return Err(KeyframeError::Pose);
+        }
+        self.update_inner(points, Some(prior))
+    }
+
+    fn update_inner(
+        &mut self,
+        points: &[Point],
+        external_prior: Option<Pose>,
+    ) -> Result<Option<Pose>, KeyframeError> {
         if points.len() < MIN_HANDHELD_POINTS {
             return Ok(None);
         }
@@ -82,43 +116,60 @@ impl HandheldTracker {
             if points.len() * 5 < self.bins * 4 {
                 return Ok(None);
             }
-            let keyframe = Keyframe::new(self.pose, points, self.resolution_m, KEYFRAME_MARGIN_M)?;
+            let start = external_prior.unwrap_or(self.pose);
+            let keyframe = Keyframe::new(start, points, self.resolution_m, KEYFRAME_MARGIN_M)?;
             self.keyframe = Some(keyframe);
+            self.pose = start;
             self.velocity = Pose::ZERO;
-            return Ok(Some(self.pose));
+            return Ok(Some(start));
         }
 
         let mut matched = None;
         {
             let keyframe = self.keyframe.as_ref().expect("checked above");
             let min_inliers = (points.len() / 3).max(60);
-            for factor in [1.0, 0.5, 0.0] {
-                let prior = compose(self.pose, scaled(self.velocity, factor));
-                let Ok(result) = keyframe.align(points, prior, &self.match_config) else {
-                    continue;
-                };
-                // The nearest-point field is piecewise constant at cell edges,
-                // so RMS and inlier counts are the trustworthy evidence. Among
-                // the priors, the best fit wins; a stale velocity guess must
-                // not lock the tracker to a worse local minimum.
-                let trusted = result.inliers >= min_inliers
-                    && result.inliers * 3 >= result.used
-                    && result.rms_m <= HANDHELD_MAX_RMS_M;
-                if trusted
-                    && matched
-                        .as_ref()
-                        .is_none_or(|best: &MatchResult| result.rms_m < best.rms_m)
-                {
-                    matched = Some(result);
+            if let Some(prior) = external_prior {
+                if let Ok(result) = keyframe.align(points, prior, &self.match_config) {
+                    let trusted = result.inliers >= min_inliers
+                        && result.inliers * 3 >= result.used
+                        && result.rms_m <= HANDHELD_MAX_RMS_M
+                        && result.pose.distance_to(&prior) <= PRIOR_MATCH_GATE_M
+                        && result.pose.turn_to(&prior).abs() <= PRIOR_MATCH_GATE_RAD;
+                    if trusted {
+                        matched = Some(result);
+                    }
+                }
+            } else {
+                for factor in [1.0, 0.5, 0.0] {
+                    let prior = compose(self.pose, scaled(self.velocity, factor));
+                    let Ok(result) = keyframe.align(points, prior, &self.match_config) else {
+                        continue;
+                    };
+                    // The nearest-point field is piecewise constant at cell edges,
+                    // so RMS and inlier counts are the trustworthy evidence. Among
+                    // the priors, the best fit wins; a stale velocity guess must
+                    // not lock the tracker to a worse local minimum.
+                    let trusted = result.inliers >= min_inliers
+                        && result.inliers * 3 >= result.used
+                        && result.rms_m <= HANDHELD_MAX_RMS_M;
+                    if trusted
+                        && matched
+                            .as_ref()
+                            .is_none_or(|best: &MatchResult| result.rms_m < best.rms_m)
+                    {
+                        matched = Some(result);
+                    }
                 }
             }
         }
-        let Some(result) = matched else {
-            return Ok(None);
-        };
-
         let previous = self.pose;
-        let candidate = result.pose;
+        let candidate = match matched {
+            Some(result) => result.pose,
+            None => match external_prior {
+                Some(prior) => prior,
+                None => return Ok(None),
+            },
+        };
         let moved = candidate.distance_to(&previous) >= HOLD_TRANSLATION_M
             || candidate.turn_to(&previous).abs() >= HOLD_ROTATION_RAD;
         let pose = if moved { candidate } else { previous };
@@ -257,6 +308,67 @@ mod tests {
             );
         }
         assert_eq!(tracker.pose(), truth);
+    }
+
+    #[test]
+    fn an_odometry_prior_seeds_and_corrects_the_tracker() {
+        let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
+        let mut tracker = HandheldTracker::new(Pose::ZERO, BINS, 0.05);
+        let zero = Pose::ZERO;
+        assert_eq!(
+            tracker
+                .update_with_prior(&room.scan(zero, BINS, 0.01, 1), zero)
+                .unwrap(),
+            Some(zero)
+        );
+
+        let truth = Pose {
+            x_m: 0.12,
+            y_m: 0.04,
+            yaw_rad: 0.04,
+        };
+        // A small odometry error is inside the gate, so the match wins.
+        let prior = Pose {
+            x_m: 0.08,
+            y_m: 0.0,
+            yaw_rad: 0.0,
+        };
+        let pose = tracker
+            .update_with_prior(&room.scan(truth, BINS, 0.01, 2), prior)
+            .unwrap()
+            .expect("match");
+        assert!(pose.distance_to(&truth) < 0.02, "{pose:?}");
+        assert!(
+            pose.turn_to(&truth).abs() < 1.0_f64.to_radians(),
+            "{pose:?}"
+        );
+    }
+
+    #[test]
+    fn an_untrusted_match_falls_back_to_the_odometry_prior() {
+        let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
+        let mut tracker = HandheldTracker::new(Pose::ZERO, BINS, 0.05);
+        let zero = Pose::ZERO;
+        assert_eq!(
+            tracker
+                .update_with_prior(&room.scan(zero, BINS, 0.01, 1), zero)
+                .unwrap(),
+            Some(zero)
+        );
+
+        // The prior lies outside the keyframe field; the matcher cannot move
+        // it inside the gate, so the odometry pose is kept instead of skipping
+        // the whole revolution.
+        let prior = Pose {
+            x_m: 5.0,
+            y_m: 0.0,
+            yaw_rad: 0.0,
+        };
+        let pose = tracker
+            .update_with_prior(&room.scan(zero, BINS, 0.01, 2), prior)
+            .unwrap()
+            .expect("fallback pose");
+        assert_eq!(pose, prior);
     }
 
     #[test]

@@ -477,39 +477,51 @@ loads:
 ```sh
 sudo xbot-map /var/lib/xbot/runs/run-<created_ms>.jsonl \
     /var/lib/xbot/maps/room.map \
-    --origin -10 -10 --cells 400 400 --resolution 0.05 --start 0 0 0
+    --origin -12 -12 --cells 480 480 --resolution 0.05 --start 0 0 0
 ```
 
-The tool replays the recorded wheel positions and gyro rate, integrates each
-revolution and prints the grid, the cell counts and the end pose. It refuses a
-run recorded before `[geometry]` carried the bench measurements, because a map
-drawn at an invented scale is worse than no map. On an uncalibrated test rig,
-pass `--handheld` to match consecutive revolutions while carrying the LiDAR by
-hand, or `--stationary` to integrate every revolution at the start pose for a
-single fixed-point scan; both ignore recorded odometry. Beams that leave the
-grid are counted: widen `--origin`/`--cells` and map again. `--start` places the
-first pose (metres and yaw in degrees). Point `mission.toml [navigation] map` at
-the saved file and restart the service.
+The tool replays the recorded wheel positions and gyro rate with per-scan yaw
+deskew, integrates each revolution and prints the grid, the cell counts and
+the end pose. It refuses a run recorded before `[geometry]` carried the bench
+measurements, because a map drawn at an invented scale is worse than no map.
+Pass `--matched` to correct that wheel+gyro odometry with scan matching against
+the last keyframe; a weak or out-of-gate match falls back to the odometry pose.
+On an uncalibrated test rig, pass `--handheld` to match consecutive revolutions
+while carrying the LiDAR by hand, or `--stationary` to integrate every
+revolution at the start pose for a single fixed-point scan; both ignore
+recorded odometry and cannot be combined with `--matched`. Beams that leave
+the grid are counted: widen `--origin`/`--cells` and map again. `--start`
+places the first pose (metres and yaw in degrees). Point
+`mission.toml [navigation] map` at the saved file and restart the service.
 
-For a live bench session without a recording, enable `mission.toml [mapping]`
-with `mode = "handheld"` or `mode = "stationary"`, a writable absolute
-`directory` (default `/var/lib/xbot/maps`), and open the **360° LiDAR & Live
-map** card. **Start building map** opens a fresh `mapping-<ms>.jsonl` there,
-clears the preview and records scans, raw odometry and health independently of
-`[recording]`; the service integrates the newest LiDAR revolution into a fixed
-grid (`origin_m`, `cells`, `resolution_m`) and refreshes the preview when the
-revision changes. The live preview uses the same production occupancy
-thresholds as the saved map, so a static wall sharpens over three consistent
-hits instead of smearing on one noisy return; `handheld` holds a stable
-keyframe and a sub-cell pose gate so a stationary rig does not drift. Moving
-returns are painted orange with an arrow for their direction; static walls stay
-white. **Stop & save map** closes and flushes the session file, replays it
-with the configured mode into `map-<ms>.map` beside it using the production
-occupancy thresholds, validates the encoded map and shows the saved path, scan
-and cell counts or the replay error. It is a bench aid: nothing on the card
-feeds `[navigation]` or control. To navigate on a saved file, point
-`mission.toml [navigation] map` at it and restart the service; the calibrated
-wheel-odometry path above remains the robot path.
+For a live session without a recording, enable `mission.toml [mapping]` with a
+writable absolute `directory` (default `/var/lib/xbot/maps`) and open the
+**360° LiDAR & Live map** card. The default `mode = "wheel"` uses calibrated
+wheel+gyro odometry from the session start as the matching prior with per-scan
+yaw deskew, and fails to start if the build has no `[geometry]` calibration; on
+an uncalibrated bench rig set `mode = "handheld"` or `mode = "stationary"`.
+The default grid is 480 × 480 cells at 5 cm (`origin_m = [-12.0, -12.0]`,
+24 m × 24 m, about 0.5 MB) and must contain the start pose. **Start building
+map** opens a fresh `mapping-<ms>.jsonl` there, clears the preview and records
+scans, raw odometry and health independently of `[recording]`; the service
+integrates the newest LiDAR revolution into the fixed grid and refreshes the
+preview when the revision changes. The live preview uses the same production
+occupancy thresholds as the saved map, so a static wall sharpens over three
+consistent hits instead of smearing on one noisy return; a cell already
+classified occupied takes only a quarter of a free update, and `handheld`
+holds a stable keyframe and a sub-cell pose gate so a stationary rig does not
+drift. Moving returns are painted orange with an arrow for their direction;
+static walls stay white. The view auto-fits the known cells and has Fit,
+zoom −/+ and drag/wheel pan. While a session is active, manual stick commands
+are capped and ramped by `robot.toml [mapping]` (`max_throttle`, `max_steer`,
+`max_rate_per_s`, `max_accel_per_s2`, `max_jerk_per_s3`); zero, reductions,
+STOP and arm loss stay immediate, and the profile must be bench-validated with
+the wheels lifted before a floor run. **Stop & save map** closes and flushes
+the session file, replays it with the configured mode into `map-<ms>.map`
+beside it using the production occupancy thresholds, validates the encoded map
+and shows the saved path, scan and cell counts or the replay error. Nothing on
+the card feeds `[navigation]` or control. To navigate on a saved file, point
+`mission.toml [navigation] map` at it and restart the service.
 
 Check the goals before driving to them. `--goal X Y` plans from the pose the run
 ended at through the saved map with the robot's planner and prints the path

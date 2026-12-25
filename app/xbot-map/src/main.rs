@@ -21,6 +21,7 @@ usage: xbot-map <run.jsonl> <out.map> [options]
   --cells W H        grid size in cells (default 400 400)
   --resolution M     cell size in metres (default 0.05)
   --start X Y YAW    pose at the start of the run, yaw in degrees
+  --matched          wheel + gyro odometry corrected by scan matching
   --handheld         match scans when wheel odometry is unavailable
   --stationary       integrate every scan at the start pose (one fixed point)
   --goal X Y         after mapping, plan from the end pose to this goal
@@ -29,8 +30,10 @@ usage: xbot-map <run.jsonl> <out.map> [options]
 
 By default the pose is recomputed from the recorded wheel positions and gyro
 rate. The run must then carry the wheel geometry in its meta line; a recording
-made before the bench calibration can be read but cannot be mapped. --handheld
-and --stationary are bench modes for an uncalibrated rig and need no wheel
+made before the bench calibration can be read but cannot be mapped. --matched
+uses the same odometry as the prior and corrects it against the last keyframe,
+falling back to the odometry pose when a scan match is weak. --handheld and
+--stationary are bench modes for an uncalibrated rig and need no wheel
 geometry; they ignore recorded odometry.
 
 The goal check reports what the planner in the robot would do with this map: the
@@ -196,6 +199,7 @@ impl Options {
         let mut cells = (400usize, 400usize);
         let mut resolution = 0.05;
         let mut start = (0.0, 0.0, 0.0);
+        let mut matched = false;
         let mut handheld = false;
         let mut stationary = false;
         let mut goal = None;
@@ -232,6 +236,7 @@ impl Options {
                     start = (x, y, yaw);
                     index += 3;
                 }
+                "--matched" => matched = true,
                 "--handheld" => handheld = true,
                 "--stationary" => stationary = true,
                 "--goal" => {
@@ -260,10 +265,15 @@ impl Options {
         if handheld && stationary {
             return Err("--handheld and --stationary are mutually exclusive".to_owned());
         }
+        if matched && (handheld || stationary) {
+            return Err("--matched cannot be combined with --handheld/--stationary".to_owned());
+        }
         let mode = if stationary {
             ReplayMode::Stationary
         } else if handheld {
             ReplayMode::Handheld
+        } else if matched {
+            ReplayMode::WheelMatched
         } else {
             ReplayMode::Wheel
         };
@@ -419,6 +429,17 @@ mod tests {
             goal,
             clearance_m: 0.15,
         }
+    }
+
+    #[test]
+    fn matched_mode_uses_wheel_geometry_and_refuses_bench_modes() {
+        let matched = Options::parse(&args(&["run.jsonl", "room.map", "--matched"]))
+            .expect("parse")
+            .expect("not help");
+        assert_eq!(matched.mode, ReplayMode::WheelMatched);
+        assert!(
+            Options::parse(&args(&["run.jsonl", "room.map", "--matched", "--handheld"])).is_err()
+        );
     }
 
     #[test]

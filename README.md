@@ -103,7 +103,9 @@ Those speeds pass the same mission gate and Pico arbitration as the browser
 stick. The LiDAR is perception only: a missing sensor, stale scan, refused match
 or lost link yields zero setpoints, and neither the sensor nor the navigator can
 arm the robot or enter the balance loop. Recordings become maps offline with
-`xbot-map`; there is no live mapping mode. A TI BQ34Z100-G1 pack gauge on the
+`xbot-map`, or live from the 360° LiDAR & Live map card behind
+`mission.toml [mapping]`; the live map stays a session aid and navigation only
+loads a saved map. A TI BQ34Z100-G1 pack gauge on the
 Pi I2C1 bus (dashed in the diagram) reports live voltage, current, state of
 charge, temperature and flags in the header and Settings card, keeps a
 configurable multi-day history (30 days by default) and feeds the mission

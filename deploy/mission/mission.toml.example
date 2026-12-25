@@ -146,19 +146,22 @@ enabled = false
 map = "/var/lib/xbot/maps/room.map"
 
 [mapping]
-# Live bench mapping for an uncalibrated test rig with only the LiDAR
-# connected. Off by default: the card has Start/Stop controls only when this is
-# enabled. mode = "handheld" matches consecutive revolutions; "stationary"
-# integrates every revolution at the start pose. Start opens a fresh
+# Live mapping, off by default: the card shows Start/Stop controls only when
+# this is enabled. mode = "wheel" (default) uses calibrated wheel+gyro odometry
+# as the matching prior, per-scan yaw deskew and the saved map's replay policy;
+# starting refuses a build without [geometry] calibration. "handheld" matches
+# consecutive revolutions and "stationary" integrates at the start pose for an
+# uncalibrated bench rig with only the LiDAR. Start opens a fresh
 # mapping-<ms>.jsonl here and records scans, raw odometry and health
 # independently of [recording]; Stop replays it with the selected mode into a
-# production-threshold map-<ms>.map in directory. The grid must contain (0, 0).
-# The calibrated robot mapping path stays a [recording] run replayed by
-# xbot-map with wheel odometry.
+# production-threshold map-<ms>.map in directory. The default 480x480 grid at
+# 5 cm cells is 24x24 m (about 0.5 MB) and must contain the start pose (0, 0).
+# Manual stick commands are ramped while a session is active by robot.toml
+# [mapping]; zero and reductions stay immediate.
 enabled = false
-mode = "handheld"
-origin_m = [-6.0, -6.0]
-cells = [240, 240]
+mode = "wheel"
+origin_m = [-12.0, -12.0]
+cells = [480, 480]
 resolution_m = 0.05
 # Absolute directory for mapping session JSONL files and saved .map files.
 directory = "/var/lib/xbot/maps"

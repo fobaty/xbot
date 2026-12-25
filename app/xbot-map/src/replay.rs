@@ -13,8 +13,9 @@
 //! sample, about a millimetre at mapping speed.
 
 use xbot_nav_core::{
-    points_from_ranges, GeometryError, GridSpec, HandheldTracker, KeyframeError, MapConfig,
-    MapError, OccupancyMap, Odometry, Point, Pose, WheelGeometry,
+    points_from_ranges, points_from_ranges_deskewed, scan_period_s, GeometryError, GridSpec,
+    HandheldTracker, KeyframeError, MapConfig, MapError, OccupancyMap, Odometry, Point, Pose,
+    WheelGeometry,
 };
 use xbot_record::{OdomInfo, Record, ScanInfo};
 
@@ -30,6 +31,10 @@ const MAX_STEP_M: f64 = 1.0;
 pub enum ReplayMode {
     /// Recompute the pose from wheel ticks and the gyro, as the robot does.
     Wheel,
+    /// Wheel + gyro odometry corrected by scan matching against the last
+    /// keyframe. Falls back to the odometry pose when a match is weak, so tilt
+    /// or clutter skips correction instead of dropping the revolution.
+    WheelMatched,
     /// Match consecutive revolutions when no wheel odometry is available.
     Handheld,
     /// Integrate every revolution at the start pose for a single-point scan.
@@ -118,9 +123,13 @@ pub struct Replay {
     odometry: Option<Odometry>,
     map: OccupancyMap,
     bins: usize,
+    mirror: bool,
+    mount_yaw_deg: f64,
     tracker: Option<HandheldTracker>,
     pose: Pose,
     last: Option<(u64, i32, i32)>,
+    last_scan_stamp_ms: Option<u64>,
+    last_gyro_rad_s: f64,
     stats: ReplayStats,
 }
 
@@ -134,7 +143,7 @@ impl Replay {
         }
         let map = OccupancyMap::new(config.grid, config.map).map_err(ReplayError::Map)?;
         let odometry = match config.mode {
-            ReplayMode::Wheel => {
+            ReplayMode::Wheel | ReplayMode::WheelMatched => {
                 let (Some(radius), Some(wheelbase), Some(ticks)) =
                     (odom.wheel_radius_m, odom.wheelbase_m, odom.ticks_per_rev)
                 else {
@@ -148,16 +157,20 @@ impl Replay {
             }
             ReplayMode::Handheld | ReplayMode::Stationary => None,
         };
-        let tracker = (config.mode == ReplayMode::Handheld)
+        let tracker = matches!(config.mode, ReplayMode::Handheld | ReplayMode::WheelMatched)
             .then(|| HandheldTracker::new(config.start, scan.bins, config.grid.resolution_m()));
         Ok(Self {
             mode: config.mode,
             odometry,
             map,
             bins: scan.bins,
+            mirror: scan.mirror,
+            mount_yaw_deg: scan.mount_yaw_deg,
             tracker,
             pose: config.start,
             last: None,
+            last_scan_stamp_ms: None,
+            last_gyro_rad_s: 0.0,
             stats: ReplayStats {
                 scans: 0,
                 skipped_scans: 0,
@@ -175,14 +188,30 @@ impl Replay {
     /// Feeds one record. Health and event lines carry no map information.
     pub fn push(&mut self, record: &Record) -> Result<(), ReplayError> {
         match record {
-            Record::Scan { ranges_mm, .. } => {
+            Record::Scan {
+                stamp_ms,
+                ranges_mm,
+                ..
+            } => {
                 if ranges_mm.len() != self.bins {
                     return Err(ReplayError::Bins {
                         expected: self.bins,
                         found: ranges_mm.len(),
                     });
                 }
-                let points = points_from_ranges(ranges_mm);
+                let period_s = scan_period_s(self.last_scan_stamp_ms, *stamp_ms);
+                self.last_scan_stamp_ms = Some(*stamp_ms);
+                let points = if matches!(self.mode, ReplayMode::Wheel | ReplayMode::WheelMatched) {
+                    points_from_ranges_deskewed(
+                        ranges_mm,
+                        self.last_gyro_rad_s,
+                        period_s,
+                        self.mount_yaw_deg,
+                        self.mirror,
+                    )
+                } else {
+                    points_from_ranges(ranges_mm)
+                };
                 match self.mode {
                     ReplayMode::Wheel => {
                         let pose = self
@@ -191,6 +220,27 @@ impl Replay {
                             .expect("wheel replay has odometry")
                             .pose();
                         self.integrate(pose, &points)?;
+                    }
+                    ReplayMode::WheelMatched => {
+                        let prior = self
+                            .odometry
+                            .as_ref()
+                            .expect("matched wheel replay has odometry")
+                            .pose();
+                        let tracker = self
+                            .tracker
+                            .as_mut()
+                            .expect("matched wheel replay has a tracker");
+                        let Some(pose) = tracker
+                            .update_with_prior(&points, prior)
+                            .map_err(ReplayError::Keyframe)?
+                        else {
+                            self.stats.skipped_scans += 1;
+                            return Ok(());
+                        };
+                        self.pose = pose;
+                        self.integrate(pose, &points)?;
+                        self.stats.pose = pose;
                     }
                     ReplayMode::Handheld => self.push_handheld(&points)?,
                     ReplayMode::Stationary => {
@@ -205,7 +255,10 @@ impl Replay {
                 pos_r,
                 gyro_z_dps,
                 ..
-            } if self.mode == ReplayMode::Wheel => {
+            } if matches!(self.mode, ReplayMode::Wheel | ReplayMode::WheelMatched) => {
+                if gyro_z_dps.is_finite() {
+                    self.last_gyro_rad_s = f64::from(*gyro_z_dps).to_radians();
+                }
                 self.observe_odom(*stamp_ms, *pos_l, *pos_r, *gyro_z_dps);
             }
             Record::Meta { .. }
@@ -273,7 +326,9 @@ impl Replay {
         odometry.drive_with_yaw(left_ticks, right_ticks, yaw_delta);
         self.last = Some((stamp_ms, pos_l, pos_r));
         self.stats.odom_samples += 1;
-        self.stats.pose = odometry.pose();
+        if self.mode == ReplayMode::Wheel {
+            self.stats.pose = odometry.pose();
+        }
     }
 
     /// Ends the replay and yields the map with its counters.
@@ -390,6 +445,43 @@ mod tests {
     }
 
     #[test]
+    fn wheel_replay_deskews_returns_by_the_gyro_rate() {
+        let mut scan = scan_info();
+        scan.mount_yaw_deg = 0.0;
+        let mut replay = Replay::new(scan, odom_info(), config()).expect("replay");
+        replay.push(&Record::odom(0, 0, 0, 90.0)).expect("baseline");
+        // Side return at bin 360 (half a turn before the stamped end under
+        // mirrored bins): 9 degrees of CCW yaw over 100 ms moves it 4.5
+        // degrees clockwise in the end-of-revolution frame.
+        let mut ranges = vec![0u16; BINS];
+        ranges[360] = 1000;
+        for index in 1..=5 {
+            replay
+                .push(&Record::scan(
+                    index * 100,
+                    0,
+                    1,
+                    1,
+                    ranges.clone(),
+                    vec![0; BINS],
+                ))
+                .expect("scan");
+        }
+        let (map, _) = replay.finish();
+        let occupied = map.occupied_points();
+        assert!(
+            occupied
+                .iter()
+                .any(|point| (point.x_m + 0.975).abs() < 0.04 && (point.y_m - 0.075).abs() < 0.04),
+            "{occupied:?}"
+        );
+        assert!(
+            !occupied.iter().any(|point| point.y_m.abs() < 0.02),
+            "undeskewed endpoint: {occupied:?}"
+        );
+    }
+
+    #[test]
     fn an_impossible_gap_is_rejected_and_rebaselined() {
         let mut replay = replay();
         replay.push(&Record::odom(0, 0, 0, 0.0)).expect("baseline");
@@ -463,6 +555,35 @@ mod tests {
         let (_, stats) = replay.finish();
         assert_eq!(stats.scans, 0);
         assert_eq!(stats.odom_samples, 0);
+    }
+
+    #[test]
+    fn wheel_matching_corrects_a_small_odometry_error() {
+        let mut replay = Replay::new(
+            scan_info(),
+            odom_info(),
+            config_with_mode(ReplayMode::WheelMatched),
+        )
+        .expect("matched replay");
+        replay.push(&Record::odom(0, 0, 0, 0.0)).expect("baseline");
+        replay.push(&room_scan(Pose::ZERO)).expect("first scan");
+        // The wheels over-report the step: scan matching should pull the pose
+        // back from 0.2 m to the true 0.12 m.
+        let ticks = ticks_for(0.08);
+        replay
+            .push(&Record::odom(100, ticks, ticks, 0.0))
+            .expect("odometry");
+        let truth = Pose {
+            x_m: 0.12,
+            y_m: 0.0,
+            yaw_rad: 0.0,
+        };
+        replay.push(&room_scan(truth)).expect("second scan");
+
+        let (_, stats) = replay.finish();
+        assert_eq!(stats.scans, 2);
+        assert!(stats.pose.x_m > 0.10, "{:?}", stats.pose);
+        assert!(stats.pose.distance_to(&truth) < 0.03, "{:?}", stats.pose);
     }
 
     #[test]
