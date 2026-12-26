@@ -8,7 +8,7 @@ use std::fs;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use xbot_nav_core::{GridSpec, Point};
 
 /// Minimum password length accepted by the service. The installer generates a
@@ -416,7 +416,7 @@ pub struct MappingConfig {
 }
 
 /// How the live mapper places a revolution.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MappingMode {
     /// Calibrated wheel + gyro odometry corrected by scan matching against
@@ -436,6 +436,47 @@ impl MappingMode {
             Self::Handheld => "handheld",
             Self::Stationary => "stationary",
         }
+    }
+}
+
+/// Smallest and largest square mapping grid the page may select, metres.
+pub const MAPPING_GRID_MIN_M: f64 = 4.0;
+pub const MAPPING_GRID_MAX_M: f64 = 64.0;
+
+impl MappingConfig {
+    /// Returns a copy on a square grid centred on the start pose. The page
+    /// changes the physical span without editing mission.toml; resolution and
+    /// directory stay deployment facts.
+    pub fn with_grid_m(&self, grid_m: f64) -> Result<Self, String> {
+        if !grid_m.is_finite() || !(MAPPING_GRID_MIN_M..=MAPPING_GRID_MAX_M).contains(&grid_m) {
+            return Err(format!(
+                "[mapping] grid_m must be in {MAPPING_GRID_MIN_M}..={MAPPING_GRID_MAX_M}"
+            ));
+        }
+        if !self.resolution_m.is_finite() || self.resolution_m <= 0.0 {
+            return Err("[mapping] resolution_m must be positive".to_owned());
+        }
+        let cells = (grid_m / self.resolution_m).round() as usize;
+        if cells == 0 {
+            return Err("[mapping] grid_m is smaller than one cell".to_owned());
+        }
+        let span = cells as f64 * self.resolution_m;
+        let next = Self {
+            origin_m: [-span / 2.0, -span / 2.0],
+            cells: [cells, cells],
+            ..self.clone()
+        };
+        let spec = GridSpec::new(
+            Point::new(next.origin_m[0], next.origin_m[1]),
+            next.resolution_m,
+            next.cells[0],
+            next.cells[1],
+        )
+        .map_err(|error| format!("[mapping] grid: {error}"))?;
+        if spec.index(Point::ORIGIN).is_none() {
+            return Err("[mapping] grid must contain the start pose (0, 0)".to_owned());
+        }
+        Ok(next)
     }
 }
 
@@ -1029,6 +1070,21 @@ name = "XBOT bench"
         );
         let error = Config::parse(&relative).unwrap_err();
         assert!(error.contains("[mapping] directory"), "{error}");
+    }
+
+    #[test]
+    fn mapping_grid_presets_are_centred_on_the_start_pose() {
+        let base = MappingConfig::default();
+        let twelve = base.with_grid_m(12.0).unwrap();
+        assert_eq!(twelve.origin_m, [-6.0, -6.0]);
+        assert_eq!(twelve.cells, [240, 240]);
+        let twenty_four = base.with_grid_m(24.0).unwrap();
+        assert_eq!(twenty_four.origin_m, [-12.0, -12.0]);
+        assert_eq!(twenty_four.cells, [480, 480]);
+        assert_eq!(twenty_four.directory, base.directory);
+        assert!(base.with_grid_m(0.0).is_err());
+        assert!(base.with_grid_m(f64::NAN).is_err());
+        assert!(base.with_grid_m(1_000.0).is_err());
     }
 
     #[test]

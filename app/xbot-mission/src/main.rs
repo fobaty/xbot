@@ -134,6 +134,24 @@ fn main() -> ExitCode {
             "UI display settings persist to {}",
             config.ui.settings_file.display()
         );
+        let mut mapping_config = config.mapping.clone();
+        if let Some(mode) = state.ui_settings.mapping_mode() {
+            mapping_config.mode = mode;
+        }
+        if let Some(grid_m) = state.ui_settings.mapping_grid_m() {
+            match mapping_config.with_grid_m(grid_m) {
+                Ok(next) => mapping_config = next,
+                Err(error) => log::warn!("persisted mapping grid ignored: {error}"),
+            }
+        }
+        let navigation_map = state
+            .ui_settings
+            .navigation_map()
+            .filter(|path| PathBuf::from(path).is_file())
+            .unwrap_or_else(|| config.navigation.map.clone());
+        state
+            .apply_runtime_configuration(&mapping_config, &navigation_map)
+            .await;
         if state.gauge.enabled() {
             state.gauge.open_history(&config.gauge.history_file);
             log::info!(
@@ -173,21 +191,28 @@ fn main() -> ExitCode {
         let journal = tokio::spawn(state::run_journal(state.clone(), shutdown.clone()));
         log::info!("mission service {} starting", env!("CARGO_PKG_VERSION"));
         let navigation = if config.navigation.enabled {
-            log::info!("navigation enabled against {}", config.navigation.map);
-            Some(tokio::spawn(nav::run(
-                state.clone(),
-                config.navigation.map.clone(),
-                shutdown.clone(),
-            )))
+            log::info!("navigation enabled against {}", navigation_map);
+            match state.take_nav_commands().await {
+                Some(commands) => Some(tokio::spawn(nav::run(
+                    state.clone(),
+                    navigation_map,
+                    commands,
+                    shutdown.clone(),
+                ))),
+                None => {
+                    log::error!("navigation command channel is unavailable");
+                    None
+                }
+            }
         } else {
             log::info!("navigation disabled in [navigation]");
             None
         };
-        let mapping = if config.mapping.enabled {
+        let mapping = if mapping_config.enabled {
             match state.take_mapping_commands().await {
                 Some(commands) => Some(tokio::spawn(mapper::run(
                     state.clone(),
-                    config.mapping.clone(),
+                    mapping_config,
                     commands,
                     shutdown.clone(),
                 ))),

@@ -501,11 +501,14 @@ wheel+gyro odometry from the session start as the matching prior with per-scan
 yaw deskew, and fails to start if the build has no `[geometry]` calibration; on
 an uncalibrated bench rig set `mode = "handheld"` or `mode = "stationary"`.
 The default grid is 480 × 480 cells at 5 cm (`origin_m = [-12.0, -12.0]`,
-24 m × 24 m, about 0.5 MB) and must contain the start pose. **Start building
-map** opens a fresh `mapping-<ms>.jsonl` there, clears the preview and records
-scans, raw odometry and health independently of `[recording]`; the service
-integrates the newest LiDAR revolution into the fixed grid and refreshes the
-preview when the revision changes. The live preview uses the same production
+24 m × 24 m, about 0.5 MB) and must contain the start pose; the Live map card
+also switches mapping mode and the 12 m or 24 m grid while idle, remembered in
+`/var/lib/xbot/ui-settings.json`. The live preview runs while idle and after a
+session is stopped, so moving returns stay visible without recording. **Start
+building map** opens a fresh `mapping-<ms>.jsonl` there, clears the preview and
+records scans, raw odometry and health independently of `[recording]`; the
+service integrates the newest LiDAR revolution into the fixed grid and
+refreshes the preview when the revision changes. The live preview uses the same production
 occupancy thresholds as the saved map, so a static wall sharpens over three
 consistent hits instead of smearing on one noisy return; a cell already
 classified occupied takes only a quarter of a free update, and `handheld`
@@ -520,8 +523,10 @@ the wheels lifted before a floor run. **Stop & save map** closes and flushes
 the session file, replays it with the configured mode into `map-<ms>.map`
 beside it using the production occupancy thresholds, validates the encoded map
 and shows the saved path, scan and cell counts or the replay error. Nothing on
-the card feeds `[navigation]` or control. To navigate on a saved file, point
-`mission.toml [navigation] map` at it and restart the service.
+the card feeds `[navigation]` or control. The Navigation card lists saved maps
+and loads one at runtime (`GET /api/nav/maps`, `POST /api/nav/map`) without a
+restart; the choice is remembered in `/var/lib/xbot/ui-settings.json`. To set
+the startup default, point `mission.toml [navigation] map` at the file.
 
 Check the goals before driving to them. `--goal X Y` plans from the pose the run
 ended at through the saved map with the robot's planner and prints the path
@@ -633,9 +638,13 @@ an older Pico image.
   authority is armed. The refusal reason is shown in the page.
 - The browser refreshes the control lease while the page is visible. Hiding the
   tab, closing it, losing the network or a service crash expires the lease and
-  zeroes the mission setpoints. The Pico also expires mission authority on its
-  own after `[time] mission_authority_window_ms`. Losing authority keeps the
-  Pico balancing; it only drops thrust. The page logs the measured tick gap.
+  zeroes the mission setpoints. The first tick after ARM gets the
+  arm-acknowledgement window so `/api/arm` response latency cannot consume the
+  lease before the page starts ticking; after that the normal window applies and
+  an aborted tick leaves room for its retry. The Pico also expires mission
+  authority on its own after `[time] mission_authority_window_ms`. Losing
+  authority keeps the Pico balancing; it only drops thrust. The page logs the
+  measured tick gap.
 - STOP clears the web lease, latches web ARM off and sends the explicit
   `MISSION_FLAG_DISARM` bit, so the Pico leaves `BALANCE` for `IDLE`. The bit is
   a burst of five frames repeated once per second until telemetry reports

@@ -298,6 +298,21 @@
             </div>
           </div>
           <div class="lidar-map-notes">
+            <div id="mapping-config-row" class="mapping-config-row">
+              <label class="muted small" for="mapping-mode-select">Mode</label>
+              <select id="mapping-mode-select" aria-label="Live mapping mode">
+                <option value="wheel">wheel</option>
+                <option value="handheld">handheld</option>
+                <option value="stationary">stationary</option>
+              </select>
+              <label class="muted small" for="mapping-grid-select">Grid</label>
+              <select id="mapping-grid-select" aria-label="Live map grid size">
+                <option value="12">12 &times; 12 m</option>
+                <option value="24">24 &times; 24 m</option>
+              </select>
+              <button id="mapping-config-apply" class="small ghost" type="button">Apply</button>
+              <span id="mapping-config-status" class="muted small">--</span>
+            </div>
             <div class="mapping-control-row">
               <button id="mapping-toggle" class="small ghost" type="button">Start building map</button>
               <button id="mapping-fit" class="small ghost" type="button" title="Fit known map cells">Fit</button>
@@ -330,6 +345,15 @@
           <div class="stat"><span>Map</span><b id="nav-map">--</b></div>
         </div>
         <div class="nav-map-box">
+          <div class="nav-map-pick">
+            <label class="muted small" for="nav-map-select">Map</label>
+            <select id="nav-map-select" aria-label="Saved navigation map">
+              <option value="">No saved maps</option>
+            </select>
+            <button id="nav-map-refresh" class="small ghost" type="button">Refresh</button>
+            <button id="nav-map-load" class="small ghost" type="button">Load map</button>
+            <span id="nav-map-select-status" class="muted small">--</span>
+          </div>
           <div id="nav-map-frame" class="nav-map-frame">
             <canvas id="nav-canvas" aria-label="Saved map; click to post a goal"></canvas>
           </div>

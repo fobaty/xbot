@@ -23,8 +23,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::audio::AudioError;
 use crate::camera::{Camera, CameraError};
-use crate::mapper::{MappingStartError, MappingStopError};
+use crate::config::MappingMode;
+use crate::mapper::{MappingStartError, MappingStopError, MappingUpdateError};
 use crate::motion_record::MotionStartError;
+use crate::nav::{self, MapFile, NavSelectError};
 use crate::network;
 use crate::protocol::{BenchGains, HomeMode};
 use crate::rpi;
@@ -104,10 +106,12 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/tick", post(tick))
         .route("/api/nav/goal", post(nav_goal))
         .route("/api/nav/stop", post(nav_stop))
-        .route("/api/nav/map", get(nav_map))
+        .route("/api/nav/map", get(nav_map).post(nav_select_map))
+        .route("/api/nav/maps", get(nav_maps))
         .route("/api/mapping/map", get(mapping_map))
         .route("/api/mapping/start", post(mapping_start))
         .route("/api/mapping/stop", post(mapping_stop))
+        .route("/api/mapping/config", post(mapping_config))
         .route("/api/network", get(network_snapshot))
         .route("/api/swd", get(swd_snapshot))
         .route("/api/gauge", get(gauge_snapshot))
@@ -451,6 +455,82 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn navigation_maps_need_a_session_reject_traversal_and_respect_disabled() {
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "nav-server-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+        std::fs::create_dir_all(&directory).unwrap();
+        std::fs::write(directory.join("room.map"), b"map").unwrap();
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            mapping: MappingConfig {
+                directory: directory.display().to_string(),
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let response = nav_maps(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = nav_select_map(
+            State(state.clone()),
+            HeaderMap::new(),
+            Json(NavSelectMapRequest {
+                name: "room.map".to_owned(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = nav_maps(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["maps"][0]["name"], "room.map");
+
+        for name in ["../room.map", "room.txt", "missing.map"] {
+            let response = nav_select_map(
+                State(state.clone()),
+                session(),
+                Json(NavSelectMapRequest {
+                    name: name.to_owned(),
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST, "{name}");
+        }
+        let response = nav_select_map(
+            State(state.clone()),
+            session(),
+            Json(NavSelectMapRequest {
+                name: "room.map".to_owned(),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
     async fn mapping_routes_require_a_session_and_save_on_stop() {
         let stamp = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -505,6 +585,35 @@ mod tests {
         let response = mapping_stop(State(state.clone()), session()).await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
 
+        let response = mapping_config(
+            State(state.clone()),
+            session(),
+            Json(MappingConfigRequest {
+                mode: MappingMode::Wheel,
+                grid_m: 24.0,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["mode"], "wheel");
+        assert_eq!(json["cells"], serde_json::json!([480, 480]));
+        assert_eq!(json["originM"], serde_json::json!([-12.0, -12.0]));
+
+        let response = mapping_config(
+            State(state.clone()),
+            session(),
+            Json(MappingConfigRequest {
+                mode: MappingMode::Handheld,
+                grid_m: 0.0,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+
         let response = mapping_start(State(state.clone()), session()).await;
         assert_eq!(response.status(), StatusCode::OK);
         let body = axum::body::to_bytes(response.into_body(), usize::MAX)
@@ -515,6 +624,17 @@ mod tests {
         assert!(json["sessionPath"].is_string());
 
         let response = mapping_start(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let response = mapping_config(
+            State(state.clone()),
+            session(),
+            Json(MappingConfigRequest {
+                mode: MappingMode::Stationary,
+                grid_m: 12.0,
+            }),
+        )
+        .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
 
         let bins = crate::state::LIDAR_BINS;
@@ -2052,6 +2172,83 @@ async fn nav_map(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> 
     match state.navigation_view().await {
         Some(view) => Json(view).into_response(),
         None => api_error(StatusCode::NOT_FOUND, "no map loaded"),
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct NavMapsResponse {
+    directory: String,
+    maps: Vec<MapFile>,
+}
+
+async fn nav_maps(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    let directory = state.mapping_directory().to_owned();
+    match nav::list_map_files(&directory) {
+        Ok(maps) => Json(NavMapsResponse { directory, maps }).into_response(),
+        Err(message) => api_error(StatusCode::SERVICE_UNAVAILABLE, &message),
+    }
+}
+
+#[derive(Deserialize)]
+struct NavSelectMapRequest {
+    name: String,
+}
+
+async fn nav_select_map(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<NavSelectMapRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    let path = match nav::resolve_map_file(state.mapping_directory(), &request.name) {
+        Ok(path) => path,
+        Err(message) => return api_error(StatusCode::BAD_REQUEST, &message),
+    };
+    match state
+        .select_navigation_map(path.display().to_string())
+        .await
+    {
+        Ok(()) => Json(state.snapshot(Instant::now()).await.navigation).into_response(),
+        Err(error @ (NavSelectError::Disabled | NavSelectError::Engaged)) => {
+            api_error(StatusCode::CONFLICT, &error.to_string())
+        }
+        Err(NavSelectError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
+        Err(NavSelectError::Unavailable(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct MappingConfigRequest {
+    mode: MappingMode,
+    grid_m: f64,
+}
+
+async fn mapping_config(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<MappingConfigRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.configure_mapping(request.mode, request.grid_m).await {
+        Ok(()) => Json(state.snapshot(Instant::now()).await.mapping).into_response(),
+        Err(error @ (MappingUpdateError::Disabled | MappingUpdateError::Busy)) => {
+            api_error(StatusCode::CONFLICT, &error.to_string())
+        }
+        Err(MappingUpdateError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
+        Err(MappingUpdateError::Failed(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
     }
 }
 

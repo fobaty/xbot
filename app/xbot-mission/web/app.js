@@ -175,8 +175,16 @@ const ui = {
   navCanvas: el("nav-canvas"),
   navMapFrame: el("nav-map-frame"),
   navMapNote: el("nav-map-note"),
+  navMapSelect: el("nav-map-select"),
+  navMapRefresh: el("nav-map-refresh"),
+  navMapLoad: el("nav-map-load"),
+  navMapSelectStatus: el("nav-map-select-status"),
   mappingState: el("mapping-state"),
   mappingMode: el("mapping-mode"),
+  mappingModeSelect: el("mapping-mode-select"),
+  mappingGridSelect: el("mapping-grid-select"),
+  mappingConfigApply: el("mapping-config-apply"),
+  mappingConfigStatus: el("mapping-config-status"),
   mappingPose: el("mapping-pose"),
   mappingScans: el("mapping-scans"),
   mappingSkipped: el("mapping-skipped"),
@@ -436,6 +444,17 @@ let navBitmap = null;
 let navMapKey = "";
 let navMapLoading = false;
 let navMapRetryAt = 0;
+let navMapFiles = [];
+let navMapFilesDirectory = "";
+let navMapFilesLoaded = false;
+let navMapFilesLoading = false;
+let navMapFilesRetryAt = 0;
+let navMapSelection = "";
+let navMapSwitchBusy = false;
+let navMapSwitchError = "";
+let mappingConfigBusy = false;
+let mappingConfigError = "";
+let mappingConfigDirty = false;
 let mappingMap = null;
 let mappingBitmap = null;
 let mappingMotionBitmap = null;
@@ -624,10 +643,10 @@ const LOG_HISTORY_POLL_MS = 30000;
 const LOG_EVENTS_DOM_LIMIT = 400;
 // A stuck request must not hold the single in-flight slot forever: without
 // this timeout one Wi-Fi stall would stop the arm heartbeat until reload. It
-// must stay below the mission authority window (600 ms in robot.toml), or the
-// lease expires while the stalled request still owns the slot and a short
-// glitch turns into a release that needs a new ARM click.
-const TICK_TIMEOUT_MS = 400;
+// must leave room inside the mission authority window (600 ms in robot.toml)
+// for the next 50 ms retry to reach the Pi after a lost request, so it stays
+// well below one window instead of consuming most of it.
+const TICK_TIMEOUT_MS = 250;
 
 // ---------------------------------------------------------------- transport
 
@@ -878,6 +897,10 @@ async function arm() {
   try {
     setSnapshot(await api("/api/arm", { method: "POST" }));
     controlActive = true;
+    // Do not wait up to a full tick period for the first heartbeat: the server
+    // gives startup only the arm-ack window, and the page may already have
+    // spent part of it waiting for the `/api/arm` response.
+    sendTick();
     setRejection("");
     // A successful arm means this session resumed; drop the previous stop
     // reason so the banner describes the current attempt, not history. Keep
@@ -1882,6 +1905,7 @@ function renderNavigation(nav) {
     ui.navState.textContent = "--";
     ui.navState.className = "badge";
     ui.navNote.textContent = "No navigation block in this snapshot.";
+    updateNavMapPicker(null);
     return;
   }
 
@@ -1913,6 +1937,7 @@ function renderNavigation(nav) {
     ui.navNote.textContent =
       "Disabled in [navigation]; the manual path is unaffected.";
     ui.navMapNote.textContent = "Enable [navigation] in mission.toml to see the map.";
+    updateNavMapPicker(nav);
     return;
   }
 
@@ -1945,8 +1970,139 @@ function renderNavigation(nav) {
     );
   }
   ui.navNote.textContent = notes.join(" · ");
+  updateNavMapPicker(nav);
   ensureNavMap(nav);
   drawNavMap(nav);
+}
+
+function updateNavMapPicker(nav) {
+  const current = nav && nav.enabled ? nav.map || "" : "";
+  const currentName = current ? current.split("/").pop() : "";
+  ui.navMapSelect.disabled =
+    !nav || !nav.enabled || Boolean(nav.engaged) || navMapSwitchBusy || navMapFilesLoading;
+  ui.navMapRefresh.disabled = !nav || !nav.enabled || navMapFilesLoading;
+  ui.navMapLoad.disabled =
+    !nav ||
+    !nav.enabled ||
+    Boolean(nav.engaged) ||
+    navMapSwitchBusy ||
+    !ui.navMapSelect.value;
+  if (!nav || !nav.enabled) {
+    ui.navMapSelectStatus.textContent = "disabled in mission.toml";
+    return;
+  }
+  if (nav.engaged) {
+    ui.navMapSelectStatus.textContent = "stop navigation before switching maps";
+    return;
+  }
+  if (navMapSwitchError) {
+    ui.navMapSelectStatus.textContent = navMapSwitchError;
+    ui.navMapSelectStatus.className = "muted small bad-text";
+    return;
+  }
+  if (navMapFilesLoading) {
+    ui.navMapSelectStatus.textContent = "loading saved maps…";
+    ui.navMapSelectStatus.className = "muted small";
+    return;
+  }
+  if (navMapSwitchBusy) {
+    ui.navMapSelectStatus.textContent = "loading map…";
+    ui.navMapSelectStatus.className = "muted small";
+    return;
+  }
+  if (navMapFilesLoaded) {
+    const count = navMapFiles.length;
+    ui.navMapSelectStatus.textContent =
+      `${count} saved map${count === 1 ? "" : "s"}` +
+      (currentName ? ` · active ${currentName}` : " · no map loaded");
+    ui.navMapSelectStatus.className = "muted small";
+  } else if (!navMapFilesLoading && !navMapFilesRetryAt) {
+    ui.navMapSelectStatus.textContent = "--";
+  }
+  if (!navMapFilesLoaded) refreshNavMapFiles();
+}
+
+async function refreshNavMapFiles(force = false) {
+  if (!loggedIn || navMapFilesLoading) return;
+  if (!force && navMapFilesLoaded) return;
+  if (!force && Date.now() < navMapFilesRetryAt) return;
+  const nav = snapshot && snapshot.navigation;
+  if (!nav || !nav.enabled) return;
+  navMapFilesLoading = true;
+  navMapSwitchError = "";
+  updateNavMapPicker(nav);
+  try {
+    const data = await api("/api/nav/maps");
+    navMapFiles = Array.isArray(data.maps) ? data.maps : [];
+    navMapFilesDirectory = data.directory || "";
+    navMapFilesLoaded = true;
+    const activeName = nav.map ? nav.map.split("/").pop() : "";
+    const names = navMapFiles.map((map) => map.name);
+    ui.navMapSelect.replaceChildren();
+    if (!names.length) {
+      const option = document.createElement("option");
+      option.value = "";
+      option.textContent = "No saved maps";
+      ui.navMapSelect.append(option);
+      ui.navMapSelect.value = "";
+    } else {
+      for (const map of navMapFiles) {
+        const option = document.createElement("option");
+        option.value = map.name;
+        const sizeKb = Math.max(1, Math.round((map.sizeBytes || 0) / 1024));
+        const when = map.modifiedMs
+          ? new Date(map.modifiedMs).toLocaleString()
+          : "";
+        option.textContent = `${map.name} · ${sizeKb} KB${when ? ` · ${when}` : ""}`;
+        ui.navMapSelect.append(option);
+      }
+      const preferred = [navMapSelection, activeName].find(
+        (name) => name && names.includes(name),
+      );
+      ui.navMapSelect.value = preferred || names[0];
+      navMapSelection = ui.navMapSelect.value;
+    }
+    ui.navMapSelect.title = navMapFilesDirectory;
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    navMapFilesLoaded = false;
+    navMapFilesRetryAt = Date.now() + 5000;
+    navMapSwitchError = `map list: ${error.message}`;
+  } finally {
+    navMapFilesLoading = false;
+    if (snapshot && snapshot.navigation) updateNavMapPicker(snapshot.navigation);
+  }
+}
+
+async function switchNavMap() {
+  if (!loggedIn || navMapSwitchBusy) return;
+  const name = ui.navMapSelect.value;
+  if (!name) return;
+  navMapSwitchBusy = true;
+  navMapSwitchError = "";
+  if (snapshot && snapshot.navigation) updateNavMapPicker(snapshot.navigation);
+  try {
+    const data = await api("/api/nav/map", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    });
+    navMapSelection = name;
+    navMapKey = "";
+    navMap = null;
+    navBitmap = null;
+    navMapRetryAt = 0;
+    ui.navMapFrame.style.removeProperty("aspect-ratio");
+    if (snapshot) snapshot.navigation = data;
+    if (snapshot) {
+      renderNavigation(data);
+    }
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    navMapSwitchError = error.message;
+  } finally {
+    navMapSwitchBusy = false;
+    if (snapshot && snapshot.navigation) renderNavigation(snapshot.navigation);
+  }
 }
 
 // ------------------------------------------------------------- map preview
@@ -2084,6 +2240,7 @@ function renderMapping(mapping) {
     ui.mappingNote.textContent = "No mapping block in this snapshot.";
     ui.mappingToggle.hidden = true;
     setMappingTools(false);
+    setMappingConfigControls(null);
     ui.mappingControlStatus.textContent = "--";
     ui.mappingSaveStatus.textContent = "";
     return;
@@ -2093,6 +2250,7 @@ function renderMapping(mapping) {
     ui.mappingState.className = "badge";
     ui.mappingToggle.hidden = true;
     setMappingTools(false);
+    setMappingConfigControls(mapping);
     ui.mappingControlStatus.textContent = "disabled";
     ui.mappingSaveStatus.textContent = "";
     ui.mappingMode.textContent = "--";
@@ -2117,6 +2275,7 @@ function renderMapping(mapping) {
   else if (busy) badge = "SAVING";
   else if (active) badge = state === "waiting for scan" ? "ARMED" : "MAPPING";
   else if (state === "saved map") badge = "SAVED";
+  else if (state === "live preview") badge = "LIVE";
   ui.mappingState.textContent = badge;
   ui.mappingState.title = failed && mapping.error ? `${state}: ${mapping.error}` : state;
   ui.mappingState.className =
@@ -2125,10 +2284,13 @@ function renderMapping(mapping) {
       ? " bad"
       : busy
         ? " warn"
-        : (active && state === "mapping") || state === "saved map"
+        : (active && state === "mapping") ||
+            state === "saved map" ||
+            state === "live preview"
           ? " on"
           : "");
   ui.mappingMode.textContent = mapping.mode || "--";
+  setMappingConfigControls(mapping);
   ui.mappingPose.textContent =
     mapping.xM == null
       ? "--"
@@ -2162,8 +2324,10 @@ function renderMapping(mapping) {
       : active
         ? "recording scans and odometry"
         : mapping.savedPath
-          ? "map saved"
-          : "idle";
+          ? "map saved · live preview"
+          : state === "live preview"
+            ? "live preview"
+            : "idle";
 
   const problem = mappingActionError || mapping.error || "";
   let saveText = problem ? `Mapping error: ${problem}` : "";
@@ -2202,6 +2366,89 @@ function setMappingTools(visible) {
   for (const button of [ui.mappingFit, ui.mappingZoomOut, ui.mappingZoomIn]) {
     button.hidden = !visible;
     button.disabled = !visible;
+  }
+}
+
+function mappingGridMetres(mapping) {
+  if (!mapping || !Array.isArray(mapping.cells) || !mapping.resolutionM) return null;
+  return Math.round(mapping.cells[0] * mapping.resolutionM * 10) / 10;
+}
+
+function setMappingConfigControls(mapping) {
+  const enabled = Boolean(mapping && mapping.enabled);
+  const locked = !enabled || Boolean(mapping.active) || Boolean(mapping.busy) || mappingConfigBusy;
+  ui.mappingModeSelect.disabled = locked;
+  ui.mappingGridSelect.disabled = locked;
+  ui.mappingConfigApply.disabled = locked;
+  if (!enabled) {
+    ui.mappingConfigStatus.textContent = mapping ? "disabled in mission.toml" : "--";
+    ui.mappingConfigStatus.className = "muted small";
+    return;
+  }
+  if (mappingConfigError) {
+    ui.mappingConfigStatus.textContent = mappingConfigError;
+    ui.mappingConfigStatus.className = "muted small bad-text";
+    return;
+  }
+  if (mappingConfigBusy) {
+    ui.mappingConfigStatus.textContent = "applying…";
+    ui.mappingConfigStatus.className = "muted small";
+    return;
+  }
+  const gridM = mappingGridMetres(mapping);
+  if (!mappingConfigDirty) {
+    if (
+      mapping.mode &&
+      [...ui.mappingModeSelect.options].some((option) => option.value === mapping.mode)
+    ) {
+      ui.mappingModeSelect.value = mapping.mode;
+    }
+    if (gridM != null) {
+      const known = [...ui.mappingGridSelect.options].some(
+        (option) => Number(option.value) === gridM,
+      );
+      if (!known) {
+        const option = document.createElement("option");
+        option.value = String(gridM);
+        option.textContent = `${gridM} × ${gridM} m`;
+        ui.mappingGridSelect.append(option);
+      }
+      ui.mappingGridSelect.value = String(gridM);
+    }
+  }
+  const lockedReason = mapping.active
+    ? "stop the mapping session to change"
+    : mapping.busy
+      ? "saving…"
+      : mappingConfigDirty
+        ? `apply to switch from ${mapping.mode || "--"} · ${gridM ?? "--"} m`
+        : `current ${mapping.mode || "--"} · ${gridM ?? "--"} m`;
+  ui.mappingConfigStatus.textContent = lockedReason;
+  ui.mappingConfigStatus.className = "muted small";
+}
+
+async function applyMappingConfig() {
+  if (!loggedIn || mappingConfigBusy) return;
+  const mode = ui.mappingModeSelect.value;
+  const gridM = Number(ui.mappingGridSelect.value);
+  if (!mode || !Number.isFinite(gridM)) return;
+  mappingConfigBusy = true;
+  mappingConfigError = "";
+  if (snapshot && snapshot.mapping) setMappingConfigControls(snapshot.mapping);
+  try {
+    const data = await api("/api/mapping/config", {
+      method: "POST",
+      body: JSON.stringify({ mode, gridM }),
+    });
+    mappingConfigDirty = false;
+    if (snapshot) snapshot.mapping = data;
+    resetMappingPreview();
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    mappingConfigError = error.message;
+  } finally {
+    mappingConfigBusy = false;
+    if (snapshot && snapshot.mapping) renderMapping(snapshot.mapping);
   }
 }
 
@@ -3125,8 +3372,11 @@ function renderControlLink(control) {
   if (control.armRequested) {
     const window = control.leaseWindowMs || 600;
     const left = Math.max(0, Math.round(control.leaseMs - drift));
-    ui.leaseMs.textContent = `${left} / ${window} ms`;
-    ui.leaseMs.className = left < window * 0.25 ? "bad-text" : left < window * 0.5 ? "warn-text" : "ok-text";
+    // The startup lease can exceed one normal window while waiting for the
+    // first tick after `/api/arm`; show that grace instead of "2400 / 600".
+    const span = Math.max(window, left);
+    ui.leaseMs.textContent = `${left} / ${span} ms`;
+    ui.leaseMs.className = left < span * 0.25 ? "bad-text" : left < span * 0.5 ? "warn-text" : "ok-text";
   } else {
     ui.leaseMs.textContent = "--";
     ui.leaseMs.className = "";
@@ -5351,6 +5601,24 @@ function bindEvents() {
   ui.navGo.addEventListener("click", sendGoal);
   ui.navStop.addEventListener("click", stopNavigation);
   ui.navCanvas.addEventListener("click", navCanvasGoal);
+  ui.navMapSelect.addEventListener("change", () => {
+    navMapSelection = ui.navMapSelect.value;
+    navMapSwitchError = "";
+    if (snapshot && snapshot.navigation) updateNavMapPicker(snapshot.navigation);
+  });
+  ui.navMapRefresh.addEventListener("click", () => refreshNavMapFiles(true));
+  ui.navMapLoad.addEventListener("click", switchNavMap);
+  ui.mappingConfigApply.addEventListener("click", applyMappingConfig);
+  ui.mappingModeSelect.addEventListener("change", () => {
+    mappingConfigError = "";
+    mappingConfigDirty = true;
+    if (snapshot && snapshot.mapping) setMappingConfigControls(snapshot.mapping);
+  });
+  ui.mappingGridSelect.addEventListener("change", () => {
+    mappingConfigError = "";
+    mappingConfigDirty = true;
+    if (snapshot && snapshot.mapping) setMappingConfigControls(snapshot.mapping);
+  });
   ui.mappingFit.addEventListener("click", () => {
     mappingViewport = null;
     if (snapshot && snapshot.mapping) {

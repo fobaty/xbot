@@ -619,19 +619,29 @@ input:focus, select:focus, button:focus-visible {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.8);
 }
 .lidar-map-notes p { margin: 0; font-size: 9px; line-height: 1.2; overflow-wrap: anywhere; }
-.mapping-control-row {
+.mapping-control-row,
+.mapping-config-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   pointer-events: auto;
 }
-.mapping-control-row button {
+.mapping-control-row button,
+.mapping-config-row button {
   min-height: 26px;
   padding: 2px 9px;
   font-size: 11px;
   background: rgba(10, 16, 22, 0.78);
 }
+.mapping-config-row select {
+  min-height: 24px;
+  padding: 1px 5px;
+  border-radius: 6px;
+  font-size: 10px;
+  background: rgba(10, 16, 22, 0.78);
+}
+.mapping-config-row label { font-size: 9px; }
 @container (max-width: 340px) {
   .lidar-map-card .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
@@ -1134,6 +1144,16 @@ input:focus, select:focus, button:focus-visible {
   white-space: nowrap;
 }
 
+.nav-map-pick {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nav-map-pick label { white-space: nowrap; }
+.nav-map-pick select { flex: 1 1 150px; min-width: 0; min-height: 30px; padding: 4px 8px; font-size: 12px; }
+.nav-map-pick button { flex: 0 0 auto; min-height: 28px; padding: 0 8px; font-size: 11px; }
+.nav-map-pick .muted { flex: 1 1 100%; font-size: 10px; }
 .nav-goal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .nav-goal-row label { white-space: nowrap; }
 .nav-goal-row input { flex: 1 1 56px; min-width: 0; }

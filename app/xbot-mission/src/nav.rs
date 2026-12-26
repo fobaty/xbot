@@ -11,10 +11,13 @@
 //! arbitrates each setpoint and the RC stick still wins.
 
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
-use tokio::sync::Notify;
+use serde::Serialize;
+use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_nav_core::{
     points_from_ranges, FollowConfig, GuardState, NavConfig, Navigator, OccupancyMap, PlanConfig,
@@ -27,6 +30,177 @@ use crate::state::{
     MissionState, NavigationReport, LIDAR_SCAN_STALE_MS, MISSION_CONTROL_PERIOD_MS, NAV_ARRIVAL_M,
     NAV_CLEARANCE_M, NAV_DRIVE_MPS, NAV_LOOKAHEAD_M, NAV_TURN_MPS, WHEELBASE_M,
 };
+
+/// One saved map offered in the Navigation card. Only `.map` files directly
+/// inside `[mapping] directory` are listed so the page cannot point the loader
+/// at arbitrary files.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapFile {
+    pub name: String,
+    pub path: String,
+    pub size_bytes: u64,
+    pub modified_ms: u64,
+}
+
+/// Lists saved maps newest first; a missing directory is an empty list.
+pub fn list_map_files(directory: &str) -> Result<Vec<MapFile>, String> {
+    let entries = match fs::read_dir(directory) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("{directory}: {error}")),
+    };
+    let mut maps = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("{directory}: {error}"))?;
+        let file_type = entry
+            .file_type()
+            .map_err(|error| format!("{directory}: {error}"))?;
+        let path = entry.path();
+        if !file_type.is_file() || path.extension().and_then(|ext| ext.to_str()) != Some("map") {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        let metadata = entry
+            .metadata()
+            .map_err(|error| format!("{}: {error}", path.display()))?;
+        let modified_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0);
+        maps.push(MapFile {
+            name: name.to_owned(),
+            path: path.display().to_string(),
+            size_bytes: metadata.len(),
+            modified_ms,
+        });
+    }
+    maps.sort_by(|left, right| {
+        right
+            .modified_ms
+            .cmp(&left.modified_ms)
+            .then_with(|| right.name.cmp(&left.name))
+    });
+    Ok(maps)
+}
+
+/// Resolves a map file name from the page inside the configured directory.
+pub fn resolve_map_file(directory: &str, name: &str) -> Result<PathBuf, String> {
+    let name = name.trim();
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || Path::new(name).file_name().and_then(|part| part.to_str()) != Some(name)
+        || Path::new(name).extension().and_then(|ext| ext.to_str()) != Some("map")
+    {
+        return Err("map must be a .map file name without directories".to_owned());
+    }
+    let path = Path::new(directory).join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(metadata) if metadata.file_type().is_file() => Ok(path),
+        Ok(_) => Err(format!("map {name} is not a regular file")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            Err(format!("map {name} does not exist in {directory}"))
+        }
+        Err(error) => Err(format!("map {name}: {error}")),
+    }
+}
+
+/// Why the page could not switch the navigation map.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NavSelectError {
+    Disabled,
+    Engaged,
+    Invalid(String),
+    Unavailable(String),
+}
+
+impl std::fmt::Display for NavSelectError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disabled => formatter.write_str("navigation is disabled in [navigation]"),
+            Self::Engaged => formatter.write_str("stop navigation before switching maps"),
+            Self::Invalid(message) | Self::Unavailable(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for NavSelectError {}
+
+pub enum NavCommand {
+    SelectMap {
+        path: String,
+        reply: oneshot::Sender<Result<(), NavSelectError>>,
+    },
+}
+
+/// Serialises map selection and wakes the navigation task without owning it.
+pub struct NavControl {
+    enabled: bool,
+    lifecycle: Mutex<()>,
+    sender: Option<mpsc::Sender<NavCommand>>,
+    receiver: Mutex<Option<mpsc::Receiver<NavCommand>>>,
+    online: AtomicBool,
+}
+
+impl NavControl {
+    pub fn new(enabled: bool) -> Self {
+        let (sender, receiver) = if enabled {
+            let (sender, receiver) = mpsc::channel(4);
+            (Some(sender), Some(receiver))
+        } else {
+            (None, None)
+        };
+        Self {
+            enabled,
+            lifecycle: Mutex::new(()),
+            sender,
+            receiver: Mutex::new(receiver),
+            online: AtomicBool::new(false),
+        }
+    }
+
+    pub async fn take_commands(&self) -> Option<mpsc::Receiver<NavCommand>> {
+        let receiver = self.receiver.lock().await.take();
+        if receiver.is_some() {
+            self.online.store(true, Ordering::Release);
+        }
+        receiver
+    }
+
+    pub async fn select_map(&self, path: String) -> Result<(), NavSelectError> {
+        let _guard = self.lifecycle.lock().await;
+        if !self.enabled {
+            return Err(NavSelectError::Disabled);
+        }
+        if !self.online.load(Ordering::Acquire) {
+            return Err(NavSelectError::Unavailable(
+                "navigation task is not running".to_owned(),
+            ));
+        }
+        let sender = self
+            .sender
+            .as_ref()
+            .ok_or(NavSelectError::Disabled)?
+            .clone();
+        let (reply, reply_rx) = oneshot::channel();
+        sender
+            .send(NavCommand::SelectMap { path, reply })
+            .await
+            .map_err(|_| {
+                NavSelectError::Unavailable("navigation task is not running".to_owned())
+            })?;
+        reply_rx
+            .await
+            .map_err(|_| NavSelectError::Unavailable("navigation task stopped".to_owned()))?
+    }
+}
 
 /// Reads and decodes the saved map.
 ///
@@ -67,46 +241,53 @@ fn build(map: OccupancyMap) -> Result<Navigator, String> {
     Navigator::new(map, wheelbase_m, config).map_err(|error| error.to_string())
 }
 
-/// Runs at the mission control period until shutdown.
-pub async fn run(state: Arc<MissionState>, map_path: String, shutdown: Arc<Notify>) {
-    let map = match load(&map_path) {
-        Ok(map) => map,
-        Err(message) => {
-            log::error!("navigation unavailable: {message}");
-            state
-                .update_navigation(NavigationReport {
-                    state: format!("map error: {message}"),
-                    ..NavigationReport::default()
-                })
-                .await;
-            return;
-        }
-    };
-    // The page draws the same saved map the navigator drives on, so a goal is
-    // clicked against the reference the plan is checked against. This happens
-    // before the wheelbase check: the map is worth seeing while the bench
-    // calibration is still pending.
-    state.set_navigation_view(MapView::build(&map)).await;
+/// Loads a saved map and prepares both the navigator and its preview.
+fn prepare(map_path: &str) -> Result<(Navigator, MapView), String> {
+    let map = load(map_path)?;
+    let view = MapView::build(&map);
+    let navigator = build(map)?;
+    Ok((navigator, view))
+}
 
-    let mut navigator = match build(map) {
-        Ok(navigator) => navigator,
-        Err(message) => {
-            log::error!("navigation unavailable: {message}");
-            state
-                .update_navigation(NavigationReport {
-                    state: format!("map error: {message}"),
-                    ..NavigationReport::default()
-                })
-                .await;
-            return;
-        }
-    };
+async fn install_initial_map(state: &MissionState, map_path: &str) -> Result<Navigator, String> {
+    let (navigator, view) = prepare(map_path)?;
+    state.set_navigation_view(view).await;
     log::info!(
         "navigation ready: {} with {} x {} cells",
         map_path,
         navigator.map().spec().width(),
         navigator.map().spec().height()
     );
+    Ok(navigator)
+}
+
+/// Runs at the mission control period until shutdown. The navigation task stays
+/// alive without a map so the page can select a saved one at runtime.
+pub async fn run(
+    state: Arc<MissionState>,
+    map_path: String,
+    mut commands: mpsc::Receiver<NavCommand>,
+    shutdown: Arc<Notify>,
+) {
+    let mut map_error = None;
+    let mut navigator = match install_initial_map(&state, &map_path).await {
+        Ok(navigator) => {
+            state.set_navigation_map(map_path.clone()).await;
+            Some(navigator)
+        }
+        Err(message) => {
+            log::error!("navigation unavailable: {message}");
+            let label = format!("map error: {message}");
+            state
+                .update_navigation(NavigationReport {
+                    state: label.clone(),
+                    ..NavigationReport::default()
+                })
+                .await;
+            map_error = Some(label);
+            None
+        }
+    };
 
     let scale = WheelScale::from_robot();
     let mut ticker = tokio::time::interval(Duration::from_millis(MISSION_CONTROL_PERIOD_MS));
@@ -119,22 +300,73 @@ pub async fn run(state: Arc<MissionState>, map_path: String, shutdown: Arc<Notif
     loop {
         tokio::select! {
             _ = shutdown.notified() => return,
+            command = commands.recv() => {
+                match command {
+                    Some(NavCommand::SelectMap { path, reply }) => {
+                        match prepare(&path) {
+                            Ok((next, view)) => {
+                                navigator = Some(next);
+                                map_error = None;
+                                last_scan_stamp = None;
+                                blocked = None;
+                                steps = 0;
+                                holds = 0;
+                                state.disengage_navigation(Instant::now()).await;
+                                state.set_navigation_map(path.clone()).await;
+                                state.set_navigation_view(view).await;
+                                state
+                                    .update_navigation(NavigationReport {
+                                        state: "ready".to_owned(),
+                                        ..NavigationReport::default()
+                                    })
+                                    .await;
+                                log::info!("navigation map selected: {path}");
+                                let _ = reply.send(Ok(()));
+                            }
+                            Err(message) => {
+                                log::warn!("navigation map rejected: {message}");
+                                let _ = reply.send(Err(NavSelectError::Invalid(message)));
+                            }
+                        }
+                    }
+                    None => return,
+                }
+                continue;
+            }
             _ = ticker.tick() => {}
         }
 
         let now = Instant::now();
         let now_ms = state.uptime_ms(now);
+        let Some(nav) = navigator.as_mut() else {
+            holds += 1;
+            if state.navigation_goal().await.is_some() {
+                let _ = state.tick_navigation(now, 0.0, 0.0).await;
+            }
+            let label = map_error
+                .clone()
+                .unwrap_or_else(|| "no navigation map loaded".to_owned());
+            state
+                .update_navigation(NavigationReport {
+                    state: label,
+                    holds,
+                    scan_stamp_ms: None,
+                    ..NavigationReport::default()
+                })
+                .await;
+            continue;
+        };
 
         // The page owns the goal. Losing the goal must reach the navigator on
         // the same tick, or a stopped page would leave a live path behind.
         match state.navigation_goal().await {
-            Some(goal) if navigator.goal() != Some(goal) => {
-                if navigator.set_goal(goal).is_err() {
-                    navigator.clear_goal();
+            Some(goal) if nav.goal() != Some(goal) => {
+                if nav.set_goal(goal).is_err() {
+                    nav.clear_goal();
                     blocked = Some("goal refused: it is not a finite point".to_owned());
                 }
             }
-            None if navigator.goal().is_some() => navigator.clear_goal(),
+            None if nav.goal().is_some() => nav.clear_goal(),
             _ => {}
         }
 
@@ -144,7 +376,7 @@ pub async fn run(state: Arc<MissionState>, map_path: String, shutdown: Arc<Notif
                 match state.localization_prior().await {
                     Some(prior) => {
                         let points = points_from_ranges(&scan.ranges_mm);
-                        navigator.observe(scan.stamp_ms, &points, prior);
+                        nav.observe(scan.stamp_ms, &points, prior);
                         blocked = None;
                     }
                     None => {
@@ -158,7 +390,7 @@ pub async fn run(state: Arc<MissionState>, map_path: String, shutdown: Arc<Notif
             }
         }
 
-        let output = navigator.step(now_ms);
+        let output = nav.step(now_ms);
         let label = match &blocked {
             Some(text) => text.clone(),
             None => output.state.to_string(),
@@ -181,9 +413,9 @@ pub async fn run(state: Arc<MissionState>, map_path: String, shutdown: Arc<Notif
 
         state
             .update_navigation(NavigationReport {
-                pose: navigator.pose(),
-                path_m: navigator.path().map(|path| path.length_m()),
-                plan_error: navigator.plan_error().map(|error| error.to_string()),
+                pose: nav.pose(),
+                path_m: nav.path().map(|path| path.length_m()),
+                plan_error: nav.plan_error().map(|error| error.to_string()),
                 state: label,
                 left_mps: if driving { output.left_mps } else { 0.0 },
                 right_mps: if driving { output.right_mps } else { 0.0 },
@@ -192,5 +424,144 @@ pub async fn run(state: Arc<MissionState>, map_path: String, shutdown: Arc<Notif
                 scan_stamp_ms: last_scan_stamp,
             })
             .await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::{LoggingConfig, NavigationConfig};
+    use crate::state::ServiceOptions;
+    use xbot_nav_core::{GridSpec, MapConfig, Point, Pose};
+
+    fn scratch(name: &str) -> PathBuf {
+        let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!("nav-maps-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&directory);
+        fs::create_dir_all(&directory).expect("scratch directory");
+        directory
+    }
+
+    #[test]
+    fn map_listing_keeps_only_direct_map_files_and_resolves_names_safely() {
+        let directory = scratch("listing");
+        fs::write(directory.join("map-a.map"), b"a").unwrap();
+        fs::write(directory.join("map-b.map"), b"bb").unwrap();
+        fs::write(directory.join("notes.txt"), b"x").unwrap();
+        fs::create_dir_all(directory.join("nested.map")).unwrap();
+
+        let maps = list_map_files(directory.to_str().unwrap()).expect("list");
+        let names: Vec<&str> = maps.iter().map(|map| map.name.as_str()).collect();
+        assert!(names.contains(&"map-a.map"));
+        assert!(names.contains(&"map-b.map"));
+        assert!(!names.contains(&"notes.txt"));
+        assert!(!names.contains(&"nested.map"));
+
+        assert_eq!(
+            resolve_map_file(directory.to_str().unwrap(), "map-a.map").unwrap(),
+            directory.join("map-a.map")
+        );
+        for bad in [
+            "",
+            "../map-a.map",
+            "nested/map-a.map",
+            "map-a.txt",
+            "missing.map",
+        ] {
+            assert!(
+                resolve_map_file(directory.to_str().unwrap(), bad).is_err(),
+                "{bad} should be rejected"
+            );
+        }
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    fn write_map(path: &Path, width: usize, height: usize) {
+        let spec = GridSpec::new(Point::new(-2.0, -2.0), 0.05, width, height).expect("grid");
+        let mut map = OccupancyMap::new(spec, MapConfig::default()).expect("map");
+        let pose = Pose {
+            x_m: -0.5,
+            y_m: -1.0,
+            yaw_rad: 0.0,
+        };
+        let points = [
+            Point::new(0.5, -1.0),
+            Point::new(-0.5, -0.5),
+            Point::new(-1.0, -1.0),
+            Point::new(-0.5, -1.5),
+        ];
+        for _ in 0..8 {
+            map.integrate(pose, &points).expect("integrate");
+        }
+        assert!(!map.occupied_points().is_empty());
+        fs::write(path, map.encode()).expect("write map");
+    }
+
+    #[tokio::test]
+    async fn a_missing_start_map_keeps_the_task_alive_for_a_runtime_choice() {
+        let directory = scratch("runtime-select");
+        let initial = directory.join("missing.map");
+        let chosen = directory.join("chosen.map");
+        write_map(&chosen, 60, 40);
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            navigation: NavigationConfig {
+                enabled: true,
+                map: initial.display().to_string(),
+            },
+            mapping: crate::config::MappingConfig {
+                directory: directory.display().to_string(),
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let commands = state.take_nav_commands().await.expect("nav commands");
+        let shutdown = Arc::new(Notify::new());
+        let task = tokio::spawn(run(
+            state.clone(),
+            initial.display().to_string(),
+            commands,
+            shutdown.clone(),
+        ));
+        let deadline = Instant::now() + Duration::from_secs(2);
+        loop {
+            let snapshot = state.snapshot(Instant::now()).await;
+            if snapshot.navigation.state.starts_with("map error:") {
+                break;
+            }
+            assert!(Instant::now() < deadline, "initial map error not published");
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+
+        state
+            .select_navigation_map(chosen.display().to_string())
+            .await
+            .expect("select map");
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert_eq!(snapshot.navigation.map, chosen.display().to_string());
+        assert_eq!(snapshot.navigation.state, "ready");
+        let view = state.navigation_view().await.expect("map view");
+        assert_eq!((view.width, view.height), (60, 40));
+
+        let bad = state
+            .select_navigation_map(directory.join("bad.map").display().to_string())
+            .await;
+        assert!(matches!(bad, Err(NavSelectError::Invalid(_))));
+        assert_eq!(
+            state.snapshot(Instant::now()).await.navigation.map,
+            chosen.display().to_string()
+        );
+
+        shutdown.notify_waiters();
+        let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        let _ = fs::remove_dir_all(directory);
     }
 }

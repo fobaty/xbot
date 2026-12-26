@@ -19,14 +19,16 @@ use xbot_nav_core::{Point, Pose};
 use xbot_record::Record;
 
 use crate::mapper::{
-    MappingCommand, MappingControl, MappingRecorder, MappingStartError, MappingStopError, SavedMap,
+    MappingCommand, MappingControl, MappingRecorder, MappingStartError, MappingStopError,
+    MappingUpdateError, SavedMap,
 };
 use crate::mapview::{LiveMapView, MapView};
+use crate::nav::{NavCommand, NavControl, NavSelectError};
 
 use crate::audio::Audio;
 use crate::camera::Camera;
 use crate::config::{
-    AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, MappingConfig,
+    AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, MappingConfig, MappingMode,
     MotionRecordingConfig, NavigationConfig, RecordingConfig, SwdConfig,
 };
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps, MappingDriveSmoother};
@@ -550,6 +552,9 @@ struct Inner {
     mapping_session: MappingSessionStatus,
     mapping_enabled: bool,
     mapping_mode: String,
+    mapping_origin_m: [f64; 2],
+    mapping_cells: [usize; 2],
+    mapping_resolution_m: f64,
     /// Sleep mode as requested by the page and the time of that request.
     /// `None` once confirmed or abandoned; the Pico confirms it in SLEEP.
     sleep_requested_at: Option<Instant>,
@@ -638,6 +643,9 @@ impl Inner {
             mapping_session: MappingSessionStatus::default(),
             mapping_enabled: mapping.enabled,
             mapping_mode: mapping.mode.label().to_owned(),
+            mapping_origin_m: mapping.origin_m,
+            mapping_cells: mapping.cells,
+            mapping_resolution_m: mapping.resolution_m,
             sleep_requested_at: None,
             sleep_confirmed: None,
             stop_latched: false,
@@ -845,6 +853,41 @@ impl Inner {
         }
     }
 
+    fn lease_expired(&self, now: Instant) -> bool {
+        self.control
+            .lease_until
+            .is_none_or(|until| now.saturating_duration_since(until) > Duration::ZERO)
+    }
+
+    /// Names the gap that let the web lease run out. Before the first accepted
+    /// tick the only timestamp to measure from is ARM itself, because the page
+    /// is waiting for the `/api/arm` response before it can start ticking.
+    fn lease_expiry_text(&self, now: Instant, context: &str) -> String {
+        let window_ms = MISSION_AUTHORITY_WINDOW_MS.round() as u64;
+        match (self.control.last_tick_at, self.control.arm_requested_at) {
+            (Some(last), _) => {
+                let gap = now.saturating_duration_since(last).as_millis() as u64;
+                format!(
+                    "web control lease expired{context}: no tick for {gap} ms (window {window_ms} ms); thrust released, Pico keeps balancing"
+                )
+            }
+            (None, Some(armed_at)) => {
+                let waited = now.saturating_duration_since(armed_at).as_millis() as u64;
+                format!(
+                    "web control lease expired{context} before the first tick: waited {waited} ms after ARM (window {window_ms} ms); thrust released, Pico keeps balancing"
+                )
+            }
+            (None, None) => format!(
+                "web control lease expired{context}: no tick received (window {window_ms} ms); thrust released, Pico keeps balancing"
+            ),
+        }
+    }
+
+    fn expire_lease(&mut self, now: Instant, context: &str) {
+        let reason = self.lease_expiry_text(now, context);
+        self.release_arm(now, &reason);
+    }
+
     fn arm(&mut self, now: Instant) -> Result<(), ControlError> {
         if !self.link.open {
             return Err(ControlError::LinkDown);
@@ -873,8 +916,15 @@ impl Inner {
         self.control.last_tick_at = None;
         self.control.ticks = 0;
         self.control.tick_gap_max_ms = 0;
-        self.control.lease_until =
-            Some(now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64));
+        // The page cannot send its first tick until `/api/arm` answers, so a
+        // busy Wi-Fi link or service must not expire the lease before that
+        // response lands. The startup lease lasts through the arm-ack window;
+        // the first accepted tick then switches back to the normal window.
+        self.control.lease_until = Some(
+            now + Duration::from_millis(
+                (MISSION_AUTHORITY_WINDOW_MS.round() as u64).max(MISSION_ARM_ACK_MS),
+            ),
+        );
         self.control.clear_disarm();
         self.control.zero();
         self.mapping_drive.reset();
@@ -1181,12 +1231,8 @@ impl Inner {
         if !self.control.arm_requested {
             return Err(ControlError::LeaseExpired);
         }
-        if self
-            .control
-            .lease_until
-            .is_none_or(|until| now.saturating_duration_since(until) > Duration::ZERO)
-        {
-            self.release_arm(now, "web control lease expired during navigation");
+        if self.lease_expired(now) {
+            self.expire_lease(now, " during navigation");
             return Err(ControlError::LeaseExpired);
         }
         let throttle = clamp_axis(throttle).map_err(|_| ControlError::OutOfRange)?;
@@ -1216,15 +1262,8 @@ impl Inner {
         if !self.control.arm_requested {
             return Err(ControlError::LeaseExpired);
         }
-        if self
-            .control
-            .lease_until
-            .is_none_or(|until| now.saturating_duration_since(until) > Duration::ZERO)
-        {
-            self.control.arm_requested = false;
-            self.control.lease_until = None;
-            self.control.zero();
-            self.clear_navigation();
+        if self.lease_expired(now) {
+            self.expire_lease(now, "");
             return Err(ControlError::LeaseExpired);
         }
         if self.nav.authorized && !nav {
@@ -1232,9 +1271,10 @@ impl Inner {
         }
         let throttle = clamp_axis(throttle).map_err(|_| ControlError::OutOfRange)?;
         let steer = clamp_axis(steer).map_err(|_| ControlError::OutOfRange)?;
-        // The gap since the previous accepted tick is what the lease really
-        // measures, so keep the worst one for the diagnostics row.
-        if let Some(previous) = self.control.last_tick_at.or(self.control.arm_requested_at) {
+        // After the first tick the gap between accepted ticks is what the
+        // lease measures. The latency from ARM to the first tick is the
+        // `/api/arm` response delay, not a heartbeat gap.
+        if let Some(previous) = self.control.last_tick_at {
             let gap = now.saturating_duration_since(previous).as_millis() as u64;
             self.control.tick_gap_max_ms = self.control.tick_gap_max_ms.max(gap);
         }
@@ -1289,22 +1329,6 @@ impl Inner {
             self.release_arm(now, "telemetry stale: mission arm released");
             return (0.0, 0.0, false, false);
         }
-        if self
-            .control
-            .lease_until
-            .is_none_or(|until| now.saturating_duration_since(until) > Duration::ZERO)
-        {
-            let gap = self
-                .control
-                .last_tick_at
-                .map_or(0, |at| now.saturating_duration_since(at).as_millis());
-            let text = format!(
-                "web control lease expired: no tick for {gap} ms (window {} ms); thrust released, Pico keeps balancing",
-                MISSION_AUTHORITY_WINDOW_MS.round() as u64
-            );
-            self.release_arm(now, &text);
-            return (0.0, 0.0, false, false);
-        }
         let mission_armed = self
             .telemetry
             .is_some_and(|telemetry| telemetry.mission_armed());
@@ -1324,6 +1348,12 @@ impl Inner {
                 self.release_arm(now, &text);
                 return (0.0, 0.0, false, false);
             }
+        }
+        if self.lease_expired(now) {
+            self.expire_lease(now, "");
+            return (0.0, 0.0, false, false);
+        }
+        if !mission_armed {
             // Keep the heartbeat running while the Pico evaluates the request.
             self.mapping_drive.reset();
             return (0.0, 0.0, true, false);
@@ -1892,6 +1922,9 @@ impl Inner {
             mapping: MappingInfo {
                 enabled: self.mapping_enabled,
                 mode: self.mapping_mode.clone(),
+                origin_m: self.mapping_origin_m,
+                cells: self.mapping_cells,
+                resolution_m: self.mapping_resolution_m,
                 state: self.mapping.state.clone(),
                 active: self.mapping_session.active,
                 busy: self.mapping_session.busy,
@@ -2021,6 +2054,11 @@ pub struct MissionState {
     /// Runtime mapping session and its dedicated recording.
     mapping_control: MappingControl,
     mapping_log: MappingRecorder,
+    /// Immutable deployment facts behind the page-selectable mapping mode and
+    /// grid: directory, resolution and enabled flag.
+    mapping_base: MappingConfig,
+    /// Runtime navigation map selection and map-switch requests.
+    nav_control: NavControl,
     /// Rasterised map published once by the navigation task. Kept outside the
     /// state lock because the snapshot is polled and the bitmap is fetched on
     /// demand.
@@ -2121,6 +2159,8 @@ impl MissionState {
         let motion_log = MotionLog::new(motion_recording);
         let mapping_control = MappingControl::new(&mapping);
         let mapping_log = mapping_control.recorder();
+        let mapping_base = mapping.clone();
+        let nav_control = NavControl::new(navigation.enabled);
         let audio = if audio.enabled {
             Audio::start(&audio)
         } else {
@@ -2158,6 +2198,8 @@ impl MissionState {
             motion_log,
             mapping_control,
             mapping_log,
+            mapping_base,
+            nav_control,
             swd,
             gauge,
             rpi,
@@ -2328,6 +2370,69 @@ impl MissionState {
     /// The rasterised map, or `None` while navigation has no map.
     pub async fn navigation_view(&self) -> Option<MapView> {
         self.nav_view.read().await.clone()
+    }
+
+    /// Applies the effective startup settings before the background tasks are
+    /// spawned, so the first snapshot already shows persisted page choices.
+    pub async fn apply_runtime_configuration(&self, mapping: &MappingConfig, navigation_map: &str) {
+        let mut inner = self.inner.write().await;
+        inner.mapping_mode = mapping.mode.label().to_owned();
+        inner.mapping_origin_m = mapping.origin_m;
+        inner.mapping_cells = mapping.cells;
+        inner.mapping_resolution_m = mapping.resolution_m;
+        inner.navigation_map = navigation_map.to_owned();
+    }
+
+    pub fn mapping_directory(&self) -> &str {
+        &self.mapping_base.directory
+    }
+
+    pub async fn configure_mapping(
+        &self,
+        mode: MappingMode,
+        grid_m: f64,
+    ) -> Result<(), MappingUpdateError> {
+        let next = self
+            .mapping_base
+            .with_grid_m(grid_m)
+            .map_err(MappingUpdateError::Invalid)?;
+        let next = MappingConfig { mode, ..next };
+        self.mapping_control.configure(next.clone()).await?;
+        *self.mapping_view.write().await = None;
+        {
+            let mut inner = self.inner.write().await;
+            inner.mapping = MappingReport {
+                state: "idle".to_owned(),
+                ..MappingReport::default()
+            };
+            inner.mapping_mode = mode.label().to_owned();
+            inner.mapping_origin_m = next.origin_m;
+            inner.mapping_cells = next.cells;
+            inner.mapping_resolution_m = next.resolution_m;
+        }
+        if let Err(error) = self.ui_settings.set_mapping_choice(mode, grid_m).await {
+            log::warn!("mapping choice was not persisted: {error}");
+        }
+        Ok(())
+    }
+
+    pub async fn take_nav_commands(&self) -> Option<tokio::sync::mpsc::Receiver<NavCommand>> {
+        self.nav_control.take_commands().await
+    }
+
+    pub async fn select_navigation_map(&self, path: String) -> Result<(), NavSelectError> {
+        if self.inner.read().await.nav.authorized {
+            return Err(NavSelectError::Engaged);
+        }
+        self.nav_control.select_map(path.clone()).await?;
+        if let Err(error) = self.ui_settings.set_navigation_map(&path).await {
+            log::warn!("navigation map choice was not persisted: {error}");
+        }
+        Ok(())
+    }
+
+    pub async fn set_navigation_map(&self, path: String) {
+        self.inner.write().await.navigation_map = path;
     }
 
     /// Publishes the map the live bench mapper last built, for its card.
@@ -3063,6 +3168,10 @@ pub struct NavigationInfo {
 pub struct MappingInfo {
     pub enabled: bool,
     pub mode: String,
+    /// Current grid origin, cell counts and resolution for the page controls.
+    pub origin_m: [f64; 2],
+    pub cells: [usize; 2],
+    pub resolution_m: f64,
     /// `idle`, `waiting for scan`, `mapping`, `saving map`, `saved map`, or
     /// a `map error: ...` reason.
     pub state: String,
@@ -3396,20 +3505,85 @@ mod tests {
     }
 
     #[test]
-    fn arm_starts_request_and_lease_then_expires() {
+    fn a_delayed_first_tick_is_accepted_then_starts_the_normal_lease() {
         let now = Instant::now();
         let mut inner = inner_at(now);
         assert_eq!(inner.arm(now), Ok(()));
-        assert!(inner.control.arm_requested);
         let (_, _, arm, disarm) = inner.next_frame(now);
         assert!(arm);
         assert!(!disarm);
-        let late = now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS as u64 + 1);
-        inner.update_telemetry(late, telemetry(2, AUTHORITY_CONSOLE, 0));
+
+        // `/api/arm` response latency and page start-up can exceed one normal
+        // window before the first tick; the Pico ack window holds the startup
+        // lease so a slow response is not mistaken for a dead heartbeat.
+        let delayed = now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64 + 50);
+        inner.update_telemetry(delayed, telemetry(2, AUTHORITY_CONSOLE, 0));
+        let (_, _, arm, _) = inner.next_frame(delayed);
+        assert!(arm, "startup grace must still emit the arm heartbeat");
+        inner.tick(delayed, 0.25, 0.0, false).unwrap();
+        assert_eq!(inner.control.ticks, 1);
+        assert_eq!(
+            inner.control.tick_gap_max_ms, 0,
+            "ARM response latency is not a gap between accepted ticks"
+        );
+
+        // After the first tick the ordinary authority window decides expiry.
+        inner.update_telemetry(delayed, telemetry(3, AUTHORITY_MISSION, 0));
+        let late = delayed + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64 + 1);
+        inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
         let (throttle, steer, arm, disarm) = inner.next_frame(late);
         assert_eq!((throttle, steer, arm), (0.0, 0.0, false));
         assert!(!disarm, "lease expiry must only drop thrust");
         assert!(!inner.control.arm_requested);
+    }
+
+    #[test]
+    fn an_arm_without_a_first_tick_still_expires_at_the_ack_deadline() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        let late = now + Duration::from_millis(MISSION_ARM_ACK_MS + 1);
+        inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
+        let (throttle, steer, arm, disarm) = inner.next_frame(late);
+        assert_eq!((throttle, steer, arm), (0.0, 0.0, false));
+        assert!(!disarm, "lease expiry must only drop thrust");
+        assert!(!inner.control.arm_requested);
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("before the first tick"), "{text}");
+        assert!(
+            text.contains(&format!("waited {} ms after ARM", MISSION_ARM_ACK_MS + 1)),
+            "{text}"
+        );
+        assert!(!text.contains("no tick for 0 ms"), "{text}");
+    }
+
+    #[test]
+    fn a_tick_that_arrives_after_the_lease_expires_logs_the_gap() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(now, 0.2, 0.0, false).unwrap();
+        let gap = MISSION_AUTHORITY_WINDOW_MS as u64 + 120;
+        let late = now + Duration::from_millis(gap);
+        inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
+        assert_eq!(
+            inner.tick(late, 0.2, 0.0, false),
+            Err(ControlError::LeaseExpired)
+        );
+        assert!(!inner.control.arm_requested);
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains(&format!("no tick for {gap} ms")), "{text}");
     }
 
     #[test]

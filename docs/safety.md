@@ -107,6 +107,9 @@ into positive feedback. Do those checks before the first armed run.
   over: the browser refreshes the service lease while the page is visible, and
   the service sends a new arm-flagged frame every control period; the Pico
   expires mission authority after `mission_authority_window_ms` without one.
+  The first tick after ARM gets the arm-acknowledgement window so `/api/arm`
+  response latency cannot consume the lease before the page starts ticking;
+  after that every accepted tick refreshes the normal authority window.
   A closed tab, a hidden tab, a lost network, a service crash or a UART loss
   zeroes the mission setpoints and releases mission authority, but the Pico
   keeps balancing: cutting the bridges mid-balance makes the robot fall. Only

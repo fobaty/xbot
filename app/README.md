@@ -128,8 +128,12 @@ touches the mission link.
   radio or console already holds authority. The page shows the rejection code.
 - The browser refreshes a control lease while the page is visible; hiding the
   tab, closing it, losing the network or losing the service zeroes the mission
-  setpoints. The Pico also expires mission authority on its own, and keeps
-  balancing: losing authority drops thrust, it does not cut the bridges.
+  setpoints. The first tick after ARM is allowed the arm-acknowledgement window
+  so a delayed `/api/arm` response does not start the lease already expired;
+  after that each tick extends the normal authority window, and a stalled tick
+  is aborted early enough for the retry to fit inside it. The Pico also expires
+  mission authority on its own, and keeps balancing: losing authority drops
+  thrust, it does not cut the bridges.
 - **DISARM** and **STOP** clear the lease, latch web ARM off and send the
   explicit `MISSION_FLAG_DISARM` bit so the Pico leaves `BALANCE` for `IDLE`.
   The bit travels as a short burst retried once per second until telemetry
@@ -222,16 +226,23 @@ touches the mission link.
   default `mode = "wheel"` uses calibrated wheel+gyro odometry from the session
   start as the scan-matching prior with per-scan yaw deskew and wall
   protection; `handheld` and `stationary` remain bench modes for an uncalibrated
-  rig. The default grid is 480 × 480 cells at 5 cm (24 m × 24 m). The live
-  preview uses the same production thresholds as the saved map, so one noisy
-  return cannot paint a thick trail around a static wall and an occupied cell
-  takes only a quarter of a free update. The card's map view auto-fits the
-  known cells and supports Fit, zoom and drag/wheel pan. Authenticated
-  `POST /api/mapping/start` and `/api/mapping/stop` drive the button. While a
-  session is active, manual stick commands are capped and ramped by
-  `robot.toml [mapping]`; zero and reductions stay immediate. The preview marks
-  moving returns orange with direction arrows. Neither a scan nor a mapping
-  session affects balancing or the mission lease.
+  rig. The default grid is 480 × 480 cells at 5 cm (24 m × 24 m); the card
+  also switches mapping mode and the 12 m or 24 m grid while idle, and remembers
+  the choice in `/var/lib/xbot/ui-settings.json`. The live preview runs while
+  idle and after a session is stopped, uses the same production thresholds as
+  the saved map, so one noisy return cannot paint a thick trail around a static
+  wall and an occupied cell takes only a quarter of a free update. The card's
+  map view auto-fits the known cells and supports Fit, zoom and drag/wheel pan.
+  Authenticated `POST /api/mapping/start`, `/api/mapping/stop` and
+  `/api/mapping/config` drive the controls. While a session is active, manual
+  stick commands are capped and ramped by `robot.toml [mapping]`; zero and
+  reductions stay immediate. The preview marks moving returns orange with
+  direction arrows. Neither a scan nor a mapping session affects balancing or
+  the mission lease.
+- The Navigation card lists saved `.map` files and loads one at runtime
+  (`GET /api/nav/maps`, `POST /api/nav/map`) without a service restart; the
+  selection is remembered in `/var/lib/xbot/ui-settings.json`, and a missing
+  startup map leaves the task alive so the page can pick one.
 - The Navigation card posts a goal in map metres and shows the matched pose,
   path length, wheel speeds, holds and the last plan refusal. The card also
   draws the loaded map; a click fills the goal fields with the cell centre under

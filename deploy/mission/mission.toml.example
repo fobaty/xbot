@@ -141,7 +141,10 @@ max_duration_s = 600
 # separate pass, and the page refuses a goal until a map exists. Speeds and
 # clearance live in robot.toml [navigation]; this section owns only the
 # deployment facts. A missing or corrupt map leaves the manual path untouched
-# and shows the reason on the page.
+# and shows the reason on the page; the task stays alive so a map can be picked
+# from the Navigation card. `map` is only the startup default: a map selected
+# on the page is remembered in /var/lib/xbot/ui-settings.json and wins on the
+# next start while the file still exists.
 enabled = false
 map = "/var/lib/xbot/maps/room.map"
 
@@ -156,8 +159,10 @@ map = "/var/lib/xbot/maps/room.map"
 # independently of [recording]; Stop replays it with the selected mode into a
 # production-threshold map-<ms>.map in directory. The default 480x480 grid at
 # 5 cm cells is 24x24 m (about 0.5 MB) and must contain the start pose (0, 0).
-# Manual stick commands are ramped while a session is active by robot.toml
-# [mapping]; zero and reductions stay immediate.
+# The Live map card can switch mode and grid (12x12 m or 24x24 m) while idle;
+# that choice is remembered in ui-settings.json and overrides this section on
+# the next start. Manual stick commands are ramped while a session is active by
+# robot.toml [mapping]; zero and reductions stay immediate.
 enabled = false
 mode = "wheel"
 origin_m = [-12.0, -12.0]

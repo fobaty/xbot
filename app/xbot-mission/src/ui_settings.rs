@@ -1,8 +1,9 @@
-//! Durable display settings shared by every browser that opens the dashboard.
+//! Durable dashboard settings shared by every browser that opens the page.
 //!
-//! These settings only change how the page draws the ToF overlay over the
-//! camera image; they never feed the gate or any control path. Keeping them on
-//! the mission computer means a phone and a laptop see the same calibration.
+//! Besides the ToF overlay calibration, the page remembers its last mapping
+//! mode/grid and navigation map choice here. These settings select operator
+//! options only; they never bypass the arm gate or any safety check. Keeping
+//! them on the mission computer means a phone and a laptop see the same state.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,8 @@ use std::sync::{Arc, RwLock as StdRwLock};
 
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
+
+use crate::config::{MappingMode, MAPPING_GRID_MAX_M, MAPPING_GRID_MIN_M};
 
 const OFFSET_MIN: f64 = -100.0;
 const OFFSET_MAX: f64 = 100.0;
@@ -73,10 +76,43 @@ impl TofOverlaySettings {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 struct SettingsFile {
     tof_overlay: TofOverlaySettings,
+    /// Runtime mapping override selected on the page. `None` keeps the
+    /// mission.toml default.
+    mapping_mode: Option<MappingMode>,
+    mapping_grid_m: Option<f64>,
+    /// Saved map selected for navigation on the page; overrides the
+    /// mission.toml default on the next start when the file still exists.
+    navigation_map: Option<String>,
+}
+
+fn validate_grid_m(grid_m: f64) -> Result<(), String> {
+    if !grid_m.is_finite() || !(MAPPING_GRID_MIN_M..=MAPPING_GRID_MAX_M).contains(&grid_m) {
+        return Err(format!(
+            "mapping grid must be in {MAPPING_GRID_MIN_M}..={MAPPING_GRID_MAX_M} m"
+        ));
+    }
+    Ok(())
+}
+
+impl SettingsFile {
+    fn validate(&self) -> Result<(), String> {
+        self.tof_overlay.validate()?;
+        if let Some(grid_m) = self.mapping_grid_m {
+            validate_grid_m(grid_m)?;
+        }
+        if self
+            .navigation_map
+            .as_deref()
+            .is_some_and(|path| path.trim().is_empty())
+        {
+            return Err("navigation map must not be empty".to_owned());
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
@@ -127,11 +163,27 @@ impl Store {
         self.persisted.store(persisted, Ordering::SeqCst);
     }
 
-    pub fn tof_overlay(&self) -> TofOverlaySettings {
+    fn snapshot(&self) -> SettingsFile {
         self.settings
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .tof_overlay
+            .clone()
+    }
+
+    pub fn tof_overlay(&self) -> TofOverlaySettings {
+        self.snapshot().tof_overlay
+    }
+
+    pub fn mapping_mode(&self) -> Option<MappingMode> {
+        self.snapshot().mapping_mode
+    }
+
+    pub fn mapping_grid_m(&self) -> Option<f64> {
+        self.snapshot().mapping_grid_m
+    }
+
+    pub fn navigation_map(&self) -> Option<String> {
+        self.snapshot().navigation_map
     }
 
     /// True when the settings came from a valid file on disk. The page uses
@@ -140,10 +192,7 @@ impl Store {
         self.persisted.load(Ordering::SeqCst)
     }
 
-    pub async fn set_tof_overlay(
-        &self,
-        next: TofOverlaySettings,
-    ) -> Result<TofOverlaySettings, UiSettingsError> {
+    async fn commit(&self, next: SettingsFile) -> Result<(), UiSettingsError> {
         next.validate().map_err(UiSettingsError::Invalid)?;
         let _guard = self.write_lock.lock().await;
         let path = self
@@ -153,22 +202,56 @@ impl Store {
             .clone();
         let has_path = path.is_some();
         if let Some(path) = path {
-            let file = SettingsFile { tof_overlay: next };
-            persist_file(&path, &file).await.map_err(|error| {
+            persist_file(&path, &next).await.map_err(|error| {
                 UiSettingsError::Unavailable(format!(
                     "cannot save UI settings {}: {error}",
                     path.display()
                 ))
             })?;
         }
-        self.settings
+        *self
+            .settings
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .tof_overlay = next;
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = next;
         if has_path {
             self.persisted.store(true, Ordering::SeqCst);
         }
+        Ok(())
+    }
+
+    pub async fn set_tof_overlay(
+        &self,
+        next: TofOverlaySettings,
+    ) -> Result<TofOverlaySettings, UiSettingsError> {
+        next.validate().map_err(UiSettingsError::Invalid)?;
+        let mut file = self.snapshot();
+        file.tof_overlay = next;
+        self.commit(file).await?;
         Ok(next)
+    }
+
+    pub async fn set_mapping_choice(
+        &self,
+        mode: MappingMode,
+        grid_m: f64,
+    ) -> Result<(), UiSettingsError> {
+        validate_grid_m(grid_m).map_err(UiSettingsError::Invalid)?;
+        let mut file = self.snapshot();
+        file.mapping_mode = Some(mode);
+        file.mapping_grid_m = Some(grid_m);
+        self.commit(file).await
+    }
+
+    pub async fn set_navigation_map(&self, path: &str) -> Result<(), UiSettingsError> {
+        let path = path.trim();
+        if path.is_empty() {
+            return Err(UiSettingsError::Invalid(
+                "navigation map must not be empty".to_owned(),
+            ));
+        }
+        let mut file = self.snapshot();
+        file.navigation_map = Some(path.to_owned());
+        self.commit(file).await
     }
 }
 
@@ -186,7 +269,7 @@ fn load_file(path: &Path) -> (SettingsFile, bool) {
         }
     };
     match serde_json::from_slice::<SettingsFile>(&bytes) {
-        Ok(file) => match file.tof_overlay.validate() {
+        Ok(file) => match file.validate() {
             Ok(()) => (file, true),
             Err(message) => {
                 log::warn!(
@@ -343,5 +426,49 @@ mod tests {
         store.open(&path);
         assert!(!store.persisted());
         assert_eq!(store.tof_overlay(), TofOverlaySettings::default());
+    }
+
+    #[tokio::test]
+    async fn mapping_and_navigation_choices_persist_with_the_overlay() {
+        let directory = scratch("runtime-choices");
+        let path = directory.join("ui-settings.json");
+        let store = Store::new();
+        store.open(&path);
+        store
+            .set_mapping_choice(MappingMode::Wheel, 24.0)
+            .await
+            .unwrap();
+        store
+            .set_navigation_map("/var/lib/xbot/maps/map-1.map")
+            .await
+            .unwrap();
+        assert_eq!(store.mapping_mode(), Some(MappingMode::Wheel));
+        assert_eq!(store.mapping_grid_m(), Some(24.0));
+        assert_eq!(
+            store.navigation_map().as_deref(),
+            Some("/var/lib/xbot/maps/map-1.map")
+        );
+
+        let reopened = Store::new();
+        reopened.open(&path);
+        assert_eq!(reopened.mapping_mode(), Some(MappingMode::Wheel));
+        assert_eq!(reopened.mapping_grid_m(), Some(24.0));
+        assert_eq!(
+            reopened.navigation_map().as_deref(),
+            Some("/var/lib/xbot/maps/map-1.map")
+        );
+        assert_eq!(reopened.tof_overlay(), TofOverlaySettings::default());
+
+        assert!(matches!(
+            reopened
+                .set_mapping_choice(MappingMode::Handheld, 1000.0)
+                .await,
+            Err(UiSettingsError::Invalid(_))
+        ));
+        assert!(matches!(
+            reopened.set_navigation_map("  ").await,
+            Err(UiSettingsError::Invalid(_))
+        ));
+        assert_eq!(reopened.mapping_grid_m(), Some(24.0));
     }
 }

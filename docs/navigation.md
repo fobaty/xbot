@@ -252,11 +252,13 @@ from a missing scan.
 ### Mission wiring
 
 `xbot-mission` pumps the loop when `mission.toml [navigation] enabled = true`.
-It loads the `map` file once at startup, reads the newest revolution and the
+It loads the configured `map` at startup, reads the newest revolution and the
 calibrated odometry pose at the 20 ms control period, and turns the follower's
 wheel speeds into the firmware's two axes. Speeds and clearance come from
 `robot.toml [navigation]`; the wheelbase comes from `[geometry]`. A build
 without a measured wheelbase logs why and leaves the manual path untouched.
+A missing or corrupt startup map is shown as a map error but does not stop the
+task or the manual path: the page can select a saved map at runtime.
 
 Navigation is possession, not a second authority. The page posts a goal in map
 metres with `POST /api/nav/goal` and keeps its ordinary tick alive with
@@ -275,6 +277,14 @@ from the ordinary snapshot, so a click is placed in the same frame the planner
 checks. Clicking the canvas fills the goal fields and posts the cell centre
 under the cursor; the text fields remain for an exact value.
 
+The same card lists saved maps and switches them without a service restart.
+`GET /api/nav/maps` returns the `.map` files directly in `[mapping] directory`
+(newest first); `POST /api/nav/map` accepts a bare `.map` file name, rejects
+directory traversal, refuses while navigation owns the wheels, and reloads
+the navigator and preview from the new file. The selection is persisted in
+`[ui] settings_file` (`/var/lib/xbot/ui-settings.json`) and overrides
+`[navigation] map` on the next service start while that file still exists.
+
 Mapping is a separate pass from navigation: the robot only ever loads a saved
 map and the navigation reference never moves under a plan. For the calibrated
 robot path the service records a run, `xbot-map` turns that file into a map,
@@ -291,7 +301,12 @@ with the configured mode into a validated `map-<ms>.map` beside it using the
 production occupancy thresholds, and shows the session and saved paths, scan
 and cell counts, or the replay error. The same controls are exposed as
 authenticated `POST /api/mapping/start` and `POST /api/mapping/stop`; neither
-drives the navigator or control.
+drives the navigator or control. While idle, the card also switches mapping
+mode (`wheel`, `handheld`, `stationary`) and the square grid preset (12 m or
+24 m) through `POST /api/mapping/config`; the choice is remembered in
+`[ui] settings_file` and overrides `[mapping]` on the next start, while the
+directory and resolution remain deployment facts. A running session refuses
+mode or grid changes until it is stopped and saved.
 
 In `mode = "wheel"` the service takes the calibrated odometry pose at session
 start as the origin and feeds the current relative wheel+gyro pose to the scan
@@ -354,10 +369,12 @@ The same three policies are available live in `xbot-mission` behind
 `mission.toml [mapping]` for a session that cannot wait for a recording. The
 task integrates the newest revolution as it arrives, counts skipped scans and
 out-of-grid beams, and publishes a preview bitmap at most four times a second.
-Starting from the card records the walk in a dedicated `mapping-<ms>.jsonl`
-under `[mapping] directory`; stopping closes and flushes that file, replays it
-with the configured mapping mode into `map-<ms>.map` in the same directory,
-validates the encoded map and publishes the saved path and counts. The saved
+The live preview also runs while idle and after a session is stopped, so moving
+returns stay visible without recording. Starting from the card records the walk
+in a dedicated `mapping-<ms>.jsonl` under `[mapping] directory`; stopping closes
+and flushes that file, replays it with the configured mapping mode into
+`map-<ms>.map` in the same directory, validates the encoded map and publishes
+the saved path and counts. The saved
 map and the live preview both use the production occupancy thresholds on the
 mapping grid: three consistent hits turn a cell occupied, so one noisy return
 or a body crossing a beam cannot paint a thick trail around a wall. A cell
