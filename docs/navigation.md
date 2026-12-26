@@ -138,21 +138,45 @@ it and decides when the map must move.
 
 The map file is versioned and checksummed: magic, format version, the six
 configuration values, resolution, origin, width, height, the cells and an
-FNV-1a trailer. `encode` and `decode` are the only file I/O in the crate and the
-caller owns the file. A truncated, foreign, unknown-version, wrong-length or
-corrupted map is an error, never a plausible-looking map.
+FNV-1a trailer. Version 2 appends an optional odometry anchor flag and pose, the
+service odometry pose that was the map origin when a wheel mapping session
+started; version 1 files still decode with no anchor. `encode` and `decode` are
+the only file I/O in the crate and the caller owns the file. A truncated,
+foreign, unknown-version, wrong-length, non-finite anchor or corrupted map is an
+error, never a plausible-looking map.
 
 Localisation uses the saved map as the reference. `MapLocalizer::new` rasterises
 the occupied cells on the map's own grid once, at startup, and `localize` aligns
 each live revolution to that field from the odometry prior with the same matcher
 as §3. A map with no occupied cells is refused instead of being matched against
-an empty field.
+an empty field. `Navigator::observe_odometry` converts raw service odometry to
+the map frame through the anchor: `anchor.relative_to(odometry)` is
+`anchor⁻¹ ∘ odometry`, the motion since the mapping session origin. A version 2
+map saved by wheel mapping carries the session-start pose, which is exact only
+inside that odometry session; the mission service resets odometry to zero on
+restart, so a stored anchor from an earlier service run, a legacy v1 map or a
+map built in a bench mode can start far from the true pose.
+
+When the local match is missing or untrusted, `MapLocalizer::relocalize` searches
+the whole map and every heading for a replacement, rate-limited by
+`relocalize_period_ms` (1000 ms by default). The deterministic coarse sweep
+scores a 48-point subsample on a 0.5 m by 15° grid against the map distance
+field, refines the eight best candidates with the full scan, and accepts only a
+converged match inside the supervisor's RMS and inlier gates. A trusted local
+match on an anchorless map or an accepted global match records the effective
+anchor `B = O ∘ M⁻¹` (odometry pose `O`, matched map pose `M`), so later ticks
+start in the corrected frame; its source is reported as `none`, `stored`,
+`learned` or `relocalized`. A foreign scan still yields no pose instead of a
+confident wrong one.
 
 A map cell stands for its centre, so the reference cloud is quantised to half a
 cell and the localisation accuracy is bounded by the map resolution. On the
 synthetic room at 5 cm the test holds a scan taken 0.8 m and 0.2 rad away from
-the mapping pose within 1 cm and 0.5°. A finer map buys accuracy with memory,
-not with CPU: the field is built once and each match costs the same as §3.
+the mapping pose within 1 cm and 0.5°. The synthetic suite also covers an
+anchorless map with a far-away prior, a stored anchor conversion, an effective
+anchor learned from a trusted match, and a foreign-scan refusal. A finer map
+buys accuracy with memory, not with CPU: the field is built once and each match
+costs the same as §3.
 
 ## 5. Path planning
 
@@ -260,6 +284,15 @@ without a measured wheelbase logs why and leaves the manual path untouched.
 A missing or corrupt startup map is shown as a map error but does not stop the
 task or the manual path: the page can select a saved map at runtime.
 
+Each tick the task deskews the newest revolution with `gyro_yaw_rate_rad_s` and
+`points_from_ranges_deskewed` using the same `mount_yaw_deg` and `mirror`
+convention as the wheel mapper, then feeds it to `Navigator::observe_odometry`
+with the calibrated odometry pose. When the supervisor asks to drive, the task
+calls `MissionState::tick_navigation`; if the mission gate refuses because the
+page is unarmed, the lease expired, STOP is latched or the robot is asleep, the
+task replaces the guard label with an explicit `hold: ...` reason, writes zero
+wheels and does not increment `steps`. Holds keep failing closed.
+
 Navigation is possession, not a second authority. The page posts a goal in map
 metres with `POST /api/nav/goal` and keeps its ordinary tick alive with
 `nav: true`: that heartbeat refreshes the arm lease without writing axes, and
@@ -268,14 +301,23 @@ stick. A manual tick is refused with `NavigationActive` while a goal is
 engaged, `POST /api/nav/stop` releases the wheels again, and ARM loss, DISARM or
 STOP clears the goal on the server. Every hold is written as zero, so a lost
 scan, match or path cannot leave the last command on the wheels. Posting a goal
-does not arm the robot; ARM remains a separate operator action.
+does not arm the robot; ARM remains a separate operator action, and the page
+heartbeats only while it is visible, so hiding the tab drops the lease and the
+next navigation tick reports a hold until ARM is pressed again.
 
-The Navigation card draws the map the navigator loaded: `GET /api/nav/map`
-returns a downsampled bitmap (at most 300 pixels on the long side, one
-character per pixel) fetched once per map, and the pose and goal markers come
-from the ordinary snapshot, so a click is placed in the same frame the planner
-checks. Clicking the canvas fills the goal fields and posts the cell centre
-under the cursor; the text fields remain for an exact value.
+The Navigation card is a full-width map workspace: `GET /api/nav/map` returns a
+native-resolution bitmap (`MapView::build_full`, one pixel per saved map cell,
+so 5 cm cells keep every LiDAR return) fetched once per map. The canvas
+auto-fits the known cells and supports Fit, zoom in/out, wheel zoom and drag
+pan; zooming or panning only changes the viewport, never the map data. A click
+without a drag posts the nearest cell centre in the planner's own map frame and
+fills the exact-value goal fields; dragging pans instead. Planned
+`pathPoints` are drawn as a polyline with the matched pose/heading, the
+odometry prior ring and the goal cross, and the card shows match RMS,
+inliers/used, convergence and error, the prior pose, the anchor and its source,
+and the relocalization result and attempt count from the ordinary snapshot.
+The status note names each hold and states the workflow: set a goal with Go or a
+click, press ARM, and keep this tab visible for the `nav: true` heartbeat.
 
 The same card lists saved maps and switches them without a service restart.
 `GET /api/nav/maps` returns the `.map` files directly in `[mapping] directory`
@@ -309,8 +351,9 @@ directory and resolution remain deployment facts. A running session refuses
 mode or grid changes until it is stopped and saved.
 
 In `mode = "wheel"` the service takes the calibrated odometry pose at session
-start as the origin and feeds the current relative wheel+gyro pose to the scan
-matcher as its prior. A trusted match corrects the prior when it stays within
+start as the origin, stores that pose as the v2 odometry anchor on the saved
+map, and feeds the current relative wheel+gyro pose to the scan matcher as its
+prior. A trusted match corrects the prior when it stays within
 `PRIOR_MATCH_GATE_M = 0.5` m and `PRIOR_MATCH_GATE_RAD = π/6` of it; a weak or
 out-of-gate match falls back to the odometry pose instead of dropping the
 revolution, and only partial or too-sparse scans are skipped. Start fails with
@@ -332,8 +375,36 @@ end-of-revolution frame that stamps the scan using `mirror` and
 `mount_yaw_deg`, so a turning robot does not smear a wall across a revolution.
 The correction assumes a constant yaw rate over the revolution and has no
 per-point timestamps; the total rotation credited to one scan is capped at
-60°, and bench modes stay undeskewed. Tilt compensation is not done: the 2D
-plane remains the map, and the mount height/extrinsics are unmeasured.
+60°, and bench modes stay undeskewed.
+
+#### Tilt compensation and 3D mapping evaluation
+
+The Pico's BNO055 reports chassis pitch and roll at telemetry rate, and the
+`docs/tuning-log.md` record shows a gentle ~1.15 Hz standstill sway of several
+degrees, so a tilted scan plane is real. Tilt compensation and height-aware
+mapping are nevertheless deferred rather than approximated:
+
+- The LiDAR-to-base transform is unmeasured except for `mount_yaw_deg`; the
+  scan plane height, forward offset and lever arm are not recorded. Rotating a
+  range ring for pitch/roll and projecting it back to the floor needs the sensor
+  height and mount offset, so a compensation factor would be a guess.
+- Telemetry carries the latest fused pitch/roll sample, but scans have no
+  per-point timestamps and recordings do not store pitch/roll alongside each
+  revolution. At 10 Hz scans against a ~1 Hz sway with tens of °/s rates, a
+  single sample per revolution cannot deskew the revolution or even pin the
+  plane angle at bin time without an explicit sync record.
+- The saved format and planner are a 2D floor grid. A height-aware or 3D map
+  needs a new representation, per-cell elevation/uncertainty storage, memory
+  budget evidence for the Zero 2 W, and planner rules for overhead or
+  low-obstacle cells; none of those are implemented or validated.
+
+The current 2D plane remains the map. `docs/lidar.md` already caps the range at
+8 m below the sensor's 25 m and relies on the forward Pico ToF for low
+obstacles. Before implementing tilt compensation, measure the mount x/y/z and
+yaw, record synchronized pitch/roll with each revolution (or per-scan samples
+with timestamps), specify the projection convention, and add replay tests with
+tilted synthetic scans. A height-aware map should be a separate map format
+version and planner change, not an implicit change to the existing 2D maps.
 
 While a mapping session is active, the mission service also ramps manual stick
 commands through `robot.toml [mapping]`: `max_throttle`, `max_steer`,
@@ -531,6 +602,15 @@ a deliberate later change, not a tuning knob.
   without entering an occupied cell. No scan, a stale scan, a refused match, a
   goal outside the map and a cleared goal each hold with zero wheel speeds, and
   a refused goal is retried once per `replan_period_ms`, not once per tick.
+- The odometry-anchor path is covered separately: v2 anchors round-trip while
+  legacy v1 maps decode without one, a stored anchor converts a service
+  odometry pose into map metres, a far-away prior on an asymmetric synthetic
+  room recovers through global relocalization and learns the effective anchor,
+  a trusted local match learns an anchor from an anchorless map, and a scan
+  from a foreign room is refused instead of producing a confident wrong pose.
+  The native navigation map view keeps one pixel per 5 cm cell past the old
+  preview cap, and the mission task reports a refused setpoint as a hold with
+  zero wheels.
 - N3 evidence: a synthetic 6 m × 4 m room, 720 beams, 1 cm range noise. From a
   15 cm / 3.4° prior the tests require and get the pose within 2 cm and 1°; the
   result is typically sub-millimetre. The release example

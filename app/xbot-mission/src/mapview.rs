@@ -1,18 +1,18 @@
 //! Rasterised map for the dashboard.
 //!
-//! The page has to see where the walls are to post a goal worth driving to, but
-//! a 400 x 400 cell map at one character per cell is a payload the Zero 2 W
-//! should not repeat on every poll. The preview is built once, downsampled to at
-//! most [`MAX_PIXELS`] on the long side and fetched on demand; the pose and the
-//! goal keep coming from the ordinary snapshot, so the canvas can never disagree
-//! with the numbers beside it.
+//! The page has to see where the walls are to post a goal worth driving to, so
+//! the navigation map is rendered at the native occupancy cell resolution. The
+//! live bench preview is fetched repeatedly while mapping, so it keeps a cap
+//! on the long side. Both are built once per revision on demand; the pose and
+//! the goal keep coming from the ordinary snapshot, so the canvas can never
+//! disagree with the numbers beside it.
 
 use serde::Serialize;
 use xbot_nav_core::{CellState, OccupancyMap, Point};
 
-/// Longest side of the preview, in pixels. A 20 m room at 5 cm cells becomes
-/// 200 x 200 (about 40 kB of JSON); a small grid stays 1:1.
-const MAX_PIXELS: usize = 300;
+/// Longest side of the live preview, in pixels. The default 24 m grid at 5 cm
+/// cells is 480 x 480 and stays 1:1.
+const MAX_PIXELS: usize = 480;
 
 /// A saved map rendered at one character per pixel.
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -37,6 +37,12 @@ impl MapView {
         let spec = map.spec();
         let longest = spec.width().max(spec.height());
         Self::scaled(map, longest.div_ceil(MAX_PIXELS).max(1))
+    }
+
+    /// Native resolution, one pixel per occupancy cell. Used for saved
+    /// navigation maps where a 1:1 view preserves every LiDAR return.
+    pub fn build_full(map: &OccupancyMap) -> Self {
+        Self::scaled(map, 1)
     }
 
     /// A pixel takes the strongest evidence under it: one occupied cell makes
@@ -210,6 +216,13 @@ mod tests {
         // Pixel 9 covers cells 18 and 19: one is crossed free, one is hit.
         assert_eq!(pixel(&view, 9, 0), '2');
         assert_eq!(pixel(&view, 8, 0), '1');
+    }
+
+    #[test]
+    fn a_saved_navigation_map_keeps_native_cells_past_the_preview_cap() {
+        let map = map(600, 480, 0.05);
+        let view = MapView::build_full(&map);
+        assert_eq!((view.width, view.height, view.scale), (600, 480, 1));
     }
 
     #[test]

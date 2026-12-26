@@ -173,12 +173,18 @@ const ui = {
   navStop: el("nav-stop"),
   navNote: el("nav-note"),
   navCanvas: el("nav-canvas"),
-  navMapFrame: el("nav-map-frame"),
   navMapNote: el("nav-map-note"),
   navMapSelect: el("nav-map-select"),
   navMapRefresh: el("nav-map-refresh"),
   navMapLoad: el("nav-map-load"),
   navMapSelectStatus: el("nav-map-select-status"),
+  navMatch: el("nav-match"),
+  navPrior: el("nav-prior"),
+  navAnchor: el("nav-anchor"),
+  navReloc: el("nav-reloc"),
+  navFit: el("nav-fit"),
+  navZoomOut: el("nav-zoom-out"),
+  navZoomIn: el("nav-zoom-in"),
   mappingState: el("mapping-state"),
   mappingMode: el("mapping-mode"),
   mappingModeSelect: el("mapping-mode-select"),
@@ -452,6 +458,10 @@ let navMapFilesRetryAt = 0;
 let navMapSelection = "";
 let navMapSwitchBusy = false;
 let navMapSwitchError = "";
+let navViewport = null;
+let navDrag = null;
+let navBounds = null;
+let navSuppressClickAt = 0;
 let mappingConfigBusy = false;
 let mappingConfigError = "";
 let mappingConfigDirty = false;
@@ -1899,12 +1909,51 @@ function renderLidar(lidar) {
     `${lidar.bins} bins, ${lidar.points} points, stale after ${lidar.staleMs} ms.`;
 }
 
+function navPoseText(x, y, yaw) {
+  if (x == null || y == null) return "--";
+  return yaw == null
+    ? `${x.toFixed(2)}, ${y.toFixed(2)}`
+    : `${x.toFixed(2)}, ${y.toFixed(2)} @ ${yaw.toFixed(0)}°`;
+}
+
+function updateNavDiagnostics(nav) {
+  let matchText = "--";
+  if (nav.matchRmsM != null && Number.isFinite(nav.matchRmsM)) {
+    const inliers =
+      nav.matchInliers != null ? `${nav.matchInliers}/${nav.matchUsed ?? "?"}` : "";
+    matchText = `${nav.matchRmsM.toFixed(3)} m${inliers ? ` · ${inliers}` : ""}`;
+    if (nav.matchConverged === false) matchText = `not converged · ${matchText}`;
+  } else if (nav.matchError) {
+    matchText = nav.matchError;
+  }
+  ui.navMatch.textContent = matchText;
+  ui.navMatch.title = [
+    nav.matchError,
+    nav.matchConverged === true ? "converged" : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  ui.navPrior.textContent = navPoseText(nav.priorXM, nav.priorYM, nav.priorYawDeg);
+  ui.navPrior.title = "Odometry prior in the map frame after applying the anchor";
+  ui.navAnchor.textContent =
+    nav.anchorXM == null
+      ? `none (${nav.anchorSource || "none"})`
+      : `${navPoseText(nav.anchorXM, nav.anchorYM, nav.anchorYawDeg)} · ${nav.anchorSource || "unknown"}`;
+  ui.navAnchor.title = `Odometry pose at the map origin; source: ${nav.anchorSource || "none"}`;
+  ui.navReloc.textContent = `${nav.relocalized ? "used" : "no"} · ${nav.relocalizeAttempts ?? 0}`;
+  ui.navReloc.title = "Global relocalization result and attempt count";
+}
+
 function renderNavigation(nav) {
   navEngaged = !!(nav && nav.engaged);
   if (!nav) {
     ui.navState.textContent = "--";
     ui.navState.className = "badge";
     ui.navNote.textContent = "No navigation block in this snapshot.";
+    for (const field of [ui.navMatch, ui.navPrior, ui.navAnchor, ui.navReloc]) {
+      field.textContent = "--";
+      field.title = "";
+    }
     updateNavMapPicker(null);
     return;
   }
@@ -1913,10 +1962,7 @@ function renderNavigation(nav) {
   ui.navMap.title = nav.map || "";
   ui.navSteps.textContent = String(nav.steps);
   ui.navHolds.textContent = String(nav.holds);
-  ui.navPose.textContent =
-    nav.xM == null
-      ? "--"
-      : `${nav.xM.toFixed(2)}, ${nav.yM.toFixed(2)} @ ${nav.yawDeg.toFixed(0)}°`;
+  ui.navPose.textContent = navPoseText(nav.xM, nav.yM, nav.yawDeg);
   ui.navGoal.textContent =
     nav.goalXM == null
       ? "--"
@@ -1930,6 +1976,7 @@ function renderNavigation(nav) {
     nav.scanStampMs == null
       ? "none"
       : `${Math.max(0, snapshot.nowMs - nav.scanStampMs)} ms`;
+  updateNavDiagnostics(nav);
 
   if (!nav.enabled) {
     ui.navState.textContent = "OFF";
@@ -1941,38 +1988,78 @@ function renderNavigation(nav) {
     return;
   }
 
-  const driving = nav.state === "driving";
-  const arrived = nav.state === "arrived";
-  ui.navState.textContent = !nav.engaged
-    ? "READY"
-    : driving
-      ? "DRIVING"
-      : arrived
-        ? "ARRIVED"
-        : (nav.state || "WAITING").toUpperCase();
+  const state = nav.state || "waiting";
+  const driving = state === "driving";
+  const arrived = state === "arrived";
+  const holding = state.startsWith("hold:");
+  let badge = state.toUpperCase();
+  if (!nav.engaged) badge = "READY";
+  else if (driving) badge = "DRIVING";
+  else if (arrived) badge = "ARRIVED";
+  else if (holding) badge = "HOLD";
+  else if (state.startsWith("map error")) badge = "MAP ERROR";
+  else if (state.startsWith("odometry uncalibrated")) badge = "NO ODOM";
+  ui.navState.textContent = badge;
   // The badge is one line; the full reason stays in the tooltip and the note.
-  ui.navState.title = nav.state || "";
+  ui.navState.title = state;
   ui.navState.className =
     "badge" + (driving ? " on" : nav.engaged ? " warn-text" : "");
 
   const notes = [];
   if (nav.planError) notes.push(`plan refused: ${nav.planError}`);
-  if (nav.engaged && nav.xM == null) {
+  if (!nav.engaged) {
+    if (
+      state.startsWith("map error") ||
+      state.startsWith("no navigation map") ||
+      state.includes("uncalibrated")
+    ) {
+      notes.push(state);
+    } else {
+      notes.push(
+        "Click the map or type map metres and press Go, then press ARM; keep this tab visible so the heartbeat keeps the arm lease alive.",
+      );
+    }
+  } else if (driving) {
     notes.push(
-      "no pose yet: odometry must be calibrated before the navigator can drive",
+      "driving: engaged goal, ARM lease and visible-tab heartbeat are all active; STOP always wins",
     );
-  }
-  if (notes.length === 0) {
+  } else if (arrived) {
+    notes.push("arrived inside the arrival radius; wheels held at zero");
+  } else if (holding) {
+    notes.push(state);
     notes.push(
-      nav.engaged
-        ? `${nav.state || "waiting"}; the page keeps the arm lease alive, STOP always wins`
-        : "Post a goal in map metres, then ARM so the navigator can drive.",
+      "check ARM, STOP released and this tab visible; any hold writes zero wheels",
+    );
+  } else if (state === "no pose" || state === "weak pose") {
+    if (nav.matchError) {
+      notes.push(`localisation failed (${state}): ${nav.matchError}`);
+    } else if (nav.priorXM == null) {
+      notes.push("no pose yet: waiting for odometry calibration and a scan");
+    } else {
+      notes.push(
+        `${state} against the saved map; global relocalization runs while odometry drifts`,
+      );
+    }
+    notes.push("needs ARM and a visible tab for the heartbeat to keep the lease alive");
+  } else if (state === "no scan" || state === "stale scan") {
+    notes.push(`hold: ${state}; check the LiDAR card`);
+    notes.push("needs ARM and a visible tab for the heartbeat to keep the lease alive");
+  } else if (state === "no path") {
+    if (!nav.planError) notes.push("hold: no path yet");
+    notes.push("needs ARM and a visible tab for the heartbeat to keep the lease alive");
+  } else if (state.startsWith("map error") || state.startsWith("no navigation map")) {
+    notes.push(state);
+  } else {
+    notes.push(state);
+    notes.push(
+      "needs engaged goal, ARM pressed and this tab visible; any hold writes zero wheels",
     );
   }
   ui.navNote.textContent = notes.join(" · ");
   updateNavMapPicker(nav);
   ensureNavMap(nav);
   drawNavMap(nav);
+  updateNavMapNote(nav);
 }
 
 function updateNavMapPicker(nav) {
@@ -2091,7 +2178,7 @@ async function switchNavMap() {
     navMap = null;
     navBitmap = null;
     navMapRetryAt = 0;
-    ui.navMapFrame.style.removeProperty("aspect-ratio");
+    resetNavViewport();
     if (snapshot) snapshot.navigation = data;
     if (snapshot) {
       renderNavigation(data);
@@ -2120,9 +2207,12 @@ async function ensureNavMap(nav) {
     navMap = view;
     navBitmap = drawMapBitmap(view);
     navMapKey = nav.map;
-    ui.navMapFrame.style.aspectRatio = `${view.width} / ${view.height}`;
-    ui.navMapNote.textContent =
-      "Click the map to post a goal in the same frame the planner uses.";
+    resetNavViewport();
+    navBounds = navKnownBounds(view);
+    if (snapshot && snapshot.navigation) {
+      updateNavMapNote(snapshot.navigation);
+      drawNavMap(snapshot.navigation);
+    }
   } catch (error) {
     if (error.message === "unauthorized") return;
     navMap = null;
@@ -2166,8 +2256,142 @@ function drawMapBitmap(view) {
   return canvas;
 }
 
-function navPixel(metres) {
-  return navMap.resolutionM * navMap.scale * metres;
+function navPixelMetres(view = navMap) {
+  return view.resolutionM * view.scale;
+}
+
+// Extent of known cells (free or occupied), or the whole grid when nothing is
+// mapped yet. Unknown grid padding should not shrink the saved map to a speck.
+function navKnownBounds(view = navMap) {
+  const pm = navPixelMetres(view);
+  let minColumn = view.width;
+  let maxColumn = -1;
+  let minRow = view.height;
+  let maxRow = -1;
+  for (let row = 0; row < view.height; row += 1) {
+    const base = row * view.width;
+    for (let column = 0; column < view.width; column += 1) {
+      if (view.pixels.charCodeAt(base + column) === 48) continue;
+      if (column < minColumn) minColumn = column;
+      if (column > maxColumn) maxColumn = column;
+      if (row < minRow) minRow = row;
+      if (row > maxRow) maxRow = row;
+    }
+  }
+  if (maxColumn < minColumn || maxRow < minRow) {
+    return {
+      minX: view.originXM,
+      maxX: view.originXM + view.width * pm,
+      minY: view.originYM,
+      maxY: view.originYM + view.height * pm,
+    };
+  }
+  return {
+    minX: view.originXM + minColumn * pm,
+    maxX: view.originXM + (maxColumn + 1) * pm,
+    minY: view.originYM + minRow * pm,
+    maxY: view.originYM + (maxRow + 1) * pm,
+  };
+}
+
+const NAV_MIN_SPAN_M = 0.4;
+const NAV_FIT_PADDING = 1.15;
+
+function navMaxSpan(view = navMap) {
+  const pm = navPixelMetres(view);
+  return Math.max(view.width * pm, view.height * pm) * 1.5;
+}
+
+function navCanvasAspect(view = navMap) {
+  const rect = ui.navCanvas.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) return rect.width / rect.height;
+  return view.width / view.height;
+}
+
+function fitNavView() {
+  if (!navMap) return;
+  if (!navBounds) navBounds = navKnownBounds();
+  const bounds = navBounds;
+  const aspect = navCanvasAspect();
+  const widthM = bounds.maxX - bounds.minX;
+  const heightM = bounds.maxY - bounds.minY;
+  let spanY = Math.max(heightM, widthM / aspect) * NAV_FIT_PADDING;
+  spanY = clamp(spanY, NAV_MIN_SPAN_M, navMaxSpan());
+  // The viewport stores one span so the map stays square at any canvas aspect.
+  navViewport = {
+    centerX: (bounds.minX + bounds.maxX) / 2,
+    centerY: (bounds.minY + bounds.maxY) / 2,
+    spanY,
+    manual: false,
+  };
+}
+
+function resetNavViewport() {
+  navViewport = null;
+  navDrag = null;
+  navBounds = null;
+  navSuppressClickAt = 0;
+  ui.navCanvas.classList.remove("dragging");
+}
+
+function navScreenToWorld(clientX, clientY) {
+  const rect = ui.navCanvas.getBoundingClientRect();
+  if (!(rect.width > 0) || !(rect.height > 0) || !navViewport) return null;
+  const aspect = rect.width / rect.height;
+  const fx = clamp((clientX - rect.left) / rect.width, 0, 1);
+  const fy = clamp((clientY - rect.top) / rect.height, 0, 1);
+  const spanX = navViewport.spanY * aspect;
+  return {
+    x: navViewport.centerX + (fx - 0.5) * spanX,
+    y: navViewport.centerY + (0.5 - fy) * navViewport.spanY,
+    fx,
+    fy,
+  };
+}
+
+function redrawNavMap() {
+  if (snapshot && snapshot.navigation) {
+    drawNavMap(snapshot.navigation);
+    updateNavMapNote(snapshot.navigation);
+  }
+}
+
+function zoomNavAt(factor, clientX, clientY) {
+  if (!navMap) return;
+  if (!navViewport) fitNavView();
+  if (!navViewport) return;
+  const rect = ui.navCanvas.getBoundingClientRect();
+  if (!(rect.width > 0) || !(rect.height > 0)) return;
+  const aspect = rect.width / rect.height;
+  const spanY = clamp(navViewport.spanY * factor, NAV_MIN_SPAN_M, navMaxSpan());
+  const spanX = spanY * aspect;
+  let centerX = navViewport.centerX;
+  let centerY = navViewport.centerY;
+  if (Number.isFinite(clientX) && Number.isFinite(clientY)) {
+    const world = navScreenToWorld(clientX, clientY);
+    if (world) {
+      centerX = world.x - (world.fx - 0.5) * spanX;
+      centerY = world.y - (0.5 - world.fy) * spanY;
+    }
+  }
+  navViewport = { centerX, centerY, spanY, manual: true };
+  redrawNavMap();
+}
+
+function zoomNavCenter(factor) {
+  if (!navMap || !navViewport) return;
+  const rect = ui.navCanvas.getBoundingClientRect();
+  zoomNavAt(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
+}
+
+function updateNavMapNote(nav) {
+  if (!navMap) return;
+  const cellCm = Math.round(navPixelMetres() * 100);
+  const name = nav && nav.map ? nav.map.split("/").pop() : "map";
+  const span = navViewport ? ` · view ${navViewport.spanY.toFixed(1)} m tall` : "";
+  ui.navMapNote.textContent =
+    `${name}: ${navMap.width}×${navMap.height} at ${cellCm} cm/cell${span} · ` +
+    "green path, orange goal/prior, blue robot · drag pan, wheel zoom, click goal";
 }
 
 function drawNavMap(nav) {
@@ -2176,13 +2400,63 @@ function drawNavMap(nav) {
   const { ctx, width, height } = frame;
   ctx.clearRect(0, 0, width, height);
   if (!navMap || !navBitmap) return;
+  if (!navViewport || !navViewport.manual) fitNavView();
+  if (!navViewport) return;
 
+  const spanY = navViewport.spanY;
+  const spanX = spanY * (width / height);
+  const minX = navViewport.centerX - spanX / 2;
+  const minY = navViewport.centerY - spanY / 2;
+  const toX = (x) => ((x - minX) / spanX) * width;
+  const toY = (y) => height - ((y - minY) / spanY) * height;
+
+  const pixelMetres = navPixelMetres();
+  const left = toX(navMap.originXM);
+  const right = toX(navMap.originXM + navMap.width * pixelMetres);
+  const top = toY(navMap.originYM + navMap.height * pixelMetres);
+  const bottom = toY(navMap.originYM);
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(navBitmap, 0, 0, width, height);
-  const pixelX = width / navMap.width;
-  const pixelY = height / navMap.height;
-  const toX = (x) => ((x - navMap.originXM) / navPixel(1)) * pixelX;
-  const toY = (y) => height - ((y - navMap.originYM) / navPixel(1)) * pixelY;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, width, height);
+  ctx.clip();
+  ctx.drawImage(
+    navBitmap,
+    0,
+    0,
+    navMap.width,
+    navMap.height,
+    left,
+    top,
+    right - left,
+    bottom - top,
+  );
+
+  const path = nav && Array.isArray(nav.pathPoints) ? nav.pathPoints : [];
+  if (path.length >= 2) {
+    ctx.strokeStyle = "#34d399";
+    ctx.lineWidth = 2;
+    ctx.lineJoin = "round";
+    ctx.lineCap = "round";
+    ctx.beginPath();
+    path.forEach((point, index) => {
+      const px = toX(point[0]);
+      const py = toY(point[1]);
+      if (index === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+  }
+
+  if (nav && nav.priorXM != null && nav.priorYM != null) {
+    const qx = toX(nav.priorXM);
+    const qy = toY(nav.priorYM);
+    ctx.strokeStyle = "rgba(255, 176, 32, 0.65)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(qx, qy, 5, 0, Math.PI * 2);
+    ctx.stroke();
+  }
 
   if (nav && nav.goalXM != null) {
     const gx = toX(nav.goalXM);
@@ -2190,10 +2464,10 @@ function drawNavMap(nav) {
     ctx.strokeStyle = "#ffb020";
     ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.moveTo(gx - 6, gy);
-    ctx.lineTo(gx + 6, gy);
-    ctx.moveTo(gx, gy - 6);
-    ctx.lineTo(gx, gy + 6);
+    ctx.moveTo(gx - 7, gy);
+    ctx.lineTo(gx + 7, gy);
+    ctx.moveTo(gx, gy - 7);
+    ctx.lineTo(gx, gy + 7);
     ctx.stroke();
   }
 
@@ -2210,22 +2484,28 @@ function drawNavMap(nav) {
     ctx.lineWidth = 2;
     ctx.beginPath();
     ctx.moveTo(px, py);
-    ctx.lineTo(px + Math.cos(heading) * 12, py + Math.sin(heading) * 12);
+    ctx.lineTo(px + Math.cos(heading) * 13, py + Math.sin(heading) * 13);
     ctx.stroke();
   }
+  ctx.restore();
 }
 
 function navCanvasGoal(event) {
-  if (!navMap) return;
-  const rect = ui.navCanvas.getBoundingClientRect();
-  if (!(rect.width > 0) || !(rect.height > 0)) return;
-  const fx = (event.clientX - rect.left) / rect.width;
-  const fy = (event.clientY - rect.top) / rect.height;
-  if (fx < 0 || fx > 1 || fy < 0 || fy > 1) return;
+  if (performance.now() - navSuppressClickAt < 400) {
+    navSuppressClickAt = 0;
+    return;
+  }
+  if (!navMap || !navViewport) return;
+  const world = navScreenToWorld(event.clientX, event.clientY);
+  if (!world) return;
   // The click lands on the nearest cell centre, so the posted goal is inside
   // the cell the operator pointed at rather than on a pixel boundary.
-  const x = navMap.originXM + (fx * navMap.width + 0.5) * navPixel(1);
-  const y = navMap.originYM + ((1 - fy) * navMap.height + 0.5) * navPixel(1);
+  const pixelMetres = navPixelMetres();
+  const column = Math.floor((world.x - navMap.originXM) / pixelMetres);
+  const row = Math.floor((world.y - navMap.originYM) / pixelMetres);
+  if (column < 0 || column >= navMap.width || row < 0 || row >= navMap.height) return;
+  const x = navMap.originXM + (column + 0.5) * pixelMetres;
+  const y = navMap.originYM + (row + 0.5) * pixelMetres;
   ui.navX.value = x.toFixed(2);
   ui.navY.value = y.toFixed(2);
   sendGoal();
@@ -5608,6 +5888,74 @@ function bindEvents() {
   });
   ui.navMapRefresh.addEventListener("click", () => refreshNavMapFiles(true));
   ui.navMapLoad.addEventListener("click", switchNavMap);
+  ui.navFit.addEventListener("click", () => {
+    if (!navMap) return;
+    navViewport = null;
+    fitNavView();
+    redrawNavMap();
+  });
+  ui.navZoomIn.addEventListener("click", () => zoomNavCenter(0.8));
+  ui.navZoomOut.addEventListener("click", () => zoomNavCenter(1.25));
+  const navCanvas = ui.navCanvas;
+  navCanvas.addEventListener("contextmenu", (event) => event.preventDefault());
+  navCanvas.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button !== 0) return;
+    if (!navMap) return;
+    if (!navViewport) fitNavView();
+    if (!navViewport) return;
+    navCanvas.setPointerCapture(event.pointerId);
+    navDrag = {
+      pointer: event.pointerId,
+      x: event.clientX,
+      y: event.clientY,
+      centerX: navViewport.centerX,
+      centerY: navViewport.centerY,
+      moved: false,
+    };
+  });
+  navCanvas.addEventListener("pointermove", (event) => {
+    if (!navDrag || navDrag.pointer !== event.pointerId) return;
+    const rect = navCanvas.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return;
+    const dx = event.clientX - navDrag.x;
+    const dy = event.clientY - navDrag.y;
+    if (!navDrag.moved && Math.hypot(dx, dy) < 4) return;
+    if (!navDrag.moved) {
+      navDrag.moved = true;
+      navCanvas.classList.add("dragging");
+    }
+    event.preventDefault();
+    navViewport = {
+      ...navViewport,
+      centerX: navDrag.centerX - (dx / rect.height) * navViewport.spanY,
+      centerY: navDrag.centerY + (dy / rect.height) * navViewport.spanY,
+      manual: true,
+    };
+    redrawNavMap();
+  });
+  const releaseNavDrag = (event, suppressClick) => {
+    if (!navDrag || navDrag.pointer !== event.pointerId) return;
+    const moved = navDrag.moved;
+    navDrag = null;
+    navCanvas.classList.remove("dragging");
+    if (moved && suppressClick) navSuppressClickAt = performance.now();
+  };
+  navCanvas.addEventListener("pointerup", (event) => releaseNavDrag(event, true));
+  navCanvas.addEventListener("pointercancel", (event) => releaseNavDrag(event, false));
+  navCanvas.addEventListener("lostpointercapture", () => {
+    navDrag = null;
+    navCanvas.classList.remove("dragging");
+  });
+  navCanvas.addEventListener(
+    "wheel",
+    (event) => {
+      if (!navMap || !navViewport) return;
+      event.preventDefault();
+      const factor = Math.exp(event.deltaY * 0.0015);
+      zoomNavAt(factor, event.clientX, event.clientY);
+    },
+    { passive: false },
+  );
   ui.mappingConfigApply.addEventListener("click", applyMappingConfig);
   ui.mappingModeSelect.addEventListener("change", () => {
     mappingConfigError = "";

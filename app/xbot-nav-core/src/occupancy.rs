@@ -18,7 +18,11 @@ use crate::geometry::{Point, Pose};
 use crate::grid::{GridError, GridSpec, SegmentWalk};
 
 const MAGIC: [u8; 8] = *b"XBOTMAP\0";
-const FORMAT_VERSION: u16 = 1;
+/// Format version 1 stores geometry and cells. Version 2 appends an optional
+/// odometry anchor: the service odometry pose that was the map origin when the
+/// map was recorded. Legacy v1 files still decode with no anchor.
+const FORMAT_VERSION: u16 = 2;
+const LEGACY_VERSION: u16 = 1;
 const CONFIG_FIELDS: usize = 6;
 const TRAILER_LEN: usize = 8;
 
@@ -27,6 +31,9 @@ const RESOLUTION_AT: usize = CONFIG_AT + 4 * CONFIG_FIELDS;
 const ORIGIN_AT: usize = RESOLUTION_AT + 8;
 const SIZE_AT: usize = ORIGIN_AT + 16;
 const HEADER_LEN: usize = SIZE_AT + 8;
+const ANCHOR_FLAG_AT: usize = HEADER_LEN;
+const ANCHOR_POSE_AT: usize = ANCHOR_FLAG_AT + 1;
+const HEADER_V2_LEN: usize = ANCHOR_POSE_AT + 24;
 
 /// Log-odds units per stored cell value.
 const LOG_ODDS_SCALE: f32 = 100.0;
@@ -112,6 +119,8 @@ pub enum MapError {
     Version(u16),
     /// The byte length does not match the header.
     Length,
+    /// The stored odometry anchor flag or pose is unusable.
+    Anchor,
     /// The bytes were altered after they were written.
     Checksum,
 }
@@ -126,6 +135,7 @@ impl core::fmt::Display for MapError {
             MapError::Magic => formatter.write_str("not an occupancy map"),
             MapError::Version(version) => write!(formatter, "unsupported map version {version}"),
             MapError::Length => formatter.write_str("map length does not match its header"),
+            MapError::Anchor => formatter.write_str("map odometry anchor is not usable"),
             MapError::Checksum => formatter.write_str("map checksum does not match"),
         }
     }
@@ -193,6 +203,10 @@ pub struct OccupancyMap {
     cells: Vec<i16>,
     min_scaled: i32,
     max_scaled: i32,
+    /// Service odometry pose at map origin, when the map was recorded from
+    /// wheel odometry. `None` means the map frame has no stored odometry link
+    /// (legacy v1 files and bench modes).
+    anchor: Option<Pose>,
 }
 
 impl OccupancyMap {
@@ -205,6 +219,7 @@ impl OccupancyMap {
             cells: vec![0; spec.width() * spec.height()],
             min_scaled: (config.min_log_odds * LOG_ODDS_SCALE).round() as i32,
             max_scaled: (config.max_log_odds * LOG_ODDS_SCALE).round() as i32,
+            anchor: None,
         })
     }
 
@@ -214,6 +229,24 @@ impl OccupancyMap {
 
     pub fn config(&self) -> MapConfig {
         self.config
+    }
+
+    /// Odometry pose that was the map origin, when the map carries one.
+    pub fn anchor(&self) -> Option<Pose> {
+        self.anchor
+    }
+
+    /// Records the odometry anchor an encoder writes into a v2 map.
+    pub fn set_anchor(&mut self, anchor: Pose) -> Result<(), MapError> {
+        if !anchor.is_finite() {
+            return Err(MapError::Pose);
+        }
+        self.anchor = Some(anchor);
+        Ok(())
+    }
+
+    pub fn clear_anchor(&mut self) {
+        self.anchor = None;
     }
 
     /// Log odds of the cell that contains `point`, or `None` outside the grid.
@@ -372,10 +405,11 @@ impl OccupancyMap {
     ///
     /// Layout, little-endian: 8-byte magic, `u16` version, six `f32` config
     /// values, `f64` resolution, two `f64` origin coordinates, `u32` width,
-    /// `u32` height, `width * height` `i16` cells, then an FNV-1a `u64`
-    /// checksum of everything before it.
+    /// `u32` height, then for version 2 an odometry anchor flag byte and three
+    /// `f64` pose values, then `width * height` `i16` cells, then an FNV-1a
+    /// `u64` checksum of everything before it. Version 1 stops after height.
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(HEADER_LEN + self.cells.len() * 2 + TRAILER_LEN);
+        let mut bytes = Vec::with_capacity(HEADER_V2_LEN + self.cells.len() * 2 + TRAILER_LEN);
         bytes.extend_from_slice(&MAGIC);
         bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         for value in [
@@ -393,6 +427,19 @@ impl OccupancyMap {
         bytes.extend_from_slice(&self.spec.origin().y_m.to_le_bytes());
         bytes.extend_from_slice(&(self.spec.width() as u32).to_le_bytes());
         bytes.extend_from_slice(&(self.spec.height() as u32).to_le_bytes());
+        match self.anchor {
+            Some(anchor) => {
+                bytes.push(1);
+                bytes.extend_from_slice(&anchor.x_m.to_le_bytes());
+                bytes.extend_from_slice(&anchor.y_m.to_le_bytes());
+                bytes.extend_from_slice(&anchor.yaw_rad.to_le_bytes());
+            }
+            None => {
+                bytes.push(0);
+                bytes.extend_from_slice(&[0_u8; 24]);
+            }
+        }
+        debug_assert_eq!(bytes.len(), HEADER_V2_LEN);
         for cell in &self.cells {
             bytes.extend_from_slice(&cell.to_le_bytes());
         }
@@ -401,7 +448,8 @@ impl OccupancyMap {
         bytes
     }
 
-    /// Parses bytes written by [`OccupancyMap::encode`].
+    /// Parses bytes written by [`OccupancyMap::encode`]. Version 1 files decode
+    /// with no anchor; a version 2 anchor must carry a finite pose.
     ///
     /// Truncation, a foreign file, an unknown version, a length that disagrees
     /// with the header and a checksum mismatch are all errors: a damaged map
@@ -414,9 +462,17 @@ impl OccupancyMap {
             return Err(MapError::Magic);
         }
         let version = u16::from_le_bytes(bytes[8..10].try_into().expect("two bytes"));
-        if version != FORMAT_VERSION {
+        if version != FORMAT_VERSION && version != LEGACY_VERSION {
             return Err(MapError::Version(version));
         }
+        let header_len = if version == LEGACY_VERSION {
+            HEADER_LEN
+        } else {
+            if bytes.len() < HEADER_V2_LEN + TRAILER_LEN {
+                return Err(MapError::Length);
+            }
+            HEADER_V2_LEN
+        };
 
         let mut config_values = [0.0_f32; CONFIG_FIELDS];
         for (slot, value) in config_values.iter_mut().enumerate() {
@@ -456,7 +512,7 @@ impl OccupancyMap {
 
         let spec = GridSpec::new(Point::new(origin_x, origin_y), resolution, width, height)?;
         let cells = spec.width() * spec.height();
-        let expected = HEADER_LEN + cells * 2 + TRAILER_LEN;
+        let expected = header_len + cells * 2 + TRAILER_LEN;
         if bytes.len() != expected {
             return Err(MapError::Length);
         }
@@ -466,7 +522,30 @@ impl OccupancyMap {
             return Err(MapError::Checksum);
         }
 
-        let stored: Vec<i16> = body[HEADER_LEN..]
+        let anchor = if version == LEGACY_VERSION {
+            None
+        } else {
+            match body[ANCHOR_FLAG_AT] {
+                0 => None,
+                1 => {
+                    let read = |at: usize| {
+                        f64::from_le_bytes(body[at..at + 8].try_into().expect("eight bytes"))
+                    };
+                    let pose = Pose {
+                        x_m: read(ANCHOR_POSE_AT),
+                        y_m: read(ANCHOR_POSE_AT + 8),
+                        yaw_rad: read(ANCHOR_POSE_AT + 16),
+                    };
+                    if !pose.is_finite() {
+                        return Err(MapError::Anchor);
+                    }
+                    Some(pose)
+                }
+                _ => return Err(MapError::Anchor),
+            }
+        };
+
+        let stored: Vec<i16> = body[header_len..]
             .as_chunks::<2>()
             .0
             .iter()
@@ -474,6 +553,7 @@ impl OccupancyMap {
             .collect();
         let mut map = Self::new(spec, config)?;
         map.cells = stored;
+        map.anchor = anchor;
         Ok(map)
     }
 }
@@ -722,9 +802,81 @@ mod tests {
 
         let bytes = map.encode();
         assert_eq!(&bytes[..8], &MAGIC);
+        assert_eq!(u16::from_le_bytes([bytes[8], bytes[9]]), FORMAT_VERSION);
         let decoded = OccupancyMap::decode(&bytes).expect("decode");
         assert_eq!(decoded, map);
         assert_eq!(decoded.encode(), bytes);
+        assert_eq!(decoded.anchor(), None);
+    }
+
+    #[test]
+    fn an_odometry_anchor_round_trips() {
+        let anchor = Pose {
+            x_m: 1.2,
+            y_m: -0.4,
+            yaw_rad: 0.7,
+        };
+        let mut map = OccupancyMap::new(spec(), MapConfig::default()).expect("map");
+        map.set_anchor(anchor).expect("anchor");
+
+        let bytes = map.encode();
+        let decoded = OccupancyMap::decode(&bytes).expect("decode");
+        assert_eq!(decoded.anchor(), Some(anchor));
+        assert_eq!(decoded, map);
+        assert_eq!(decoded.encode(), bytes);
+
+        map.clear_anchor();
+        let decoded = OccupancyMap::decode(&map.encode()).expect("decode");
+        assert_eq!(decoded.anchor(), None);
+        assert_eq!(
+            map.set_anchor(Pose {
+                x_m: f64::NAN,
+                y_m: 0.0,
+                yaw_rad: 0.0,
+            }),
+            Err(MapError::Pose)
+        );
+    }
+
+    fn v1_bytes(map: &OccupancyMap) -> Vec<u8> {
+        let mut body = Vec::new();
+        body.extend_from_slice(&MAGIC);
+        body.extend_from_slice(&LEGACY_VERSION.to_le_bytes());
+        for value in [
+            map.config.occupied_log_odds,
+            map.config.free_log_odds,
+            map.config.min_log_odds,
+            map.config.max_log_odds,
+            map.config.occupied_threshold,
+            map.config.free_threshold,
+        ] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        body.extend_from_slice(&map.spec.resolution_m().to_le_bytes());
+        body.extend_from_slice(&map.spec.origin().x_m.to_le_bytes());
+        body.extend_from_slice(&map.spec.origin().y_m.to_le_bytes());
+        body.extend_from_slice(&(map.spec.width() as u32).to_le_bytes());
+        body.extend_from_slice(&(map.spec.height() as u32).to_le_bytes());
+        for cell in &map.cells {
+            body.extend_from_slice(&cell.to_le_bytes());
+        }
+        let sum = checksum(&body);
+        body.extend_from_slice(&sum.to_le_bytes());
+        body
+    }
+
+    #[test]
+    fn a_version_one_map_still_decodes_without_an_anchor() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        map.integrate(Pose::ZERO, &[Point::new(1.0, 0.0)])
+            .expect("integrate");
+        let legacy = v1_bytes(&map);
+
+        let decoded = OccupancyMap::decode(&legacy).expect("decode v1");
+        assert_eq!(decoded.anchor(), None);
+        assert_eq!(decoded.cells, map.cells);
+        assert_eq!(decoded.config(), map.config());
+        assert_eq!(decoded.spec(), map.spec());
     }
 
     #[test]
@@ -760,8 +912,31 @@ mod tests {
         assert_eq!(OccupancyMap::decode(&foreign), Err(MapError::Magic));
 
         let mut future = bytes.clone();
-        future[8] = 2;
-        assert_eq!(OccupancyMap::decode(&future), Err(MapError::Version(2)));
+        future[8] = 3;
+        assert_eq!(OccupancyMap::decode(&future), Err(MapError::Version(3)));
+
+        // A v2 anchor with an invalid flag or non-finite pose is refused.
+        let mut map = OccupancyMap::new(spec(), MapConfig::default()).expect("map");
+        map.set_anchor(Pose {
+            x_m: 1.0,
+            y_m: 2.0,
+            yaw_rad: 0.5,
+        })
+        .expect("anchor");
+        let mut bad = map.encode();
+        bad[ANCHOR_FLAG_AT] = 2;
+        let sum = checksum(&bad[..bad.len() - TRAILER_LEN]);
+        let len = bad.len();
+        bad[len - TRAILER_LEN..].copy_from_slice(&sum.to_le_bytes());
+        assert_eq!(OccupancyMap::decode(&bad), Err(MapError::Anchor));
+
+        let mut bad = map.encode();
+        let nan = f64::NAN.to_le_bytes();
+        bad[ANCHOR_POSE_AT..ANCHOR_POSE_AT + 8].copy_from_slice(&nan);
+        let sum = checksum(&bad[..bad.len() - TRAILER_LEN]);
+        let len = bad.len();
+        bad[len - TRAILER_LEN..].copy_from_slice(&sum.to_le_bytes());
+        assert_eq!(OccupancyMap::decode(&bad), Err(MapError::Anchor));
 
         let mut flipped = bytes.clone();
         let last = flipped.len() - TRAILER_LEN - 1;

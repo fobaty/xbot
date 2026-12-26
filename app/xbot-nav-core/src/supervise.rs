@@ -189,6 +189,11 @@ impl Supervisor {
         }
     }
 
+    /// Whether a match meets the RMS, inlier and convergence limits.
+    pub fn trusts(&self, matched: &MatchResult) -> bool {
+        self.trusted(matched)
+    }
+
     fn trusted(&self, matched: &MatchResult) -> bool {
         matched.converged
             && matched.rms_m.is_finite()

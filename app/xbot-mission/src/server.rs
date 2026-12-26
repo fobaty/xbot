@@ -2162,9 +2162,9 @@ async fn nav_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) ->
     Json(state.snapshot(Instant::now()).await).into_response()
 }
 
-/// The saved map as a downsampled bitmap, fetched once by the Navigation card.
-/// A service that never loaded a map answers 404 instead of an empty grid, so
-/// the page can say why instead of drawing nothing.
+/// The saved map at native resolution (one pixel per cell), fetched once by the
+/// Navigation card. A service that never loaded a map answers 404 instead of an
+/// empty grid, so the page can say why instead of drawing nothing.
 async fn nav_map(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
     if !authenticated(&state, &headers).await {
         return api_error(StatusCode::UNAUTHORIZED, "login required");

@@ -78,6 +78,27 @@ impl Pose {
         }
     }
 
+    /// Composition `self ∘ other`: apply `other` in this pose's frame, then
+    /// this pose.
+    pub fn compose(&self, other: Pose) -> Pose {
+        let point = self.transform(Point::new(other.x_m, other.y_m));
+        Pose {
+            x_m: point.x_m,
+            y_m: point.y_m,
+            yaw_rad: wrap(self.yaw_rad + other.yaw_rad),
+        }
+    }
+
+    /// Expresses `other` in this pose's frame: `self^-1 ∘ other`.
+    pub fn relative_to(&self, other: Pose) -> Pose {
+        let point = self.inverse_transform(Point::new(other.x_m, other.y_m));
+        Pose {
+            x_m: point.x_m,
+            y_m: point.y_m,
+            yaw_rad: self.turn_to(&other),
+        }
+    }
+
     /// Distance between the two origins, ignoring heading.
     pub fn distance_to(&self, other: &Pose) -> f64 {
         (other.x_m - self.x_m).hypot(other.y_m - self.y_m)
@@ -150,6 +171,27 @@ mod tests {
             Pose::ZERO.inverse_transform(Point::new(3.0, -2.0)),
             Point::new(3.0, -2.0)
         );
+    }
+
+    #[test]
+    fn composition_and_relative_pose_invert_each_other() {
+        let base = Pose {
+            x_m: 1.2,
+            y_m: -0.4,
+            yaw_rad: 0.7,
+        };
+        let local = Pose {
+            x_m: 0.2,
+            y_m: -0.1,
+            yaw_rad: -0.2,
+        };
+        let absolute = base.compose(local);
+        let relative = base.relative_to(absolute);
+
+        assert!(relative.distance_to(&local) < 1e-12, "{relative:?}");
+        assert!(relative.turn_to(&local).abs() < 1e-12, "{relative:?}");
+        assert!(base.relative_to(base).distance_to(&Pose::ZERO) < 1e-12);
+        assert!(base.relative_to(base).yaw_rad.abs() < 1e-12);
     }
 
     #[test]

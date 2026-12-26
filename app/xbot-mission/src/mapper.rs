@@ -413,7 +413,7 @@ impl LiveMapper {
             }
             MappingMode::Wheel => {
                 let prior = match odometry {
-                    Some(pose) if pose.is_finite() => relative_pose(self.odom_base, pose),
+                    Some(pose) if pose.is_finite() => self.odom_base.relative_to(pose),
                     _ => self.pose,
                 };
                 let tracker = self.tracker.as_mut().expect("wheel mapper has a tracker");
@@ -697,16 +697,6 @@ impl ActiveMapping {
     }
 }
 
-/// Expresses an absolute odometry pose in the session's zero-origin frame.
-fn relative_pose(base: Pose, current: Pose) -> Pose {
-    let point = base.inverse_transform(Point::new(current.x_m, current.y_m));
-    Pose {
-        x_m: point.x_m,
-        y_m: point.y_m,
-        yaw_rad: base.turn_to(&current),
-    }
-}
-
 fn replay_mode(mode: MappingMode) -> ReplayMode {
     match mode {
         MappingMode::Wheel => ReplayMode::WheelMatched,
@@ -720,6 +710,7 @@ fn replay_mode(mode: MappingMode) -> ReplayMode {
 fn save_mapping_file(
     session_path: &Path,
     config: &MappingConfig,
+    anchor: Option<Pose>,
     saved_ms: u64,
 ) -> Result<SavedMap, String> {
     let file = fs::File::open(session_path)
@@ -770,9 +761,13 @@ fn save_mapping_file(
     let Some(replay) = replay else {
         return Err("the recording is empty".to_owned());
     };
-    let (map, stats) = replay.finish();
+    let (mut map, stats) = replay.finish();
     if stats.scans == 0 {
         return Err("the recording contains no complete scans".to_owned());
+    }
+    if let Some(anchor) = anchor {
+        map.set_anchor(anchor)
+            .map_err(|error| format!("map anchor: {error}"))?;
     }
     let counts = map.counts();
     let bytes = map.encode();
@@ -947,9 +942,10 @@ async fn stop_mapping_session(
     );
     let replay_config = config.clone();
     let replay_path = session_path.clone();
+    let anchor = (config.mode == MappingMode::Wheel).then_some(current.mapper.odom_base);
     let saved_ms = unix_ms();
     let result = match tokio::task::spawn_blocking(move || {
-        save_mapping_file(&replay_path, &replay_config, saved_ms)
+        save_mapping_file(&replay_path, &replay_config, anchor, saved_ms)
     })
     .await
     {
@@ -1469,12 +1465,7 @@ mod tests {
     }
 
     fn composed(base: Pose, local: Pose) -> Pose {
-        let point = base.transform(Point::new(local.x_m, local.y_m));
-        Pose {
-            x_m: point.x_m,
-            y_m: point.y_m,
-            yaw_rad: base.yaw_rad + local.yaw_rad,
-        }
+        base.compose(local)
     }
 
     #[test]
@@ -1489,7 +1480,7 @@ mod tests {
             y_m: -0.1,
             yaw_rad: -0.2,
         };
-        let relative = relative_pose(base, composed(base, local));
+        let relative = base.relative_to(base.compose(local));
         assert!(relative.distance_to(&local) < 1e-12, "{relative:?}");
         assert!(relative.turn_to(&local).abs() < 1e-12, "{relative:?}");
     }

@@ -327,47 +327,61 @@
         </div>
       </section>
 
-      <section class="card nav-card" data-collapse="navigation">
+      <section class="card nav-card card-wide" data-collapse="navigation">
         <div class="card-head">
           <h2>Navigation</h2>
           <span id="nav-state" class="badge">--</span>
         </div>
-        <div class="stats">
-          <div class="stat"><span>Pose</span><b id="nav-pose">--</b></div>
-          <div class="stat"><span>Goal</span><b id="nav-goal">--</b></div>
-          <div class="stat"><span>Path</span><b id="nav-path">--</b></div>
-          <div class="stat"><span>Wheels</span><b id="nav-wheels">--</b></div>
-        </div>
-        <div class="stats">
-          <div class="stat"><span>Steps</span><b id="nav-steps">0</b></div>
-          <div class="stat"><span>Holds</span><b id="nav-holds">0</b></div>
-          <div class="stat"><span>Scan</span><b id="nav-scan">--</b></div>
-          <div class="stat"><span>Map</span><b id="nav-map">--</b></div>
-        </div>
-        <div class="nav-map-box">
-          <div class="nav-map-pick">
-            <label class="muted small" for="nav-map-select">Map</label>
-            <select id="nav-map-select" aria-label="Saved navigation map">
-              <option value="">No saved maps</option>
-            </select>
-            <button id="nav-map-refresh" class="small ghost" type="button">Refresh</button>
-            <button id="nav-map-load" class="small ghost" type="button">Load map</button>
-            <span id="nav-map-select-status" class="muted small">--</span>
+        <div class="nav-workspace">
+          <div class="nav-map-box">
+            <div class="nav-map-pick">
+              <label class="muted small" for="nav-map-select">Map</label>
+              <select id="nav-map-select" aria-label="Saved navigation map">
+                <option value="">No saved maps</option>
+              </select>
+              <button id="nav-map-refresh" class="small ghost" type="button">Refresh</button>
+              <button id="nav-map-load" class="small ghost" type="button">Load map</button>
+              <span id="nav-map-select-status" class="muted small">--</span>
+            </div>
+            <div class="nav-map-controls">
+              <button id="nav-fit" class="small ghost" type="button" title="Fit known map cells">Fit</button>
+              <button id="nav-zoom-out" class="small ghost" type="button" aria-label="Zoom out">&minus;</button>
+              <button id="nav-zoom-in" class="small ghost" type="button" aria-label="Zoom in">+</button>
+              <span class="muted small">drag to pan · wheel to zoom · click to set goal</span>
+            </div>
+            <div id="nav-map-frame" class="nav-map-frame">
+              <canvas id="nav-canvas" aria-label="Saved map; click to set a goal, drag to pan, wheel to zoom"></canvas>
+            </div>
+            <p id="nav-map-note" class="muted small">No map view yet.</p>
           </div>
-          <div id="nav-map-frame" class="nav-map-frame">
-            <canvas id="nav-canvas" aria-label="Saved map; click to post a goal"></canvas>
+          <div class="nav-side">
+            <div class="stats">
+              <div class="stat"><span>Pose</span><b id="nav-pose">--</b></div>
+              <div class="stat"><span>Goal</span><b id="nav-goal">--</b></div>
+              <div class="stat"><span>Path</span><b id="nav-path">--</b></div>
+              <div class="stat"><span>Wheels</span><b id="nav-wheels">--</b></div>
+              <div class="stat"><span>Steps</span><b id="nav-steps">0</b></div>
+              <div class="stat"><span>Holds</span><b id="nav-holds">0</b></div>
+              <div class="stat"><span>Scan</span><b id="nav-scan">--</b></div>
+              <div class="stat"><span>Map</span><b id="nav-map">--</b></div>
+            </div>
+            <div class="stats nav-diagnostics">
+              <div class="stat"><span>Match</span><b id="nav-match">--</b></div>
+              <div class="stat"><span>Prior</span><b id="nav-prior">--</b></div>
+              <div class="stat"><span>Anchor</span><b id="nav-anchor">--</b></div>
+              <div class="stat"><span>Relocalize</span><b id="nav-reloc">--</b></div>
+            </div>
+            <div class="nav-goal-row">
+              <label class="muted small" for="nav-x">Goal x (m)</label>
+              <input id="nav-x" type="number" step="0.05" value="0.00">
+              <label class="muted small" for="nav-y">Goal y (m)</label>
+              <input id="nav-y" type="number" step="0.05" value="0.00">
+              <button id="nav-go" class="primary" type="button">Go</button>
+              <button id="nav-stop" class="danger" type="button">NAV STOP</button>
+            </div>
+            <p id="nav-note" class="muted small">--</p>
           </div>
-          <p id="nav-map-note" class="muted small">No map view yet.</p>
         </div>
-        <div class="nav-goal-row">
-          <label class="muted small" for="nav-x">Goal x (m)</label>
-          <input id="nav-x" type="number" step="0.05" value="0.00">
-          <label class="muted small" for="nav-y">Goal y (m)</label>
-          <input id="nav-y" type="number" step="0.05" value="0.00">
-          <button id="nav-go" class="primary" type="button">Go</button>
-          <button id="nav-stop" class="danger" type="button">NAV STOP</button>
-        </div>
-        <p id="nav-note" class="muted small">--</p>
       </section>
 
       <section class="card log-card card-wide" data-collapse="log">

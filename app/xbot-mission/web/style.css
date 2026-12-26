@@ -1117,7 +1117,12 @@ input:focus, select:focus, button:focus-visible {
 .log-period-events { max-height: 220px; }
 .hint { margin: 0; line-height: 1.5; }
 
-.nav-map-box { display: grid; gap: 6px; }
+.nav-workspace {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.nav-map-box { display: grid; gap: 6px; min-width: 0; }
 .nav-map-frame {
   position: relative;
   width: 100%;
@@ -1136,6 +1141,18 @@ input:focus, select:focus, button:focus-visible {
   image-rendering: pixelated;
   cursor: crosshair;
 }
+.nav-card .nav-map-frame {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  aspect-ratio: auto;
+  height: clamp(340px, 56vh, 680px);
+}
+.nav-card .nav-map-frame canvas {
+  cursor: grab;
+  touch-action: none;
+}
+.nav-card .nav-map-frame canvas.dragging { cursor: grabbing; }
 .nav-map-box p { margin: 0; }
 .nav-card .card-head .badge {
   max-width: 62%;
@@ -1153,31 +1170,34 @@ input:focus, select:focus, button:focus-visible {
 .nav-map-pick label { white-space: nowrap; }
 .nav-map-pick select { flex: 1 1 150px; min-width: 0; min-height: 30px; padding: 4px 8px; font-size: 12px; }
 .nav-map-pick button { flex: 0 0 auto; min-height: 28px; padding: 0 8px; font-size: 11px; }
-.nav-map-pick .muted { flex: 1 1 100%; font-size: 10px; }
+.nav-map-pick .muted { flex: 1 1 140px; font-size: 10px; }
+.nav-map-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.nav-map-controls button { flex: 0 0 auto; min-height: 28px; padding: 0 8px; font-size: 11px; }
+.nav-map-controls .muted { font-size: 10px; }
+.nav-side {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  align-content: start;
+}
+.nav-side .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.nav-diagnostics .stat b { font-size: 11px; }
 .nav-goal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .nav-goal-row label { white-space: nowrap; }
 .nav-goal-row input { flex: 1 1 56px; min-width: 0; }
 .nav-goal-row button { flex: 0 0 auto; }
 .nav-card .stat b { font-variant-numeric: tabular-nums; }
-@container (min-width: 600px) {
-  .nav-card {
-    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-    grid-template-areas:
-      "head head"
-      "stats1 map"
-      "stats2 map"
-      "goal map"
-      "note map";
+@media (min-width: 820px) {
+  .nav-workspace {
+    grid-template-columns: minmax(0, 2.1fr) minmax(270px, 1fr);
     align-items: start;
   }
-  .nav-card > .card-head { grid-area: head; }
-  .nav-card > .stats:nth-child(2) { grid-area: stats1; }
-  .nav-card > .stats:nth-child(3) { grid-area: stats2; }
-  .nav-card > .nav-map-box { grid-area: map; }
-  .nav-card > .nav-goal-row { grid-area: goal; }
-  .nav-card > #nav-note { grid-area: note; }
-  .nav-card .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .nav-card .nav-map-frame { max-width: 100%; }
+  .nav-side .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .mb-rows { display: grid; gap: 5px; }

@@ -20,16 +20,35 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_nav_core::{
-    points_from_ranges, FollowConfig, GuardState, NavConfig, Navigator, OccupancyMap, PlanConfig,
-    SuperviseConfig,
+    points_from_ranges_deskewed, scan_period_s, FollowConfig, GuardState, NavConfig, Navigator,
+    OccupancyMap, PlanConfig, SuperviseConfig,
 };
 
 use crate::control::{setpoint_from_wheels, WheelScale};
 use crate::mapview::MapView;
 use crate::state::{
-    MissionState, NavigationReport, LIDAR_SCAN_STALE_MS, MISSION_CONTROL_PERIOD_MS, NAV_ARRIVAL_M,
-    NAV_CLEARANCE_M, NAV_DRIVE_MPS, NAV_LOOKAHEAD_M, NAV_TURN_MPS, WHEELBASE_M,
+    ControlError, MissionState, NavigationReport, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG,
+    LIDAR_SCAN_STALE_MS, MISSION_CONTROL_PERIOD_MS, NAV_ARRIVAL_M, NAV_CLEARANCE_M, NAV_DRIVE_MPS,
+    NAV_LOOKAHEAD_M, NAV_TURN_MPS, WHEELBASE_M,
 };
+
+/// Turns a refused navigation setpoint into an operator-visible hold reason.
+///
+/// The supervisor can be ready to drive while the mission gate still refuses
+/// because the page is unarmed, hidden or stopped. Leaving the raw guard label
+/// would claim motion that never reached the Pico.
+fn refusal_label(error: ControlError) -> String {
+    match error {
+        ControlError::LeaseExpired => {
+            "hold: not armed or web control lease expired; press ARM and keep this tab visible"
+                .to_owned()
+        }
+        ControlError::NavigationIdle => "hold: no goal engaged".to_owned(),
+        ControlError::Stopped => "hold: STOP latched; press ARM to release".to_owned(),
+        ControlError::Sleeping => "hold: robot asleep; wake it before arming".to_owned(),
+        _ => format!("hold: {}", error.message()),
+    }
+}
 
 /// One saved map offered in the Navigation card. Only `.map` files directly
 /// inside `[mapping] directory` are listed so the page cannot point the loader
@@ -244,7 +263,7 @@ fn build(map: OccupancyMap) -> Result<Navigator, String> {
 /// Loads a saved map and prepares both the navigator and its preview.
 fn prepare(map_path: &str) -> Result<(Navigator, MapView), String> {
     let map = load(map_path)?;
-    let view = MapView::build(&map);
+    let view = MapView::build_full(&map);
     let navigator = build(map)?;
     Ok((navigator, view))
 }
@@ -305,6 +324,8 @@ pub async fn run(
                     Some(NavCommand::SelectMap { path, reply }) => {
                         match prepare(&path) {
                             Ok((next, view)) => {
+                                let anchor = next.anchor();
+                                let anchor_source = next.anchor_source().to_string();
                                 navigator = Some(next);
                                 map_error = None;
                                 last_scan_stamp = None;
@@ -317,6 +338,8 @@ pub async fn run(
                                 state
                                     .update_navigation(NavigationReport {
                                         state: "ready".to_owned(),
+                                        anchor,
+                                        anchor_source,
                                         ..NavigationReport::default()
                                     })
                                     .await;
@@ -372,11 +395,24 @@ pub async fn run(
 
         if let Some(scan) = state.latest_scan().await {
             if last_scan_stamp != Some(scan.stamp_ms) {
+                let period_s = scan_period_s(last_scan_stamp, scan.stamp_ms);
                 last_scan_stamp = Some(scan.stamp_ms);
                 match state.localization_prior().await {
                     Some(prior) => {
-                        let points = points_from_ranges(&scan.ranges_mm);
-                        nav.observe(scan.stamp_ms, &points, prior);
+                        // Deskew with the same convention as wheel mapping so
+                        // turning scans line up with the saved walls.
+                        let yaw_rate = state
+                            .gyro_yaw_rate_rad_s(Instant::now())
+                            .await
+                            .unwrap_or(0.0);
+                        let points = points_from_ranges_deskewed(
+                            &scan.ranges_mm,
+                            yaw_rate,
+                            period_s,
+                            LIDAR_MOUNT_YAW_DEG,
+                            LIDAR_MIRROR,
+                        );
+                        nav.observe_odometry(scan.stamp_ms, &points, prior);
                         blocked = None;
                     }
                     None => {
@@ -391,31 +427,59 @@ pub async fn run(
         }
 
         let output = nav.step(now_ms);
-        let label = match &blocked {
+        let (throttle, steer) = setpoint_from_wheels(output.left_mps, output.right_mps, &scale);
+        let mut label = match &blocked {
             Some(text) => text.clone(),
             None => output.state.to_string(),
         };
-        let (throttle, steer) = setpoint_from_wheels(output.left_mps, output.right_mps, &scale);
-        let driving = blocked.is_none() && output.state == GuardState::Driving;
-        if driving {
-            steps += 1;
-            if let Err(error) = state.tick_navigation(now, throttle, steer).await {
-                // The page stopped authorizing between the goal read and the
-                // write; the setpoint freshness window is the backstop.
-                log::debug!("navigation setpoint refused: {}", error.message());
+        let mut driving = false;
+        let mut zeroed = false;
+        if blocked.is_none() && output.state == GuardState::Driving {
+            match state.tick_navigation(now, throttle, steer).await {
+                Ok(()) => {
+                    driving = true;
+                    steps += 1;
+                }
+                Err(error) => {
+                    // The page stopped authorizing, expired the lease or
+                    // latched STOP between the goal read and the write. Report
+                    // the refusal as a hold and zero the axes on the same gate.
+                    log::debug!("navigation setpoint refused: {}", error.message());
+                    label = refusal_label(error);
+                    let _ = state.tick_navigation(now, 0.0, 0.0).await;
+                    zeroed = true;
+                }
             }
-        } else {
+        }
+        if !driving {
             holds += 1;
-            // A hold must reach the wheels as zero, not as the last command
-            // left over from the previous tick.
-            let _ = state.tick_navigation(now, 0.0, 0.0).await;
+            if !zeroed {
+                // A hold must reach the wheels as zero, not as the last command
+                // left over from the previous tick.
+                let _ = state.tick_navigation(now, 0.0, 0.0).await;
+            }
         }
 
+        let matched = nav.match_result();
         state
             .update_navigation(NavigationReport {
                 pose: nav.pose(),
                 path_m: nav.path().map(|path| path.length_m()),
+                path_points: nav
+                    .path()
+                    .map(|path| path.points().to_vec())
+                    .unwrap_or_default(),
                 plan_error: nav.plan_error().map(|error| error.to_string()),
+                prior_pose: nav.prior_pose(),
+                match_rms_m: matched.map(|matched| matched.rms_m),
+                match_inliers: matched.map(|matched| matched.inliers),
+                match_used: matched.map(|matched| matched.used),
+                match_converged: matched.map(|matched| matched.converged),
+                match_error: nav.match_error().map(|error| error.to_string()),
+                relocalized: nav.relocalized(),
+                relocalize_attempts: nav.relocalize_attempts(),
+                anchor: nav.anchor(),
+                anchor_source: nav.anchor_source().to_string(),
                 state: label,
                 left_mps: if driving { output.left_mps } else { 0.0 },
                 right_mps: if driving { output.right_mps } else { 0.0 },
@@ -433,6 +497,27 @@ mod tests {
     use crate::config::{LoggingConfig, NavigationConfig};
     use crate::state::ServiceOptions;
     use xbot_nav_core::{GridSpec, MapConfig, Point, Pose};
+
+    #[test]
+    fn refused_navigation_setpoints_become_operator_holds() {
+        assert_eq!(
+            refusal_label(ControlError::LeaseExpired),
+            "hold: not armed or web control lease expired; press ARM and keep this tab visible"
+        );
+        assert_eq!(
+            refusal_label(ControlError::Stopped),
+            "hold: STOP latched; press ARM to release"
+        );
+        assert_eq!(
+            refusal_label(ControlError::NavigationIdle),
+            "hold: no goal engaged"
+        );
+        assert_eq!(
+            refusal_label(ControlError::Sleeping),
+            "hold: robot asleep; wake it before arming"
+        );
+        assert!(refusal_label(ControlError::OutOfRange).starts_with("hold: "));
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let directory = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

@@ -18,10 +18,10 @@
 
 use crate::follow::{FollowError, Follower};
 use crate::geometry::{Point, Pose};
-use crate::localize::{LocalizeError, MapLocalizer};
+use crate::localize::{LocalizeError, MapLocalizer, RelocalizeConfig};
 use crate::occupancy::OccupancyMap;
 use crate::plan::{plan_path, Path, PlanConfig, PlanError};
-use crate::scan_match::{MatchConfig, MatchResult};
+use crate::scan_match::{MatchConfig, MatchError, MatchResult};
 use crate::supervise::{GuardOutput, SuperviseConfig, SuperviseError, Supervisor};
 
 /// Tuning for the whole loop.
@@ -46,6 +46,10 @@ pub struct NavConfig {
     /// does not change while navigating, so a refusal is retried only often
     /// enough to notice the robot reaching a different cell.
     pub replan_period_ms: u64,
+    /// Wait this long between full-map relocalization attempts. A sweep over
+    /// every position and heading is expensive; it is a recovery path for a
+    /// missing or wrong odometry anchor, not a per-tick fallback.
+    pub relocalize_period_ms: u64,
 }
 
 impl Default for NavConfig {
@@ -57,6 +61,7 @@ impl Default for NavConfig {
             supervise: SuperviseConfig::default(),
             replan_distance_m: 0.5,
             replan_period_ms: 500,
+            relocalize_period_ms: 1_000,
         }
     }
 }
@@ -65,10 +70,41 @@ impl NavConfig {
     fn validate(&self) -> Result<(), NavError> {
         if !(self.replan_distance_m.is_finite() && self.replan_distance_m > 0.0)
             || self.replan_period_ms == 0
+            || self.relocalize_period_ms == 0
         {
             return Err(NavError::Config);
         }
         Ok(())
+    }
+}
+
+/// Where the odometry-to-map anchor came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnchorSource {
+    /// The map carried no anchor and no trusted match has supplied one.
+    None,
+    /// The anchor stored in a version 2 map file.
+    Stored,
+    /// Derived from a trusted local match of service odometry to the map.
+    Learned,
+    /// Derived from an accepted global relocalization.
+    Relocalized,
+}
+
+impl AnchorSource {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            AnchorSource::None => "none",
+            AnchorSource::Stored => "stored",
+            AnchorSource::Learned => "learned",
+            AnchorSource::Relocalized => "relocalized",
+        }
+    }
+}
+
+impl core::fmt::Display for AnchorSource {
+    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        formatter.write_str(self.as_str())
     }
 }
 
@@ -130,6 +166,15 @@ pub struct Navigator {
     attempted_at: Option<u64>,
     matched: Option<MatchResult>,
     scan_stamp: Option<u64>,
+    /// Service odometry pose at map origin. `None` means the map has no
+    /// odometry link until a trusted match supplies one.
+    anchor: Option<Pose>,
+    anchor_source: AnchorSource,
+    last_prior: Option<Pose>,
+    last_error: Option<MatchError>,
+    last_relocalized: bool,
+    relocalize_attempted_at: Option<u64>,
+    relocalize_attempts: u64,
 }
 
 impl Navigator {
@@ -139,6 +184,12 @@ impl Navigator {
         let localizer = MapLocalizer::new(&map)?;
         let follower = Follower::new(wheelbase_m, config.follow)?;
         let supervisor = Supervisor::new(follower, config.supervise)?;
+        let anchor = map.anchor();
+        let anchor_source = if anchor.is_some() {
+            AnchorSource::Stored
+        } else {
+            AnchorSource::None
+        };
         Ok(Self {
             map,
             localizer,
@@ -151,6 +202,13 @@ impl Navigator {
             attempted_at: None,
             matched: None,
             scan_stamp: None,
+            anchor,
+            anchor_source,
+            last_prior: None,
+            last_error: None,
+            last_relocalized: false,
+            relocalize_attempted_at: None,
+            relocalize_attempts: 0,
         })
     }
 
@@ -178,6 +236,54 @@ impl Navigator {
     /// Last matched pose, or `None` until a scan has been placed.
     pub fn pose(&self) -> Option<Pose> {
         self.matched.as_ref().map(|matched| matched.pose)
+    }
+
+    /// Full evidence behind the last localisation attempt.
+    pub fn match_result(&self) -> Option<&MatchResult> {
+        self.matched.as_ref()
+    }
+
+    /// Why the last localisation produced no pose.
+    pub fn match_error(&self) -> Option<MatchError> {
+        self.last_error
+    }
+
+    /// Map-frame prior after applying the odometry anchor.
+    pub fn prior_pose(&self) -> Option<Pose> {
+        self.last_prior
+    }
+
+    /// Effective service odometry pose at map origin, when known.
+    pub fn anchor(&self) -> Option<Pose> {
+        self.anchor
+    }
+
+    pub fn anchor_source(&self) -> AnchorSource {
+        self.anchor_source
+    }
+
+    /// True when the current match came from a global relocalization.
+    pub fn relocalized(&self) -> bool {
+        self.last_relocalized
+    }
+
+    /// Number of global relocalization sweeps attempted.
+    pub fn relocalize_attempts(&self) -> u64 {
+        self.relocalize_attempts
+    }
+
+    /// Expresses a service odometry pose in the map frame.
+    ///
+    /// With a v2 map anchor this is the exact relative motion since mapping
+    /// started. Without one the odometry is passed through, which is the old
+    /// behaviour and only correct when the map origin was odometry zero.
+    pub fn odometry_prior(&self, odometry: Pose) -> Pose {
+        match self.anchor {
+            Some(anchor) if anchor.is_finite() && odometry.is_finite() => {
+                anchor.relative_to(odometry)
+            }
+            _ => odometry,
+        }
     }
 
     /// Accepts a goal and drops the current path so the next tick replans.
@@ -214,13 +320,96 @@ impl Navigator {
     /// stamp is kept either way, so the reason for the hold is the match and
     /// not a missing scan.
     pub fn observe(&mut self, stamp_ms: u64, points: &[Point], prior: Pose) -> Option<MatchResult> {
-        let matched = self
+        let result = self
             .localizer
-            .localize(points, prior, &self.config.match_config)
-            .ok();
+            .localize(points, prior, &self.config.match_config);
         self.scan_stamp = Some(stamp_ms);
-        self.matched = matched;
-        matched
+        self.last_prior = Some(prior);
+        self.last_relocalized = false;
+        self.remember(result)
+    }
+
+    /// Places one revolution using raw service odometry.
+    ///
+    /// The result is expressed in the map frame: a stored or learned anchor
+    /// converts the odometry pose into the map frame first. If the local match
+    /// is missing or untrusted, and the retry interval has elapsed, a global
+    /// relocalization runs; an accepted sweep replaces the anchor so later
+    /// ticks start from the corrected frame.
+    pub fn observe_odometry(
+        &mut self,
+        stamp_ms: u64,
+        points: &[Point],
+        odometry: Pose,
+    ) -> Option<MatchResult> {
+        let prior = self.odometry_prior(odometry);
+        let result = self
+            .localizer
+            .localize(points, prior, &self.config.match_config);
+        let local_trusted = result
+            .as_ref()
+            .is_ok_and(|matched| self.supervisor.trusts(matched));
+        self.scan_stamp = Some(stamp_ms);
+        self.last_prior = Some(prior);
+        self.last_relocalized = false;
+
+        if local_trusted {
+            // The stored anchor is already consistent; a map without one has
+            // just proved the odometry relation, so keep it for later ticks.
+            if self.anchor.is_none() && odometry.is_finite() {
+                if let Ok(matched) = &result {
+                    self.learn_anchor(odometry, matched.pose, AnchorSource::Learned);
+                }
+            }
+            return self.remember(result);
+        }
+
+        let due = self
+            .relocalize_attempted_at
+            .is_none_or(|at| stamp_ms.saturating_sub(at) >= self.config.relocalize_period_ms);
+        if due {
+            self.relocalize_attempted_at = Some(stamp_ms);
+            self.relocalize_attempts += 1;
+            let relocalize = RelocalizeConfig {
+                match_config: self.config.match_config,
+                accept_rms_m: self.supervisor.config().match_rms_m,
+                min_inliers: self.supervisor.config().min_inliers,
+                ..RelocalizeConfig::default()
+            };
+            if let Ok(matched) = self.localizer.relocalize(points, &relocalize) {
+                if odometry.is_finite() {
+                    self.learn_anchor(odometry, matched.pose, AnchorSource::Relocalized);
+                }
+                self.last_relocalized = true;
+                self.last_error = None;
+                self.matched = Some(matched);
+                return Some(matched);
+            }
+        }
+        self.remember(result)
+    }
+
+    fn learn_anchor(&mut self, odometry: Pose, map_pose: Pose, source: AnchorSource) {
+        if !odometry.is_finite() || !map_pose.is_finite() {
+            return;
+        }
+        self.anchor = Some(odometry.compose(map_pose.inverse()));
+        self.anchor_source = source;
+    }
+
+    fn remember(&mut self, result: Result<MatchResult, MatchError>) -> Option<MatchResult> {
+        match result {
+            Ok(matched) => {
+                self.last_error = None;
+                self.matched = Some(matched);
+                Some(matched)
+            }
+            Err(error) => {
+                self.last_error = Some(error);
+                self.matched = None;
+                None
+            }
+        }
     }
 
     /// Wheel speeds for this tick, already gated.
@@ -312,6 +501,29 @@ mod tests {
         Navigator::new(map(), WHEELBASE_M, NavConfig::default()).expect("navigator")
     }
 
+    /// A partial wall inside the room breaks the 180-degree symmetry of the
+    /// plain rectangle so a global relocalization has one right answer.
+    const WALL: (Point, Point) = (Point::new(1.0, -0.5), Point::new(1.0, 0.8));
+
+    fn asymmetric_map() -> OccupancyMap {
+        let spec = GridSpec::new(Point::new(-3.5, -2.5), RESOLUTION_M, 140, 100).expect("grid");
+        let mut map = OccupancyMap::new(spec, MapConfig::default()).expect("map");
+        let pose = Pose {
+            x_m: 0.4,
+            y_m: -0.3,
+            yaw_rad: 0.2,
+        };
+        let scan = room().scan_with_wall(pose, BEAMS, 0.01, 5, WALL);
+        for _ in 0..3 {
+            map.integrate(pose, &scan).expect("integrate");
+        }
+        map
+    }
+
+    fn asymmetric_scan(pose: Pose, seed: u64) -> Vec<Point> {
+        room().scan_with_wall(pose, BEAMS, 0.01, seed, WALL)
+    }
+
     /// One exact-arc step with the odometry model, at the control period.
     fn drive(pose: &mut Pose, left: f64, right: f64) {
         let distance = (left + right) / 2.0 * STEP_S;
@@ -401,6 +613,91 @@ mod tests {
         let output = navigator.step(1_000);
         assert_eq!(output.state, crate::GuardState::Driving);
         assert_eq!(navigator.plan_error(), None);
+    }
+
+    #[test]
+    fn a_stored_map_anchor_converts_service_odometry_to_the_map_frame() {
+        let anchor = Pose {
+            x_m: 1.2,
+            y_m: -0.4,
+            yaw_rad: 0.7,
+        };
+        let mut saved = map();
+        saved.set_anchor(anchor).expect("anchor");
+        let mut navigator =
+            Navigator::new(saved, WHEELBASE_M, NavConfig::default()).expect("navigator");
+        assert_eq!(navigator.anchor_source(), AnchorSource::Stored);
+
+        let robot = Pose {
+            x_m: -1.5,
+            y_m: -1.0,
+            yaw_rad: 0.0,
+        };
+        let odometry = anchor.compose(robot);
+        let prior = navigator.odometry_prior(odometry);
+        assert!(prior.distance_to(&robot) < 1e-9, "{prior:?}");
+        assert!(prior.turn_to(&robot).abs() < 1e-9, "{prior:?}");
+
+        let points = room().scan(robot, BEAMS, 0.01, 3);
+        let matched = navigator
+            .observe_odometry(980, &points, odometry)
+            .expect("match");
+        assert!(
+            matched.pose.distance_to(&robot) < 0.02,
+            "{:?}",
+            matched.pose
+        );
+        assert!(!navigator.relocalized());
+        assert_eq!(navigator.anchor_source(), AnchorSource::Stored);
+
+        navigator.set_goal(Point::new(2.0, 1.0)).expect("goal");
+        assert_eq!(navigator.step(1_000).state, crate::GuardState::Driving);
+    }
+
+    #[test]
+    fn a_wrong_odometry_prior_recovers_by_relocalization_and_learns_the_anchor() {
+        let mut navigator =
+            Navigator::new(asymmetric_map(), WHEELBASE_M, NavConfig::default()).expect("nav");
+        assert_eq!(navigator.anchor_source(), AnchorSource::None);
+        let robot = Pose {
+            x_m: -1.5,
+            y_m: -1.0,
+            yaw_rad: 0.0,
+        };
+        let bogus = Pose {
+            x_m: 5.0,
+            y_m: -3.0,
+            yaw_rad: 2.0,
+        };
+        let points = asymmetric_scan(robot, 3);
+        let matched = navigator
+            .observe_odometry(980, &points, bogus)
+            .expect("relocalized match");
+        assert!(navigator.relocalized());
+        assert_eq!(navigator.relocalize_attempts(), 1);
+        assert_eq!(navigator.anchor_source(), AnchorSource::Relocalized);
+        assert!(
+            matched.pose.distance_to(&robot) < 0.02,
+            "{:?}",
+            matched.pose
+        );
+
+        let expected = bogus.compose(robot.inverse());
+        let anchor = navigator.anchor().expect("anchor");
+        assert!(
+            anchor.distance_to(&expected) < 0.05,
+            "{anchor:?} vs {expected:?}"
+        );
+        assert!(anchor.turn_to(&expected).abs() < 2.0_f64.to_radians());
+
+        // The learned anchor keeps the next tick on the cheap local path.
+        let odometry = anchor.compose(robot);
+        let next = navigator
+            .observe_odometry(1_980, &points, odometry)
+            .expect("local match");
+        assert!(!navigator.relocalized());
+        assert_eq!(navigator.relocalize_attempts(), 1);
+        assert!(next.pose.distance_to(&robot) < 0.02, "{:?}", next.pose);
     }
 
     #[test]

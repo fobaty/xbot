@@ -305,7 +305,7 @@ fn clamp_step(mut step: [f64; 3], config: &MatchConfig) -> [f64; 3] {
     step
 }
 
-fn validate_config(config: &MatchConfig) -> Result<(), MatchError> {
+pub(crate) fn validate_config(config: &MatchConfig) -> Result<(), MatchError> {
     let positive = |value: f64| value.is_finite() && value > 0.0;
     let valid = config.max_iterations > 0
         && positive(config.max_step_m)

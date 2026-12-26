@@ -233,7 +233,20 @@ pub struct NavigationReport {
     pub pose: Option<Pose>,
     /// Length of the current path, metres.
     pub path_m: Option<f64>,
+    /// Planned path waypoints in the map frame.
+    pub path_points: Vec<Point>,
     pub plan_error: Option<String>,
+    /// Map-frame prior after applying the odometry anchor.
+    pub prior_pose: Option<Pose>,
+    pub match_rms_m: Option<f64>,
+    pub match_inliers: Option<usize>,
+    pub match_used: Option<usize>,
+    pub match_converged: Option<bool>,
+    pub match_error: Option<String>,
+    pub relocalized: bool,
+    pub relocalize_attempts: u64,
+    pub anchor: Option<Pose>,
+    pub anchor_source: String,
     pub state: String,
     pub left_mps: f64,
     pub right_mps: f64,
@@ -1911,7 +1924,30 @@ impl Inner {
                 y_m: self.navigation.pose.map(|pose| pose.y_m),
                 yaw_deg: self.navigation.pose.map(|pose| pose.yaw_rad.to_degrees()),
                 path_m: self.navigation.path_m,
+                path_points: self
+                    .navigation
+                    .path_points
+                    .iter()
+                    .map(|point| [point.x_m, point.y_m])
+                    .collect(),
                 plan_error: self.navigation.plan_error.clone(),
+                prior_x_m: self.navigation.prior_pose.map(|pose| pose.x_m),
+                prior_y_m: self.navigation.prior_pose.map(|pose| pose.y_m),
+                prior_yaw_deg: self
+                    .navigation
+                    .prior_pose
+                    .map(|pose| pose.yaw_rad.to_degrees()),
+                match_rms_m: self.navigation.match_rms_m,
+                match_inliers: self.navigation.match_inliers,
+                match_used: self.navigation.match_used,
+                match_converged: self.navigation.match_converged,
+                match_error: self.navigation.match_error.clone(),
+                relocalized: self.navigation.relocalized,
+                relocalize_attempts: self.navigation.relocalize_attempts,
+                anchor_x_m: self.navigation.anchor.map(|pose| pose.x_m),
+                anchor_y_m: self.navigation.anchor.map(|pose| pose.y_m),
+                anchor_yaw_deg: self.navigation.anchor.map(|pose| pose.yaw_rad.to_degrees()),
+                anchor_source: self.navigation.anchor_source.clone(),
                 state: self.navigation.state.clone(),
                 left_mps: self.navigation.left_mps,
                 right_mps: self.navigation.right_mps,
@@ -3151,7 +3187,23 @@ pub struct NavigationInfo {
     pub y_m: Option<f64>,
     pub yaw_deg: Option<f64>,
     pub path_m: Option<f64>,
+    /// Planned path waypoints `[x_m, y_m]` in the map frame.
+    pub path_points: Vec<[f64; 2]>,
     pub plan_error: Option<String>,
+    pub prior_x_m: Option<f64>,
+    pub prior_y_m: Option<f64>,
+    pub prior_yaw_deg: Option<f64>,
+    pub match_rms_m: Option<f64>,
+    pub match_inliers: Option<usize>,
+    pub match_used: Option<usize>,
+    pub match_converged: Option<bool>,
+    pub match_error: Option<String>,
+    pub relocalized: bool,
+    pub relocalize_attempts: u64,
+    pub anchor_x_m: Option<f64>,
+    pub anchor_y_m: Option<f64>,
+    pub anchor_yaw_deg: Option<f64>,
+    pub anchor_source: String,
     /// Supervisor state of the last tick, or empty before the first one.
     pub state: String,
     pub left_mps: f64,

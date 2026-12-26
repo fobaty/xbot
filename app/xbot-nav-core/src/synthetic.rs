@@ -91,6 +91,70 @@ impl Lcg {
 }
 
 #[cfg(test)]
+impl Room {
+    /// Like [`Room::scan`], but with an extra wall segment inside the room.
+    /// The segment breaks the rectangle's 180-degree symmetry so a global
+    /// relocalization test has a single geometric answer.
+    pub(crate) fn scan_with_wall(
+        &self,
+        pose: Pose,
+        beams: usize,
+        noise_m: f64,
+        seed: u64,
+        wall: (Point, Point),
+    ) -> Vec<Point> {
+        if beams == 0 {
+            return Vec::new();
+        }
+        let noise = if noise_m.is_finite() && noise_m > 0.0 {
+            noise_m
+        } else {
+            0.0
+        };
+        let origin = Point::new(pose.x_m, pose.y_m);
+        let mut noise_source = Lcg(seed);
+        let mut points = Vec::with_capacity(beams);
+        for beam in 0..beams {
+            let angle = pose.yaw_rad + beam as f64 * TAU / beams as f64;
+            let direction = Point::new(angle.cos(), angle.sin());
+            let mut range = self.range(origin, angle);
+            if let Some(t) = ray_segment_range(origin, direction, wall) {
+                if t < range {
+                    range = t;
+                }
+            }
+            range += noise * (2.0 * noise_source.unit() - 1.0);
+            if !range.is_finite() || range < 0.0 {
+                continue;
+            }
+            let range = (range * 1000.0).round() / 1000.0;
+            let world = Point::new(
+                origin.x_m + range * direction.x_m,
+                origin.y_m + range * direction.y_m,
+            );
+            points.push(pose.inverse_transform(world));
+        }
+        points
+    }
+}
+
+#[cfg(test)]
+fn ray_segment_range(origin: Point, direction: Point, wall: (Point, Point)) -> Option<f64> {
+    let (a, b) = wall;
+    let ex = b.x_m - a.x_m;
+    let ey = b.y_m - a.y_m;
+    let denom = direction.x_m * ey - direction.y_m * ex;
+    if denom.abs() < 1e-12 {
+        return None;
+    }
+    let ax = a.x_m - origin.x_m;
+    let ay = a.y_m - origin.y_m;
+    let t = (ax * ey - ay * ex) / denom;
+    let u = (ax * direction.y_m - ay * direction.x_m) / denom;
+    (t >= 0.0 && (0.0..=1.0).contains(&u)).then_some(t)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
