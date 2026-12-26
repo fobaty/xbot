@@ -56,6 +56,13 @@
       <button id="alert-dismiss" class="ghost small" type="button" title="Hide until the next fault">Dismiss</button>
     </div>
 
+    <div id="hud" class="hud" role="status" aria-live="polite" aria-label="Compact robot status line">
+      <span id="hud-arm" class="hud-item">ARM --</span>
+      <span id="hud-home" class="hud-item">HOME --</span>
+      <span id="hud-map" class="hud-item">MAP --</span>
+      <span id="hud-nav" class="hud-item">NAV --</span>
+    </div>
+
     <main id="drive-view" class="drive-view">
       <section class="card control-card" data-collapse="drive">
         <div class="card-head drive-head">
@@ -330,7 +337,15 @@
       <section class="card nav-card card-wide" data-collapse="navigation">
         <div class="card-head">
           <h2>Navigation</h2>
-          <span id="nav-state" class="badge">--</span>
+          <div class="nav-head-actions">
+            <span id="nav-state" class="badge">--</span>
+            <div class="arm-row nav-actions">
+              <button id="nav-go" class="primary" type="button">Go</button>
+              <button id="nav-arm" class="primary" type="button">ARM</button>
+              <button id="nav-disarm" class="ghost" type="button">DISARM</button>
+              <button id="nav-stop-all" class="danger" type="button" title="STOP clears the navigation goal and latches arm off">STOP</button>
+            </div>
+          </div>
         </div>
         <div class="nav-workspace">
           <div class="nav-map-box">
@@ -376,8 +391,6 @@
               <input id="nav-x" type="number" step="0.05" value="0.00">
               <label class="muted small" for="nav-y">Goal y (m)</label>
               <input id="nav-y" type="number" step="0.05" value="0.00">
-              <button id="nav-go" class="primary" type="button">Go</button>
-              <button id="nav-stop" class="danger" type="button">NAV STOP</button>
             </div>
             <p id="nav-note" class="muted small">--</p>
           </div>

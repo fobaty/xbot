@@ -23,7 +23,7 @@ html, body {
   font: 14px/1.4 ui-sans-serif, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
-body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
+body { padding: env(safe-area-inset-top) env(safe-area-inset-right) calc(52px + env(safe-area-inset-bottom)) env(safe-area-inset-left); }
 
 .hidden { display: none !important; }
 .muted { color: var(--muted); }
@@ -68,6 +68,32 @@ body { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-are
   z-index: 10;
   backdrop-filter: blur(10px);
 }
+
+/* Translucent operator debug line. It stays fixed above the bottom safe area
+   so arm, home-calibration, mapping and navigation state remain readable on
+   every card without opening a panel; it never intercepts taps. */
+.hud {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 40;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  padding: 4px max(10px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(10px, env(safe-area-inset-left));
+  background: rgba(11, 15, 20, 0.55);
+  border-top: 1px solid rgba(35, 48, 64, 0.65);
+  backdrop-filter: blur(8px);
+  color: rgba(230, 237, 243, 0.86);
+  font: 11px/1.35 ui-monospace, monospace;
+  letter-spacing: 0.03em;
+  pointer-events: none;
+}
+.hud-item { white-space: nowrap; }
+.hud-item.on { color: var(--good); }
+.hud-item.warn { color: var(--warn); }
+.hud-item.bad { color: var(--bad); }
 
 .brand { display: flex; align-items: center; gap: 8px; letter-spacing: 0.12em; min-width: 0; }
 .brand strong { font-size: 17px; white-space: nowrap; }
@@ -1154,12 +1180,23 @@ input:focus, select:focus, button:focus-visible {
 }
 .nav-card .nav-map-frame canvas.dragging { cursor: grabbing; }
 .nav-map-box p { margin: 0; }
+.nav-card .card-head { flex-wrap: wrap; }
+.nav-head-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+}
 .nav-card .card-head .badge {
-  max-width: 62%;
+  max-width: 240px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.nav-actions button { min-height: 30px; padding: 0 9px; font-size: 11px; letter-spacing: 0.04em; }
 
 .nav-map-pick {
   display: flex;
@@ -1190,7 +1227,6 @@ input:focus, select:focus, button:focus-visible {
 .nav-goal-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .nav-goal-row label { white-space: nowrap; }
 .nav-goal-row input { flex: 1 1 56px; min-width: 0; }
-.nav-goal-row button { flex: 0 0 auto; }
 .nav-card .stat b { font-variant-numeric: tabular-nums; }
 @media (min-width: 820px) {
   .nav-workspace {

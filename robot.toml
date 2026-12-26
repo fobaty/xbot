@@ -378,17 +378,17 @@ clearance_m = 0.15
 [mapping]
 # Live mapping drive profile for the mission service. While a mapping session
 # is active, manual stick commands are capped and ramped through these
-# normalized command limits instead of jumping to the full stick. Initial
-# values for a slow hand-driven pass: bench-validate them with the wheels
-# lifted and then on the floor before trusting a room run. The Pico balance
-# controller and its speed/tilt guards are untouched, and a zero command,
-# STOP, DISARM or stale heartbeat is still written as zero immediately with
-# no ramp delay.
-max_throttle = 0.35
-max_steer = 0.30
-max_rate_per_s = 0.6
-max_accel_per_s2 = 1.2
-max_jerk_per_s3 = 6.0
+# normalized command limits instead of jumping to the full stick. The earlier
+# 0.35/0.30 profile held the wheels near the floor static-friction breakaway:
+# the robot crept briefly and then stalled in both directions. The raised caps
+# still leave a gentle jerk-limited ramp, and the Pico balance controller and
+# speed/tilt guards are untouched. Zero, STOP, DISARM or a stale heartbeat is
+# still written as zero immediately with no ramp delay.
+max_throttle = 0.70
+max_steer = 0.45
+max_rate_per_s = 1.2
+max_accel_per_s2 = 2.4
+max_jerk_per_s3 = 10.0
 
 [bench]
 # Open-loop motor test driven from the console. The demand is normalised

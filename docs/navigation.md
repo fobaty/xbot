@@ -317,8 +317,18 @@ fills the exact-value goal fields; dragging pans instead. Planned
 odometry prior ring and the goal cross, and the card shows match RMS,
 inliers/used, convergence and error, the prior pose, the anchor and its source,
 and the relocalization result and attempt count from the ordinary snapshot.
-The status note names each hold and states the workflow: set a goal with Go or a
-click, press ARM, and keep this tab visible for the `nav: true` heartbeat.
+The card header repeats Go, ARM, DISARM and STOP beside the state badge so the
+operator can engage the inline goal, arm, release or latch a stop without
+scrolling back to the Drive or page header; these controls call the same
+handlers as the originals. Goal x/y inputs stay beside the diagnostics, and the
+single STOP clears the navigation goal and latches arm off, replacing the
+separate NAV STOP button (the `POST /api/nav/stop` endpoint remains available).
+The status note names each hold and states the workflow: set a goal with Go or
+a click, press ARM, and keep this tab visible for the `nav: true` heartbeat.
+A fixed translucent status line along the bottom of the console repeats the
+short operator state on every card: ARM authority or stop/sleep, auto or
+manual home calibration result, mapping mode and session state, and the
+navigation supervisor state. It is display-only and ignores pointer events.
 
 The same card lists saved maps and switches them without a service restart.
 `GET /api/nav/maps` returns the `.map` files directly in `[mapping] directory`
@@ -429,8 +439,10 @@ commands through `robot.toml [mapping]`: `max_throttle`, `max_steer`,
 `max_rate_per_s`, `max_accel_per_s2` and `max_jerk_per_s3` bound the approach
 to a stick command. Zero, any reduction, STOP, DISARM, arm loss or session end
 is written immediately with no ramp delay. The Pico balance controller and its
-safety limits are untouched; the profile is a bench-tunable starting point and
-must be validated with the wheels lifted before a floor run.
+safety limits are untouched. The profile is a bench-tunable starting point and
+must be validated with the wheels lifted before a floor run; the current
+`0.70` throttle / `0.45` steer caps were raised from `0.35` / `0.30` after the
+floor test crept briefly and stalled below the drive breakaway.
 
 ### Mapping pass
 

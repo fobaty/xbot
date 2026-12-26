@@ -47,6 +47,10 @@ const ui = {
   robotName: el("robot-name"),
   version: el("version"),
   statusChip: el("status-chip"),
+  hudArm: el("hud-arm"),
+  hudHome: el("hud-home"),
+  hudMap: el("hud-map"),
+  hudNav: el("hud-nav"),
   linkChip: el("link-chip"),
   mbChip: el("mb-chip"),
   radioChip: el("radio-chip"),
@@ -170,7 +174,9 @@ const ui = {
   navX: el("nav-x"),
   navY: el("nav-y"),
   navGo: el("nav-go"),
-  navStop: el("nav-stop"),
+  navArm: el("nav-arm"),
+  navDisarm: el("nav-disarm"),
+  navStopAll: el("nav-stop-all"),
   navNote: el("nav-note"),
   navCanvas: el("nav-canvas"),
   navMapNote: el("nav-map-note"),
@@ -997,15 +1003,6 @@ async function sendGoal() {
   }
 }
 
-async function stopNavigation() {
-  try {
-    setSnapshot(await api("/api/nav/stop", { method: "POST" }));
-    render();
-  } catch (error) {
-    if (error.message !== "unauthorized") setRejection(error.message);
-  }
-}
-
 async function calibrateHome() {
   try {
     setSnapshot(
@@ -1633,6 +1630,7 @@ function render() {
   renderImuCalibration();
   renderBench();
   renderTuning();
+  renderHud();
 
   // The mission stops reporting a layout mismatch once a frame decodes again,
   // so the line must disappear then; otherwise it outlives the condition it
@@ -3268,6 +3266,114 @@ function renderHome(home, limits) {
     : home.baselineTrimDeg == null
       ? "robot.toml does not compile a [control] pitch_trim_deg"
       : "Only in IDLE with the motors off";
+}
+
+function hudHome(home, limits) {
+  if (!home) return { text: "HOME --", cls: "" };
+  const age = (home.ageMs ?? 0) + snapshotDrift();
+  if (age > limits.telemetryTimeoutMs * 2) return { text: "HOME stale", cls: "warn" };
+  const mode = home.modeLabel || "home";
+  if (home.phase === 1) {
+    return { text: `HOME ${mode} calib ${home.progress}%`, cls: "warn" };
+  }
+  if (home.phase === 2) return { text: `HOME ${mode} calib done`, cls: "on" };
+  if (home.phase === 3) {
+    return {
+      text: `HOME ${mode} calib failed: ${home.rejectLabel || "rejected"}`,
+      cls: "bad",
+    };
+  }
+  return { text: `HOME ${mode} idle`, cls: "" };
+}
+
+function hudMapping(mapping) {
+  if (!mapping) return { text: "MAP --", cls: "" };
+  if (!mapping.enabled) return { text: "MAP off", cls: "" };
+  const mode = mapping.mode || "wheel";
+  const state = mapping.state || "idle";
+  if (state.startsWith("map error") || mapping.error) {
+    return {
+      text: `MAP error${mapping.error ? `: ${mapping.error}` : ""}`,
+      cls: "bad",
+    };
+  }
+  if (mapping.busy || state === "saving map" || state === "saving") {
+    return { text: `MAP saving ${mode}`, cls: "warn" };
+  }
+  if (mapping.active) {
+    const scans = Number.isFinite(mapping.scans) ? ` · ${mapping.scans} scans` : "";
+    if (state === "waiting for scan") {
+      return { text: `MAP armed ${mode}${scans}`, cls: "warn" };
+    }
+    return { text: `MAP mapping ${mode}${scans}`, cls: "on" };
+  }
+  if (state === "saved map") return { text: `MAP saved ${mode}`, cls: "on" };
+  if (state === "live preview") return { text: `MAP live ${mode}`, cls: "" };
+  return { text: `MAP idle ${mode}`, cls: "" };
+}
+
+function hudNavigation(nav) {
+  if (!nav) return { text: "NAV --", cls: "" };
+  if (!nav.enabled) return { text: "NAV off", cls: "" };
+  const state = nav.state || "waiting";
+  let cls = "";
+  if (state === "driving" || state === "arrived") cls = "on";
+  else if (
+    state.startsWith("hold") ||
+    state === "weak pose" ||
+    state === "no pose" ||
+    state === "no path" ||
+    state === "no scan" ||
+    state === "stale scan"
+  ) {
+    cls = "warn";
+  }
+  if (state.startsWith("map error") || state.startsWith("odometry uncalibrated")) {
+    cls = "bad";
+  }
+  return { text: `NAV ${state}`, cls };
+}
+
+function renderHud() {
+  if (!snapshot) return;
+  const telemetry = snapshot.telemetry;
+  const control = snapshot.control || {};
+  const limits = snapshot.limits || {};
+  const authority = (telemetry && telemetry.authority) || {};
+  const stale = !telemetry || telemetryAge(telemetry) > limits.telemetryTimeoutMs;
+  const sleep = snapshot.sleep || {};
+
+  let arm = { text: "ARM disarmed", cls: "" };
+  if (serverLost) {
+    arm = { text: "ARM no server", cls: "bad" };
+  } else if (sleep.active || sleep.requested) {
+    arm = { text: sleep.active ? "ARM sleep" : "ARM sleep…", cls: "warn" };
+  } else if (control.stopLatched) {
+    arm = { text: "ARM stop latched", cls: "bad" };
+  } else {
+    const sources = [
+      authority.mission ? "mission" : "",
+      authority.console ? "console" : "",
+      authority.radio ? "radio" : "",
+    ].filter(Boolean);
+    if (sources.length > 0) {
+      arm = { text: `ARM ${sources.join("+")}`, cls: "on" };
+    } else if (control.armRequested) {
+      arm = { text: "ARM arming…", cls: "warn" };
+    } else if (stale) {
+      arm = { text: "ARM unknown", cls: "warn" };
+    }
+  }
+
+  for (const [node, item] of [
+    [ui.hudArm, arm],
+    [ui.hudHome, hudHome(snapshot.home, limits)],
+    [ui.hudMap, hudMapping(snapshot.mapping)],
+    [ui.hudNav, hudNavigation(snapshot.navigation)],
+  ]) {
+    node.textContent = item.text;
+    node.className = "hud-item" + (item.cls ? ` ${item.cls}` : "");
+  }
 }
 
 // The BNO055 guide mirrors the firmware gate: gyro and accelerometer at level
@@ -5879,7 +5985,9 @@ function bindEvents() {
   ui.sleep.addEventListener("click", toggleSleep);
   ui.stop.addEventListener("click", stop);
   ui.navGo.addEventListener("click", sendGoal);
-  ui.navStop.addEventListener("click", stopNavigation);
+  ui.navArm.addEventListener("click", arm);
+  ui.navDisarm.addEventListener("click", disarm);
+  ui.navStopAll.addEventListener("click", stop);
   ui.navCanvas.addEventListener("click", navCanvasGoal);
   ui.navMapSelect.addEventListener("change", () => {
     navMapSelection = ui.navMapSelect.value;

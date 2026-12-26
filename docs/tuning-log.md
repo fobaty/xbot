@@ -517,3 +517,21 @@ through the commanded segments and reset on disarm. This confirms that trim
 calibration is applied during drive while the heavy/light direction follows the
 floor slope, not a calibration failure; the auto-capture abort/retry path
 remains covered by unit tests only.
+
+### Mapping drive profile raised (2026-12-26)
+
+| Setting | Previous | Current |
+|---|---|---|
+| `max_throttle` | `0.35` | `0.70` |
+| `max_steer` | `0.30` | `0.45` |
+| `max_rate_per_s` | `0.6` | `1.2` |
+| `max_accel_per_s2` | `1.2` | `2.4` |
+| `max_jerk_per_s3` | `6.0` | `10.0` |
+
+A mapping pass on the floor moved briefly and then stalled in both directions
+with the earlier `0.35` throttle cap, which limited the wheels to about 21 rpm
+of the 60 rpm drive limit, below the static-friction breakaway on that floor.
+The raised caps keep the jerk-limited ramp and the Pico balance/speed/tilt
+guards unchanged; zero, reduction, STOP, DISARM and stale heartbeats still pass
+through immediately. The profile still needs a wheels-lifted check followed by
+a short floor run before a full mapping pass.
