@@ -67,6 +67,7 @@ const ui = {
   arm: el("arm"),
   disarm: el("disarm"),
   rejection: el("rejection"),
+  linkWarning: el("link-warning"),
   tuningState: el("tuning-state"),
   tuningHeadSummary: el("tuning-head-summary"),
   tuningSummary: el("tuning-summary"),
@@ -540,6 +541,11 @@ let clientLinkTimer = null;
 // whether the link is degrading before the lease actually dies.
 let tickAborts = 0;
 let lastAbortAt = null;
+// Consecutive aborted ticks drive the live link warning; the cumulative counter
+// stays with the diagnostics row.
+let tickAbortStreak = 0;
+let linkRecoveryWasActive = false;
+let linkRestoredNoticeUntil = 0;
 // One debug-port attach at a time; the endpoint itself is slow.
 let swdInFlight = false;
 // The gauge snapshot feeds the header readout on every view and the Settings
@@ -914,6 +920,11 @@ async function sendTick() {
       ),
       signal: controller.signal,
     });
+    if (tickAbortStreak > 0) {
+      tickAbortStreak = 0;
+      linkRestoredNoticeUntil = Date.now() + 2500;
+      updateLinkWarning();
+    }
   } catch (error) {
     if (error.message === "unauthorized") return;
     if (!isTransportError(error)) {
@@ -922,12 +933,13 @@ async function sendTick() {
       return;
     }
     // A lost request is not an operator decision: keep the heartbeat loop
-    // alive so the next tick can restore the lease when Wi-Fi returns. It is
-    // also not a stop reason: the mission logs the lease expiry if the gap is
-    // real, and a survivable stall must not raise a banner of its own. The
-    // diagnostics row still counts it, so a flaky link is not invisible.
+    // alive so the next tick can restore the lease when Wi-Fi returns. The
+    // live warning names the degraded channel before the mission lease grace
+    // expires; a survivable stall never becomes a stop banner by itself.
     tickAborts += 1;
+    tickAbortStreak += 1;
     lastAbortAt = Date.now();
+    updateLinkWarning();
   } finally {
     clearTimeout(cutoff);
     tickInFlight = false;
@@ -1644,11 +1656,15 @@ function render() {
   const wasActive = controlActive;
   if (!control.armRequested && !armed) controlActive = false;
   if (wasActive && !controlActive) resetStick();
+  // The mission holds a recovered session zero until the stick centres, so
+  // release the page stick as soon as recovery or the neutral latch appears.
+  if (control.linkRecovering || control.linkRecoveryNeutral) resetStick();
   ui.lease.textContent = control.armRequested
     ? `lease ${Math.max(0, Math.round(control.leaseMs))} ms`
     : "no lease";
   ui.lease.classList.toggle("muted", !control.armRequested);
   renderControlLink(control);
+  updateLinkWarning(control);
 
   renderDetail(detail, stale);
   renderMainboard(detail, telemetry, limits, detailFresh, snapshot.odometry);
@@ -3804,7 +3820,7 @@ function renderControlLink(control) {
     ui.leaseMs.className = "";
   }
   ui.leaseMs.title = control.armRequested
-    ? "Web lease remaining; the mission releases authority at zero"
+    ? "Web lease remaining; at zero the mission holds arm at zero for the recovery grace"
     : "No lease: press ARM to start one";
 
   if (control.ticks > 0) {
@@ -3814,13 +3830,48 @@ function renderControlLink(control) {
       control.tickGapMaxMs > window ? "bad-text" : control.tickGapMaxMs > window * 0.75 ? "warn-text" : "ok-text";
     ui.tickGap.title =
       `Widest gap between the ${control.ticks} ticks accepted since the last ARM; ` +
-      `the mission releases authority at ${window} ms` +
+      `the mission holds zero at ${window} ms and keeps the arm heartbeat through the recovery grace` +
       (control.tickAgeMs == null ? "" : `; last tick ${control.tickAgeMs} ms ago`);
   } else {
     ui.tickGap.textContent = "--";
     ui.tickGap.className = "";
     ui.tickGap.title = "No accepted ticks yet in this arm session";
   }
+}
+
+// Channel-quality notice independent of the stop banner: a lost tick or a
+// recovering lease is temporary, so it disappears once control is restored.
+function updateLinkWarning(control = snapshot?.control || {}) {
+  if (!ui.linkWarning) return;
+  const recovering = Boolean(control.linkRecovering);
+  const neutral = Boolean(control.linkRecoveryNeutral);
+  const now = Date.now();
+  if (linkRecoveryWasActive && !recovering && !neutral) {
+    linkRestoredNoticeUntil = now + 2500;
+  }
+  linkRecoveryWasActive = recovering || neutral;
+  let text = "";
+  let tone = "warn";
+  if (recovering) {
+    const left = Math.max(0, Math.round((control.linkRecoveryMs || 0) - snapshotDrift()));
+    text = `Channel degraded: no ticks from this page; holding zero thrust and waiting for reconnect (${left} ms left).`;
+  } else if (neutral) {
+    text = "Link restored: stick was not centred; release it to resume drive.";
+  } else if (now < linkRestoredNoticeUntil) {
+    text = "Link restored: control is active again.";
+    tone = "ok";
+  } else if (tickAbortStreak > 0 && lastAbortAt && now - lastAbortAt < 2500) {
+    text = `Channel busy: ${tickAbortStreak} tick${tickAbortStreak === 1 ? "" : "s"} timed out; retrying.`;
+  }
+  if (!text) {
+    if (!ui.linkWarning.classList.contains("hidden")) {
+      ui.linkWarning.classList.add("hidden");
+      ui.linkWarning.textContent = "";
+    }
+    return;
+  }
+  if (ui.linkWarning.textContent !== text) ui.linkWarning.textContent = text;
+  ui.linkWarning.className = `rejection ${tone}`;
 }
 
 function mainboardFeedbackFresh(detail, limits) {

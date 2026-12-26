@@ -379,6 +379,14 @@ fn main() {
     output.push_str(&format!(
         "pub const COMMAND_TIMEOUT_MS: f32 = {command_timeout}f32;\n"
     ));
+    let link_recovery = finite("mission", "link_recovery_ms");
+    assert!(
+        link_recovery > 0.0 && link_recovery <= 10_000.0,
+        "robot.toml: [mission] link_recovery_ms must be in (0, 10000]"
+    );
+    output.push_str(&format!(
+        "pub const MISSION_LINK_RECOVERY_MS: f32 = {link_recovery}f32;\n"
+    ));
     // The page must be told why an ARM request did not take. Four authority
     // windows leave room for a telemetry cycle without masking a refusal.
     output.push_str(&format!(
@@ -533,6 +541,17 @@ fn main() {
     ] {
         let value = finite("mapping", key);
         assert!(value > 0.0, "robot.toml: [mapping] {key} must be positive");
+        output.push_str(&format!("pub const {constant}: f32 = {value}f32;\n"));
+    }
+
+    for (constant, key) in [
+        ("MANUAL_DRIVE_MAX_RATE_PER_S", "max_rate_per_s"),
+        ("MANUAL_DRIVE_MAX_ACCEL_PER_S2", "max_accel_per_s2"),
+        ("MANUAL_DRIVE_MAX_JERK_PER_S3", "max_jerk_per_s3"),
+        ("MANUAL_DRIVE_STEER_RATE_PER_S", "steer_rate_per_s"),
+    ] {
+        let value = finite("drive", key);
+        assert!(value > 0.0, "robot.toml: [drive] {key} must be positive");
         output.push_str(&format!("pub const {constant}: f32 = {value}f32;\n"));
     }
 

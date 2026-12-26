@@ -79,8 +79,11 @@ JSONL file with a 1 Hz unified mode/sensor/energy journal and mirrors the tail
 to the page. An explicit stop travels as a short `MISSION_FLAG_DISARM`
 burst, retried until telemetry confirms `IDLE`. The browser sends a small tick
 body while the page is visible; the service expires its own lease and the Pico
-expires mission authority independently. Deployment scripts, systemd units and
-the NetworkManager AP/STA manager live in `deploy/mission/`.
+expires mission authority independently. A transient tick gap inside
+`[mission] link_recovery_ms` holds arm-flagged zero setpoints and waiting
+neutral sticks before automatic recovery; a longer gap releases mission
+authority as before. Deployment scripts, systemd units and the NetworkManager
+AP/STA manager live in `deploy/mission/`.
 
 Mission automation is a separate layer inside the same service: a file-backed
 task store, a scheduler, a bounded executor and a validated application catalog.

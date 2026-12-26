@@ -884,3 +884,12 @@ switch edge, and the mission computer needs an arm-flagged SETPOINT frame inside
 home, sensor and tilt gate as the console, and refuses while another authority
 is already armed. Releasing one authority only disarms when no other authority
 still holds the robot. Tilt cutoff overrides every source.
+
+The browser–service recovery grace is mission-side only and does not change the
+Pico wire byte: after the service's own lease window elapses, the service keeps
+sending arm-flagged zero SETPOINT frames at the control period for
+`[mission] link_recovery_ms`. The Pico therefore still sees a fresh authority
+heartbeat while motion is zero. A returning browser tick inside the grace
+refreshes the service lease, but the service keeps thrust at zero until both
+sticks are centred; otherwise the grace expires and the service stops sending
+the arm flag. Explicit `DISARM`/STOP and sleep bypass the grace immediately.

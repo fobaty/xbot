@@ -188,6 +188,30 @@ applied throughout the drive and is not the cause, and gains were not changed.
 Explicit `HOLD` mode, ramps, profiles, slope detection, hold-offset telemetry
 and bound reporting/rollback remain unimplemented (P2/P7).
 
+### 4.5 Implemented subset: mission-side manual drive ramp (2026-12-26)
+
+`xbot-mission` shapes manual web/keyboard throttle and steer before they enter
+the control state. Throttle follows the requested target through a third-order
+critically damped state-feedback filter under rate, acceleration and jerk caps
+from `[drive]`; release, reduction and reversal ramp through the same filter
+rather than stepping to zero or directly to a new stick value. Steering uses a
+finite-time linear slew at `[drive] steer_rate_per_s` (matching the removed
+firmware `setpoint_slew_per_s` response) so small turn corrections reach the
+target promptly and release stops the turn without a long exponential tail.
+While a mapping session is active both axes use the capped `[mapping]` profile.
+The Pico balance loop, gains, speed/tilt guards, authority windows and
+navigation/console paths are unchanged.
+
+STOP, DISARM, sleep, lease expiry, telemetry or link loss, a stale setpoint and
+navigation takeover reset both axes to zero immediately. ARM, mapping
+start/stop and stale or non-finite input also reset the ramp, and a wall-clock
+gap is capped at 0.2 s so a stalled tick loop cannot turn into a step. During
+the bounded link-recovery grace the ramp is also reset on every recovery frame;
+after a returning tick the first non-zero stick request ramps from zero. Unit
+tests cover the profile caps, throttle release/reduction/reversal, steering
+slew responsiveness, link-recovery resets and the safety resets; a
+wheels-lifted check and a powered 50 Hz recording remain required.
+
 ## 5. Forward ToF soft braking
 
 The ToF remains a stop-only assist: it may remove forward motion, never arm,
@@ -436,9 +460,10 @@ P1 diagnostics are in place: the Pico emits the 50 Hz `MOTION` (`0x11`) frame
 and the mission service decodes it, exposes the latest frame and freshness in
 `/api/state`, and records runtime-toggled bounded JSONL runs from the web UI.
 `xbot-metrics` reads those runs and emits the feature report and candidate set
-from §8.1. The bounded zero-command equilibrium hold subset of §4.4 is also
-implemented. No explicit `HOLD` mode, ramp limiter, soft ToF braking, profile
-schema or longitudinal simulator extension exists yet; implementation continues
-with P2 and P3 in `plan.md` after the open decisions above are closed. Missing
+from §8.1. The bounded zero-command equilibrium hold subset of §4.4 and the
+mission-side manual drive ramp of §4.5 are also implemented. No explicit
+`HOLD` mode, firmware-side ramp limiter, soft ToF braking, profile schema or
+longitudinal simulator extension exists yet; implementation continues with P2
+and P3 in `plan.md` after the open decisions above are closed. Missing
 geometry and the disabled forward ToF stay visible as extractor notes rather
 than being inferred.

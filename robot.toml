@@ -42,6 +42,14 @@ deadband_fraction = 0.05
 # Pico expires mission authority after mission_authority_window_ms without a new
 # arm-flagged SETPOINT frame.
 control_period_ms = 50.0
+# After a browser tick gap passes mission_authority_window_ms, keep the mission
+# arm heartbeat alive at zero thrust for this bounded recovery grace instead of
+# dropping the lease on the first missed window. A Wi-Fi stall can reconnect
+# automatically, but motion stays zero until a recovered tick has centred sticks;
+# if the grace expires, mission authority is released and the Pico keeps
+# balancing. The Pico's own window only watches the service UART stream, which
+# keeps flowing at control_period_ms during recovery.
+link_recovery_ms = 1500.0
 # Telemetry older than this is shown as stale in the web dashboard.
 telemetry_timeout_ms = 500.0
 
@@ -382,13 +390,33 @@ clearance_m = 0.15
 # 0.35/0.30 profile held the wheels near the floor static-friction breakaway:
 # the robot crept briefly and then stalled in both directions. The raised caps
 # still leave a gentle jerk-limited ramp, and the Pico balance controller and
-# speed/tilt guards are untouched. Zero, STOP, DISARM or a stale heartbeat is
-# still written as zero immediately with no ramp delay.
+# speed/tilt guards are untouched. Ordinary release and reduction ramp down;
+# STOP, DISARM, sleep, lease expiry, link loss or a stale heartbeat resets to
+# zero immediately.
 max_throttle = 0.70
 max_steer = 0.45
 max_rate_per_s = 1.2
 max_accel_per_s2 = 2.4
 max_jerk_per_s3 = 10.0
+
+[drive]
+# Mission-service shaping of manual web/keyboard setpoints before they reach
+# the Pico. Throttle keeps the full stick range through a jerk-limited
+# third-order ramp so release, reduction and direction change do not step.
+# Steering keeps the full stick range but uses a quick linear slew (below) so
+# small turn corrections stay responsive. STOP, DISARM, sleep, lease expiry,
+# link loss or a stale heartbeat still reset to zero immediately; the
+# navigation follower and the RC/USB console paths do not pass through this
+# filter.
+max_rate_per_s = 2.4
+max_accel_per_s2 = 4.8
+max_jerk_per_s3 = 20.0
+# Steering is a differential wheel command with no balance-lean loop, so it
+# keeps the quick linear slew from the removed firmware setpoint_slew_per_s
+# (4.0/s, full stick in 0.25 s) instead of the slower third-order throttle
+# ramp. This keeps small turn corrections immediate and stops the turn when
+# the stick is released instead of carrying a long smoothing tail.
+steer_rate_per_s = 4.0
 
 [bench]
 # Open-loop motor test driven from the console. The demand is normalised

@@ -383,6 +383,16 @@ input:focus, select:focus, button:focus-visible {
   font-size: 12px;
 }
 .rejection.hidden { display: none; }
+.rejection.warn {
+  border-color: rgba(255, 176, 32, 0.45);
+  background: rgba(255, 176, 32, 0.08);
+  color: #ffd28a;
+}
+.rejection.ok {
+  border-color: rgba(53, 208, 127, 0.45);
+  background: rgba(53, 208, 127, 0.08);
+  color: #9ff0c2;
+}
 
 .alert-banner {
   display: flex;

@@ -110,13 +110,21 @@ into positive feedback. Do those checks before the first armed run.
   The first tick after ARM gets the arm-acknowledgement window so `/api/arm`
   response latency cannot consume the lease before the page starts ticking;
   after that every accepted tick refreshes the normal authority window.
-  A closed tab, a hidden tab, a lost network, a service crash or a UART loss
-  zeroes the mission setpoints and releases mission authority, but the Pico
-  keeps balancing: cutting the bridges mid-balance makes the robot fall. Only
-  an explicit `DISARM`/STOP (flag bit 1, console `DISARM`, or radio disarm)
-  leaves `BALANCE` for `IDLE`. The service repeats the stop bit as a short burst
-  until telemetry confirms `IDLE`, so it stops a balancing robot without
-  cancelling a console or radio session on every later frame.
+  A brief browser–service gap past the authority window does not immediately
+  drop the lease: for `[mission] link_recovery_ms` the service holds mission
+  authority at zero thrust and keeps the arm heartbeat alive, clears navigation
+  and resets the drive ramp, while the page shows a degraded-channel warning.
+  A fresh tick inside that grace restores the lease automatically, but motion
+  stays at zero until a tick carries centred sticks so a held stick cannot
+  resume the robot unseen; the page releases its virtual stick on recovery.
+  If the grace expires, the service releases mission authority as before. A
+  closed tab, a hidden tab, a long network loss, a service crash or a UART loss
+  therefore zeroes the mission setpoints and releases mission authority, but
+  the Pico keeps balancing: cutting the bridges mid-balance makes the robot
+  fall. Only an explicit `DISARM`/STOP (flag bit 1, console `DISARM`, or radio
+  disarm) leaves `BALANCE` for `IDLE`. The service repeats the stop bit as a
+  short burst until telemetry confirms `IDLE`, so it stops a balancing robot
+  without cancelling a console or radio session on every later frame.
 - **Sleep (web)** — the night mode from the same page. It is accepted only while
   the chassis is disarmed and outside `BALANCE`/`DAMPING`; entry releases the
   mission lease and holds the indicator strip dark through every status code,

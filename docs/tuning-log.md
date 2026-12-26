@@ -532,6 +532,61 @@ A mapping pass on the floor moved briefly and then stalled in both directions
 with the earlier `0.35` throttle cap, which limited the wheels to about 21 rpm
 of the 60 rpm drive limit, below the static-friction breakaway on that floor.
 The raised caps keep the jerk-limited ramp and the Pico balance/speed/tilt
-guards unchanged; zero, reduction, STOP, DISARM and stale heartbeats still pass
-through immediately. The profile still needs a wheels-lifted check followed by
-a short floor run before a full mapping pass.
+guards unchanged. Explicit STOP, DISARM and stale heartbeats still pass through
+immediately; ordinary release and reduction follow the mission-side ramp added
+below. The profile still needs a wheels-lifted check followed by a short floor
+run before a full mapping pass.
+
+### Manual drive smoothing restored on the mission side (2026-12-26)
+
+The operator reported that smoothness disappeared when releasing the stick or
+changing drive direction. Firmware commit `deaba65` (2026-12-22) had removed
+setpoint slew limiting and speed-error clamping to restore the fixed working
+point, but the mission service only ramped setpoints while a mapping session
+was active. On the web/keyboard path, releasing the stick wrote zero directly
+and a forward-to-right change wrote the new stick value directly, so the Pico
+speed loop saw steps.
+
+The fix is mission-side only; no firmware, balance gain or safety limit
+changed. `DriveSmoother` now shapes every manual web/keyboard throttle and
+steer setpoint. Throttle uses a third-order (position, rate, acceleration)
+state-feedback approach limited by the new `[drive]` caps in `robot.toml`:
+`max_rate_per_s = 2.4`, `max_accel_per_s2 = 4.8`, `max_jerk_per_s3 = 20.0`.
+Active mapping sessions keep the raised `[mapping]` caps. Normal release,
+reduction and reversal ramp through the profile; STOP, DISARM, sleep, lease
+expiry, link loss, stale heartbeat and navigation takeover reset to zero
+immediately. Navigation following and the console/RC paths do not pass through
+this filter. Unit tests cover cap compliance, monotonic release/reversal,
+stale/non-finite inputs and immediate resets.
+
+After the first deploy the operator confirmed throttle smoothness had returned
+but reported that turns were hard to make small: the third-order steering ramp
+took over a second to build and carried a long tail after release, so a short
+nudge kept rotating. Steering now uses a finite-time linear slew at
+`[drive] steer_rate_per_s = 4.0` (full stick in 0.25 s), matching the removed
+firmware `setpoint_slew_per_s = 4.0` response; throttle keeps the third-order
+ramp. Hardware validation of the final behavior is still needed: a
+wheels-lifted check and a short powered 50 Hz recording should confirm the
+smoothness monitor is clean before a floor run.
+
+### Bad-channel recovery grace instead of immediate lease loss (2026-12-26)
+
+The operator asked to avoid cutting control on a transient Wi-Fi stall: the
+robot should be held safely at zero, the page should warn about the degraded
+channel, and control should recover instead of requiring a fresh ARM click.
+The mission service now keeps mission arm authority alive at zero for
+`[mission] link_recovery_ms = 1500` after the normal 600 ms browser tick window
+expires. During that grace it sends arm-flagged zero SETPOINT frames at the
+control period, clears navigation and resets the drive ramp so a returning
+command cannot step from the pre-outage state. A fresh tick inside the grace
+refreshes the lease automatically, but motion stays held until a tick has both
+sticks centred; the page drops its virtual stick as soon as recovery or the
+neutral latch appears. If the grace expires, the pre-existing lease-expiry
+path releases mission authority and the Pico keeps balancing. The Pico wire
+format and its own authority window are unchanged; explicit DISARM/STOP and
+sleep still bypass recovery immediately. The web page now shows a yellow
+channel-degraded countdown and a restored notice, while the stop/rejection
+banner remains reserved for real faults and refusals. Unit tests cover the
+grace, automatic restoration with and without a held stick, timeout release,
+navigation clearing, smoother reset and the web script syntax check; hardware validation
+with a simulated Wi-Fi stall on lifted wheels is still required.

@@ -4,9 +4,10 @@
 use std::time::Instant;
 
 use crate::state::{
-    DRIVE_SPEED_LIMIT_RPM, MAINBOARD_RPM_PER_COMMAND, MAPPING_DRIVE_MAX_ACCEL_PER_S2,
-    MAPPING_DRIVE_MAX_JERK_PER_S3, MAPPING_DRIVE_MAX_RATE_PER_S, MAPPING_DRIVE_MAX_STEER,
-    MAPPING_DRIVE_MAX_THROTTLE, STEERING_GAIN, WHEEL_RADIUS_M,
+    DRIVE_SPEED_LIMIT_RPM, MAINBOARD_RPM_PER_COMMAND, MANUAL_DRIVE_MAX_ACCEL_PER_S2,
+    MANUAL_DRIVE_MAX_JERK_PER_S3, MANUAL_DRIVE_MAX_RATE_PER_S, MANUAL_DRIVE_STEER_RATE_PER_S,
+    MAPPING_DRIVE_MAX_ACCEL_PER_S2, MAPPING_DRIVE_MAX_JERK_PER_S3, MAPPING_DRIVE_MAX_RATE_PER_S,
+    MAPPING_DRIVE_MAX_STEER, MAPPING_DRIVE_MAX_THROTTLE, STEERING_GAIN, WHEEL_RADIUS_M,
 };
 
 /// How a wheel speed in metres per second becomes the firmware's two axes.
@@ -106,32 +107,56 @@ pub fn forward_speed_mps(speed_r_rpm: i16, speed_l_rpm: i16, wheel_radius_m: f32
 /// not turn into a jump because no command arrived for a second.
 const SMOOTH_MAX_STEP_SECS: f32 = 0.2;
 
-/// Normalized-command approach gains for the mapping ramp. They shape the
-/// third-order filter toward its capped target; the physical caps stay in
-/// `robot.toml [mapping]`. The damping is chosen so the discrete ramp neither
-/// overshoots a capped target nor needs a final jump to it.
-const SMOOTH_POSITION_GAIN: f32 = 12.0;
-const SMOOTH_VELOCITY_GAIN: f32 = 7.0;
+/// Integration substep for the smoother. The browser tick loop is nominally
+/// 20 Hz but can arrive up to `SMOOTH_MAX_STEP_SECS` late; subdividing keeps
+/// the discrete critically damped filter stable at both cadences.
+const SMOOTH_SUBSTEP_SECS: f32 = 0.01;
 
-/// Caps for the live mapping drive profile. Every value is a normalized
+/// State-feedback bandwidth for the drive ramp. A critically damped triple
+/// pole at `-SMOOTH_BANDWIDTH` uses position, rate and acceleration feedback,
+/// so jerk and acceleration clipping do not turn into overshoot on release or
+/// reversal. The physical caps stay in `robot.toml`.
+const SMOOTH_BANDWIDTH: f32 = 5.0;
+const SMOOTH_POSITION_GAIN: f32 = SMOOTH_BANDWIDTH * SMOOTH_BANDWIDTH * SMOOTH_BANDWIDTH;
+const SMOOTH_RATE_GAIN: f32 = 3.0 * SMOOTH_BANDWIDTH * SMOOTH_BANDWIDTH;
+const SMOOTH_ACCEL_GAIN: f32 = 3.0 * SMOOTH_BANDWIDTH;
+
+/// Caps for one mission-service drive profile. Every value is a normalized
 /// mission-axis unit (or that unit per second^2/^3).
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct MappingDriveLimits {
+pub struct DriveLimits {
     pub max_throttle: f32,
     pub max_steer: f32,
     pub max_rate: f32,
     pub max_accel: f32,
     pub max_jerk: f32,
+    /// Linear slew for the steering axis, matching the removed firmware
+    /// setpoint slew so small turn corrections and release stay responsive.
+    pub steer_rate: f32,
 }
 
-impl MappingDriveLimits {
-    pub const fn from_robot() -> Self {
+impl DriveLimits {
+    pub const fn mapping_from_robot() -> Self {
         Self {
             max_throttle: MAPPING_DRIVE_MAX_THROTTLE,
             max_steer: MAPPING_DRIVE_MAX_STEER,
             max_rate: MAPPING_DRIVE_MAX_RATE_PER_S,
             max_accel: MAPPING_DRIVE_MAX_ACCEL_PER_S2,
             max_jerk: MAPPING_DRIVE_MAX_JERK_PER_S3,
+            steer_rate: MAPPING_DRIVE_MAX_RATE_PER_S,
+        }
+    }
+
+    /// Full-scale manual stick profile: no command cap, but the same
+    /// jerk-limited shaping on the way up, down and through a reversal.
+    pub const fn manual_from_robot() -> Self {
+        Self {
+            max_throttle: 1.0,
+            max_steer: 1.0,
+            max_rate: MANUAL_DRIVE_MAX_RATE_PER_S,
+            max_accel: MANUAL_DRIVE_MAX_ACCEL_PER_S2,
+            max_jerk: MANUAL_DRIVE_MAX_JERK_PER_S3,
+            steer_rate: MANUAL_DRIVE_STEER_RATE_PER_S,
         }
     }
 
@@ -142,6 +167,7 @@ impl MappingDriveLimits {
             self.max_rate,
             self.max_accel,
             self.max_jerk,
+            self.steer_rate,
         ]
         .iter()
         .all(|value| value.is_finite() && *value > 0.0)
@@ -164,11 +190,11 @@ impl AxisRamp {
         self.accel = 0.0;
     }
 
-    /// Follows `target` without ever exceeding it: zero, reversals and any
-    /// reduction are written on the same tick, while an increase is a
-    /// jerk-limited ramp capped by the profile. The safety direction is
-    /// therefore immediate; only the approach to a larger command is shaped.
-    fn step(&mut self, target: f32, dt: f32, max_value: f32, limits: &MappingDriveLimits) -> f32 {
+    /// Follows `target` through bounded rate, acceleration and jerk. Release,
+    /// reduction and reversal are filtered like an increase so the speed loop
+    /// never sees a step change; explicit stops reset the smoother instead of
+    /// passing through this path.
+    fn step(&mut self, target: f32, dt: f32, max_value: f32, limits: &DriveLimits) -> f32 {
         let target = if target.is_finite() {
             target.clamp(-max_value, max_value)
         } else {
@@ -177,73 +203,107 @@ impl AxisRamp {
         if !self.value.is_finite() || !self.rate.is_finite() || !self.accel.is_finite() {
             self.reset();
         }
-        if target == 0.0 {
-            self.reset();
+        if target == 0.0 && self.value == 0.0 && self.rate == 0.0 && self.accel == 0.0 {
             return 0.0;
-        }
-        if self.value != 0.0 && target.signum() != self.value.signum() {
-            // Reversals pass through zero first instead of jumping across it.
-            self.reset();
-        } else if target.abs() <= self.value.abs() {
-            self.value = target;
-            self.rate = 0.0;
-            self.accel = 0.0;
-            return target;
         }
         if !dt.is_finite() || dt <= 0.0 {
             return self.value;
         }
-        let sign = target.signum();
-        let goal = target.abs();
-        let mut position = (self.value * sign).max(0.0);
-        let rate = (self.rate * sign).max(0.0);
-        let accel = self.accel * sign;
 
-        let error = goal - position;
-        let desired_accel = (SMOOTH_POSITION_GAIN * error - SMOOTH_VELOCITY_GAIN * rate)
-            .clamp(-limits.max_accel, limits.max_accel);
-        let jerk_step = limits.max_jerk * dt;
-        let next_accel = if accel < desired_accel {
-            (accel + jerk_step).min(desired_accel)
-        } else {
-            (accel - jerk_step).max(desired_accel)
-        };
-        let next_rate = (rate + next_accel * dt).clamp(0.0, limits.max_rate);
-        position = (position + next_rate * dt).min(goal);
-        if position <= 0.0 {
+        let mut remaining = dt.min(SMOOTH_MAX_STEP_SECS);
+        while remaining > 0.0 {
+            let h = remaining.min(SMOOTH_SUBSTEP_SECS);
+            remaining -= h;
+            let error = target - self.value;
+            let jerk_des = SMOOTH_POSITION_GAIN * error
+                - SMOOTH_RATE_GAIN * self.rate
+                - SMOOTH_ACCEL_GAIN * self.accel;
+            let jerk = jerk_des.clamp(-limits.max_jerk, limits.max_jerk);
+            let accel = (self.accel + jerk * h).clamp(-limits.max_accel, limits.max_accel);
+            let rate = (self.rate + accel * h).clamp(-limits.max_rate, limits.max_rate);
+            let next = self.value + rate * h;
+
+            // Release settles at exactly zero instead of ringing through a
+            // tiny reverse command.
+            if target == 0.0 && next * self.value <= 0.0 {
+                self.reset();
+                return 0.0;
+            }
+            self.value = next;
+            self.rate = rate;
+            self.accel = accel;
+        }
+        if target == 0.0 && self.value.abs() < 1e-4 {
             self.reset();
             return 0.0;
         }
-        self.value = sign * position;
-        self.rate = sign * next_rate;
-        self.accel = sign * next_accel;
         self.value
     }
 }
 
-/// Smooths manual throttle and steer while a live mapping session is active.
-///
-/// The smoother is a mission-service layer only: it shapes the operator's
-/// request before it enters the ordinary setpoint state, so the Pico's
-/// balance loop, authority timeout and zero-command path stay unchanged.
+/// Linear rate-limited slew for steering. It is the mission-side equivalent
+/// of the old Pico setpoint slew: it reaches the target in finite time with no
+/// slow exponential tail, so a short nudge turns a little and releasing the
+/// stick stops the turn immediately within the configured slew rate.
 #[derive(Clone, Debug, Default)]
-pub struct MappingDriveSmoother {
+struct AxisSlew {
+    value: f32,
+}
+
+impl AxisSlew {
+    fn reset(&mut self) {
+        self.value = 0.0;
+    }
+
+    fn step(&mut self, target: f32, dt: f32, max_value: f32, max_rate: f32) -> f32 {
+        let target = if target.is_finite() {
+            target.clamp(-max_value, max_value)
+        } else {
+            0.0
+        };
+        if !self.value.is_finite() {
+            self.reset();
+        }
+        if !dt.is_finite() || dt <= 0.0 {
+            return self.value;
+        }
+        let max_step = max_rate * dt.min(SMOOTH_MAX_STEP_SECS);
+        let delta = target - self.value;
+        if delta.abs() <= max_step {
+            self.value = target;
+        } else {
+            self.value += delta.signum() * max_step;
+        }
+        self.value
+    }
+}
+
+/// Smooths manual throttle and steer before they enter the ordinary setpoint
+/// state. The Pico's balance loop, authority timeout and zero-command path stay
+/// unchanged; only the operator command is shaped, and STOP, DISARM, sleep,
+/// lease expiry, link loss or a stale heartbeat reset it to zero immediately.
+#[derive(Clone, Debug, Default)]
+pub struct DriveSmoother {
     throttle: AxisRamp,
-    steer: AxisRamp,
+    steer: AxisSlew,
     last: Option<Instant>,
 }
 
-impl MappingDriveSmoother {
+impl DriveSmoother {
     pub fn reset(&mut self) {
         self.throttle.reset();
         self.steer.reset();
         self.last = None;
     }
 
-    /// Returns the smoothed pair. Any zero, reversal or reduction is passed
-    /// through on the same call.
-    pub fn step(&mut self, now: Instant, throttle: f32, steer: f32) -> (f32, f32) {
-        self.step_with(now, throttle, steer, &MappingDriveLimits::from_robot())
+    /// Smoothed manual pair for an ordinary stick or keyboard command.
+    pub fn step_manual(&mut self, now: Instant, throttle: f32, steer: f32) -> (f32, f32) {
+        self.step_with(now, throttle, steer, &DriveLimits::manual_from_robot())
+    }
+
+    /// Smoothed manual pair while a mapping session caps the drive profile.
+    pub fn step_mapping(&mut self, now: Instant, throttle: f32, steer: f32) -> (f32, f32) {
+        self.step_with(now, throttle, steer, &DriveLimits::mapping_from_robot())
     }
 
     fn step_with(
@@ -251,7 +311,7 @@ impl MappingDriveSmoother {
         now: Instant,
         throttle: f32,
         steer: f32,
-        limits: &MappingDriveLimits,
+        limits: &DriveLimits,
     ) -> (f32, f32) {
         if !limits.usable() {
             self.reset();
@@ -268,7 +328,8 @@ impl MappingDriveSmoother {
         (
             self.throttle
                 .step(throttle, dt, limits.max_throttle, limits),
-            self.steer.step(steer, dt, limits.max_steer, limits),
+            self.steer
+                .step(steer, dt, limits.max_steer, limits.steer_rate),
         )
     }
 }
@@ -340,20 +401,21 @@ mod tests {
         assert_eq!(setpoint_from_wheels(0.1, 0.1, &broken), (0.0, 0.0));
     }
 
-    fn smooth_limits() -> MappingDriveLimits {
-        MappingDriveLimits {
+    fn smooth_limits() -> DriveLimits {
+        DriveLimits {
             max_throttle: 0.35,
             max_steer: 0.30,
             max_rate: 0.6,
             max_accel: 1.2,
             max_jerk: 6.0,
+            steer_rate: 0.6,
         }
     }
 
     #[test]
     fn mapping_ramp_starts_smoothly_and_respects_its_caps() {
         let start = Instant::now();
-        let mut smoother = MappingDriveSmoother::default();
+        let mut smoother = DriveSmoother::default();
         let limits = smooth_limits();
         let dt = 0.05_f64;
         let mut previous = 0.0_f32;
@@ -387,10 +449,14 @@ mod tests {
     }
 
     #[test]
-    fn mapping_ramp_release_and_reversal_are_immediate() {
+    fn drive_ramp_smooths_release_reduction_and_reversal() {
         let start = Instant::now();
-        let mut smoother = MappingDriveSmoother::default();
-        let limits = smooth_limits();
+        let mut smoother = DriveSmoother::default();
+        let limits = DriveLimits {
+            max_throttle: 1.0,
+            max_steer: 1.0,
+            ..smooth_limits()
+        };
         let dt = std::time::Duration::from_millis(50);
         let mut now = start;
         for _ in 0..80 {
@@ -399,33 +465,102 @@ mod tests {
         }
         now += dt;
         let (held, steer) = smoother.step_with(now, 1.0, 1.0, &limits);
-        assert!((held - limits.max_throttle).abs() < 1e-4);
-        assert!((steer - limits.max_steer).abs() < 1e-4);
+        assert!((held - 1.0).abs() < 1e-4, "{held}");
+        assert!((steer - 1.0).abs() < 1e-4, "{steer}");
 
-        // Releasing the stick is not ramped down: the operator's zero is
-        // written on the same tick.
+        // Releasing the stick ramps down instead of stepping to zero.
         now += dt;
-        assert_eq!(smoother.step_with(now, 0.0, 0.0, &limits), (0.0, 0.0));
-        // A reversal starts again from zero rather than crossing in one jump.
-        now += dt;
-        let (reverse, steer) = smoother.step_with(now, -1.0, -1.0, &limits);
-        assert!(reverse > -limits.max_throttle && reverse < 0.0, "{reverse}");
-        assert!(steer > -limits.max_steer && steer < 0.0, "{steer}");
+        let (released, steer) = smoother.step_with(now, 0.0, 0.0, &limits);
+        assert!(released > 0.0 && released < held, "{released}");
+        assert!(steer > 0.0 && steer < 1.0, "{steer}");
+        let mut steps = 0;
+        while smoother.step_with(now, 0.0, 0.0, &limits) != (0.0, 0.0) {
+            now += dt;
+            steps += 1;
+            assert!(steps < 200, "release did not settle to zero");
+        }
+
+        // A reversal decelerates through zero, then ramps up in reverse.
         for _ in 0..80 {
             now += dt;
-            smoother.step_with(now, -1.0, -1.0, &limits);
+            smoother.step_with(now, 1.0, 0.0, &limits);
         }
-        // A smaller command is obeyed immediately, cap included.
         now += dt;
-        let (small, steer) = smoother.step_with(now, -0.1, -0.05, &limits);
-        assert_eq!(small, -0.1);
-        assert_eq!(steer, -0.05);
+        let (first, _) = smoother.step_with(now, -1.0, 0.0, &limits);
+        assert!(first > 0.0 && first < 1.0, "{first}");
+        let mut crossed = false;
+        let mut previous = first;
+        for _ in 0..160 {
+            now += dt;
+            let (value, _) = smoother.step_with(now, -1.0, 0.0, &limits);
+            assert!(value <= previous + 1e-5, "{previous} -> {value}");
+            if value < 0.0 {
+                crossed = true;
+            }
+            previous = value;
+        }
+        assert!(crossed, "reversal must cross zero smoothly");
+        assert!((previous + 1.0).abs() < 1e-3, "{previous}");
+
+        // A smaller command is also approached through the ramp rather than
+        // written as a step.
+        now += dt;
+        let (smaller, _) = smoother.step_with(now, -0.1, 0.0, &limits);
+        assert!(smaller > previous && smaller < -0.1, "{smaller}");
+        for _ in 0..80 {
+            now += dt;
+            smoother.step_with(now, -0.1, 0.0, &limits);
+        }
+        let settled = smoother.step_with(now, -0.1, 0.0, &limits).0;
+        assert!((settled + 0.1).abs() < 1e-3, "{settled}");
+    }
+
+    #[test]
+    fn steering_slew_keeps_small_turn_corrections_responsive() {
+        let start = Instant::now();
+        let dt = std::time::Duration::from_millis(50);
+        let mut smoother = DriveSmoother::default();
+        let limits = DriveLimits::manual_from_robot();
+        assert!(limits.steer_rate > limits.max_rate);
+        let mut now = start;
+
+        // A 0.10 stick deflection reaches the target in one 50 ms tick instead
+        // of building a delayed third-order tail that over-rotates the robot.
+        now += dt;
+        assert_eq!(smoother.step_with(now, 0.0, 1.0, &limits).1, 0.0);
+        now += dt;
+        let (_, small) = smoother.step_with(now, 0.0, 0.1, &limits);
+        assert!((small - 0.1).abs() < 1e-6, "{small}");
+        now += dt;
+        assert_eq!(smoother.step_with(now, 0.0, 0.0, &limits).1, 0.0);
+
+        // Full-range steering follows the old 4.0/s slew, and a reversal
+        // crosses zero at the same bounded rate rather than stepping.
+        now += dt;
+        smoother.step_with(now, 0.0, 1.0, &limits);
+        let mut previous = 0.0;
+        let mut crossed = false;
+        for _ in 0..20 {
+            now += dt;
+            let steer = smoother.step_with(now, 0.0, -1.0, &limits).1;
+            let max_step = limits.steer_rate * dt.as_secs_f32();
+            assert!(
+                (steer - previous).abs() <= max_step + 1e-5,
+                "{previous} -> {steer}"
+            );
+            if steer < 0.0 {
+                crossed = true;
+            }
+            previous = steer;
+        }
+        assert!(crossed, "reversal must cross zero");
+        assert!((previous + 1.0).abs() < 1e-3, "{previous}");
     }
 
     #[test]
     fn mapping_ramp_ignores_non_finite_and_stalled_intervals() {
         let start = Instant::now();
-        let mut smoother = MappingDriveSmoother::default();
+        let mut smoother = DriveSmoother::default();
         let limits = smooth_limits();
         assert_eq!(
             smoother.step_with(start, f32::NAN, f32::INFINITY, &limits),
@@ -444,7 +579,7 @@ mod tests {
         let capped_step = limits.max_rate * SMOOTH_MAX_STEP_SECS + 1e-3;
         assert!(after - before <= capped_step, "{before} -> {after}");
         // Broken compiled limits fail safe to zero.
-        let broken = MappingDriveLimits {
+        let broken = DriveLimits {
             max_accel: 0.0,
             ..smooth_limits()
         };
@@ -453,7 +588,8 @@ mod tests {
 
     #[test]
     fn the_robot_mapping_profile_is_usable() {
-        assert!(MappingDriveLimits::from_robot().usable());
+        assert!(DriveLimits::mapping_from_robot().usable());
+        assert!(DriveLimits::manual_from_robot().usable());
     }
 
     #[test]

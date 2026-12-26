@@ -31,7 +31,7 @@ use crate::config::{
     AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, MappingConfig, MappingMode,
     MotionRecordingConfig, NavigationConfig, RecordingConfig, SwdConfig,
 };
-use crate::control::{apply_deadband, clamp_axis, forward_speed_mps, MappingDriveSmoother};
+use crate::control::{apply_deadband, clamp_axis, forward_speed_mps, DriveSmoother};
 use crate::diagnostics::{Diagnostics, DiagnosticsInfo};
 use crate::gauge;
 use crate::motion_record::{LidarRef, MotionLog, MotionRunInfo, MotionStartError};
@@ -203,6 +203,14 @@ struct ControlState {
     last_setpoint_at: Option<Instant>,
     last_tick_at: Option<Instant>,
     lease_until: Option<Instant>,
+    /// Deadline of the bounded grace that keeps the arm heartbeat alive at
+    /// zero after the web lease window elapsed. A transient browser network
+    /// gap can reconnect automatically without a manual ARM click, yet motion
+    /// still waits for centred sticks below.
+    lease_recovery_until: Option<Instant>,
+    /// Set while a recovered link waits for a tick with both axes centred, so
+    /// a stick held through the outage cannot resume the robot unseen.
+    lease_recovery_neutral: bool,
     /// Set by an explicit DISARM or STOP and cleared once telemetry proves the
     /// Pico reached `IDLE`. Authority expiry must never set it: that would stop
     /// the Pico instead of only removing thrust.
@@ -325,6 +333,8 @@ impl ControlState {
             last_setpoint_at: None,
             last_tick_at: None,
             lease_until: None,
+            lease_recovery_until: None,
+            lease_recovery_neutral: false,
             disarm_pending: false,
             disarm_burst: 0,
             disarm_retry: 0,
@@ -345,6 +355,11 @@ impl ControlState {
         self.throttle = 0.0;
         self.steer = 0.0;
         self.last_setpoint_at = None;
+    }
+
+    fn clear_lease_recovery(&mut self) {
+        self.lease_recovery_until = None;
+        self.lease_recovery_neutral = false;
     }
 
     /// Latches an operator stop and starts a fresh DISARM burst.
@@ -592,9 +607,10 @@ struct Inner {
     last_detail_fault: Option<&'static str>,
     link: LinkStatus,
     control: ControlState,
-    /// Mission-layer ramp for manual setpoints while a mapping session is
-    /// active. Reset by any stop, disarm or navigation takeover.
-    mapping_drive: MappingDriveSmoother,
+    /// Mission-layer ramp for manual setpoints. The mapping session selects
+    /// its capped profile; ordinary stick driving uses full-range limits.
+    /// Reset by any stop, disarm, stale command or navigation takeover.
+    drive_smoother: DriveSmoother,
     nav: NavState,
     navigation: NavigationReport,
     navigation_enabled: bool,
@@ -684,7 +700,7 @@ impl Inner {
                 reconnects: 0,
             },
             control: ControlState::new(),
-            mapping_drive: MappingDriveSmoother::default(),
+            drive_smoother: DriveSmoother::default(),
             nav: NavState::default(),
             navigation: NavigationReport::default(),
             navigation_enabled: navigation.enabled,
@@ -894,12 +910,16 @@ impl Inner {
     }
 
     fn release_arm(&mut self, now: Instant, reason: &str) {
-        if self.control.arm_requested || self.control.lease_until.is_some() {
+        if self.control.arm_requested
+            || self.control.lease_until.is_some()
+            || self.control.lease_recovery_until.is_some()
+        {
             self.control.arm_requested = false;
             self.control.arm_requested_at = None;
             self.control.lease_until = None;
+            self.control.clear_lease_recovery();
             self.control.zero();
-            self.mapping_drive.reset();
+            self.drive_smoother.reset();
             self.clear_navigation();
             self.record_event(now, "warn", reason);
         }
@@ -919,8 +939,9 @@ impl Inner {
         match (self.control.last_tick_at, self.control.arm_requested_at) {
             (Some(last), _) => {
                 let gap = now.saturating_duration_since(last).as_millis() as u64;
+                let recovery_ms = MISSION_LINK_RECOVERY_MS.round() as u64;
                 format!(
-                    "web control lease expired{context}: no tick for {gap} ms (window {window_ms} ms); thrust released, Pico keeps balancing"
+                    "web control lease expired{context}: no tick for {gap} ms (window {window_ms} ms + {recovery_ms} ms recovery); thrust released, Pico keeps balancing"
                 )
             }
             (None, Some(armed_at)) => {
@@ -938,6 +959,49 @@ impl Inner {
     fn expire_lease(&mut self, now: Instant, context: &str) {
         let reason = self.lease_expiry_text(now, context);
         self.release_arm(now, &reason);
+    }
+
+    /// Hard deadline for automatic lease recovery, anchored to the last
+    /// accepted tick. Before any tick exists there is no recovery grace: the
+    /// startup lease already grants `MISSION_ARM_ACK_MS` for `/api/arm` to
+    /// return and the first heartbeat to arrive.
+    fn recovery_deadline(&self) -> Option<Instant> {
+        let last = self.control.last_tick_at?;
+        Some(
+            last + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64)
+                + Duration::from_millis(MISSION_LINK_RECOVERY_MS.round() as u64),
+        )
+    }
+
+    fn within_link_recovery_grace(&self, now: Instant) -> bool {
+        self.recovery_deadline()
+            .is_some_and(|deadline| now <= deadline)
+    }
+
+    /// Enters the bounded zero-thrust recovery grace. The arm heartbeat keeps
+    /// running so a returning page can restore control without DISARM/ARM,
+    /// while every motion path is zeroed and the smoother restarts from zero.
+    fn begin_link_recovery(&mut self, now: Instant, context: &str) {
+        let deadline = self.recovery_deadline().unwrap_or(now);
+        let window_ms = MISSION_AUTHORITY_WINDOW_MS.round() as u64;
+        let recovery_ms = MISSION_LINK_RECOVERY_MS.round() as u64;
+        let gap = self
+            .control
+            .last_tick_at
+            .map(|last| now.saturating_duration_since(last).as_millis() as u64)
+            .unwrap_or(0);
+        self.control.lease_recovery_until = Some(deadline);
+        self.control.lease_recovery_neutral = false;
+        self.control.zero();
+        self.drive_smoother.reset();
+        self.clear_navigation();
+        self.record_event(
+            now,
+            "warn",
+            format!(
+                "web link degraded{context}: no tick for {gap} ms (window {window_ms} ms); holding zero while waiting up to {recovery_ms} ms for reconnect"
+            ),
+        );
     }
 
     fn arm(&mut self, now: Instant) -> Result<(), ControlError> {
@@ -990,8 +1054,9 @@ impl Inner {
             ),
         );
         self.control.clear_disarm();
+        self.control.clear_lease_recovery();
         self.control.zero();
-        self.mapping_drive.reset();
+        self.drive_smoother.reset();
         self.record_event(now, "warn", "ARM requested by web operator");
         Ok(())
     }
@@ -1210,8 +1275,9 @@ impl Inner {
         self.control.arm_requested_at = None;
         self.control.last_tick_at = None;
         self.control.lease_until = None;
+        self.control.clear_lease_recovery();
         self.control.zero();
-        self.mapping_drive.reset();
+        self.drive_smoother.reset();
         self.control.request_disarm();
         self.clear_navigation();
         self.stop_latched = false;
@@ -1224,8 +1290,9 @@ impl Inner {
         self.control.arm_requested_at = None;
         self.control.last_tick_at = None;
         self.control.lease_until = None;
+        self.control.clear_lease_recovery();
         self.control.zero();
-        self.mapping_drive.reset();
+        self.drive_smoother.reset();
         self.control.request_disarm();
         self.clear_navigation();
         self.stop_latched = true;
@@ -1250,6 +1317,7 @@ impl Inner {
         // The task owns the axes from here; a manual value left behind must not
         // be the first thing the follower's failure surfaces.
         self.control.zero();
+        self.drive_smoother.reset();
         let text = format!("NAV goal {:.2} m, {:.2} m engaged", goal.x_m, goal.y_m);
         self.record_event(now, "info", &text);
         Ok(())
@@ -1259,6 +1327,7 @@ impl Inner {
         if self.nav.goal.is_some() || self.nav.authorized {
             self.clear_navigation();
             self.control.zero();
+            self.drive_smoother.reset();
             self.record_event(now, "info", "NAV stopped by web operator");
         }
     }
@@ -1296,14 +1365,20 @@ impl Inner {
             return Err(ControlError::LeaseExpired);
         }
         if self.lease_expired(now) {
-            self.expire_lease(now, " during navigation");
+            if self.within_link_recovery_grace(now) {
+                if self.control.lease_recovery_until.is_none() {
+                    self.begin_link_recovery(now, " during navigation");
+                }
+            } else {
+                self.expire_lease(now, " during navigation");
+            }
             return Err(ControlError::LeaseExpired);
         }
         let throttle = clamp_axis(throttle).map_err(|_| ControlError::OutOfRange)?;
         let steer = clamp_axis(steer).map_err(|_| ControlError::OutOfRange)?;
         // No deadband: the follower is already slow near the goal, and a
         // deadband would turn its final approach into a series of jumps.
-        self.mapping_drive.reset();
+        self.drive_smoother.reset();
         self.control.throttle = throttle;
         self.control.steer = steer;
         self.control.last_setpoint_at = Some(now);
@@ -1326,11 +1401,17 @@ impl Inner {
         if !self.control.arm_requested {
             return Err(ControlError::LeaseExpired);
         }
-        if self.lease_expired(now) {
-            self.expire_lease(now, "");
-            return Err(ControlError::LeaseExpired);
+        let expired = self.lease_expired(now);
+        if expired {
+            if !self.within_link_recovery_grace(now) {
+                self.expire_lease(now, "");
+                return Err(ControlError::LeaseExpired);
+            }
+            if self.control.lease_recovery_until.is_none() {
+                self.begin_link_recovery(now, "");
+            }
         }
-        if self.nav.authorized && !nav {
+        if !expired && self.nav.authorized && !nav {
             return Err(ControlError::NavigationActive);
         }
         let throttle = clamp_axis(throttle).map_err(|_| ControlError::OutOfRange)?;
@@ -1344,6 +1425,55 @@ impl Inner {
         }
         self.control.ticks = self.control.ticks.saturating_add(1);
         self.control.last_tick_at = Some(now);
+        self.control.lease_until =
+            Some(now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64));
+        if expired {
+            // This tick ends the recovery grace. The lease is restored, but
+            // motion waits for centred sticks so a held stick from before the
+            // outage cannot resume the robot unseen. Navigation cleared its
+            // goal on entering recovery and must be engaged afresh.
+            self.control.lease_recovery_until = None;
+            self.control.lease_recovery_neutral = false;
+            if nav {
+                self.nav.authorized = false;
+            }
+            let neutral = nav
+                || (apply_deadband(throttle, MISSION_DEADBAND_FRACTION) == 0.0
+                    && apply_deadband(steer, MISSION_DEADBAND_FRACTION) == 0.0);
+            self.drive_smoother.reset();
+            self.control.zero();
+            if neutral {
+                self.record_event(
+                    now,
+                    "info",
+                    "web control link restored: stick centred, drive ready",
+                );
+            } else {
+                self.control.lease_recovery_neutral = true;
+                self.record_event(
+                    now,
+                    "warn",
+                    "web link restored: stick not centred; drive held at zero until stick centres",
+                );
+            }
+            return Ok(());
+        }
+        if self.control.lease_recovery_neutral {
+            let neutral = nav
+                || (apply_deadband(throttle, MISSION_DEADBAND_FRACTION) == 0.0
+                    && apply_deadband(steer, MISSION_DEADBAND_FRACTION) == 0.0);
+            self.drive_smoother.reset();
+            self.control.zero();
+            if neutral {
+                self.control.lease_recovery_neutral = false;
+                self.record_event(
+                    now,
+                    "info",
+                    "web control link restored: stick centred, drive ready",
+                );
+            }
+            return Ok(());
+        }
         if nav {
             // The task owns the axes only while there is a goal to serve; a
             // heartbeat without one leaves the stick usable.
@@ -1352,17 +1482,14 @@ impl Inner {
             let throttle = apply_deadband(throttle, MISSION_DEADBAND_FRACTION);
             let steer = apply_deadband(steer, MISSION_DEADBAND_FRACTION);
             let (throttle, steer) = if self.mapping_session.active {
-                self.mapping_drive.step(now, throttle, steer)
+                self.drive_smoother.step_mapping(now, throttle, steer)
             } else {
-                self.mapping_drive.reset();
-                (throttle, steer)
+                self.drive_smoother.step_manual(now, throttle, steer)
             };
             self.control.throttle = throttle;
             self.control.steer = steer;
             self.control.last_setpoint_at = Some(now);
         }
-        self.control.lease_until =
-            Some(now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64));
         Ok(())
     }
 
@@ -1383,10 +1510,11 @@ impl Inner {
         }
         let disarm = self.control.next_disarm_flag();
         if self.sleep_active(now) {
+            self.drive_smoother.reset();
             return (0.0, 0.0, false, disarm);
         }
         if self.stop_latched || !self.control.arm_requested {
-            self.mapping_drive.reset();
+            self.drive_smoother.reset();
             return (0.0, 0.0, false, disarm);
         }
         if !self.telemetry_fresh(now) {
@@ -1414,12 +1542,25 @@ impl Inner {
             }
         }
         if self.lease_expired(now) {
+            if self.within_link_recovery_grace(now) {
+                if self.control.lease_recovery_until.is_none() {
+                    self.begin_link_recovery(now, "");
+                }
+                self.drive_smoother.reset();
+                return (0.0, 0.0, true, false);
+            }
             self.expire_lease(now, "");
             return (0.0, 0.0, false, false);
         }
         if !mission_armed {
             // Keep the heartbeat running while the Pico evaluates the request.
-            self.mapping_drive.reset();
+            self.drive_smoother.reset();
+            return (0.0, 0.0, true, false);
+        }
+        if self.control.lease_recovery_neutral {
+            // The page reconnected but has not centred its stick yet: keep the
+            // arm heartbeat alive and the wheels at zero until it does.
+            self.drive_smoother.reset();
             return (0.0, 0.0, true, false);
         }
         let setpoint_fresh = self.control.last_setpoint_at.is_some_and(|at| {
@@ -1429,7 +1570,7 @@ impl Inner {
         if setpoint_fresh {
             (self.control.throttle, self.control.steer, true, false)
         } else {
-            self.mapping_drive.reset();
+            self.drive_smoother.reset();
             (0.0, 0.0, true, false)
         }
     }
@@ -1501,7 +1642,9 @@ impl Inner {
                 self.control.arm_requested = false;
                 self.control.arm_requested_at = None;
                 self.control.lease_until = None;
+                self.control.clear_lease_recovery();
                 self.control.zero();
+                self.drive_smoother.reset();
                 self.record_event(
                     now,
                     "warn",
@@ -2143,6 +2286,13 @@ impl Inner {
                     .control
                     .last_tick_at
                     .map(|at| now.saturating_duration_since(at).as_millis() as u64),
+                link_recovering: self.control.lease_recovery_until.is_some(),
+                link_recovery_ms: self
+                    .control
+                    .lease_recovery_until
+                    .map(|until| until.saturating_duration_since(now).as_millis() as u64)
+                    .unwrap_or(0),
+                link_recovery_neutral: self.control.lease_recovery_neutral,
                 throttle: self.control.throttle,
                 steer: self.control.steer,
             },
@@ -2692,7 +2842,7 @@ impl MissionState {
             session_path: Some(session_path),
             ..MappingSessionStatus::default()
         };
-        inner.mapping_drive.reset();
+        inner.drive_smoother.reset();
     }
 
     /// Publishes that a stopped session is being replayed into a `.map` file.
@@ -2703,7 +2853,7 @@ impl MissionState {
         inner.mapping_session.busy = true;
         inner.mapping_session.error = None;
         inner.mapping_session.saved_path = None;
-        inner.mapping_drive.reset();
+        inner.drive_smoother.reset();
     }
 
     /// Publishes the outcome of the replay and automatic save.
@@ -2714,7 +2864,7 @@ impl MissionState {
     ) {
         let mut inner = self.inner.write().await;
         inner.mapping = report;
-        inner.mapping_drive.reset();
+        inner.drive_smoother.reset();
         let session = &mut inner.mapping_session;
         session.active = false;
         session.busy = false;
@@ -2745,7 +2895,7 @@ impl MissionState {
         let mut inner = self.inner.write().await;
         inner.mapping_session.active = false;
         inner.mapping_session.busy = false;
-        inner.mapping_drive.reset();
+        inner.drive_smoother.reset();
         inner.mapping_session.error = Some(message.clone());
         inner.mapping.state = format!("map error: {message}");
     }
@@ -2755,7 +2905,7 @@ impl MissionState {
         let mut inner = self.inner.write().await;
         inner.mapping_session.active = false;
         inner.mapping_session.busy = false;
-        inner.mapping_drive.reset();
+        inner.drive_smoother.reset();
     }
 
     /// Resolves when a new revolution is published, or after a short wait so a
@@ -3421,6 +3571,14 @@ pub struct ControlInfo {
     pub ticks: u64,
     pub tick_gap_max_ms: u64,
     pub tick_age_ms: Option<u64>,
+    /// True while the lease window elapsed and the service is holding mission
+    /// authority armed at zero for the bounded recovery grace.
+    pub link_recovering: bool,
+    /// Remaining recovery grace in milliseconds; zero outside recovery.
+    pub link_recovery_ms: u64,
+    /// True after a recovered tick carried a non-centred stick; motion stays
+    /// zero until a later tick centres both axes.
+    pub link_recovery_neutral: bool,
     pub throttle: f32,
     pub steer: f32,
 }
@@ -3871,11 +4029,26 @@ mod tests {
             "ARM response latency is not a gap between accepted ticks"
         );
 
-        // After the first tick the ordinary authority window decides expiry.
+        // After the first tick the normal window starts the bounded recovery
+        // grace: thrust is zero but the arm heartbeat stays alive until the
+        // grace also expires.
         inner.update_telemetry(delayed, telemetry(3, AUTHORITY_MISSION, 0));
-        let late = delayed + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64 + 1);
+        let window = Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64);
+        let recovery = Duration::from_millis(MISSION_LINK_RECOVERY_MS.round() as u64);
+        let late = delayed + window + Duration::from_millis(1);
         inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
         let (throttle, steer, arm, disarm) = inner.next_frame(late);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(
+            arm,
+            "recovery grace must keep the arm heartbeat alive at zero"
+        );
+        assert!(!disarm, "lease expiry must only drop thrust");
+        assert!(inner.control.arm_requested);
+
+        let expired = delayed + window + recovery + Duration::from_millis(1);
+        inner.update_telemetry(expired, telemetry(3, AUTHORITY_MISSION, 0));
+        let (throttle, steer, arm, disarm) = inner.next_frame(expired);
         assert_eq!((throttle, steer, arm), (0.0, 0.0, false));
         assert!(!disarm, "lease expiry must only drop thrust");
         assert!(!inner.control.arm_requested);
@@ -3913,7 +4086,8 @@ mod tests {
         inner.arm(now).unwrap();
         inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
         inner.tick(now, 0.2, 0.0, false).unwrap();
-        let gap = MISSION_AUTHORITY_WINDOW_MS as u64 + 120;
+        let gap =
+            MISSION_AUTHORITY_WINDOW_MS as u64 + MISSION_LINK_RECOVERY_MS.round() as u64 + 120;
         let late = now + Duration::from_millis(gap);
         inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
         assert_eq!(
@@ -3921,6 +4095,124 @@ mod tests {
             Err(ControlError::LeaseExpired)
         );
         assert!(!inner.control.arm_requested);
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains(&format!("no tick for {gap} ms")), "{text}");
+        assert!(text.contains("ms recovery"), "{text}");
+    }
+
+    #[test]
+    fn a_brief_link_gap_holds_zero_and_recovers_only_with_centred_sticks() {
+        let mut now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        for _ in 0..10 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, 0.2, false).unwrap();
+        }
+        assert!(inner.next_frame(now).0 > 0.1);
+
+        // The reported Wi-Fi stall: a 645 ms gap is past the 600 ms lease but
+        // inside the recovery grace. The arm heartbeat stays alive at zero,
+        // navigation is dropped and the warning names the gap.
+        let gap = 645u64;
+        let late = now + Duration::from_millis(gap);
+        inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
+        assert_eq!(inner.next_frame(late), (0.0, 0.0, true, false));
+        assert!(inner.control.arm_requested);
+        let snapshot = inner.snapshot(late, "test");
+        assert!(snapshot.control.link_recovering);
+        assert!(snapshot.control.link_recovery_ms > 0);
+        assert!(!snapshot.control.link_recovery_neutral);
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(
+            text.contains(&format!("web link degraded: no tick for {gap} ms")),
+            "{text}"
+        );
+
+        // The first tick after the gap restores the lease automatically, but
+        // a stick still held from before the outage stays at zero.
+        assert_eq!(inner.tick(late, 0.5, 0.2, false), Ok(()));
+        assert!(inner.control.arm_requested);
+        assert!(inner.control.lease_recovery_neutral);
+        assert_eq!(inner.next_frame(late), (0.0, 0.0, true, false));
+        let snapshot = inner.snapshot(late, "test");
+        assert!(!snapshot.control.link_recovering);
+        assert!(snapshot.control.link_recovery_neutral);
+
+        // Releasing the stick clears the latch; subsequent input drives again.
+        let released = late + Duration::from_millis(50);
+        inner.update_telemetry(released, telemetry(3, AUTHORITY_MISSION, 0));
+        assert_eq!(inner.tick(released, 0.0, 0.0, false), Ok(()));
+        assert!(!inner.control.lease_recovery_neutral);
+        assert_eq!(inner.next_frame(released), (0.0, 0.0, true, false));
+        let resumed = released + Duration::from_millis(50);
+        inner.update_telemetry(resumed, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(resumed, 0.2, 0.0, false).unwrap();
+        let next = resumed + Duration::from_millis(50);
+        inner.update_telemetry(next, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(next, 0.2, 0.0, false).unwrap();
+        assert!(inner.next_frame(next).0 > 0.0);
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("stick not centred"), "{text}");
+        assert!(text.contains("stick centred, drive ready"), "{text}");
+    }
+
+    #[test]
+    fn a_centred_tick_during_recovery_restores_the_lease_without_a_latch() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(now, 0.4, 0.0, false).unwrap();
+        let gap = MISSION_AUTHORITY_WINDOW_MS as u64 + 120;
+        let late = now + Duration::from_millis(gap);
+        inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
+        // Even if `tick` wins the race before `next_frame` started recovery,
+        // the gap is logged and the centred tick restores the lease directly.
+        assert_eq!(inner.tick(late, 0.0, 0.0, false), Ok(()));
+        assert!(inner.control.arm_requested);
+        assert!(!inner.control.lease_recovery_neutral);
+        assert_eq!(inner.next_frame(late), (0.0, 0.0, true, false));
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("web link degraded"), "{text}");
+        assert!(text.contains("stick centred, drive ready"), "{text}");
+    }
+
+    #[test]
+    fn a_link_gap_past_the_recovery_grace_releases_the_arm() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(now, 0.3, 0.0, false).unwrap();
+        let gap = MISSION_AUTHORITY_WINDOW_MS as u64 + MISSION_LINK_RECOVERY_MS.round() as u64 + 1;
+        let late = now + Duration::from_millis(gap);
+        inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
+        assert_eq!(inner.next_frame(late), (0.0, 0.0, false, false));
+        assert!(!inner.control.arm_requested);
+        assert!(!inner.control.lease_recovery_neutral);
         let text = inner
             .events
             .iter()
@@ -3946,15 +4238,19 @@ mod tests {
 
     #[test]
     fn setpoints_expire_but_the_arm_heartbeat_keeps_running() {
-        let now = Instant::now();
+        let mut now = Instant::now();
         let mut inner = inner_at(now);
         inner.arm(now).unwrap();
         inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
-        inner.tick(now, 0.5, -0.5, false).unwrap();
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, -0.5, false).unwrap();
+        }
         let (throttle, steer, arm, _) = inner.next_frame(now);
         assert!(arm);
-        assert!((throttle - 0.45).abs() < 1e-6);
-        assert!((steer + 0.45).abs() < 1e-6);
+        assert!((throttle - 0.45).abs() < 1e-4);
+        assert!((steer + 0.45).abs() < 1e-4);
         let late = now + Duration::from_millis(COMMAND_TIMEOUT_MS as u64 + 1);
         inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
         let (throttle, steer, arm, _) = inner.next_frame(late);
@@ -4038,9 +4334,14 @@ mod tests {
         );
         inner.disengage_navigation(now);
         assert!(!inner.snapshot(now, "test").navigation.engaged);
-        inner.tick(now, 0.5, 0.5, false).unwrap();
+        let mut now = now;
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, 0.5, false).unwrap();
+        }
         let (throttle, _, _, _) = inner.next_frame(now);
-        assert!((throttle - 0.45).abs() < 1e-6);
+        assert!((throttle - 0.45).abs() < 1e-4);
     }
 
     #[test]
@@ -4060,18 +4361,27 @@ mod tests {
             Err(ControlError::NavigationIdle)
         );
 
-        // A lease that runs out while the task is driving drops the goal too:
-        // the page keeps the arm alive, not the follower.
+        // A lease gap while the task is driving drops the goal immediately:
+        // the page keeps the arm alive, not the follower. The recovery grace
+        // holds zero until it expires, then releases the arm.
         inner.arm(now).unwrap();
         inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
         inner.engage_navigation(now, Point::new(1.0, 1.0)).unwrap();
         inner.tick(now, 0.0, 0.0, true).unwrap();
-        let late = now + Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64 + 1);
+        let window = Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64);
+        let recovery = Duration::from_millis(MISSION_LINK_RECOVERY_MS.round() as u64);
+        let late = now + window + Duration::from_millis(1);
         inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
         let (throttle, steer, arm, _) = inner.next_frame(late);
         assert_eq!((throttle, steer), (0.0, 0.0));
-        assert!(!arm);
+        assert!(arm, "recovery grace keeps the heartbeat at zero");
         assert_eq!(inner.navigation_goal(), None);
+
+        let expired = now + window + recovery + Duration::from_millis(1);
+        inner.update_telemetry(expired, telemetry(3, AUTHORITY_MISSION, 0));
+        let (throttle, steer, arm, _) = inner.next_frame(expired);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(!arm);
     }
 
     #[test]
@@ -4314,7 +4624,8 @@ mod tests {
         let mut inner = inner_at(now);
         inner.arm(now).unwrap();
         inner.tick(now, 0.1, 0.0, false).unwrap();
-        let gap = MISSION_AUTHORITY_WINDOW_MS as u64 + 150;
+        let gap =
+            MISSION_AUTHORITY_WINDOW_MS as u64 + MISSION_LINK_RECOVERY_MS.round() as u64 + 150;
         let late = now + Duration::from_millis(gap);
         // Keep telemetry fresh: once the window is wider than the telemetry
         // timeout the stale-telemetry release fires first, which is a different
@@ -5046,5 +5357,229 @@ mod tests {
         assert!((recorded["pitch_rad"].as_f64().unwrap() - attitude.pitch_rad).abs() < 1e-12);
         assert!((recorded["roll_rad"].as_f64().unwrap() - attitude.roll_rad).abs() < 1e-12);
         let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    #[test]
+    fn manual_drive_ramps_release_and_direction_change() {
+        let mut now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        let (initial, _, _, _) = inner.next_frame(now);
+        assert_eq!(initial, 0.0);
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, 0.0, false).unwrap();
+        }
+        let (held, _, _, _) = inner.next_frame(now);
+        assert!((held - 0.45).abs() < 1e-4, "{held}");
+
+        // Releasing the stick must not step the setpoint back to zero.
+        now += Duration::from_millis(50);
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(now, 0.0, 0.0, false).unwrap();
+        let (released, _, _, _) = inner.next_frame(now);
+        assert!(released > 0.0 && released < held, "{held} -> {released}");
+        let mut previous = released;
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.0, 0.0, false).unwrap();
+            let (value, _, _, _) = inner.next_frame(now);
+            assert!(value <= previous + 1e-6, "{previous} -> {value}");
+            previous = value;
+        }
+        assert!(previous.abs() < 1e-3, "{previous}");
+
+        // Forward to reverse also passes through the ramp.
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, 0.0, false).unwrap();
+        }
+        let mut previous = inner.next_frame(now).0;
+        let mut crossed = false;
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, -0.5, 0.0, false).unwrap();
+            let (value, _, _, _) = inner.next_frame(now);
+            if value < 0.0 {
+                crossed = true;
+            }
+            assert!(value <= previous + 1e-5, "{previous} -> {value}");
+            previous = value;
+        }
+        assert!(crossed, "reversal never reached reverse");
+        assert!((previous + 0.45).abs() < 1e-4, "{previous}");
+    }
+
+    #[test]
+    fn explicit_stop_disarm_and_lease_expiry_zero_the_smoother_immediately() {
+        let mut now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, 0.0, false).unwrap();
+        }
+        assert!(inner.next_frame(now).0 > 0.3);
+
+        inner.stop(now);
+        let (throttle, steer, arm, disarm) = inner.next_frame(now);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(!arm && disarm);
+        assert_eq!(
+            inner.drive_smoother.clone().step_manual(now, 0.5, 0.0),
+            (0.0, 0.0)
+        );
+
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, 0.0, false).unwrap();
+        }
+        assert!(inner.next_frame(now).0 > 0.3);
+        inner.disarm(now);
+        assert_eq!(inner.next_frame(now).0, 0.0);
+        assert_eq!(
+            inner.drive_smoother.clone().step_manual(now, 0.5, 0.0),
+            (0.0, 0.0)
+        );
+
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, 0.0, false).unwrap();
+        }
+        assert!(inner.next_frame(now).0 > 0.3);
+        let window = Duration::from_millis(MISSION_AUTHORITY_WINDOW_MS.round() as u64);
+        let recovery = Duration::from_millis(MISSION_LINK_RECOVERY_MS.round() as u64);
+        let late = now + window + Duration::from_millis(1);
+        inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
+        let (throttle, steer, arm, _) = inner.next_frame(late);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(arm, "recovery grace keeps the heartbeat at zero");
+        assert_eq!(
+            inner.drive_smoother.clone().step_manual(late, 0.5, 0.0),
+            (0.0, 0.0)
+        );
+        let expired = now + window + recovery + Duration::from_millis(1);
+        inner.update_telemetry(expired, telemetry(3, AUTHORITY_MISSION, 0));
+        let (throttle, steer, arm, _) = inner.next_frame(expired);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(!arm);
+    }
+
+    #[test]
+    fn a_small_steering_nudge_is_prompt_and_stops_on_release() {
+        let mut now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(now, 0.0, 0.1, false).unwrap();
+        assert_eq!(inner.next_frame(now).1, 0.0);
+        now += Duration::from_millis(50);
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(now, 0.0, 0.1, false).unwrap();
+        let (_, steer, _, _) = inner.next_frame(now);
+        let expected = 0.1 - MISSION_DEADBAND_FRACTION;
+        assert!((steer - expected).abs() < 1e-5, "{steer}");
+        now += Duration::from_millis(50);
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(now, 0.0, 0.0, false).unwrap();
+        assert_eq!(inner.next_frame(now).1, 0.0);
+    }
+
+    #[test]
+    fn sleep_and_link_loss_zero_the_drive_ramp_immediately() {
+        let mut now = Instant::now();
+        let mut inner = inner_at(now);
+        let ramp_to_held = |inner: &mut Inner, now: &mut Instant| {
+            inner.arm(*now).unwrap();
+            inner.update_telemetry(*now, telemetry(3, AUTHORITY_MISSION, 0));
+            for _ in 0..80 {
+                *now += Duration::from_millis(50);
+                inner.update_telemetry(*now, telemetry(3, AUTHORITY_MISSION, 0));
+                inner.tick(*now, 0.5, 0.0, false).unwrap();
+            }
+            assert!(inner.next_frame(*now).0 > 0.3);
+        };
+
+        ramp_to_held(&mut inner, &mut now);
+        inner.update_sleep(now, true);
+        assert_eq!(inner.next_frame(now).0, 0.0);
+        assert_eq!(
+            inner
+                .drive_smoother
+                .clone()
+                .step_manual(now + Duration::from_millis(50), 0.5, 0.0),
+            (0.0, 0.0)
+        );
+
+        inner.update_sleep(now, false);
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
+        ramp_to_held(&mut inner, &mut now);
+        inner.link.open = false;
+        inner.stop_latched = true;
+        inner.release_arm(now, "mission link lost: ARM latched off");
+        assert_eq!(inner.next_frame(now).0, 0.0);
+        assert_eq!(
+            inner
+                .drive_smoother
+                .clone()
+                .step_manual(now + Duration::from_millis(50), 0.5, 0.0),
+            (0.0, 0.0)
+        );
+    }
+
+    #[test]
+    fn a_stale_setpoint_resets_the_drive_ramp() {
+        let mut now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, 0.0, false).unwrap();
+        }
+        assert!(inner.next_frame(now).0 > 0.3);
+        let late = now + Duration::from_millis(COMMAND_TIMEOUT_MS as u64 + 1);
+        inner.update_telemetry(late, telemetry(3, AUTHORITY_MISSION, 0));
+        assert_eq!(inner.next_frame(late).0, 0.0);
+        // The first tick after the timeout starts again from zero.
+        inner.tick(late, 0.5, 0.0, false).unwrap();
+        assert_eq!(inner.next_frame(late).0, 0.0);
+    }
+
+    #[test]
+    fn navigation_takeover_resets_the_manual_drive_ramp() {
+        let mut now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        for _ in 0..80 {
+            now += Duration::from_millis(50);
+            inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+            inner.tick(now, 0.5, 0.0, false).unwrap();
+        }
+        inner.engage_navigation(now, Point::new(1.0, 0.0)).unwrap();
+        inner.tick(now, 0.0, 0.0, true).unwrap();
+        inner.tick_navigation(now, 0.2, 0.0).unwrap();
+        let (throttle, _, _, _) = inner.next_frame(now);
+        assert!((throttle - 0.2).abs() < 1e-6);
+        inner.disengage_navigation(now);
+        inner.tick(now, 0.5, 0.0, false).unwrap();
+        assert_eq!(inner.next_frame(now).0, 0.0);
     }
 }

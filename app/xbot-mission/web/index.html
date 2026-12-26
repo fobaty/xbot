@@ -76,6 +76,7 @@
           </div>
         </div>
         <div id="rejection" class="rejection hidden"></div>
+        <div id="link-warning" class="rejection hidden" role="status" aria-live="polite"></div>
         <div class="drive-stage">
           <div class="drive-panels">
             <figure class="gauge-panel">
@@ -147,10 +148,11 @@
           <span>lease</span> <b id="lease-ms">--</b>
         </p>
         <p class="muted small hint">
-          Drag to drive; release, hide the tab or lose the network and the lease
-          expires. The Pico then keeps balancing with zero thrust; press DISARM
-          before the next ARM. Keyboard: W/S/A/D or arrows ramp smoothly; release
-          every key to centre.
+          Drag to drive. A brief network gap holds zero thrust and reconnects
+          automatically with the stick released; a longer loss expires the lease
+          and the Pico keeps balancing with zero thrust, so press DISARM before
+          the next ARM. Keyboard: W/S/A/D or arrows ramp smoothly; release every
+          key to centre.
         </p>
       </section>
 
