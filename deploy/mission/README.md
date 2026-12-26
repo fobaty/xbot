@@ -210,6 +210,18 @@ changed since that build: a stale bundle silently keeps the old page and the old
 protocol, which looks like "the change did not apply" rather than like a
 deployment error. When in doubt, run without the flag.
 
+## Pulling motion recordings
+
+The web page toggles 50 Hz motion recordings into `/var/lib/xbot/motion-runs`.
+To copy them to the workstation for `xbot-metrics`:
+
+```sh
+./deploy/mission/pull-runs.sh pi@xbot.local runs/latest
+```
+
+The destination defaults to `./runs` when omitted; `XBOT_PI` sets the host.
+See `docs/diagnostics.md` for batch summaries and before/after comparison.
+
 `--full` syncs the bundle and runs `install.sh`, which is required when
 `xbot-mission.service`, `xbot-wifi.service`, `xbot-wifi-watchdog.service`,
 `wifi_hotspot_manager.sh` or `install.sh` change. It also reruns the network

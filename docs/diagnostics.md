@@ -110,6 +110,36 @@ cargo run -p xbot-metrics --release -- motion-run.jsonl --format findings
 cargo run -p xbot-metrics --release -- motion-run.jsonl --format findings --out findings.json
 ```
 
+## Batch analysis and before/after comparison
+
+`--findings-dir DIR` treats every `*.jsonl` file directly in `DIR` as a motion
+run, summarizes each run (samples, duration, pitch RMS, pitch-rate RMS, speed
+tracking error RMS, minimum battery voltage, finding counts) and aggregates
+finding counts by rule and severity. Unreadable files are listed as failures
+instead of aborting the summary.
+
+`--compare BASE CANDIDATE` runs the same summary on two directories or single
+run files and reports per-rule and per-severity deltas, plus rules that are new
+or resolved. Both commands render a text report by default and JSON with
+`--format json`; `--format findings` is only valid for a single run.
+
+```sh
+# Pull recorded runs from the mission computer into ./runs/<campaign>.
+./deploy/mission/pull-runs.sh pi@xbot.local runs/before
+
+# Summarize one campaign.
+cargo run -p xbot-metrics --release -- --findings-dir runs/before
+cargo run -p xbot-metrics --release -- --findings-dir runs/before --format json
+
+# Compare after a tuning or firmware change.
+./deploy/mission/pull-runs.sh pi@xbot.local runs/after
+cargo run -p xbot-metrics --release -- --compare runs/before runs/after
+```
+
+The comparison is count-based: it answers whether a change added, removed or
+shifted findings, not whether an individual capture is "good". Review the
+individual findings for any rule that moves.
+
 ## Reaction ceiling ladder
 
 | Reaction | Meaning |
@@ -128,7 +158,8 @@ limit.
 
 ## Next steps
 
-1. Run the offline monitors on existing bench captures and label false
+1. Record 3-5 real baseline captures (straight cruise, full stick, sway at
+   standstill, expected tilt refusal) with `pull-runs.sh` and label false
    positives before choosing live thresholds.
 2. Carry the catalog IDs into live mission events and the web dashboard.
 3. Add live monitors that only observe or advise.

@@ -65,6 +65,86 @@ fn report_and_candidate_set_are_written() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn motion_run_fixture(throttle: f64, speed_left_rpm: f64, speed_right_rpm: f64) -> String {
+    let meta = r#"{"kind":"meta","v":1,"createdMs":1700000000000,"source":"test","robotTomlHash":"0123456789abcdef","gains":{"tiltKp":0.012,"tiltKi":0.07,"tiltKd":0.0006,"speedKp":0.01,"speedKi":0.0,"speedKd":0.0},"geometry":{"wheelRadiusM":0.0825,"wheelbaseM":null,"ticksPerRev":null},"imuMount":"test","profile":1,"profileName":"speed_cascade","driveSpeedLimitRpm":60.0,"wheelSpeedLimitRpm":400.0,"tofEnabled":false,"tofZoneMask":0,"tofStopMm":400,"tofClearMm":600,"lidarBins":720,"lidarMinRangeMm":30,"lidarMaxRangeMm":8000}"#;
+    let mut lines = vec![meta.to_owned()];
+    for seq in 0..60u64 {
+        lines.push(format!(
+            r#"{{"kind":"motion","v":1,"uptimeMs":{},"unixMs":{},"imuPresent":true,"imuFresh":true,"feedbackPresent":true,"feedbackFresh":true,"tofFresh":false,"tofBlocked":false,"holdActive":false,"state":3,"authority":4,"profile":1,"pitchDeg":0.0,"rollDeg":0.0,"pitchRateMradS":0.0,"rollRateMradS":0.0,"yawRateMradS":0.0,"speedRRpm":{speed_right_rpm},"speedLRpm":{speed_left_rpm},"currentRA":2.0,"currentLA":3.0,"batteryV":39.0,"tofDistanceMm":null,"throttle":{throttle},"steer":0.0,"referenceTiltDeg":0.0,"angleIntegral":0,"common":0,"differential":0,"wheelLeft":0,"wheelRight":0,"holdOffsetDeg":0.0,"posR":0,"posL":0,"statusCode":0,"lidar":null}}"#,
+            seq * 20,
+            1_700_000_000_000u64 + seq * 20
+        ));
+    }
+    lines.join("\n") + "\n"
+}
+
+#[test]
+fn batch_summary_and_compare_work_from_the_cli() {
+    let dir = temp_dir("batch");
+    let binary = env!("CARGO_BIN_EXE_xbot-metrics");
+    let base = dir.join("base");
+    let candidate = dir.join("candidate");
+    std::fs::create_dir_all(&base).unwrap();
+    std::fs::create_dir_all(&candidate).unwrap();
+    std::fs::write(
+        base.join("motion-bad.jsonl"),
+        motion_run_fixture(1.0, 5.0, -5.0),
+    )
+    .unwrap();
+    std::fs::write(
+        candidate.join("motion-good.jsonl"),
+        motion_run_fixture(0.2, 12.0, -12.0),
+    )
+    .unwrap();
+
+    let json = Command::new(binary)
+        .args(["--findings-dir"])
+        .arg(&base)
+        .args(["--format", "json"])
+        .output()
+        .expect("batch json");
+    assert!(json.status.success(), "{:?}", json);
+    let value: serde_json::Value = serde_json::from_slice(&json.stdout).expect("batch JSON");
+    assert_eq!(value["schemaVersion"], 1);
+    assert_eq!(value["runs"][0]["file"], "motion-bad.jsonl");
+    assert_eq!(value["runs"][0]["samples"], 60);
+    assert_eq!(value["totalSamples"], 60);
+    assert_eq!(
+        value["ruleCounts"]["monitor.command_response_divergence"],
+        1
+    );
+    assert_eq!(value["severityCounts"]["warn"], 1);
+
+    let text = Command::new(binary)
+        .arg("--findings-dir")
+        .arg(&base)
+        .output()
+        .expect("batch text");
+    assert!(text.status.success(), "{:?}", text);
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(text.contains("XBOT findings batch"));
+    assert!(text.contains("monitor.command_response_divergence"));
+
+    let diff = Command::new(binary)
+        .arg("--compare")
+        .arg(&base)
+        .arg(&candidate)
+        .args(["--format", "json"])
+        .output()
+        .expect("compare json");
+    assert!(diff.status.success(), "{:?}", diff);
+    let value: serde_json::Value = serde_json::from_slice(&diff.stdout).expect("diff JSON");
+    assert_eq!(value["baseFindings"], 1);
+    assert_eq!(value["candidateFindings"], 0);
+    assert_eq!(value["rules"][0]["delta"], -1);
+    assert_eq!(
+        value["resolvedRules"][0],
+        "monitor.command_response_divergence"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn catalog_and_findings_are_available_from_the_cli() {
     let dir = temp_dir("diagnostics");

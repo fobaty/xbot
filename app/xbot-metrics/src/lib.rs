@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod batch;
 mod candidates;
 pub mod catalog;
 mod features;
@@ -16,6 +17,10 @@ pub mod findings;
 mod record;
 mod report;
 
+pub use batch::{
+    analyze_directory, analyze_file, analyze_path, diff, render_batch, render_diff, BatchFailure,
+    BatchRun, BatchSummary, DiffReport, RuleDelta, SeverityDelta, BATCH_SCHEMA_VERSION,
+};
 pub use candidates::{
     candidate_set, CandidateEvidence, CandidateSet, ProfileCandidate, CANDIDATE_SCHEMA_VERSION,
 };
