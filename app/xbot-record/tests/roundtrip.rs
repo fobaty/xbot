@@ -5,7 +5,7 @@ use std::fs;
 use std::io::BufWriter;
 use std::path::PathBuf;
 
-use xbot_record::{OdomInfo, Reader, Record, ScanInfo, Writer};
+use xbot_record::{OdomInfo, Reader, Record, ScanAttitude, ScanInfo, Writer};
 
 fn run_path(name: &str) -> PathBuf {
     let mut path = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
@@ -25,7 +25,18 @@ fn full_scan(stamp_ms: u64) -> Record {
         })
         .collect();
     let intensities: Vec<u8> = (0..720).map(|bin| (bin % 200) as u8).collect();
-    Record::scan(stamp_ms, 42, 180, 2160, ranges, intensities)
+    Record::scan_with_attitude(
+        stamp_ms,
+        42,
+        180,
+        2160,
+        ranges,
+        intensities,
+        Some(ScanAttitude {
+            pitch_rad: 0.025,
+            roll_rad: -0.04,
+        }),
+    )
 }
 
 fn small_run() -> Vec<Record> {
@@ -39,6 +50,7 @@ fn small_run() -> Vec<Record> {
                 max_range_mm: 8000,
                 mirror: true,
                 mount_yaw_deg: 0.0,
+                mount_z_m: 0.375,
             },
             OdomInfo {
                 wheel_radius_m: Some(0.0825),

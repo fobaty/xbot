@@ -13,5 +13,5 @@
 mod record;
 mod stream;
 
-pub use record::{OdomInfo, Record, RecordError, ScanInfo, FORMAT_VERSION};
+pub use record::{OdomInfo, Record, RecordError, ScanAttitude, ScanInfo, FORMAT_VERSION};
 pub use stream::{Reader, Writer};

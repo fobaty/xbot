@@ -154,6 +154,14 @@ fn main() {
     output.push_str(&format!(
         "pub const LIDAR_MOUNT_YAW_DEG: f64 = {lidar_mount_yaw:?}f64;\n"
     ));
+    let lidar_mount_z = finite("lidar", "mount_z_m");
+    assert!(
+        lidar_mount_z > 0.0 && lidar_mount_z <= 2.0,
+        "robot.toml: [lidar] mount_z_m must be positive and at most 2 m"
+    );
+    output.push_str(&format!(
+        "pub const LIDAR_MOUNT_Z_M: f64 = {lidar_mount_z:?}f64;\n"
+    ));
     output.push_str(&format!(
         "pub const LIDAR_SCAN_STALE_MS: u64 = {lidar_stale}u64;\n"
     ));

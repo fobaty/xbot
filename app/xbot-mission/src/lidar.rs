@@ -197,13 +197,18 @@ where
                 let now = Instant::now();
                 let now_ms = state.uptime_ms(now);
                 let mut scan = None;
+                let mut scan_attitude = None;
                 for frame in &frames {
                     if let Some(completed) = builder.push(frame, now_ms) {
+                        // Capture condition once per revolution so the saved
+                        // scan and the live mapper use the same tilt.
+                        let attitude = state.capture_attitude(now).await;
                         // Every revolution reaches the file, not just the last
                         // one in this chunk: a read spans more than one turn.
-                        state.record_scan(&completed);
+                        state.record_scan(&completed, attitude);
                         coverage = completed.coverage();
                         scan = Some(completed);
+                        scan_attitude = attitude;
                     }
                 }
                 let elapsed = now.saturating_duration_since(rate_at);
@@ -229,6 +234,7 @@ where
                         builder.stats(),
                         frames_per_second,
                         scan,
+                        scan_attitude,
                     )
                     .await;
             }
@@ -698,6 +704,7 @@ mod tests {
                 ScanStats::default(),
                 1800,
                 Some(scan),
+                None,
             )
             .await;
 

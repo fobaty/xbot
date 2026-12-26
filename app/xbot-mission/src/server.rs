@@ -646,7 +646,7 @@ mod tests {
             frames: 1,
             points: bins as u32,
         };
-        state.record_scan(&scan);
+        state.record_scan(&scan, None);
         state
             .lidar_update(
                 Instant::now(),
@@ -654,6 +654,7 @@ mod tests {
                 xbot_lidar::ScanStats::default(),
                 0,
                 Some(scan),
+                None,
             )
             .await;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);

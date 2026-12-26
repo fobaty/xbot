@@ -13,9 +13,8 @@
 //! sample, about a millimetre at mapping speed.
 
 use xbot_nav_core::{
-    points_from_ranges, points_from_ranges_deskewed, scan_period_s, GeometryError, GridSpec,
-    HandheldTracker, KeyframeError, MapConfig, MapError, OccupancyMap, Odometry, Point, Pose,
-    WheelGeometry,
+    project_scan, scan_period_s, Attitude, GeometryError, GridSpec, HandheldTracker, KeyframeError,
+    MapConfig, MapError, OccupancyMap, Odometry, Point, Pose, WheelGeometry,
 };
 use xbot_record::{OdomInfo, Record, ScanInfo};
 
@@ -125,6 +124,7 @@ pub struct Replay {
     bins: usize,
     mirror: bool,
     mount_yaw_deg: f64,
+    mount_z_m: f64,
     tracker: Option<HandheldTracker>,
     pose: Pose,
     last: Option<(u64, i32, i32)>,
@@ -166,6 +166,7 @@ impl Replay {
             bins: scan.bins,
             mirror: scan.mirror,
             mount_yaw_deg: scan.mount_yaw_deg,
+            mount_z_m: scan.mount_z_m,
             tracker,
             pose: config.start,
             last: None,
@@ -191,6 +192,7 @@ impl Replay {
             Record::Scan {
                 stamp_ms,
                 ranges_mm,
+                attitude,
                 ..
             } => {
                 if ranges_mm.len() != self.bins {
@@ -201,16 +203,26 @@ impl Replay {
                 }
                 let period_s = scan_period_s(self.last_scan_stamp_ms, *stamp_ms);
                 self.last_scan_stamp_ms = Some(*stamp_ms);
-                let points = if matches!(self.mode, ReplayMode::Wheel | ReplayMode::WheelMatched) {
-                    points_from_ranges_deskewed(
-                        ranges_mm,
-                        self.last_gyro_rad_s,
-                        period_s,
-                        self.mount_yaw_deg,
-                        self.mirror,
-                    )
-                } else {
-                    points_from_ranges(ranges_mm)
+                let attitude = attitude.map(|attitude| Attitude {
+                    pitch_rad: attitude.pitch_rad,
+                    roll_rad: attitude.roll_rad,
+                });
+                let points = {
+                    let projected =
+                        if matches!(self.mode, ReplayMode::Wheel | ReplayMode::WheelMatched) {
+                            project_scan(
+                                ranges_mm,
+                                self.last_gyro_rad_s,
+                                period_s,
+                                self.mount_yaw_deg,
+                                self.mirror,
+                                self.mount_z_m,
+                                attitude,
+                            )
+                        } else {
+                            project_scan(ranges_mm, 0.0, 0.0, 0.0, true, self.mount_z_m, attitude)
+                        };
+                    projected.points
                 };
                 match self.mode {
                     ReplayMode::Wheel => {
@@ -342,7 +354,7 @@ mod tests {
     use super::*;
     use core::f64::consts::TAU;
     use xbot_nav_core::Point;
-    use xbot_record::ScanInfo;
+    use xbot_record::{ScanAttitude, ScanInfo};
 
     const BINS: usize = 720;
 
@@ -353,6 +365,7 @@ mod tests {
             max_range_mm: 8000,
             mirror: true,
             mount_yaw_deg: 0.0,
+            mount_z_m: 0.0,
         }
     }
 
@@ -478,6 +491,50 @@ mod tests {
         assert!(
             !occupied.iter().any(|point| point.y_m.abs() < 0.02),
             "undeskewed endpoint: {occupied:?}"
+        );
+    }
+
+    #[test]
+    fn replay_projects_recorded_tilt_and_drops_floor_returns() {
+        let mut tilted_scan_info = scan_info();
+        tilted_scan_info.mount_z_m = 0.375;
+        let mut ranges = vec![0u16; BINS];
+        ranges[0] = 3000;
+        let attitude = ScanAttitude {
+            pitch_rad: 10.0_f64.to_radians(),
+            roll_rad: 0.0,
+        };
+        let tilted =
+            Record::scan_with_attitude(200, 0, 1, 1, ranges.clone(), vec![0; BINS], Some(attitude));
+
+        let mut tilted_replay =
+            Replay::new(tilted_scan_info, odom_info(), config()).expect("tilted replay");
+        tilted_replay
+            .push(&Record::odom(0, 0, 0, 0.0))
+            .expect("baseline");
+        for _ in 0..3 {
+            tilted_replay.push(&tilted).expect("tilted scan");
+        }
+        let (tilted_map, _) = tilted_replay.finish();
+        assert!(
+            tilted_map.occupied_points().is_empty(),
+            "floor hit survived: {:?}",
+            tilted_map.occupied_points()
+        );
+
+        let level = Record::scan(200, 0, 1, 1, ranges, vec![0; BINS]);
+        let mut level_replay =
+            Replay::new(tilted_scan_info, odom_info(), config()).expect("level replay");
+        level_replay
+            .push(&Record::odom(0, 0, 0, 0.0))
+            .expect("baseline");
+        for _ in 0..3 {
+            level_replay.push(&level).expect("level scan");
+        }
+        let (level_map, _) = level_replay.finish();
+        assert!(
+            !level_map.occupied_points().is_empty(),
+            "level scan should mark the wall"
         );
     }
 

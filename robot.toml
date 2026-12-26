@@ -311,6 +311,11 @@ mirror = true
 # The STL-27L arrow points to the robot's right, so scans are rotated -90
 # degrees into the robot frame. Re-measure after remounting the mast.
 mount_yaw_deg = -90.0
+# Scan plane height above the floor, metres, centred over the drive axle
+# midpoint (x = 0, y = 0; the beam is about 0.035 m above the BNO055). Used
+# with the per-scan BNO055 pitch/roll to project tilted scans and drop floor
+# hits; re-measure after remounting the mast.
+mount_z_m = 0.375
 # Consumers must treat a scan older than this as no scan. Three revolutions at
 # the nominal 10 Hz.
 scan_stale_ms = 300

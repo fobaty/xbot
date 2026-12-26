@@ -122,14 +122,33 @@ Mounting rules:
 - **Rigid**, no foam. A compliant mount moves the sensor relative to the base and
   no calibration survives it; chassis pitch is compensated from the IMU, not by
   softening the mast.
-- Scan plane above the wheels and the top plate, around 0.4–0.5 m, with the mast
-  outside the plane or a static mask sector documented.
+- Scan plane above the wheels and the top plate, with the mast outside the plane
+  or a static mask sector documented. On the assembled robot the scan plane is
+  0.375 m above the floor, the highest point of the robot; the beam is roughly
+  0.035 m above the BNO055 (approximate mounting note, not a calibrated lever
+  arm).
 - Record where the 0° arrow points (this robot: robot-right) in `robot.toml`
   `[lidar] mount_yaw_deg`. The LiDAR-to-`base_link` transform (x, y, z, yaw) is
   measured, not assumed zero: it is the N2 calibration value, and the yaw is the
-  value the scan builder rotates bins by.
+  value the scan builder rotates bins by. The scan plane height above the floor
+  is `[lidar] mount_z_m = 0.375`; the fleet keeps `x = 0`, `y = 0` over the drive
+  axle midpoint and uses `mount_z_m` for tilt-compensated projection and
+  floor-hit rejection.
 - 0.167° is finer than a 5 cm map needs. Decimating to 0.5° cuts CPU and Wi-Fi
   traffic by a factor of three with no visible map change.
+
+Tilt compensation uses the BNO055 chassis pitch/roll sampled from telemetry at
+about 50 Hz. The mission state keeps a 0.5 s history and, when a revolution
+closes, averages the fresh samples inside that window into one chassis attitude.
+A sample older than 250 ms, a fresh DETAIL frame whose `imu_age_ms` is above
+250 ms, or a non-finite value makes the attitude missing, and consumers fall
+back to the old level 2D plane instead of projecting with stale tilt. The
+captured attitude is stored with the scan record and in the live scan slot, so
+wheel mapping, navigation and `xbot-map` replay project the same revolution with
+the same tilt and `mount_z_m`. Projection rotates `(r cosθ, r sinθ, mount_z_m)`
+by `Ry(pitch) · Rx(-roll)` with chassis pitch positive nose-down and chassis
+roll positive with the left side down; returns at or below `0.03 m` above the
+floor are dropped as floor hits.
 
 ## 6. Driver
 
@@ -174,8 +193,9 @@ Health counters are mandatory in the dashboard: `crc_errors`, `skipped`,
 from `/api/state`; the scan itself stays in shared state for navigation and
 recording. A scan older than `scan_stale_ms` or with poor coverage must be
 treated as "no scan" by anything that consumes it. `robot.toml [lidar]` owns the
-bin count, the range limits, the mirror flag, the mount yaw and that window; the
-device path is a deployment fact in `mission.toml`.
+bin count, the range limits, the mirror flag, the mount yaw, the scan-plane
+height `mount_z_m` and that window; the device path is a deployment fact in
+`mission.toml`.
 
 Recovery is a test, not a claim. The retry loop takes the port from a closure,
 so a test replugs a duplex pipe where the robot replugs a USB adapter, and the
@@ -205,7 +225,7 @@ consumer may drive on a scan that fails these checks.
 
 | Value | How |
 |---|---|
-| Mount transform | Measure x, y, z from the drive axle midpoint and yaw from the 0° mark; set yaw in `robot.toml [lidar] mount_yaw_deg` |
+| Mount transform | Measure x, y, z from the drive axle midpoint and yaw from the 0° mark; set yaw in `robot.toml [lidar] mount_yaw_deg` and height in `mount_z_m`. Measured: x = 0, y = 0 (centred over the drive axle midpoint), z = 0.375 m (scan plane, highest point of the robot), yaw = -90° (`mount_yaw_deg`) |
 | Angular offset | Drive a straight line past a flat wall; rotate the scan by any residual left after `mount_yaw_deg` |
 | Range bias | Compare a 1 m and a 3 m wall against a tape; correct in the map layer, not in the driver |
 | Time offset | Compare scan timestamps against the telemetry clock; keep residual under 20 ms |

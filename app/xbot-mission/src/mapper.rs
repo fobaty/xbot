@@ -20,15 +20,16 @@ use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_map::{Replay, ReplayConfig, ReplayMode};
 use xbot_nav_core::{
-    points_from_ranges, points_from_ranges_deskewed, scan_period_s, GridSpec, HandheldTracker,
-    MapConfig, OccupancyMap, Point, Pose,
+    project_scan, scan_period_s, GridSpec, HandheldTracker, MapConfig, OccupancyMap, Point, Pose,
 };
 use xbot_record::{Reader, Record};
 
 use crate::config::{MappingConfig, MappingMode};
 use crate::mapview::{LiveMapView, MotionArrow};
 use crate::runlog::{unix_ms, RunInfo, RunLog};
-use crate::state::{MappingReport, MissionState, LIDAR_BINS, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG};
+use crate::state::{
+    MappingReport, MissionState, LIDAR_BINS, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG, LIDAR_MOUNT_Z_M,
+};
 
 /// How often the bitmap is rebuilt while scans keep arriving. The page polls
 /// at 4 Hz and only needs a preview, while building the view walks every cell.
@@ -973,7 +974,7 @@ async fn stop_mapping_session(
 }
 
 async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping, label: &str) {
-    let Some(scan) = state.latest_scan().await else {
+    let Some((scan, attitude)) = state.latest_scan_with_attitude().await else {
         return;
     };
     if current.last_stamp.is_some_and(|last| scan.stamp_ms <= last) {
@@ -983,21 +984,34 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
     current.last_stamp = Some(scan.stamp_ms);
     let points = if current.mapper.mode == MappingMode::Wheel {
         // Wheel mapping replays with deskew enabled; the live preview applies
-        // the same correction so the operator sees the pose the saved map will
-        // use. Bench modes have no wheel prior and stay undeskewed in replay.
+        // the same correction and recorded tilt so the operator sees the pose
+        // the saved map will use. Bench modes have no wheel prior and stay
+        // undeskewed in replay, but still share the tilt projection.
         let yaw_rate = state
             .gyro_yaw_rate_rad_s(Instant::now())
             .await
             .unwrap_or(0.0);
-        points_from_ranges_deskewed(
+        project_scan(
             &scan.ranges_mm,
             yaw_rate,
             period_s,
             LIDAR_MOUNT_YAW_DEG,
             LIDAR_MIRROR,
+            LIDAR_MOUNT_Z_M,
+            attitude,
         )
+        .points
     } else {
-        points_from_ranges(&scan.ranges_mm)
+        project_scan(
+            &scan.ranges_mm,
+            0.0,
+            0.0,
+            0.0,
+            true,
+            LIDAR_MOUNT_Z_M,
+            attitude,
+        )
+        .points
     };
     let odometry = state.localization_prior().await;
     let label = match current
@@ -1589,7 +1603,7 @@ mod tests {
     }
 
     async fn publish_scan(state: &Arc<MissionState>, scan: Scan) {
-        state.record_scan(&scan);
+        state.record_scan(&scan, None);
         state
             .lidar_update(
                 Instant::now(),
@@ -1597,6 +1611,7 @@ mod tests {
                 ScanStats::default(),
                 0,
                 Some(scan),
+                None,
             )
             .await;
     }

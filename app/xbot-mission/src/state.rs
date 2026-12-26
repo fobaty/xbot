@@ -15,8 +15,8 @@ use serde::Serialize;
 use tokio::sync::{Mutex, Notify, RwLock};
 use xbot_core::state::State;
 use xbot_lidar::{ParserStats, Scan, ScanStats};
-use xbot_nav_core::{Point, Pose};
-use xbot_record::Record;
+use xbot_nav_core::{Attitude, Point, Pose};
+use xbot_record::{Record, ScanAttitude};
 
 use crate::mapper::{
     MappingCommand, MappingControl, MappingRecorder, MappingStartError, MappingStopError,
@@ -83,6 +83,16 @@ const FAULT_RATE_JUMP_FACTOR: u32 = 3;
 /// Unified journal row period. One sample per second matches the DETAIL log
 /// rate and keeps a long archive small enough for per-mode analysis.
 const JOURNAL_INTERVAL: Duration = Duration::from_secs(1);
+/// Telemetry attitude samples kept for revolution-window averaging. One scan
+/// takes 0.02-0.2 s, so half a second always spans the whole window at 50 Hz.
+const ATTITUDE_HISTORY: Duration = Duration::from_millis(500);
+/// Newest attitude sample older than this is stale: tilt compensation falls
+/// back to level instead of projecting with an old chassis angle.
+const ATTITUDE_MAX_AGE: Duration = Duration::from_millis(250);
+/// DETAIL `imu_age_ms` above this marks the Pico's latest IMU sample stale.
+const ATTITUDE_IMU_STALE_MS: u32 = 250;
+/// Hard cap on buffered attitude samples even if telemetry runs faster.
+const ATTITUDE_SAMPLE_LIMIT: usize = 64;
 /// The gauge background sampler runs every 5 s; a reading older than this is
 /// treated as absent so stale current is never integrated as fresh energy.
 const GAUGE_FRESH_MS: u64 = 12_000;
@@ -476,6 +486,9 @@ struct LidarStatus {
     frames_per_second: u32,
     scan: Option<Scan>,
     scan_at: Option<Instant>,
+    /// Chassis attitude captured with `scan`; `None` when the IMU sample was
+    /// missing or stale, in which case consumers fall back to a level plane.
+    scan_attitude: Option<Attitude>,
 }
 
 impl LidarStatus {
@@ -491,6 +504,7 @@ impl LidarStatus {
             frames_per_second: 0,
             scan: None,
             scan_at: None,
+            scan_attitude: None,
         }
     }
 
@@ -525,6 +539,13 @@ impl LidarStatus {
     }
 }
 
+#[derive(Clone, Copy, Debug)]
+struct AttitudeSample {
+    at: Instant,
+    pitch_rad: f64,
+    roll_rad: f64,
+}
+
 #[derive(Clone)]
 struct Inner {
     started: Instant,
@@ -532,6 +553,9 @@ struct Inner {
     telemetry_at: Option<Instant>,
     detail: Option<Detail>,
     detail_at: Option<Instant>,
+    /// Recent chassis pitch/roll samples from BNO055 telemetry, averaged over
+    /// one scan revolution to attach synchronized attitude to each scan.
+    attitude_samples: VecDeque<AttitudeSample>,
     motion: Option<Motion>,
     motion_at: Option<Instant>,
     radio: Option<RadioLink>,
@@ -617,6 +641,7 @@ impl Inner {
             telemetry_at: None,
             detail: None,
             detail_at: None,
+            attitude_samples: VecDeque::new(),
             motion: None,
             motion_at: None,
             radio: None,
@@ -1390,6 +1415,7 @@ impl Inner {
         let previous_faults = self.telemetry.map(|old| old.faults);
         self.telemetry = Some(telemetry);
         self.telemetry_at = Some(now);
+        self.push_attitude_sample(now, telemetry);
         // Transitions are never sampled out, even when the archive logs at a
         // lower rate than the Pico frame rate.
         let changed = previous_state != Some(telemetry.state)
@@ -1479,6 +1505,76 @@ impl Inner {
             };
             self.record_event(now, "info", text);
         }
+    }
+
+    fn push_attitude_sample(&mut self, now: Instant, telemetry: Telemetry) {
+        let pitch_rad = f64::from(telemetry.pitch_deg).to_radians();
+        let roll_rad = f64::from(telemetry.roll_deg).to_radians();
+        if !pitch_rad.is_finite() || !roll_rad.is_finite() {
+            return;
+        }
+        if self
+            .attitude_samples
+            .back()
+            .is_some_and(|last| now < last.at)
+        {
+            // A test or clock reset moved backwards; old samples no longer
+            // describe the current revolution window.
+            self.attitude_samples.clear();
+        }
+        self.attitude_samples.push_back(AttitudeSample {
+            at: now,
+            pitch_rad,
+            roll_rad,
+        });
+        while self.attitude_samples.len() > ATTITUDE_SAMPLE_LIMIT {
+            self.attitude_samples.pop_front();
+        }
+        while self
+            .attitude_samples
+            .front()
+            .is_some_and(|sample| now.saturating_duration_since(sample.at) > ATTITUDE_HISTORY)
+        {
+            self.attitude_samples.pop_front();
+        }
+    }
+
+    /// Revolution-averaged chassis attitude for a scan closing at `now`.
+    /// Returns `None` when no fresh BNO055 sample covers the scan, so consumers
+    /// fall back to the level 2D plane instead of projecting with stale tilt.
+    fn capture_attitude(&self, now: Instant) -> Option<Attitude> {
+        let newest = self.attitude_samples.back()?;
+        if now.saturating_duration_since(newest.at) > ATTITUDE_MAX_AGE {
+            return None;
+        }
+        if let (Some(detail), Some(at)) = (self.detail, self.detail_at) {
+            if now.saturating_duration_since(at) <= Duration::from_millis(250)
+                && detail
+                    .imu_age_ms
+                    .is_some_and(|age| age > ATTITUDE_IMU_STALE_MS)
+            {
+                return None;
+            }
+        }
+        let mut pitch = 0.0;
+        let mut roll = 0.0;
+        let mut count = 0usize;
+        for sample in &self.attitude_samples {
+            if sample.at > now || now.saturating_duration_since(sample.at) > ATTITUDE_HISTORY {
+                continue;
+            }
+            pitch += sample.pitch_rad;
+            roll += sample.roll_rad;
+            count += 1;
+        }
+        if count == 0 {
+            return None;
+        }
+        let attitude = Attitude {
+            pitch_rad: pitch / count as f64,
+            roll_rad: roll / count as f64,
+        };
+        attitude.is_finite().then_some(attitude)
     }
 
     /// Closes a fault window and speaks only when the counters changed
@@ -1730,6 +1826,7 @@ impl Inner {
         scan_stats: ScanStats,
         frames_per_second: u32,
         scan: Option<Scan>,
+        attitude: Option<Attitude>,
     ) {
         if parser.frames > self.lidar.parser.frames {
             // A decoded frame proves the port and the adapter are alive again;
@@ -1742,6 +1839,7 @@ impl Inner {
         if let Some(scan) = scan {
             self.lidar.scan = Some(scan);
             self.lidar.scan_at = Some(now);
+            self.lidar.scan_attitude = attitude;
         }
     }
 
@@ -2593,6 +2691,20 @@ impl MissionState {
         self.inner.read().await.lidar.scan.clone()
     }
 
+    /// Newest revolution together with the chassis attitude captured when it
+    /// closed, read atomically so a newer scan cannot lend its tilt to an older
+    /// range set.
+    pub async fn latest_scan_with_attitude(&self) -> Option<(Scan, Option<Attitude>)> {
+        let inner = self.inner.read().await;
+        let scan = inner.lidar.scan.clone()?;
+        Some((scan, inner.lidar.scan_attitude))
+    }
+
+    /// Revolution-averaged chassis pitch/roll for a scan closing at `now`.
+    pub async fn capture_attitude(&self, now: Instant) -> Option<Attitude> {
+        self.inner.read().await.capture_attitude(now)
+    }
+
     /// Odometry pose used as the matching prior. `None` until the geometry is
     /// calibrated: an unmoving zero pose would look like a real measurement.
     pub async fn localization_prior(&self) -> Option<Pose> {
@@ -2702,20 +2814,25 @@ impl MissionState {
     /// Copies the finished revolution into the run file and any active mapping
     /// session. Called once per scan, so a recording always holds the same
     /// ranges the dashboard shows.
-    pub fn record_scan(&self, scan: &Scan) {
+    pub fn record_scan(&self, scan: &Scan, attitude: Option<Attitude>) {
         let runs = self.runs.enabled();
         let mapping = self.mapping_log.enabled();
         if !runs && !mapping {
             return;
         }
+        let attitude = attitude.map(|attitude| ScanAttitude {
+            pitch_rad: attitude.pitch_rad,
+            roll_rad: attitude.roll_rad,
+        });
         let make = || {
-            Record::scan(
+            Record::scan_with_attitude(
                 scan.stamp_ms,
                 scan.lidar_timestamp_ms,
                 scan.frames,
                 scan.points,
                 scan.ranges_mm.clone(),
                 scan.intensities.clone(),
+                attitude,
             )
         };
         if runs {
@@ -2778,12 +2895,17 @@ impl MissionState {
         scan_stats: ScanStats,
         frames_per_second: u32,
         scan: Option<Scan>,
+        attitude: Option<Attitude>,
     ) {
         let has_scan = scan.is_some();
-        self.inner
-            .write()
-            .await
-            .lidar_update(now, parser, scan_stats, frames_per_second, scan);
+        self.inner.write().await.lidar_update(
+            now,
+            parser,
+            scan_stats,
+            frames_per_second,
+            scan,
+            attitude,
+        );
         if has_scan {
             self.scan_notify.notify_one();
         }
@@ -4338,6 +4460,7 @@ mod tests {
                     frames: 1,
                     points: 6,
                 }),
+                None,
             )
             .await;
         state.update_motion(now, motion_frame()).await;
@@ -4466,5 +4589,125 @@ mod tests {
             assert_eq!(inner.take_bench_tune_command(), Some(BenchTuneCommand::Off));
         }
         assert_eq!(inner.take_bench_tune_command(), None);
+    }
+
+    #[test]
+    fn attitude_capture_averages_fresh_samples_and_rejects_stale_ones() {
+        let start = Instant::now();
+        let mut inner = inner_at(start);
+        let mut first = telemetry(2, AUTHORITY_CONSOLE, 0);
+        first.pitch_deg = 1.0;
+        first.roll_deg = -2.0;
+        inner.update_telemetry(start + Duration::from_millis(50), first);
+        let mut second = telemetry(2, AUTHORITY_CONSOLE, 0);
+        second.pitch_deg = 3.0;
+        second.roll_deg = -4.0;
+        let second_at = start + Duration::from_millis(100);
+        inner.update_telemetry(second_at, second);
+
+        // inner_at contributed one level sample at `start`; all three fall in
+        // the revolution window and are averaged.
+        let attitude = inner
+            .capture_attitude(start + Duration::from_millis(120))
+            .expect("fresh attitude");
+        assert!((attitude.pitch_rad.to_degrees() - 4.0 / 3.0).abs() < 1e-9);
+        assert!((attitude.roll_rad.to_degrees() + 2.0).abs() < 1e-9);
+
+        assert!(inner
+            .capture_attitude(second_at + ATTITUDE_MAX_AGE + Duration::from_millis(1))
+            .is_none());
+
+        let mut stale_detail = detail(None, 0);
+        stale_detail.imu_age_ms = Some(ATTITUDE_IMU_STALE_MS + 1);
+        inner.update_detail(second_at, stale_detail);
+        assert!(inner
+            .capture_attitude(second_at + Duration::from_millis(10))
+            .is_none());
+        let mut fresh_detail = detail(None, 0);
+        fresh_detail.imu_age_ms = Some(ATTITUDE_IMU_STALE_MS);
+        inner.update_detail(second_at, fresh_detail);
+        assert!(inner
+            .capture_attitude(second_at + Duration::from_millis(10))
+            .is_some());
+
+        let mut invalid = telemetry(2, AUTHORITY_CONSOLE, 0);
+        invalid.pitch_deg = f32::NAN;
+        let samples_before = inner.attitude_samples.len();
+        inner.update_telemetry(second_at + Duration::from_millis(20), invalid);
+        assert_eq!(inner.attitude_samples.len(), samples_before);
+    }
+
+    #[tokio::test]
+    async fn a_recorded_scan_carries_the_captured_revolution_attitude() {
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "state-attitude-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            recording: RecordingConfig {
+                enabled: true,
+                directory: directory.display().to_string(),
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let now = state.started + Duration::from_millis(50);
+        let mut tilted = telemetry(2, AUTHORITY_CONSOLE, 0);
+        tilted.pitch_deg = 1.5;
+        tilted.roll_deg = -0.75;
+        state.update_telemetry(now, tilted).await;
+        let attitude = state
+            .capture_attitude(now + Duration::from_millis(10))
+            .await
+            .expect("fresh attitude");
+        let scan = Scan {
+            ranges_mm: vec![1000; 12],
+            intensities: vec![0; 12],
+            stamp_ms: 42,
+            lidar_timestamp_ms: 0,
+            frames: 1,
+            points: 12,
+        };
+        state.record_scan(&scan, Some(attitude));
+        state
+            .lidar_update(
+                now + Duration::from_millis(10),
+                ParserStats::default(),
+                ScanStats::default(),
+                10,
+                Some(scan),
+                Some(attitude),
+            )
+            .await;
+        let (_, stored) = state
+            .latest_scan_with_attitude()
+            .await
+            .expect("stored scan");
+        assert_eq!(stored, Some(attitude));
+        state.runs.close().await;
+
+        let info = state.runs.info();
+        let content = std::fs::read_to_string(info.path.expect("run path")).expect("run file");
+        let line = content
+            .lines()
+            .find(|line| line.contains("\"kind\":\"scan\""))
+            .expect("scan line");
+        let record: serde_json::Value = serde_json::from_str(line).expect("json");
+        let recorded = record["attitude"].as_object().expect("attitude field");
+        assert!((recorded["pitch_rad"].as_f64().unwrap() - attitude.pitch_rad).abs() < 1e-12);
+        assert!((recorded["roll_rad"].as_f64().unwrap() - attitude.roll_rad).abs() < 1e-12);
+        let _ = std::fs::remove_dir_all(&directory);
     }
 }

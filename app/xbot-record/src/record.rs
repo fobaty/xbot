@@ -23,6 +23,22 @@ pub struct ScanInfo {
     /// provenance; older runs without it are read as zero.
     #[serde(default)]
     pub mount_yaw_deg: f64,
+    /// Scan plane height above the floor in metres. Recorded so tilted replay
+    /// projects floor hits exactly like the live mapper; older runs lack the
+    /// field and read as zero, which disables tilt compensation.
+    #[serde(default)]
+    pub mount_z_m: f64,
+}
+
+/// Chassis attitude captured with one revolution, in radians.
+///
+/// Signs follow the firmware chassis frame: `pitch_rad` is positive nose-down
+/// and `roll_rad` is positive with the left side down (a lean to the right is
+/// negative).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScanAttitude {
+    pub pitch_rad: f64,
+    pub roll_rad: f64,
 }
 
 /// Calibration used for odometry. Fields are optional because a run recorded
@@ -56,6 +72,10 @@ pub enum Record {
         points: u32,
         ranges_mm: Vec<u16>,
         intensities: Vec<u8>,
+        /// Chassis pitch/roll averaged over the revolution. Older runs lack
+        /// the field and replay without tilt compensation.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        attitude: Option<ScanAttitude>,
     },
     /// One odometry sample, kept as raw inputs so replay runs the same model.
     Odom {
@@ -103,6 +123,26 @@ impl Record {
         ranges_mm: Vec<u16>,
         intensities: Vec<u8>,
     ) -> Self {
+        Self::scan_with_attitude(
+            stamp_ms,
+            lidar_ms,
+            frames,
+            points,
+            ranges_mm,
+            intensities,
+            None,
+        )
+    }
+
+    pub fn scan_with_attitude(
+        stamp_ms: u64,
+        lidar_ms: u16,
+        frames: u32,
+        points: u32,
+        ranges_mm: Vec<u16>,
+        intensities: Vec<u8>,
+        attitude: Option<ScanAttitude>,
+    ) -> Self {
         Record::Scan {
             v: FORMAT_VERSION,
             stamp_ms,
@@ -111,6 +151,7 @@ impl Record {
             points,
             ranges_mm,
             intensities,
+            attitude,
         }
     }
 
@@ -226,6 +267,9 @@ impl Record {
                 if !scan.mount_yaw_deg.is_finite() {
                     return Err(RecordError::NotFinite("mount_yaw_deg"));
                 }
+                if !scan.mount_z_m.is_finite() || scan.mount_z_m < 0.0 {
+                    return Err(RecordError::NotFinite("mount_z_m"));
+                }
                 for (name, value) in [
                     ("wheel_radius_m", odom.wheel_radius_m),
                     ("wheelbase_m", odom.wheelbase_m),
@@ -234,6 +278,16 @@ impl Record {
                         if !value.is_finite() {
                             return Err(RecordError::NotFinite(name));
                         }
+                    }
+                }
+            }
+            Record::Scan { attitude, .. } => {
+                if let Some(attitude) = attitude {
+                    if !attitude.pitch_rad.is_finite() {
+                        return Err(RecordError::NotFinite("pitch_rad"));
+                    }
+                    if !attitude.roll_rad.is_finite() {
+                        return Err(RecordError::NotFinite("roll_rad"));
                     }
                 }
             }
@@ -247,7 +301,7 @@ impl Record {
                     return Err(RecordError::NotFinite("coverage"));
                 }
             }
-            Record::Scan { .. } | Record::Event { .. } => {}
+            Record::Event { .. } => {}
         }
         Ok(())
     }
@@ -301,6 +355,7 @@ mod tests {
             max_range_mm: 8000,
             mirror: true,
             mount_yaw_deg: 0.0,
+            mount_z_m: 0.0,
         }
     }
 
@@ -322,6 +377,18 @@ mod tests {
                 odom_info(),
             ),
             Record::scan(2, 7, 180, 2160, vec![0, 500, 8000], vec![0, 12, 255]),
+            Record::scan_with_attitude(
+                2,
+                7,
+                180,
+                2160,
+                vec![0, 500, 8000],
+                vec![0, 12, 255],
+                Some(ScanAttitude {
+                    pitch_rad: 0.02,
+                    roll_rad: -0.03,
+                }),
+            ),
             Record::odom(3, -120, 340, 1.25),
             Record::health(4, 0, 3, 1, 1800, 42, 0.97),
             Record::event(5, "armed".to_owned()),
@@ -391,5 +458,36 @@ mod tests {
             infinite.to_line(),
             Err(RecordError::NotFinite("coverage"))
         ));
+
+        let tilted = Record::scan_with_attitude(
+            1,
+            0,
+            1,
+            1,
+            vec![1000],
+            vec![0],
+            Some(ScanAttitude {
+                pitch_rad: f64::NAN,
+                roll_rad: 0.0,
+            }),
+        );
+        assert!(matches!(
+            tilted.to_line(),
+            Err(RecordError::NotFinite("pitch_rad"))
+        ));
+    }
+
+    #[test]
+    fn an_older_scan_line_without_attitude_keeps_the_old_behaviour() {
+        let line = r#"{"kind":"scan","v":1,"stamp_ms":2,"lidar_ms":7,"frames":180,"points":2160,"ranges_mm":[0,500,8000],"intensities":[0,12,255]}"#;
+        match Record::from_line(line).expect("decode") {
+            Record::Scan { attitude, .. } => assert_eq!(attitude, None),
+            other => panic!("expected scan, got {other:?}"),
+        }
+        let line = r#"{"kind":"meta","v":1,"created_ms":1,"source":"old","scan":{"bins":720,"min_range_mm":30,"max_range_mm":8000,"mirror":true,"mount_yaw_deg":0.0},"odom":{"wheel_radius_m":null,"wheelbase_m":null,"ticks_per_rev":null}}"#;
+        match Record::from_line(line).expect("decode") {
+            Record::Meta { scan, .. } => assert_eq!(scan.mount_z_m, 0.0),
+            other => panic!("expected meta, got {other:?}"),
+        }
     }
 }

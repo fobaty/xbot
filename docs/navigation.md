@@ -284,10 +284,11 @@ without a measured wheelbase logs why and leaves the manual path untouched.
 A missing or corrupt startup map is shown as a map error but does not stop the
 task or the manual path: the page can select a saved map at runtime.
 
-Each tick the task deskews the newest revolution with `gyro_yaw_rate_rad_s` and
-`points_from_ranges_deskewed` using the same `mount_yaw_deg` and `mirror`
-convention as the wheel mapper, then feeds it to `Navigator::observe_odometry`
-with the calibrated odometry pose. When the supervisor asks to drive, the task
+Each tick the task projects the newest revolution with `project_scan` and
+`gyro_yaw_rate_rad_s` using the same `mount_yaw_deg`, `mirror`, captured BNO055
+attitude and `mount_z_m` as the wheel mapper, then feeds the resulting floor-plane
+points to `Navigator::observe_odometry` with the calibrated odometry pose. When
+the supervisor asks to drive, the task
 calls `MissionState::tick_navigation`; if the mission gate refuses because the
 page is unarmed, the lease expired, STOP is latched or the robot is asleep, the
 task replaces the guard label with an explicit `hold: ...` reason, writes zero
@@ -377,34 +378,51 @@ The correction assumes a constant yaw rate over the revolution and has no
 per-point timestamps; the total rotation credited to one scan is capped at
 60°, and bench modes stay undeskewed.
 
-#### Tilt compensation and 3D mapping evaluation
+#### Tilt compensation and 3D mapping
 
 The Pico's BNO055 reports chassis pitch and roll at telemetry rate, and the
 `docs/tuning-log.md` record shows a gentle ~1.15 Hz standstill sway of several
-degrees, so a tilted scan plane is real. Tilt compensation and height-aware
-mapping are nevertheless deferred rather than approximated:
+degrees, so a tilted scan plane is real. The measured mount transform is
+`x = 0`, `y = 0` over the drive axle midpoint, `mount_z_m = 0.375 m` above the
+floor, `mount_yaw_deg = -90°`; the beam is roughly `0.035 m` above the BNO055
+(an approximate mounting note, not a calibrated lever arm).
 
-- The LiDAR-to-base transform is unmeasured except for `mount_yaw_deg`; the
-  scan plane height, forward offset and lever arm are not recorded. Rotating a
-  range ring for pitch/roll and projecting it back to the floor needs the sensor
-  height and mount offset, so a compensation factor would be a guess.
-- Telemetry carries the latest fused pitch/roll sample, but scans have no
-  per-point timestamps and recordings do not store pitch/roll alongside each
-  revolution. At 10 Hz scans against a ~1 Hz sway with tens of °/s rates, a
-  single sample per revolution cannot deskew the revolution or even pin the
-  plane angle at bin time without an explicit sync record.
-- The saved format and planner are a 2D floor grid. A height-aware or 3D map
-  needs a new representation, per-cell elevation/uncertainty storage, memory
-  budget evidence for the Zero 2 W, and planner rules for overhead or
-  low-obstacle cells; none of those are implemented or validated.
+Implemented per-scan tilt compensation:
 
-The current 2D plane remains the map. `docs/lidar.md` already caps the range at
-8 m below the sensor's 25 m and relies on the forward Pico ToF for low
-obstacles. Before implementing tilt compensation, measure the mount x/y/z and
-yaw, record synchronized pitch/roll with each revolution (or per-scan samples
-with timestamps), specify the projection convention, and add replay tests with
-tilted synthetic scans. A height-aware map should be a separate map format
-version and planner change, not an implicit change to the existing 2D maps.
+- `MissionState` buffers BNO055 pitch/roll samples from telemetry for 0.5 s.
+  When a LiDAR revolution closes, it averages the fresh samples in that window
+  into one chassis attitude. A newest sample older than 250 ms, a fresh DETAIL
+  frame with `imu_age_ms > 250 ms`, or a non-finite value yields no attitude and
+  the old level-plane projection is used instead.
+- The captured attitude is attached to the live scan and to the `scan` record
+  (`attitude { pitch_rad, roll_rad }`); `meta.scan.mount_z_m` records the mount
+  height. Older recordings without either field read as no tilt and zero height,
+  so replay keeps the legacy 2D conversion.
+- `project_scan` applies yaw deskew and then rotates the body-frame point
+  `(r cosθ, r sinθ, mount_z_m)` by `Ry(pitch) · Rx(-roll)` using the firmware
+  chassis signs: pitch positive nose-down, roll positive with the left side
+  down (lean right is negative). It keeps the horizontal `(x, y)` and drops any
+  return at or below `0.03 m` above the floor as a floor hit instead of
+  painting a phantom wall.
+- Wheel mapping, navigation and `xbot-map` replay use the recorded attitude and
+  height identically, so the live preview matches the saved map. Bench mapping
+  modes also apply tilt projection but stay undeskewed, matching their replay.
+
+Limitations:
+
+- Attitude is one revolution-averaged sample; scans have no per-point
+  timestamps, so within-revolution tilt motion is not deskewed and the average
+  is not a bin-by-bin compensation. The pivot is approximated at the wheel
+  contact point under the axle centre.
+- The saved format and planner are still a 2D floor grid. Height-aware or 3D
+  occupancy storage, memory-budget evidence for the Zero 2 W, and planner rules
+  for overhead or low-obstacle cells are not implemented. A height-aware map
+  needs a separate map format version and planner change, not an implicit change
+  to existing 2D maps.
+- Sign/axis handling is covered by synthetic tests (nose-down shifts forward
+  points down, roll shifts the low side down, floor hits are dropped, level or
+  missing attitude is unchanged); real bench validation with the assembled
+  tilted robot is still required.
 
 While a mapping session is active, the mission service also ramps manual stick
 commands through `robot.toml [mapping]`: `max_throttle`, `max_steer`,
@@ -503,7 +521,7 @@ codec is `xbot-record`; the mission service is its only writer.
 | Kind | Rate | Content |
 |---|---|---|
 | `meta` | once, first line | format version, creation time, scan config, odometry calibration (may be incomplete), source version |
-| `scan` | 10 Hz | `stamp_ms`, lidar timestamp, frames, points, ranges and intensities |
+| `scan` | 10 Hz | `stamp_ms`, lidar timestamp, frames, points, ranges, intensities, optional captured `attitude` (pitch/roll radians) |
 | `odom` | 10 Hz (per DETAIL frame) | `stamp_ms`, accumulated `pos_l`/`pos_r`, `gyro_z_dps` |
 | `health` | ~1 Hz | CRC, skipped, implausible, frames per second, revolutions, coverage |
 | `event` | on change | arming, fault, replug |
@@ -518,10 +536,13 @@ Rules:
 - Odometry is recorded as raw inputs, not as a pose. Replay recomputes the pose
   with the same model, which is the point of keeping the calibration in the
   header.
-- `meta.scan` records the bin count, range limits, mirror flag and
-  `mount_yaw_deg`. Stored ranges are already in the robot frame; recordings
-  made before `mount_yaw_deg` was recorded read the field as zero and keep the
-  unrotated legacy frame.
+- `meta.scan` records the bin count, range limits, mirror flag,
+  `mount_yaw_deg` and `mount_z_m`. Stored ranges are already in the robot frame;
+  recordings made before `mount_yaw_deg` was recorded read the field as zero and
+  keep the unrotated legacy frame. Recordings made before `mount_z_m` or scan
+  `attitude` read them as zero/absent and disable tilt compensation. Both
+  fields are optional within format version 1, so older readers that ignore
+  unknown fields remain compatible and older files still decode.
 - A torn last line is end of file: the writer may have died mid-line. A
   malformed line that ends with a newline is an error, not something to skip.
 
@@ -549,8 +570,9 @@ a deliberate later change, not a tuning knob.
   and ignores odometry, stationary mode keeps every scan at the start pose, and
   handheld mode skips a scan with too few returns or a partial first
   revolution. The tests also cover gyro-rate deskew timing and sign, the 60°
-  deskew cap, `--matched` correcting a small odometry error, and the
-  protected-occupied occupancy hysteresis. A synthetic run through the binary
+  deskew cap, tilt-compensated replay dropping tilted floor returns while a
+  level scan keeps the wall, `--matched` correcting a small odometry error, and
+  the protected-occupied occupancy hysteresis. A synthetic run through the binary
   wrote and re-read an 80 × 80 map with the expected counts.
   The live bench mapper shares that matcher: stationary mode integrates every
   revolution at the start pose, handheld mode skips a weak scan and advances on

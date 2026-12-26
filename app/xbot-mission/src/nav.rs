@@ -20,16 +20,16 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_nav_core::{
-    points_from_ranges_deskewed, scan_period_s, FollowConfig, GuardState, NavConfig, Navigator,
-    OccupancyMap, PlanConfig, SuperviseConfig,
+    project_scan, scan_period_s, FollowConfig, GuardState, NavConfig, Navigator, OccupancyMap,
+    PlanConfig, SuperviseConfig,
 };
 
 use crate::control::{setpoint_from_wheels, WheelScale};
 use crate::mapview::MapView;
 use crate::state::{
     ControlError, MissionState, NavigationReport, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG,
-    LIDAR_SCAN_STALE_MS, MISSION_CONTROL_PERIOD_MS, NAV_ARRIVAL_M, NAV_CLEARANCE_M, NAV_DRIVE_MPS,
-    NAV_LOOKAHEAD_M, NAV_TURN_MPS, WHEELBASE_M,
+    LIDAR_MOUNT_Z_M, LIDAR_SCAN_STALE_MS, MISSION_CONTROL_PERIOD_MS, NAV_ARRIVAL_M,
+    NAV_CLEARANCE_M, NAV_DRIVE_MPS, NAV_LOOKAHEAD_M, NAV_TURN_MPS, WHEELBASE_M,
 };
 
 /// Turns a refused navigation setpoint into an operator-visible hold reason.
@@ -393,25 +393,29 @@ pub async fn run(
             _ => {}
         }
 
-        if let Some(scan) = state.latest_scan().await {
+        if let Some((scan, attitude)) = state.latest_scan_with_attitude().await {
             if last_scan_stamp != Some(scan.stamp_ms) {
                 let period_s = scan_period_s(last_scan_stamp, scan.stamp_ms);
                 last_scan_stamp = Some(scan.stamp_ms);
                 match state.localization_prior().await {
                     Some(prior) => {
-                        // Deskew with the same convention as wheel mapping so
-                        // turning scans line up with the saved walls.
+                        // Project with the same convention, recorded tilt and
+                        // mounting height as wheel mapping so turning scans
+                        // line up with saved walls and floor hits are dropped.
                         let yaw_rate = state
                             .gyro_yaw_rate_rad_s(Instant::now())
                             .await
                             .unwrap_or(0.0);
-                        let points = points_from_ranges_deskewed(
+                        let points = project_scan(
                             &scan.ranges_mm,
                             yaw_rate,
                             period_s,
                             LIDAR_MOUNT_YAW_DEG,
                             LIDAR_MIRROR,
-                        );
+                            LIDAR_MOUNT_Z_M,
+                            attitude,
+                        )
+                        .points;
                         nav.observe_odometry(scan.stamp_ms, &points, prior);
                         blocked = None;
                     }

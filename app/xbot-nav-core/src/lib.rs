@@ -42,7 +42,8 @@ pub use occupancy::{CellState, IntegrateReport, MapConfig, MapCounts, MapError, 
 pub use odometry::{GeometryError, Odometry, WheelGeometry};
 pub use plan::{plan_path, Path, PlanConfig, PlanError};
 pub use scan::{
-    points_from_ranges, points_from_ranges_deskewed, scan_period_s, NOMINAL_SCAN_PERIOD_S,
+    points_from_ranges, points_from_ranges_deskewed, project_scan, scan_period_s, Attitude,
+    ProjectedScan, FLOOR_HIT_CLEARANCE_M, NOMINAL_SCAN_PERIOD_S,
 };
 pub use scan_match::{match_scan, MatchConfig, MatchError, MatchResult};
 pub use supervise::{GuardOutput, GuardState, SuperviseConfig, SuperviseError, Supervisor};

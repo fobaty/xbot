@@ -20,6 +20,7 @@ use xbot_record::{OdomInfo, Record, ScanInfo};
 use crate::config::RecordingConfig;
 use crate::state::{
     LIDAR_BINS, LIDAR_MAX_RANGE_MM, LIDAR_MIN_RANGE_MM, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG,
+    LIDAR_MOUNT_Z_M,
 };
 use crate::state::{WHEELBASE_M, WHEEL_RADIUS_M, WHEEL_TICKS_PER_REV};
 
@@ -235,6 +236,7 @@ fn scan_info() -> ScanInfo {
         max_range_mm: LIDAR_MAX_RANGE_MM,
         mirror: LIDAR_MIRROR,
         mount_yaw_deg: LIDAR_MOUNT_YAW_DEG,
+        mount_z_m: LIDAR_MOUNT_Z_M,
     }
 }
 
