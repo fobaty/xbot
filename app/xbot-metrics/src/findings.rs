@@ -27,6 +27,10 @@ pub const DRIVE_MIN_SAMPLES: u64 = 50;
 pub const WINDOW_MS: u64 = 1_000;
 /// Minimum samples in an analysis window before it is evaluated.
 pub const WINDOW_MIN_SAMPLES: usize = 40;
+/// Adjacent flagged oscillation windows become one episode unless separated by
+/// a longer gap; this keeps a sustained sway from producing one finding per
+/// second while still splitting distinct bursts.
+pub const OSCILLATION_EPISODE_GAP_MS: u64 = 250;
 /// Pitch AC RMS that marks a sustained oscillation candidate.
 pub const OSCILLATION_RMS_DEG: f64 = 0.75;
 /// Accepted oscillation frequency band; slower drift is not a sway finding.
@@ -326,10 +330,56 @@ fn command_response_findings(run: &MotionRun) -> Vec<Finding> {
     findings
 }
 
+struct OscillationStats {
+    mean: f64,
+    rms: f64,
+    peak_to_peak: f64,
+    frequency: f64,
+}
+
+fn oscillation_stats(pitches: &[f64], duration_ms: u64) -> Option<OscillationStats> {
+    if pitches.len() < 2 || duration_ms == 0 {
+        return None;
+    }
+    let pitch_mean = mean(pitches);
+    let deviation: Vec<f64> = pitches.iter().map(|value| value - pitch_mean).collect();
+    let peak_to_peak = pitches.iter().copied().fold(f64::NEG_INFINITY, f64::max)
+        - pitches.iter().copied().fold(f64::INFINITY, f64::min);
+    // Estimate the period from interpolated mean-crossing spacing so a
+    // truncated window boundary does not bias the frequency.
+    let mut crossings = Vec::new();
+    for (index, pair) in deviation.windows(2).enumerate() {
+        if pair[0] * pair[1] < 0.0 {
+            let span = pair[0].abs() + pair[1].abs();
+            crossings.push(index as f64 + pair[0].abs() / span);
+        }
+    }
+    if crossings.len() < 2 {
+        return None;
+    }
+    let half_period = crossings
+        .windows(2)
+        .map(|pair| pair[1] - pair[0])
+        .sum::<f64>()
+        / (crossings.len() - 1) as f64;
+    if half_period <= 0.0 {
+        return None;
+    }
+    let period_samples = 2.0 * half_period;
+    let sample_rate = (pitches.len() - 1) as f64 / (duration_ms as f64 / 1000.0);
+    Some(OscillationStats {
+        mean: pitch_mean,
+        rms: rms(&deviation),
+        peak_to_peak,
+        frequency: sample_rate / period_samples,
+    })
+}
+
 fn oscillation_findings(run: &MotionRun) -> Vec<Finding> {
     let segments = segments(&run.frames, |frame| balancing(frame) && imu_valid(frame));
     let mut findings = Vec::new();
     for segment in segments {
+        let mut flagged: Vec<(usize, usize)> = Vec::new();
         for (start, end) in window_ranges(&segment, WINDOW_MS) {
             let window = &segment[start..end];
             if window.len() < WINDOW_MIN_SAMPLES {
@@ -340,47 +390,45 @@ fn oscillation_findings(run: &MotionRun) -> Vec<Finding> {
                 .map(|frame| frame.uptime_ms)
                 .unwrap_or(0)
                 .saturating_sub(window.first().map(|frame| frame.uptime_ms).unwrap_or(0));
-            if duration_ms == 0 {
+            let pitches: Vec<f64> = window.iter().map(|frame| frame.motion.pitch_deg).collect();
+            let Some(stats) = oscillation_stats(&pitches, duration_ms) else {
+                continue;
+            };
+            if stats.rms < OSCILLATION_RMS_DEG
+                || !(OSCILLATION_MIN_HZ..=OSCILLATION_MAX_HZ).contains(&stats.frequency)
+            {
                 continue;
             }
+            flagged.push((start, end));
+        }
+        let mut episodes: Vec<(usize, usize)> = Vec::new();
+        for (start, end) in flagged {
+            if let Some(previous) = episodes.last_mut() {
+                let gap_ms = segment[start]
+                    .uptime_ms
+                    .saturating_sub(segment[previous.1 - 1].uptime_ms);
+                if gap_ms <= OSCILLATION_EPISODE_GAP_MS {
+                    previous.1 = end;
+                    continue;
+                }
+            }
+            episodes.push((start, end));
+        }
+        for (start, end) in episodes {
+            let window = &segment[start..end];
+            let duration_ms = window
+                .last()
+                .map(|frame| frame.uptime_ms)
+                .unwrap_or(0)
+                .saturating_sub(window.first().map(|frame| frame.uptime_ms).unwrap_or(0));
             let pitches: Vec<f64> = window.iter().map(|frame| frame.motion.pitch_deg).collect();
             let rates: Vec<f64> = window
                 .iter()
                 .map(|frame| frame.motion.pitch_rate_mrad_s)
                 .collect();
-            let pitch_mean = mean(&pitches);
-            let deviation: Vec<f64> = pitches.iter().map(|value| value - pitch_mean).collect();
-            let pitch_rms = rms(&deviation);
-            let peak_to_peak = pitches.iter().copied().fold(f64::NEG_INFINITY, f64::max)
-                - pitches.iter().copied().fold(f64::INFINITY, f64::min);
-            // Estimate the period from interpolated mean-crossing spacing so a
-            // truncated window boundary does not bias the frequency.
-            let mut crossings = Vec::new();
-            for (index, pair) in deviation.windows(2).enumerate() {
-                if pair[0] * pair[1] < 0.0 {
-                    let span = pair[0].abs() + pair[1].abs();
-                    crossings.push(index as f64 + pair[0].abs() / span);
-                }
-            }
-            if crossings.len() < 2 {
+            let Some(stats) = oscillation_stats(&pitches, duration_ms) else {
                 continue;
-            }
-            let half_period = crossings
-                .windows(2)
-                .map(|pair| pair[1] - pair[0])
-                .sum::<f64>()
-                / (crossings.len() - 1) as f64;
-            if half_period <= 0.0 {
-                continue;
-            }
-            let period_samples = 2.0 * half_period;
-            let sample_rate = (pitches.len() - 1) as f64 / (duration_ms as f64 / 1000.0);
-            let frequency = sample_rate / period_samples;
-            if pitch_rms < OSCILLATION_RMS_DEG
-                || !(OSCILLATION_MIN_HZ..=OSCILLATION_MAX_HZ).contains(&frequency)
-            {
-                continue;
-            }
+            };
             let start_ms = window.first().map(|frame| frame.uptime_ms).unwrap_or(0);
             let end_ms = window
                 .last()
@@ -393,15 +441,18 @@ fn oscillation_findings(run: &MotionRun) -> Vec<Finding> {
                 end_ms,
                 samples: window.len() as u64,
                 summary: format!(
-                    "pitch oscillates at {:.1} Hz with {:.2} deg RMS ({:.2} deg peak-to-peak)",
-                    frequency, pitch_rms, peak_to_peak
+                    "pitch oscillates at {:.1} Hz with {:.2} deg RMS ({:.2} deg peak-to-peak) over {:.1} s",
+                    stats.frequency,
+                    stats.rms,
+                    stats.peak_to_peak,
+                    duration_ms as f64 / 1000.0
                 ),
                 related: vec!["state.balance".to_owned(), "action.balance_loop".to_owned()],
                 evidence: Evidence::Oscillation {
-                    mean_pitch_deg: round(pitch_mean),
-                    rms_pitch_deg: round(pitch_rms),
-                    peak_to_peak_deg: round(peak_to_peak),
-                    frequency_hz: round(frequency),
+                    mean_pitch_deg: round(stats.mean),
+                    rms_pitch_deg: round(stats.rms),
+                    peak_to_peak_deg: round(stats.peak_to_peak),
+                    frequency_hz: round(stats.frequency),
                     rms_pitch_rate_mrad_s: round(rms(&rates)),
                 },
             });
@@ -584,12 +635,16 @@ fn smoothness_findings(run: &MotionRun) -> Vec<Finding> {
             continue;
         }
         let start_ms = first_ms.unwrap_or(segment[0].uptime_ms);
+        let samples = segment
+            .iter()
+            .filter(|frame| frame.uptime_ms >= start_ms && frame.uptime_ms <= last_ms)
+            .count() as u64;
         findings.push(Finding {
             rule: "monitor.smoothness".to_owned(),
             severity: FindingSeverity::Warn,
             start_ms,
             end_ms: last_ms,
-            samples: segment.len() as u64,
+            samples,
             summary: format!(
                 "{abrupt} abrupt setpoint step(s); max throttle rate {:.1}/s, steer rate {:.1}/s",
                 max_throttle_rate, max_steer_rate
@@ -866,11 +921,14 @@ mod tests {
             })
             .collect();
         let set = analyze_findings(&run(frames, Vec::new()));
-        let oscillation = set
+        let oscillations: Vec<&Finding> = set
             .findings
             .iter()
-            .find(|finding| finding.rule == "monitor.oscillation")
-            .expect("oscillation finding");
+            .filter(|finding| finding.rule == "monitor.oscillation")
+            .collect();
+        assert_eq!(oscillations.len(), 1, "adjacent windows form one episode");
+        let oscillation = oscillations[0];
+        assert_eq!(oscillation.samples, 100);
         match &oscillation.evidence {
             Evidence::Oscillation {
                 frequency_hz,
@@ -889,6 +947,31 @@ mod tests {
             .findings
             .iter()
             .any(|finding| finding.rule == "monitor.balance_hold"));
+    }
+
+    #[test]
+    fn separated_oscillation_bursts_stay_separate() {
+        // Two 2 s bursts at 2 Hz separated by 1 s of flat pitch.
+        let frames = (0..250)
+            .map(|seq| {
+                let time = seq as f64 * 0.02;
+                let burst = !(100..150).contains(&seq);
+                let pitch = if burst {
+                    1.5 * (2.0 * std::f64::consts::PI * 2.0 * time).sin()
+                } else {
+                    0.0
+                };
+                frame(seq, |m| m.pitch_deg = pitch)
+            })
+            .collect();
+        let set = analyze_findings(&run(frames, Vec::new()));
+        let oscillations: Vec<&Finding> = set
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "monitor.oscillation")
+            .collect();
+        assert_eq!(oscillations.len(), 2, "{:?}", set.findings);
+        assert!(oscillations[0].end_ms < oscillations[1].start_ms);
     }
 
     #[test]

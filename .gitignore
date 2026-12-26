@@ -14,6 +14,9 @@ Cargo.lock
 deploy/mission/bundle/
 deploy/mission/dist/
 
+# Motion recordings pulled from the robot stay local
+/runs/
+
 # Traces, logs and probe captures
 *.log
 *.profraw

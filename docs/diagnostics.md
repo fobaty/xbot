@@ -91,7 +91,7 @@ offline heuristics, not `robot.toml` limits and not safety guards.
 | Rule | Detects | Window and threshold |
 |---|---|---|
 | `monitor.command_response_divergence` | sustained high throttle with measured wheel speed below half the commanded speed in the same direction | `\|throttle\| >= 0.8`, `measured / commanded < 0.5`, at least 50 samples; evidence includes speed trend, battery sag, peak current and full-scale command fraction |
-| `monitor.oscillation` | periodic pitch oscillation in `BALANCE` | 1 s windows, pitch AC RMS `>= 0.75 deg`, interpolated mean-crossing frequency `0.5..=12 Hz` |
+| `monitor.oscillation` | periodic pitch oscillation in `BALANCE` | 1 s windows, pitch AC RMS `>= 0.75 deg`, interpolated mean-crossing frequency `0.5..=12 Hz`; adjacent flagged windows merge into one episode |
 | `monitor.balance_hold` | leaning or swaying during zero-command hold in `BALANCE` | `\|throttle\| <= 0.05` for at least 25 samples; pitch RMS `>= 0.5 deg` or peak absolute pitch `>= 2.0 deg` |
 | `monitor.power_sag` | pack voltage drop under load in `BALANCE` | 2 s windows, sag `>= 1.5 V` with peak current `>= 2 A` or mean `\|throttle\| >= 0.5` |
 | `monitor.smoothness` | abrupt applied throttle or steer steps in `BALANCE` | step `>= 0.1` and rate `>= 5.0` per second between adjacent frames |
