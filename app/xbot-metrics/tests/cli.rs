@@ -10,10 +10,10 @@ fn fixture() -> String {
     format!("{meta}\n{frame}\n{event}\n")
 }
 
-fn temp_dir() -> PathBuf {
+fn temp_dir(label: &str) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/tmp")
-        .join(format!("xbot-metrics-cli-{}", std::process::id()));
+        .join(format!("xbot-metrics-cli-{}-{label}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);
     std::fs::create_dir_all(&path).expect("temp dir");
     path
@@ -21,7 +21,7 @@ fn temp_dir() -> PathBuf {
 
 #[test]
 fn report_and_candidate_set_are_written() {
-    let dir = temp_dir();
+    let dir = temp_dir("report");
     let input = dir.join("run.jsonl");
     std::fs::write(&input, fixture()).expect("fixture");
     let binary = env!("CARGO_BIN_EXE_xbot-metrics");
@@ -61,6 +61,76 @@ fn report_and_candidate_set_are_written() {
     assert!(String::from_utf8(missing.stderr)
         .unwrap()
         .contains("cannot open"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn catalog_and_findings_are_available_from_the_cli() {
+    let dir = temp_dir("diagnostics");
+    let binary = env!("CARGO_BIN_EXE_xbot-metrics");
+
+    let catalog = Command::new(binary)
+        .arg("--catalog")
+        .output()
+        .expect("run catalog");
+    assert!(catalog.status.success(), "{:?}", catalog);
+    let catalog_value: serde_json::Value =
+        serde_json::from_slice(&catalog.stdout).expect("catalog JSON");
+    assert_eq!(catalog_value["schemaVersion"], 1);
+    let entries = catalog_value["entries"].as_array().expect("entries");
+    for id in [
+        "state.balance",
+        "fault.tilt_cutoff",
+        "refusal.arm.tilt_limit",
+        "frame.motion",
+        "param.control.tilt_kp",
+        "cmd.console.ARM",
+        "cmd.http.post./api/arm",
+        "monitor.command_response_divergence",
+    ] {
+        assert!(
+            entries.iter().any(|entry| entry["id"] == id),
+            "catalog missing {id}"
+        );
+    }
+
+    // Sustained full throttle at a fraction of the commanded wheel speed,
+    // plus an expected ARM refusal from tilt.
+    let meta = r#"{"kind":"meta","v":1,"createdMs":1700000000000,"source":"test","robotTomlHash":"0123456789abcdef","gains":{"tiltKp":0.012,"tiltKi":0.07,"tiltKd":0.0006,"speedKp":0.01,"speedKi":0.0,"speedKd":0.0},"geometry":{"wheelRadiusM":0.0825,"wheelbaseM":null,"ticksPerRev":null},"imuMount":"test","profile":1,"profileName":"speed_cascade","driveSpeedLimitRpm":60.0,"wheelSpeedLimitRpm":400.0,"tofEnabled":false,"tofZoneMask":0,"tofStopMm":400,"tofClearMm":600,"lidarBins":720,"lidarMinRangeMm":30,"lidarMaxRangeMm":8000}"#;
+    let mut lines = vec![meta.to_owned()];
+    for seq in 0..60u64 {
+        lines.push(format!(
+            r#"{{"kind":"motion","v":1,"uptimeMs":{},"unixMs":{},"imuPresent":true,"imuFresh":true,"feedbackPresent":true,"feedbackFresh":true,"tofFresh":false,"tofBlocked":false,"holdActive":false,"state":3,"authority":4,"profile":1,"pitchDeg":0.0,"rollDeg":0.0,"pitchRateMradS":0.0,"rollRateMradS":0.0,"yawRateMradS":0.0,"speedRRpm":-5.0,"speedLRpm":5.0,"currentRA":2.0,"currentLA":3.0,"batteryV":39.0,"tofDistanceMm":null,"throttle":1.0,"steer":0.0,"referenceTiltDeg":0.0,"angleIntegral":0,"common":0,"differential":0,"wheelLeft":0,"wheelRight":0,"holdOffsetDeg":0.0,"posR":0,"posL":0,"statusCode":0,"lidar":null}}"#,
+            seq * 20,
+            1_700_000_000_000u64 + seq * 20
+        ));
+    }
+    lines.push(
+        r#"{"kind":"event","v":1,"uptimeMs":100,"unixMs":1700000000100,"level":"warn","text":"ARM REJECTED: tilt limit exceeded"}"#.to_owned(),
+    );
+    let input = dir.join("finding-run.jsonl");
+    std::fs::write(&input, lines.join("\n") + "\n").expect("fixture");
+
+    let findings = Command::new(binary)
+        .arg(&input)
+        .args(["--format", "findings"])
+        .output()
+        .expect("run findings");
+    assert!(findings.status.success(), "{:?}", findings);
+    let value: serde_json::Value = serde_json::from_slice(&findings.stdout).expect("findings JSON");
+    assert_eq!(value["schemaVersion"], 1);
+    let list = value["findings"].as_array().expect("findings");
+    let divergence = list
+        .iter()
+        .find(|finding| finding["rule"] == "monitor.command_response_divergence")
+        .expect("command response finding");
+    assert_eq!(divergence["evidence"]["kind"], "command_response");
+    let refusal = list
+        .iter()
+        .find(|finding| finding["rule"] == "monitor.arm_refusal")
+        .expect("arm refusal finding");
+    assert_eq!(refusal["related"][0], "refusal.arm.tilt_limit");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

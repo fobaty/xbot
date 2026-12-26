@@ -65,7 +65,7 @@ setpoint, a limit or the arm decision.
 | `xbot-lidar` | `app/xbot-lidar/` | I/O-free STL-27L frame parser and revolution builder; no dependencies, `forbid(unsafe_code)` |
 | `xbot-nav-core` | `app/xbot-nav-core/` | I/O-free odometry, scan matching, occupancy map, localisation, planning and following; no dependencies, `forbid(unsafe_code)` |
 | `xbot-map` | `app/xbot-map/` | Offline mapping pass and goal check: a recorded run in, a checksummed map out |
-| `xbot-metrics` | `app/xbot-metrics/` | Offline 50 Hz motion feature report and candidate set; never edits robot.toml, firmware or a recording |
+| `xbot-metrics` | `app/xbot-metrics/` | Offline 50 Hz motion feature report, candidate set, diagnostic findings and entity catalog; never edits robot.toml, firmware or a recording |
 | `xbot-record` | `app/xbot-record/` | Versioned JSONL scan/odometry/health recording; no device access |
 
 `xbot-mission` serves an embedded single-page UI, keeps a session cookie and

@@ -1,0 +1,136 @@
+# Diagnostics: entity catalog and offline findings
+
+This document describes the first diagnostics layer in `xbot-metrics`: a
+registry of robot-facing entities and an offline monitor pass over recorded
+50 Hz motion runs. The layer is read-only. It never edits `robot.toml`,
+firmware or a recording, and it never commands the robot.
+
+## Three layers
+
+| Layer | Where | Purpose |
+|---|---|---|
+| Catalog | `app/xbot-metrics/src/catalog.rs` | Stable IDs and diagnostic contracts for states, faults, refusals, errors, frames, parameters, commands, links, actions and monitors |
+| Findings | `app/xbot-metrics/src/findings.rs` | Evidence-bearing findings computed from a recorded motion run and its events |
+| Reactions | catalog `reaction` field | Highest automatic reaction a future live consumer may request for that entity |
+
+Only the first two layers produce output today. The reaction field is a
+contract ceiling, not an active controller: offline findings only observe.
+Existing bounded firmware mechanisms (zero-command hold, auto-home) remain the
+only runtime adaptations, and the Pico keeps ownership of faults, arming and
+balance.
+
+## Catalog
+
+`xbot-metrics --catalog` prints the catalog as JSON. Every entry has an `id`,
+a `kind`, a repository `source`, a `summary`, an optional precondition,
+postcondition, observable signal, a reaction ceiling, and an `adaptable` flag
+for parameters. Entity IDs use a stable dotted prefix:
+
+| Kind | ID shape | Example |
+|---|---|---|
+| `state` | `state.<name>` | `state.balance` |
+| `fault` | `fault.<label>` | `fault.tilt_cutoff` |
+| `refusal` | `refusal.arm.<variant>` | `refusal.arm.tilt_limit` |
+| `error` | `error.<variant>` | `error.out_of_range` |
+| `frame` | `frame.<type>` | `frame.motion` |
+| `flag` | `flag.mission.<flag>` | `flag.mission.arm` |
+| `parameter` | `param.<section>.<key>` | `param.control.tilt_kp` |
+| `command` | `cmd.console.<VERB>` or `cmd.http.<method>.<path>` | `cmd.console.ARM`, `cmd.http.post./api/arm` |
+| `link` | `link.<name>` | `link.mainboard` |
+| `action` | `action.<name>` | `action.zero_command_hold` |
+| `monitor` | `monitor.<rule>` | `monitor.command_response_divergence` |
+
+Catalog contents are derived from the existing sources of truth where
+possible instead of being copied by hand:
+
+- states and faults from `xbot-core` enums in `firmware/pico2w/core/src/state.rs`;
+- arm refusal codes and labels from `firmware/pico2w/core/src/arm.rs`;
+- core errors from `firmware/pico2w/core/src/error.rs`;
+- protocol frame types and mission flags from
+  `firmware/pico2w/core/src/protocol.rs`;
+- every leaf key of `robot.toml`, with its compiled value;
+- console verbs from the parser in
+  `firmware/pico2w/fw/codec/src/console.rs`;
+- HTTP routes and methods from the router in
+  `app/xbot-mission/src/server.rs`.
+
+`cargo test -p xbot-metrics` enforces completeness: a new state, fault,
+rejection, protocol frame, parameter, console verb or HTTP route appears in the
+catalog automatically, and curated contracts are checked to reference existing
+IDs. A curated override that names a removed entity fails the same tests.
+
+### Adaptive parameters
+
+`robot.toml` stays the only owner of tunable numbers and host tools never edit
+it. `adaptable` marks parameters that existing bounded runtime mechanisms may
+adjust in RAM. The current set is `param.control.pitch_trim_deg`, owned by
+auto-home and the zero-command hold.
+
+## Findings
+
+`xbot-metrics <motion-run.jsonl> --format findings` prints a `FindingSet` JSON
+document with `schemaVersion: 1`, the run metadata and an ordered list of
+findings. Each finding carries:
+
+- `rule`: catalog ID of the monitor;
+- `severity`: `info`, `warn` or `critical`;
+- `startMs`, `endMs`, `samples`: the evidence window in run uptime;
+- `summary`: one-line human explanation;
+- `related`: catalog IDs of entities involved, such as the refusal reason;
+- `evidence`: typed measurements that produced the finding.
+
+Every finding rule and every `related` ID is checked against the catalog in
+tests. A finding is a review prompt, not a pass/fail grade and not a safety
+decision.
+
+### Offline monitors
+
+All monitors are deterministic rules over recorded fields. Thresholds are
+offline heuristics, not `robot.toml` limits and not safety guards.
+
+| Rule | Detects | Window and threshold |
+|---|---|---|
+| `monitor.command_response_divergence` | sustained high throttle with measured wheel speed below half the commanded speed in the same direction | `\|throttle\| >= 0.8`, `measured / commanded < 0.5`, at least 50 samples; evidence includes speed trend, battery sag, peak current and full-scale command fraction |
+| `monitor.oscillation` | periodic pitch oscillation in `BALANCE` | 1 s windows, pitch AC RMS `>= 0.75 deg`, interpolated mean-crossing frequency `0.5..=12 Hz` |
+| `monitor.balance_hold` | leaning or swaying during zero-command hold in `BALANCE` | `\|throttle\| <= 0.05` for at least 25 samples; pitch RMS `>= 0.5 deg` or peak absolute pitch `>= 2.0 deg` |
+| `monitor.power_sag` | pack voltage drop under load in `BALANCE` | 2 s windows, sag `>= 1.5 V` with peak current `>= 2 A` or mean `\|throttle\| >= 0.5` |
+| `monitor.smoothness` | abrupt applied throttle or steer steps in `BALANCE` | step `>= 0.1` and rate `>= 5.0` per second between adjacent frames |
+| `monitor.arm_refusal` | arm request refused by the arm gate | rejected events grouped by reason; matched refusal labels link to `refusal.arm.*` |
+
+The ARM refusal monitor records expected safety behavior as `info` and links
+the refusal to its catalog precondition. For example, a tilt-limit refusal
+while the chassis is leaning is not a malfunction; it tells the operator which
+precondition blocked arming.
+
+### Example
+
+```sh
+cargo run -p xbot-metrics --release -- --catalog
+cargo run -p xbot-metrics --release -- motion-run.jsonl --format findings
+cargo run -p xbot-metrics --release -- motion-run.jsonl --format findings --out findings.json
+```
+
+## Reaction ceiling ladder
+
+| Reaction | Meaning |
+|---|---|
+| `observe` | record or report the finding only |
+| `advise` | explain the failed precondition or hint at an operator action |
+| `bounded_adaptation` | adjust a declared adaptable parameter through an existing bounded mechanism with freeze, clamp and rollback |
+| `protective` | reduce motion demand to protect hardware or operator |
+| `fault_owned` | Pico safety state machine owns the reaction; no host action |
+
+Monitor ceilings today: `bounded_adaptation` for oscillation and balance hold,
+`protective` for power sag, `advise` for arm refusal, `observe` for command
+response divergence and smoothness. Safety refusals are never overridden by an
+automatic reaction: no host path may arm, clear a latched fault or raise a
+limit.
+
+## Next steps
+
+1. Run the offline monitors on existing bench captures and label false
+   positives before choosing live thresholds.
+2. Carry the catalog IDs into live mission events and the web dashboard.
+3. Add live monitors that only observe or advise.
+4. Enable bounded adaptation or protective reactions one at a time, each with
+   evidence, rollback and a recorded before/after run.
