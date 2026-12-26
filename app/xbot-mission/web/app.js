@@ -419,8 +419,22 @@ const ui = {
   motionRecHash: el("motion-rec-hash"),
   motionRecMount: el("motion-rec-mount"),
   motionRecToggle: el("motion-rec-toggle"),
+  motionRecAutoActivate: el("motion-rec-auto-activate"),
   motionRecStatus: el("motion-rec-status"),
   motionRecError: el("motion-rec-error"),
+  motionAnalysisState: el("motion-analysis-state"),
+  motionAnalysisSummary: el("motion-analysis-summary"),
+  motionAnalysisRun: el("motion-analysis-run"),
+  motionAnalysisPrevious: el("motion-analysis-previous"),
+  motionAnalysisDuration: el("motion-analysis-duration"),
+  motionAnalysisPitch: el("motion-analysis-pitch"),
+  motionAnalysisTracking: el("motion-analysis-tracking"),
+  motionAnalysisBattery: el("motion-analysis-battery"),
+  motionAnalysisFindingsCount: el("motion-analysis-findings-count"),
+  motionAnalysisRules: el("motion-analysis-rules"),
+  motionAnalysisDiff: el("motion-analysis-diff"),
+  motionAnalysisError: el("motion-analysis-error"),
+  motionAnalysisFindings: el("motion-analysis-findings"),
   diagChip: el("diag-chip"),
   diagState: el("diag-state"),
   diagRate: el("diag-rate"),
@@ -567,6 +581,7 @@ let cameraLastSnapshot = null;
 let cameraData = null;
 let noiseBusy = false;
 let motionRecordingBusy = false;
+let motionAutoActivateBusy = false;
 // The saved-clip library is fetched on demand and after mutations; a fetch
 // already in flight queues one more pass so a rename never shows stale rows.
 let clipsRefreshInFlight = null;
@@ -1644,6 +1659,7 @@ function render() {
   renderMapping(snapshot.mapping);
   renderRecording(snapshot.recording);
   renderMotionRecording(snapshot.motionRecording, snapshot.motion);
+  renderMotionAutoActivate(snapshot.motionAutoActivate);
   renderDiagnostics(snapshot.diagnostics);
   renderAlert();
   renderHome(snapshot.home, limits);
@@ -4104,6 +4120,7 @@ function renderRecording(recording) {
 }
 
 function renderMotionRecording(recording, motion) {
+  renderMotionAnalysis(recording && recording.analysis);
   if (!recording) {
     ui.motionRecState.textContent = "--";
     ui.motionRecState.className = "badge";
@@ -4183,6 +4200,172 @@ function renderMotionRecording(recording, motion) {
       : problem
         ? "error"
         : "idle";
+}
+
+function renderMotionAutoActivate(enabled) {
+  if (motionAutoActivateBusy) return;
+  const available = typeof enabled === "boolean";
+  ui.motionRecAutoActivate.checked = available && enabled;
+  ui.motionRecAutoActivate.disabled = !loggedIn || !available;
+  ui.motionRecAutoActivate.title = available
+    ? "Start a new 50 Hz motion recording when mission ARM is confirmed and stop it when arm authority is released."
+    : "Motion recording Auto-activate is unavailable on this service build; redeploy xbot-mission.";
+}
+
+async function toggleMotionAutoActivate() {
+  if (!loggedIn || motionAutoActivateBusy) return;
+  const enabled = ui.motionRecAutoActivate.checked;
+  motionAutoActivateBusy = true;
+  ui.motionRecAutoActivate.disabled = true;
+  try {
+    const data = await api("/api/ui/motion-auto-activate", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    if (snapshot) {
+      snapshot.motionAutoActivate = Boolean(data.enabled);
+    }
+    ui.motionRecAutoActivate.checked = Boolean(data.enabled);
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    if (snapshot) {
+      ui.motionRecAutoActivate.checked = Boolean(snapshot.motionAutoActivate);
+    } else {
+      ui.motionRecAutoActivate.checked = !enabled;
+    }
+    ui.motionRecError.textContent = error.message;
+    ui.motionRecError.className = "muted small bad-text";
+  } finally {
+    motionAutoActivateBusy = false;
+    ui.motionRecAutoActivate.disabled = !loggedIn || !snapshot ||
+      typeof snapshot.motionAutoActivate !== "boolean";
+  }
+}
+
+function renderMotionAnalysis(analysis) {
+  const idle = !analysis || analysis.status === "idle";
+  if (idle) {
+    ui.motionAnalysisState.textContent = "IDLE";
+    ui.motionAnalysisState.className = "badge";
+    ui.motionAnalysisSummary.textContent = "No completed run analyzed yet.";
+    for (const field of [
+      ui.motionAnalysisRun,
+      ui.motionAnalysisPrevious,
+      ui.motionAnalysisDuration,
+      ui.motionAnalysisPitch,
+      ui.motionAnalysisTracking,
+      ui.motionAnalysisBattery,
+      ui.motionAnalysisRules,
+      ui.motionAnalysisDiff,
+    ]) {
+      field.textContent = "--";
+      field.title = "";
+    }
+    ui.motionAnalysisFindingsCount.textContent = "0";
+    ui.motionAnalysisError.textContent = "";
+    ui.motionAnalysisError.className = "muted small bad-text";
+    ui.motionAnalysisFindings.replaceChildren();
+    return;
+  }
+
+  const status = analysis.status || "idle";
+  ui.motionAnalysisState.textContent =
+    status === "complete" ? "COMPLETE" : status === "running" ? "ANALYZING" : status === "error" ? "ERROR" : "IDLE";
+  ui.motionAnalysisState.className =
+    "badge" + (status === "complete" ? " on" : status === "running" ? " warn" : status === "error" ? " bad" : "");
+  const runLabel = (analysis.runFile || "").split("/").pop() || analysis.runFile || "none";
+  const previousLabel = (analysis.previousFile || "").split("/").pop() || analysis.previousFile || "none";
+  ui.motionAnalysisRun.textContent = runLabel;
+  ui.motionAnalysisRun.title = analysis.runFile || "";
+  ui.motionAnalysisPrevious.textContent = previousLabel;
+  ui.motionAnalysisPrevious.title = analysis.previousFile || "";
+
+  const summary = analysis.summary || null;
+  const run = summary && Array.isArray(summary.runs) ? summary.runs[0] : null;
+  if (run) {
+    ui.motionAnalysisDuration.textContent =
+      `${run.samples || 0} samples · ${formatDuration(Math.round((run.durationMs || 0) / 1000))}`;
+    ui.motionAnalysisPitch.textContent =
+      (run.pitchRmsDeg == null ? "--" : `${Number(run.pitchRmsDeg).toFixed(2)}°`) +
+      " / " +
+      (run.pitchRateRmsMradS == null ? "--" : `${Number(run.pitchRateRmsMradS).toFixed(1)} mrad/s`);
+    ui.motionAnalysisTracking.textContent =
+      run.speedTrackingErrorRmsRpm == null
+        ? "--"
+        : `${Number(run.speedTrackingErrorRmsRpm).toFixed(1)} rpm`;
+    ui.motionAnalysisBattery.textContent =
+      run.batteryMinV == null ? "--" : `${Number(run.batteryMinV).toFixed(2)} V`;
+  } else {
+    for (const field of [
+      ui.motionAnalysisDuration,
+      ui.motionAnalysisPitch,
+      ui.motionAnalysisTracking,
+      ui.motionAnalysisBattery,
+    ]) {
+      field.textContent = "--";
+    }
+  }
+  const ruleCounts = summary && summary.ruleCounts ? summary.ruleCounts : {};
+  const rules = Object.entries(ruleCounts)
+    .map(([rule, count]) => `${rule.replace(/^monitor\./, "")} ×${count}`)
+    .join(" · ");
+  ui.motionAnalysisRules.textContent = rules || "none";
+  ui.motionAnalysisRules.title = rules || "No findings in this run.";
+  const total = analysis.findingsTotal || 0;
+  ui.motionAnalysisFindingsCount.textContent = String(total);
+  const severity = summary && summary.severityCounts ? summary.severityCounts : {};
+  ui.motionAnalysisSummary.textContent =
+    status === "running"
+      ? `Analyzing ${runLabel}…`
+      : `${total} finding${total === 1 ? "" : "s"}` +
+        ` (${severity.warn || 0} warn, ${severity.critical || 0} critical, ${severity.info || 0} info)` +
+        ` · ${analysis.findings && analysis.findings.length < total
+          ? `showing ${analysis.findings.length} of ${total}`
+          : "observe-only"}`;
+
+  const diff = analysis.diff || null;
+  if (diff) {
+    const severityDeltas = Array.isArray(diff.severities)
+      ? diff.severities
+          .filter((entry) => entry.delta !== 0)
+          .map((entry) => `${entry.severity} ${entry.delta > 0 ? "+" : ""}${entry.delta}`)
+      : [];
+    const ruleDeltas = Array.isArray(diff.rules)
+      ? diff.rules
+          .filter((entry) => entry.delta !== 0)
+          .map((entry) => `${entry.rule.replace(/^monitor\./, "")} ${entry.base}→${entry.candidate} (${entry.delta > 0 ? "+" : ""}${entry.delta})`)
+      : [];
+    const parts = [`findings ${diff.baseFindings || 0}→${diff.candidateFindings || 0}`];
+    if (severityDeltas.length) parts.push(severityDeltas.join(", "));
+    if (ruleDeltas.length) parts.push(ruleDeltas.join(", "));
+    if (Array.isArray(diff.resolvedRules) && diff.resolvedRules.length) {
+      parts.push(`resolved: ${diff.resolvedRules.map((rule) => rule.replace(/^monitor\./, "")).join(", ")}`);
+    }
+    if (Array.isArray(diff.newRules) && diff.newRules.length) {
+      parts.push(`new: ${diff.newRules.map((rule) => rule.replace(/^monitor\./, "")).join(", ")}`);
+    }
+    ui.motionAnalysisDiff.textContent = parts.join(" · ");
+    ui.motionAnalysisDiff.title = `Compared with ${previousLabel}`;
+  } else if (status === "complete") {
+    ui.motionAnalysisDiff.textContent = "no previous run";
+    ui.motionAnalysisDiff.title = "";
+  } else {
+    ui.motionAnalysisDiff.textContent = "--";
+    ui.motionAnalysisDiff.title = "";
+  }
+
+  const errors = [];
+  if (analysis.error) errors.push(analysis.error);
+  if (summary && Array.isArray(summary.failures)) {
+    for (const failure of summary.failures) {
+      if (failure && failure.error && failure.error !== analysis.error) {
+        errors.push(failure.error);
+      }
+    }
+  }
+  ui.motionAnalysisError.textContent = errors.join(" · ");
+  ui.motionAnalysisError.className = "muted small" + (errors.length ? " bad-text" : "");
+  renderDiagnosticFindingList(ui.motionAnalysisFindings, analysis.findings || []);
 }
 
 async function toggleMotionRecording() {
@@ -6639,6 +6822,7 @@ function bindEvents() {
   });
   ui.mappingToggle.addEventListener("click", toggleMapping);
   ui.motionRecToggle.addEventListener("click", toggleMotionRecording);
+  ui.motionRecAutoActivate.addEventListener("change", toggleMotionAutoActivate);
   ui.noiseToggle.addEventListener("click", toggleNoise);
   ui.noiseLive.addEventListener("click", unpinNoiseLog);
   ui.noiseList.addEventListener("click", handleNoiseLogAction);

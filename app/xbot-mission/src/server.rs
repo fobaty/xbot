@@ -94,6 +94,10 @@ pub fn router(state: Arc<MissionState>) -> Router {
             "/api/ui/tof-overlay",
             get(tof_overlay_get).post(tof_overlay_set),
         )
+        .route(
+            "/api/ui/motion-auto-activate",
+            get(motion_auto_activate_get).post(motion_auto_activate_set),
+        )
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
         .route("/api/sleep", post(sleep))
@@ -406,6 +410,67 @@ mod tests {
         };
         let response = tof_overlay_set(State(state), session(), Json(bad)).await;
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn motion_auto_activate_needs_a_session_and_persists_into_the_snapshot() {
+        let state = state();
+        let request = MotionAutoActivateRequest { enabled: true };
+        assert_eq!(
+            motion_auto_activate_get(State(state.clone()), HeaderMap::new())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            motion_auto_activate_set(State(state.clone()), HeaderMap::new(), Json(request))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "motion-auto-api-{}-{}.json",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        state.ui_settings.open(&path);
+
+        let response = motion_auto_activate_get(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["enabled"], false);
+        assert_eq!(json["persisted"], false);
+        assert!(!state.snapshot(Instant::now()).await.motion_auto_activate);
+
+        let response =
+            motion_auto_activate_set(State(state.clone()), session(), Json(request)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["enabled"], true);
+        assert_eq!(json["persisted"], true);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["motionAutoActivate"], true);
+        assert!(state.snapshot(Instant::now()).await.motion_auto_activate);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -1800,6 +1865,57 @@ async fn tof_overlay_set(
     match state.ui_settings.set_tof_overlay(settings).await {
         Ok(settings) => Json(TofOverlayResponse {
             settings,
+            persisted: true,
+        })
+        .into_response(),
+        Err(UiSettingsError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
+        Err(UiSettingsError::Unavailable(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct MotionAutoActivateRequest {
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct MotionAutoActivateResponse {
+    enabled: bool,
+    persisted: bool,
+}
+
+async fn motion_auto_activate_get(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(MotionAutoActivateResponse {
+        enabled: state.ui_settings.motion_auto_activate(),
+        persisted: state.ui_settings.persisted(),
+    })
+    .into_response()
+}
+
+async fn motion_auto_activate_set(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<MotionAutoActivateRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state
+        .ui_settings
+        .set_motion_auto_activate(request.enabled)
+        .await
+    {
+        Ok(enabled) => Json(MotionAutoActivateResponse {
+            enabled,
             persisted: true,
         })
         .into_response(),

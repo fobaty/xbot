@@ -277,6 +277,20 @@ frames enter a bounded non-blocking queue, a slow card increments a visible drop
 counter, and stopping flushes and syncs the file. Each run stops at
 `max_file_mb` or `max_duration_s` and old files are pruned to `max_files`.
 
+The Settings card can also set **Auto-activate on ARM**, persisted server-side
+in `ui-settings.json` so it does not depend on an open browser. A confirmed
+mission-arm transition starts a run automatically when enabled and no run is
+active; releasing arm authority, disarming, stopping, link loss, lease expiry
+or sleep stops an auto-started run, while manually started runs stay under
+operator control.
+
+When any run finishes, the mission service analyzes it in the background with
+the `xbot-metrics` library and compares its findings and feature summary with
+the previous `motion-*.jsonl` run in the same directory. The Motion recording
+card shows the resulting metrics, findings, per-rule and per-severity deltas,
+and any parse error; analysis is observe-only and never blocks recording or
+control.
+
 A run begins with a `meta` record carrying the schema version, a hash of the
 `robot.toml` used to build the service, compiled gains, geometry (including
 missing `wheelbase_m`/`ticks_per_rev` as null), IMU mount, active profile,

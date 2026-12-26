@@ -755,6 +755,22 @@ const HTTP_CONTRACTS: &[HttpContract] = &[
         observable: "MOTION gains metadata",
         reaction: Reaction::Observe,
     },
+    HttpContract {
+        method: "get",
+        path: "/api/ui/motion-auto-activate",
+        summary: "read the persisted motion recording Auto-activate preference",
+        precondition: None,
+        observable: "JSON enabled and persisted flags",
+        reaction: Reaction::Observe,
+    },
+    HttpContract {
+        method: "post",
+        path: "/api/ui/motion-auto-activate",
+        summary: "persist the motion recording Auto-activate preference",
+        precondition: Some("authenticated session; display-only setting"),
+        observable: "persisted ui-settings.json and console checkbox",
+        reaction: Reaction::Observe,
+    },
 ];
 
 /// Extracts `(method, path)` pairs from the axum router source.

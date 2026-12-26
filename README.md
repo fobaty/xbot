@@ -212,7 +212,7 @@ xbot/
 │   ├── xbot-console/       # Desktop bench console: telemetry, logs, setpoints
 │   ├── xbot-lidar/         # STL-27L frame parser and revolution builder
 │   ├── xbot-map/           # Offline mapping pass: recorded run in, map out
-│   ├── xbot-metrics/       # Offline 50 Hz features, findings and entity catalog
+│   ├── xbot-metrics/       # Offline 50 Hz features, findings, catalog and post-run comparison
 │   ├── xbot-mission/       # RPi web UI, UART transport, deadman, gauge, camera, audio, LiDAR, nav
 │   ├── xbot-nav-core/      # Pose, odometry, mapping, planning, following, no I/O
 │   ├── xbot-node/          # First RPi setpoint-mapping prototype
@@ -285,7 +285,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/voice.md`](docs/voice.md) | Audio boundary, capture and noise log, wake and skills plan |
 | [`docs/navigation.md`](docs/navigation.md) | Pose, odometry, scan-matching, mapping, planning, calibration and recording conventions |
 | [`docs/motion.md`](docs/motion.md) | Condition-aware motion design, zero-command hold, surface profiles and adaptive driving plan |
-| [`docs/diagnostics.md`](docs/diagnostics.md) | Entity catalog, offline/live diagnostic findings and the reaction ceiling ladder |
+| [`docs/diagnostics.md`](docs/diagnostics.md) | Entity catalog, offline/live diagnostic findings, auto recording, post-run analysis and the reaction ceiling ladder |
 | [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |
 | [`docs/architecture.md`](docs/architecture.md) | Components, crate split, build order |
 | [`docs/apps.md`](docs/apps.md) | Mission tasks, triggers, runs, app catalog and automation API |

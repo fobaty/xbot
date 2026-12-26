@@ -2115,6 +2115,7 @@ impl Inner {
             },
             recording: self.runs.info(),
             motion_recording: self.motion_log.info(),
+            motion_auto_activate: false,
             diagnostics: self.diagnostics.info(now, self.uptime_ms(now)),
             home,
             sleep: SleepInfo {
@@ -2213,6 +2214,8 @@ pub struct MissionState {
     pub runs: RunLog,
     /// Runtime-toggled 50 Hz motion recorder, independent of the startup run.
     pub motion_log: MotionLog,
+    /// Serializes automatic ARM-triggered start/stop with manual recording.
+    motion_auto_lock: Mutex<()>,
     /// Runtime mapping session and its dedicated recording.
     mapping_control: MappingControl,
     mapping_log: MappingRecorder,
@@ -2361,6 +2364,7 @@ impl MissionState {
             logs: logger,
             runs,
             motion_log,
+            motion_auto_lock: Mutex::new(()),
             mapping_control,
             mapping_log,
             mapping_base,
@@ -2407,7 +2411,9 @@ impl MissionState {
     }
 
     pub async fn snapshot(&self, now: Instant) -> Snapshot {
-        self.inner.read().await.snapshot(now, &self.name)
+        let mut snapshot = self.inner.read().await.snapshot(now, &self.name);
+        snapshot.motion_auto_activate = self.ui_settings.motion_auto_activate();
+        snapshot
     }
 
     /// Read-only live diagnostics snapshot for `/api/diagnostics`.
@@ -2434,7 +2440,11 @@ impl MissionState {
     }
 
     pub async fn request_sleep(&self, now: Instant, sleeping: bool) -> Result<(), ControlError> {
-        self.inner.write().await.request_sleep(now, sleeping)
+        let result = self.inner.write().await.request_sleep(now, sleeping);
+        if sleeping && result.is_ok() {
+            self.stop_auto_motion(now).await;
+        }
+        result
     }
 
     pub async fn take_sleep_command(&self) -> Option<bool> {
@@ -2483,18 +2493,33 @@ impl MissionState {
 
     pub async fn update_sleep(&self, now: Instant, sleeping: bool) {
         self.inner.write().await.update_sleep(now, sleeping);
+        if sleeping {
+            self.stop_auto_motion(now).await;
+        }
     }
 
     pub async fn disarm(&self, now: Instant) {
         self.inner.write().await.disarm(now);
+        self.stop_auto_motion(now).await;
     }
 
     pub async fn stop(&self, now: Instant) {
         self.inner.write().await.stop(now);
+        self.stop_auto_motion(now).await;
     }
 
     pub async fn tick(&self, now: Instant, throttle: f32, steer: f32) -> Result<(), ControlError> {
-        self.inner.write().await.tick(now, throttle, steer, false)
+        let result = {
+            let mut inner = self.inner.write().await;
+            let was_requested = inner.control.arm_requested;
+            let result = inner.tick(now, throttle, steer, false);
+            let released = was_requested && !inner.control.arm_requested;
+            (result, released)
+        };
+        if result.1 {
+            self.stop_auto_motion(now).await;
+        }
+        result.0
     }
 
     /// One setpoint from the navigation task. Refused unless the page engaged
@@ -2505,15 +2530,32 @@ impl MissionState {
         throttle: f32,
         steer: f32,
     ) -> Result<(), ControlError> {
-        self.inner
-            .write()
-            .await
-            .tick_navigation(now, throttle, steer)
+        let result = {
+            let mut inner = self.inner.write().await;
+            let was_requested = inner.control.arm_requested;
+            let result = inner.tick_navigation(now, throttle, steer);
+            let released = was_requested && !inner.control.arm_requested;
+            (result, released)
+        };
+        if result.1 {
+            self.stop_auto_motion(now).await;
+        }
+        result.0
     }
 
     /// The page's navigation heartbeat: authorization without axes.
     pub async fn tick_navigation_authority(&self, now: Instant) -> Result<(), ControlError> {
-        self.inner.write().await.tick(now, 0.0, 0.0, true)
+        let (result, released) = {
+            let mut inner = self.inner.write().await;
+            let was_requested = inner.control.arm_requested;
+            let result = inner.tick(now, 0.0, 0.0, true);
+            let released = was_requested && !inner.control.arm_requested;
+            (result, released)
+        };
+        if released {
+            self.stop_auto_motion(now).await;
+        }
+        result
     }
 
     pub async fn engage_navigation(&self, now: Instant, goal: Point) -> Result<(), ControlError> {
@@ -2787,11 +2829,35 @@ impl MissionState {
     }
 
     pub async fn next_frame(&self, now: Instant) -> (f32, f32, bool, bool) {
-        self.inner.write().await.next_frame(now)
+        let (frame, released) = {
+            let mut inner = self.inner.write().await;
+            let was_requested = inner.control.arm_requested;
+            let frame = inner.next_frame(now);
+            let released = was_requested && !inner.control.arm_requested;
+            (frame, released)
+        };
+        if released {
+            self.stop_auto_motion(now).await;
+        }
+        frame
     }
 
     pub async fn update_telemetry(&self, now: Instant, telemetry: Telemetry) {
-        self.inner.write().await.update_telemetry(now, telemetry);
+        let now_armed = telemetry.mission_armed();
+        let previously_armed = {
+            let mut inner = self.inner.write().await;
+            let previously_armed = inner.mission_was_armed;
+            inner.update_telemetry(now, telemetry);
+            previously_armed
+        };
+        if previously_armed == now_armed {
+            return;
+        }
+        if now_armed {
+            self.auto_start_motion(now).await;
+        } else {
+            self.stop_auto_motion(now).await;
+        }
     }
 
     pub async fn update_detail(&self, now: Instant, detail: Detail) {
@@ -2829,6 +2895,7 @@ impl MissionState {
     }
 
     pub async fn start_motion_recording(&self) -> Result<MotionRunInfo, MotionStartError> {
+        let _guard = self.motion_auto_lock.lock().await;
         self.motion_log.start().await?;
         let now = Instant::now();
         self.inner
@@ -2839,6 +2906,7 @@ impl MissionState {
     }
 
     pub async fn stop_motion_recording(&self) -> bool {
+        let _guard = self.motion_auto_lock.lock().await;
         if self.motion_log.info().active {
             let now = Instant::now();
             self.inner
@@ -2847,6 +2915,45 @@ impl MissionState {
                 .record_event(now, "info", "motion recording stopped");
         }
         self.motion_log.stop().await
+    }
+
+    async fn auto_start_motion(&self, now: Instant) {
+        let _guard = self.motion_auto_lock.lock().await;
+        if !self.ui_settings.motion_auto_activate() || self.motion_log.info().active {
+            return;
+        }
+        match self.motion_log.start_auto().await {
+            Ok(()) => {
+                self.inner.write().await.record_event(
+                    now,
+                    "info",
+                    "motion recording auto-started on ARM",
+                );
+            }
+            Err(MotionStartError::Busy) => {}
+            Err(MotionStartError::Failed(message)) => {
+                log::warn!("motion recording auto-start failed: {message}");
+                self.inner.write().await.record_event(
+                    now,
+                    "warn",
+                    format!("motion recording auto-start failed: {message}"),
+                );
+            }
+        }
+    }
+
+    async fn stop_auto_motion(&self, now: Instant) {
+        let _guard = self.motion_auto_lock.lock().await;
+        let info = self.motion_log.info();
+        if !info.active || !info.auto {
+            return;
+        }
+        self.inner.write().await.record_event(
+            now,
+            "info",
+            "motion recording auto-stopped on arm release",
+        );
+        self.motion_log.stop().await;
     }
 
     /// Adds one chunk of a chunked 8×8 TOF frame; returns the complete frame
@@ -2991,6 +3098,8 @@ impl MissionState {
         inner.control.clear_bench_requests();
         inner.release_arm(now, "mission link lost: ARM latched off");
         inner.record_event(now, "error", format!("mission link lost: {reason}"));
+        drop(inner);
+        self.stop_auto_motion(now).await;
     }
 
     pub async fn link_error(&self, now: Instant, reason: String) {
@@ -3132,6 +3241,8 @@ pub struct Snapshot {
     pub mapping: MappingInfo,
     pub recording: RunInfo,
     pub motion_recording: MotionRunInfo,
+    /// Persisted Motion recording Auto-activate preference.
+    pub motion_auto_activate: bool,
     pub diagnostics: DiagnosticsInfo,
     pub motion: Option<MotionInfo>,
     pub home: Option<HomeInfo>,
@@ -4576,6 +4687,143 @@ mod tests {
         assert_eq!(motion["pitchDeg"], 1.25);
         assert_eq!(motion["lidar"]["frontClearanceMm"], 500);
         assert_eq!(motion["lidar"]["stampMs"], 42);
+        let _ = std::fs::remove_dir_all(&directory);
+    }
+
+    async fn wait_for_run_analysis(state: &MissionState, path: &str) -> MotionRunInfo {
+        for _ in 0..400 {
+            let info = state.motion_recording();
+            if info.analysis.run_file.as_deref() == Some(path)
+                && (info.analysis.status == "complete" || info.analysis.status == "error")
+            {
+                return info;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        panic!(
+            "analysis did not finish for {path}: {:?}",
+            state.motion_recording().analysis
+        );
+    }
+
+    #[tokio::test]
+    async fn auto_activate_records_on_confirmed_arm_and_never_stops_manual_runs() {
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "state-motion-auto-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+        let settings_path = directory.join("ui-settings.json");
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            motion_recording: MotionRecordingConfig {
+                directory: directory.display().to_string(),
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        state.ui_settings.open(&settings_path);
+        let now = state.started + Duration::from_millis(50);
+        state.update_telemetry(now, telemetry(2, 0, 0)).await;
+        // Disabled by default: a confirmed ARM does not open a run.
+        state
+            .update_telemetry(
+                now + Duration::from_millis(20),
+                telemetry(3, AUTHORITY_MISSION, 0),
+            )
+            .await;
+        assert!(!state.motion_recording().active);
+        state
+            .update_telemetry(now + Duration::from_millis(40), telemetry(2, 0, 0))
+            .await;
+        assert!(!state.motion_recording().active);
+
+        state
+            .ui_settings
+            .set_motion_auto_activate(true)
+            .await
+            .unwrap();
+        assert!(state.snapshot(now).await.motion_auto_activate);
+        state.start_motion_recording().await.unwrap();
+        assert!(!state.motion_recording().auto);
+        state
+            .update_telemetry(
+                now + Duration::from_millis(60),
+                telemetry(3, AUTHORITY_MISSION, 0),
+            )
+            .await;
+        assert!(state.motion_recording().active);
+        assert!(!state.motion_recording().auto);
+        state
+            .update_telemetry(now + Duration::from_millis(80), telemetry(2, 0, 0))
+            .await;
+        assert!(
+            state.motion_recording().active,
+            "manual recording must survive arm release"
+        );
+        assert!(state.stop_motion_recording().await);
+        let manual_path = state.motion_recording().path.expect("manual run path");
+
+        state
+            .update_telemetry(
+                now + Duration::from_millis(100),
+                telemetry(3, AUTHORITY_MISSION, 0),
+            )
+            .await;
+        let info = state.motion_recording();
+        assert!(info.active);
+        assert!(info.auto);
+        state
+            .update_motion(now + Duration::from_millis(110), motion_frame())
+            .await;
+        state
+            .update_telemetry(now + Duration::from_millis(120), telemetry(2, 0, 0))
+            .await;
+        let info = state.motion_recording();
+        assert!(!info.active);
+        let first_path = info.path.expect("first auto run path");
+        let first = wait_for_run_analysis(&state, &first_path).await;
+        assert_eq!(first.analysis.status, "complete");
+        assert_eq!(first.analysis.findings_total, 0);
+        assert_eq!(
+            first.analysis.previous_file.as_deref(),
+            Some(manual_path.as_str())
+        );
+        assert!(first.analysis.diff.is_some());
+
+        state
+            .update_telemetry(
+                now + Duration::from_millis(200),
+                telemetry(3, AUTHORITY_MISSION, 0),
+            )
+            .await;
+        assert!(state.motion_recording().active);
+        assert!(state.motion_recording().auto);
+        state
+            .update_motion(now + Duration::from_millis(210), motion_frame())
+            .await;
+        state
+            .update_telemetry(now + Duration::from_millis(220), telemetry(2, 0, 0))
+            .await;
+        let second_path = state.motion_recording().path.expect("second auto run path");
+        let second = wait_for_run_analysis(&state, &second_path).await;
+        assert_eq!(second.analysis.status, "complete");
+        assert_eq!(
+            second.analysis.previous_file.as_deref(),
+            Some(first_path.as_str())
+        );
+        assert!(second.analysis.diff.is_some());
         let _ = std::fs::remove_dir_all(&directory);
     }
 

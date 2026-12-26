@@ -18,8 +18,9 @@ mod record;
 mod report;
 
 pub use batch::{
-    analyze_directory, analyze_file, analyze_path, diff, render_batch, render_diff, BatchFailure,
-    BatchRun, BatchSummary, DiffReport, RuleDelta, SeverityDelta, BATCH_SCHEMA_VERSION,
+    analyze_directory, analyze_file, analyze_file_with_findings, analyze_path, diff, render_batch,
+    render_diff, BatchFailure, BatchRun, BatchSummary, DiffReport, FileAnalysis, RuleDelta,
+    SeverityDelta, BATCH_SCHEMA_VERSION,
 };
 pub use candidates::{
     candidate_set, CandidateEvidence, CandidateSet, ProfileCandidate, CANDIDATE_SCHEMA_VERSION,

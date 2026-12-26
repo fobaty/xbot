@@ -1,9 +1,10 @@
 //! Durable dashboard settings shared by every browser that opens the page.
 //!
 //! Besides the ToF overlay calibration, the page remembers its last mapping
-//! mode/grid and navigation map choice here. These settings select operator
-//! options only; they never bypass the arm gate or any safety check. Keeping
-//! them on the mission computer means a phone and a laptop see the same state.
+//! mode/grid, navigation map choice and motion recording Auto-activate
+//! preference here. These settings select operator options only; they never
+//! bypass the arm gate or any safety check. Keeping them on the mission
+//! computer means a phone and a laptop see the same state.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -87,6 +88,10 @@ struct SettingsFile {
     /// Saved map selected for navigation on the page; overrides the
     /// mission.toml default on the next start when the file still exists.
     navigation_map: Option<String>,
+    /// Start a motion recording when mission ARM is confirmed and stop it
+    /// when mission authority is released. Persisted so auto-recording works
+    /// without an open browser and across devices.
+    motion_auto_activate: bool,
 }
 
 fn validate_grid_m(grid_m: f64) -> Result<(), String> {
@@ -186,6 +191,10 @@ impl Store {
         self.snapshot().navigation_map
     }
 
+    pub fn motion_auto_activate(&self) -> bool {
+        self.snapshot().motion_auto_activate
+    }
+
     /// True when the settings came from a valid file on disk. The page uses
     /// this to migrate legacy browser-local preferences exactly once.
     pub fn persisted(&self) -> bool {
@@ -252,6 +261,13 @@ impl Store {
         let mut file = self.snapshot();
         file.navigation_map = Some(path.to_owned());
         self.commit(file).await
+    }
+
+    pub async fn set_motion_auto_activate(&self, enabled: bool) -> Result<bool, UiSettingsError> {
+        let mut file = self.snapshot();
+        file.motion_auto_activate = enabled;
+        self.commit(file).await?;
+        Ok(enabled)
     }
 }
 
@@ -470,5 +486,26 @@ mod tests {
             Err(UiSettingsError::Invalid(_))
         ));
         assert_eq!(reopened.mapping_grid_m(), Some(24.0));
+    }
+
+    #[tokio::test]
+    async fn motion_auto_activate_defaults_off_and_persists() {
+        let directory = scratch("motion-auto");
+        let path = directory.join("ui-settings.json");
+        let store = Store::new();
+        store.open(&path);
+        assert!(!store.motion_auto_activate());
+        assert!(store.set_motion_auto_activate(true).await.unwrap());
+        assert!(store.motion_auto_activate());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["motionAutoActivate"], true);
+        let reopened = Store::new();
+        reopened.open(&path);
+        assert!(reopened.motion_auto_activate());
+        assert!(!reopened.set_motion_auto_activate(false).await.unwrap());
+        let reopened = Store::new();
+        reopened.open(&path);
+        assert!(!reopened.motion_auto_activate());
     }
 }

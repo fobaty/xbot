@@ -14,6 +14,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use serde::Serialize;
 use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, Notify};
+use xbot_metrics::{BatchSummary, DiffReport, Finding};
 
 use crate::config::MotionRecordingConfig;
 use crate::protocol::{profile_name, BenchGains, Motion, PROFILE_SPEED_CASCADE};
@@ -29,6 +30,9 @@ pub const MOTION_RECORD_VERSION: u32 = 1;
 /// 50 Hz frames plus events and bursts; a slow writer hits the drop counter
 /// before memory grows unbounded.
 const QUEUE_CAPACITY: usize = 1024;
+/// Detailed findings kept in the snapshot; the batch summary still carries the
+/// complete rule and severity counts for a long run.
+const ANALYSIS_FINDINGS_LIMIT: usize = 100;
 
 #[derive(Clone, Copy, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -98,12 +102,46 @@ pub enum MotionRecord {
     },
 }
 
+/// Result of the automatic offline analysis run when a motion run completes.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionAnalysisInfo {
+    /// `idle`, `running`, `complete` or `error`.
+    pub status: &'static str,
+    pub run_file: Option<String>,
+    pub previous_file: Option<String>,
+    pub analyzed_unix_ms: Option<u64>,
+    pub summary: Option<BatchSummary>,
+    pub findings: Vec<Finding>,
+    pub findings_total: u64,
+    pub diff: Option<DiffReport>,
+    pub error: Option<String>,
+}
+
+impl Default for MotionAnalysisInfo {
+    fn default() -> Self {
+        Self {
+            status: "idle",
+            run_file: None,
+            previous_file: None,
+            analyzed_unix_ms: None,
+            summary: None,
+            findings: Vec::new(),
+            findings_total: 0,
+            diff: None,
+            error: None,
+        }
+    }
+}
+
 /// Recording status published in `snapshot.motionRecording`, separate from the
 /// startup run log in `snapshot.recording`.
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionRunInfo {
     pub active: bool,
+    /// True when this run was started automatically by the ARM transition.
+    pub auto: bool,
     pub path: Option<String>,
     pub written: u64,
     pub bytes: u64,
@@ -115,6 +153,7 @@ pub struct MotionRunInfo {
     pub max_duration_ms: u64,
     pub robot_toml_hash: &'static str,
     pub imu_mount: &'static str,
+    pub analysis: MotionAnalysisInfo,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -138,6 +177,7 @@ pub struct MotionLog {
     config: MotionRecordingConfig,
     current: Arc<Mutex<Option<Arc<Run>>>>,
     lifecycle: Arc<tokio::sync::Mutex<()>>,
+    analysis: Arc<Mutex<AnalysisState>>,
 }
 
 struct Run {
@@ -145,6 +185,7 @@ struct Run {
     stop: Arc<Notify>,
     task: Mutex<Option<tokio::task::JoinHandle<()>>>,
     path: PathBuf,
+    auto: bool,
     written: AtomicU64,
     bytes: AtomicU64,
     dropped: AtomicU64,
@@ -157,20 +198,34 @@ struct Run {
     max_duration_ms: u64,
 }
 
+#[derive(Default)]
+struct AnalysisState {
+    info: MotionAnalysisInfo,
+    generation: u64,
+}
+
 impl MotionLog {
     pub fn new(config: MotionRecordingConfig) -> Self {
         Self {
             config,
             current: Arc::new(Mutex::new(None)),
             lifecycle: Arc::new(tokio::sync::Mutex::new(())),
+            analysis: Arc::new(Mutex::new(AnalysisState::default())),
         }
     }
 
     pub fn info(&self) -> MotionRunInfo {
+        let analysis = self
+            .analysis
+            .lock()
+            .expect("motion analysis lock")
+            .info
+            .clone();
         let run = self.current.lock().expect("motion log lock").clone();
         let Some(run) = run else {
             return MotionRunInfo {
                 active: false,
+                auto: false,
                 path: None,
                 written: 0,
                 bytes: 0,
@@ -182,12 +237,14 @@ impl MotionLog {
                 max_duration_ms: self.config.max_duration_ms(),
                 robot_toml_hash: ROBOT_TOML_HASH,
                 imu_mount: IMU_MOUNT,
+                analysis,
             };
         };
         let last_error = run.last_error.lock().expect("motion error lock").clone();
         let stop_reason = run.stop_reason.lock().expect("motion stop lock").clone();
         MotionRunInfo {
             active: run.accepting.load(Ordering::Acquire),
+            auto: run.auto,
             path: Some(run.path.display().to_string()),
             written: run.written.load(Ordering::Relaxed),
             bytes: run.bytes.load(Ordering::Relaxed),
@@ -199,15 +256,26 @@ impl MotionLog {
             max_duration_ms: run.max_duration_ms,
             robot_toml_hash: ROBOT_TOML_HASH,
             imu_mount: IMU_MOUNT,
+            analysis,
         }
     }
 
-    /// Opens a new bounded file. Fails while a run is still active.
+    /// Opens a new bounded file for a manual start. Fails while a run is
+    /// still active.
     pub async fn start(&self) -> Result<(), MotionStartError> {
+        self.start_run(false).await
+    }
+
+    /// Opens a new bounded file for an ARM-triggered automatic start.
+    pub async fn start_auto(&self) -> Result<(), MotionStartError> {
+        self.start_run(true).await
+    }
+
+    async fn start_run(&self, auto: bool) -> Result<(), MotionStartError> {
         let _guard = self.lifecycle.lock().await;
         let previous = self.current.lock().expect("motion log lock").clone();
         if let Some(previous) = previous {
-            if previous.running.load(Ordering::Acquire) {
+            if previous.accepting.load(Ordering::Acquire) {
                 return Err(MotionStartError::Busy);
             }
             let task = previous.task.lock().expect("motion task lock").take();
@@ -261,6 +329,7 @@ impl MotionLog {
             stop: stop.clone(),
             task: Mutex::new(None),
             path,
+            auto,
             written: AtomicU64::new(0),
             bytes: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
@@ -279,6 +348,7 @@ impl MotionLog {
             stop,
             meta,
             writer_run,
+            self.analysis.clone(),
         ));
         *run.task.lock().expect("motion task lock") = Some(task);
         *self.current.lock().expect("motion log lock") = Some(run);
@@ -363,6 +433,18 @@ fn create_run_file(directory: &Path, created_ms: u64) -> std::io::Result<(PathBu
     ))
 }
 
+/// Orders `motion-<ms>.jsonl` and same-millisecond `motion-<ms>-<n>.jsonl`
+/// runs chronologically; plain lexicographic order sorts the suffix before the
+/// unsuffixed file because `-` precedes `.`.
+fn motion_run_key(path: &Path) -> Option<(u64, u32)> {
+    let name = path.file_name()?.to_str()?;
+    let rest = name.strip_prefix("motion-")?.strip_suffix(".jsonl")?;
+    match rest.split_once('-') {
+        Some((created_ms, suffix)) => Some((created_ms.parse().ok()?, suffix.parse().ok()?)),
+        None => Some((rest.parse().ok()?, 0)),
+    }
+}
+
 fn prune_old_runs(directory: &Path, max_files: u32) {
     let entries = match std::fs::read_dir(directory) {
         Ok(entries) => entries,
@@ -371,19 +453,18 @@ fn prune_old_runs(directory: &Path, max_files: u32) {
             return;
         }
     };
-    let mut files: Vec<PathBuf> = entries
+    let mut files: Vec<(u64, u32, PathBuf)> = entries
         .filter_map(Result::ok)
         .map(|entry| entry.path())
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("motion-") && name.ends_with(".jsonl"))
+        .filter_map(|path| {
+            let key = motion_run_key(&path)?;
+            Some((key.0, key.1, path))
         })
         .collect();
-    files.sort();
+    files.sort_by_key(|(created_ms, suffix, _)| (*created_ms, *suffix));
     let keep = max_files.max(1) as usize;
     let remove = files.len().saturating_sub(keep);
-    for path in files.into_iter().take(remove) {
+    for (_, _, path) in files.into_iter().take(remove) {
         if let Err(error) = std::fs::remove_file(&path) {
             log::warn!("cannot prune {}: {error}", path.display());
         }
@@ -400,6 +481,7 @@ async fn writer_task(
     stop: Arc<Notify>,
     meta: MotionRecord,
     run: Arc<Run>,
+    analysis: Arc<Mutex<AnalysisState>>,
 ) {
     let started = tokio::time::Instant::now();
     let mut outcome: Result<Option<&'static str>, String> =
@@ -465,6 +547,108 @@ async fn writer_task(
         *run.last_error.lock().expect("motion error lock") = Some(error.to_string());
     }
     run.running.store(false, Ordering::Release);
+    drop(file);
+    spawn_analysis(analysis, run.path.clone());
+}
+
+fn spawn_analysis(analysis: Arc<Mutex<AnalysisState>>, path: PathBuf) {
+    let generation = {
+        let mut state = analysis.lock().expect("motion analysis lock");
+        state.generation = state.generation.wrapping_add(1);
+        let generation = state.generation;
+        state.info = MotionAnalysisInfo {
+            status: "running",
+            run_file: Some(path.display().to_string()),
+            ..MotionAnalysisInfo::default()
+        };
+        generation
+    };
+    let task = tokio::task::spawn_blocking(move || analyze_completed_run(&path));
+    tokio::spawn(async move {
+        let result = match task.await {
+            Ok(result) => result,
+            Err(error) => Err(format!("analysis task failed: {error}")),
+        };
+        let mut state = analysis.lock().expect("motion analysis lock");
+        if state.generation != generation {
+            return;
+        }
+        match result {
+            Ok(info) => state.info = info,
+            Err(error) => {
+                let run_file = state.info.run_file.clone();
+                state.info = MotionAnalysisInfo {
+                    status: "error",
+                    run_file,
+                    error: Some(error),
+                    ..MotionAnalysisInfo::default()
+                };
+            }
+        }
+    });
+}
+
+fn analyze_completed_run(path: &Path) -> Result<MotionAnalysisInfo, String> {
+    let previous = previous_run_file(path);
+    let analysis = xbot_metrics::analyze_file_with_findings(path)?;
+    let summary = analysis.summary;
+    if let Some(error) = summary
+        .failures
+        .first()
+        .map(|failure| failure.error.clone())
+    {
+        return Ok(MotionAnalysisInfo {
+            status: "error",
+            run_file: Some(path.display().to_string()),
+            previous_file: previous.map(|path| path.display().to_string()),
+            analyzed_unix_ms: Some(unix_ms()),
+            summary: Some(summary),
+            error: Some(error),
+            ..MotionAnalysisInfo::default()
+        });
+    }
+    let diff = previous.as_ref().and_then(|previous| {
+        xbot_metrics::analyze_file(previous)
+            .ok()
+            .map(|base| xbot_metrics::diff(&base, &summary))
+    });
+    let findings_total = analysis.findings.len() as u64;
+    Ok(MotionAnalysisInfo {
+        status: "complete",
+        run_file: Some(path.display().to_string()),
+        previous_file: previous.map(|path| path.display().to_string()),
+        analyzed_unix_ms: Some(unix_ms()),
+        summary: Some(summary),
+        findings: analysis
+            .findings
+            .into_iter()
+            .take(ANALYSIS_FINDINGS_LIMIT)
+            .collect(),
+        findings_total,
+        diff,
+        error: None,
+    })
+}
+
+/// Finds the `motion-*.jsonl` file immediately before `current` in directory
+/// order, skipping the current file and non-motion files.
+fn previous_run_file(current: &Path) -> Option<PathBuf> {
+    let directory = current.parent()?;
+    let current_key = motion_run_key(current)?;
+    let entries = std::fs::read_dir(directory).ok()?;
+    let mut files: Vec<((u64, u32), PathBuf)> = entries
+        .filter_map(Result::ok)
+        .map(|entry| entry.path())
+        .filter_map(|path| {
+            let key = motion_run_key(&path)?;
+            Some((key, path))
+        })
+        .collect();
+    files.sort_by_key(|(key, _)| *key);
+    let index = files.iter().position(|(key, _)| *key == current_key)?;
+    index
+        .checked_sub(1)
+        .map(|previous| files[previous].1.clone())
 }
 
 async fn write_meta(
@@ -643,6 +827,83 @@ mod tests {
         names.sort();
         assert_eq!(names.len(), 4, "{names:?}");
         assert!(!names.contains(&"motion-0000000000000.jsonl".to_owned()));
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    async fn wait_for_analysis(log: &MotionLog, path: &str) -> MotionRunInfo {
+        for _ in 0..400 {
+            let info = log.info();
+            if info.analysis.run_file.as_deref() == Some(path)
+                && (info.analysis.status == "complete" || info.analysis.status == "error")
+            {
+                return info;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        panic!(
+            "analysis did not finish for {path}: {:?}",
+            log.info().analysis
+        );
+    }
+
+    #[tokio::test]
+    async fn completed_runs_are_analyzed_and_compared_with_the_previous_run() {
+        let directory = temp_dir("motion-analysis");
+        let log = MotionLog::new(config(directory.clone()));
+
+        log.start().await.unwrap();
+        log.record_motion(10, motion(), None);
+        assert!(log.stop().await);
+        let first_path = log.info().path.expect("first path");
+        let first = wait_for_analysis(&log, &first_path).await;
+        assert_eq!(first.analysis.status, "complete");
+        assert_eq!(first.analysis.findings_total, 0);
+        assert_eq!(first.analysis.summary.as_ref().unwrap().runs.len(), 1);
+        assert!(first.analysis.diff.is_none(), "first run has no baseline");
+
+        log.start().await.unwrap();
+        log.record_motion(10, motion(), None);
+        assert!(log.stop().await);
+        let second_path = log.info().path.expect("second path");
+        assert_ne!(first_path, second_path);
+        let second = wait_for_analysis(&log, &second_path).await;
+        assert_eq!(second.analysis.status, "complete");
+        assert_eq!(
+            second.analysis.previous_file.as_deref(),
+            Some(first_path.as_str())
+        );
+        let diff = second.analysis.diff.expect("diff against previous run");
+        assert_eq!(diff.base_runs, 1);
+        assert_eq!(diff.candidate_runs, 1);
+        assert_eq!(diff.base_findings, 0);
+        assert_eq!(diff.candidate_findings, 0);
+        assert!(diff.rules.is_empty());
+        assert!(second.analysis.findings.is_empty());
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn a_malformed_run_is_reported_as_an_analysis_error() {
+        let directory = temp_dir("motion-analysis-bad");
+        std::fs::create_dir_all(&directory).unwrap();
+        let path = directory.join("motion-1.jsonl");
+        std::fs::write(&path, b"not json\n").unwrap();
+        let info = analyze_completed_run(&path).expect("handled failure");
+        assert_eq!(info.status, "error");
+        assert!(info.error.is_some());
+        assert_eq!(info.summary.as_ref().unwrap().failures.len(), 1);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn same_millisecond_suffixes_sort_after_the_base_run() {
+        let directory = temp_dir("motion-order-key");
+        std::fs::create_dir_all(&directory).unwrap();
+        let base = directory.join("motion-1000.jsonl");
+        let suffix = directory.join("motion-1000-1.jsonl");
+        std::fs::write(&base, b"").unwrap();
+        std::fs::write(&suffix, b"").unwrap();
+        assert_eq!(previous_run_file(&suffix), Some(base));
         let _ = std::fs::remove_dir_all(directory);
     }
 }

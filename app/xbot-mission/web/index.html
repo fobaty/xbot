@@ -569,17 +569,43 @@
         </div>
         <div class="home-controls">
           <button id="motion-rec-toggle" class="ghost" type="button">Start motion recording</button>
+          <label class="tof-toggle" title="Start a new 50 Hz motion recording when mission ARM is confirmed and stop it when arm authority is released.">
+            <input id="motion-rec-auto-activate" type="checkbox">
+            <span>Auto-activate on ARM</span>
+          </label>
           <span id="motion-rec-status" class="muted small">--</span>
         </div>
         <p id="motion-rec-error" class="muted small bad-text"></p>
+        <div class="sub-head">
+          <h3>Offline analysis</h3>
+          <span id="motion-analysis-state" class="badge">--</span>
+        </div>
+        <p id="motion-analysis-summary" class="muted small">No completed run analyzed yet.</p>
+        <div class="mb-rows">
+          <div class="mb-row"><span>analyzed run</span><b id="motion-analysis-run">--</b></div>
+          <div class="mb-row"><span>previous run</span><b id="motion-analysis-previous">--</b></div>
+          <div class="mb-row"><span>samples / duration</span><b id="motion-analysis-duration">--</b></div>
+          <div class="mb-row"><span>pitch RMS / rate RMS</span><b id="motion-analysis-pitch">--</b></div>
+          <div class="mb-row"><span>tracking error RMS</span><b id="motion-analysis-tracking">--</b></div>
+          <div class="mb-row"><span>min battery</span><b id="motion-analysis-battery">--</b></div>
+          <div class="mb-row"><span>findings</span><b id="motion-analysis-findings-count">0</b></div>
+          <div class="mb-row"><span>rule counts</span><b id="motion-analysis-rules">--</b></div>
+          <div class="mb-row"><span>vs previous</span><b id="motion-analysis-diff">--</b></div>
+        </div>
+        <p id="motion-analysis-error" class="muted small bad-text"></p>
+        <ul id="motion-analysis-findings" class="diag-findings motion-analysis-findings"></ul>
         <p class="muted small hint">
           Separate from the startup <code>[recording]</code> run and its
           <code>REC</code> chart chip. Starting opens a new bounded JSONL file of
           50 Hz <code>MOTION</code> frames, events and LiDAR references while
           the robot moves. Frames go through a bounded non-blocking queue, so a
           slow card increments the dropped counter instead of stalling the
-          link; stopping flushes and syncs the file. Recording never arms,
-          changes a setpoint or affects balance.
+          link; stopping flushes and syncs the file. With Auto-activate on, a
+          confirmed mission ARM starts a recording and releasing arm authority
+          stops it; manual recordings are never stopped automatically. When a
+          run finishes, the service analyzes it offline and compares it with
+          the previous run in the same directory. Recording and analysis never
+          arm, change a setpoint or affect balance.
         </p>
       </section>
 

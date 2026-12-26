@@ -13,6 +13,7 @@ change setpoints or command the robot.
 | Catalog | `app/xbot-metrics/src/catalog.rs` | Stable IDs and diagnostic contracts for states, faults, refusals, errors, frames, parameters, commands, links, actions and monitors |
 | Offline findings | `app/xbot-metrics/src/findings.rs` | Evidence-bearing findings computed from a recorded motion run and its events |
 | Live monitors | `app/xbot-mission/src/diagnostics.rs` | Same rules over the 50 Hz `MOTION` stream, shown in the UI and appended to a bounded JSONL journal |
+| Post-run analysis | `app/xbot-mission/src/motion_record.rs` | Runs the offline analyzer and previous-run comparison after a motion recording completes |
 | Reactions | catalog `reaction` field | Highest automatic reaction a future live consumer may request for that entity |
 
 The reaction field is a contract ceiling, not an active controller: offline
@@ -172,18 +173,62 @@ Live and offline parity is covered by `cargo test -p xbot-mission`: crafted
 frame and event runs must produce the same findings as `xbot-metrics`, and all
 rule and refusal IDs are checked against the catalog.
 
+## Automatic recording and post-run analysis
+
+The Settings → Motion recording card has an **Auto-activate on ARM** checkbox.
+The preference is stored server-side in `ui-settings.json`
+(`motionAutoActivate`, default off) through `GET`/`POST
+`/api/ui/motion-auto-activate`, so it survives restarts, works across devices
+and does not need an open browser. It is display/recording-only: it never arms,
+changes a setpoint, clears faults or touches the Pico safety state machine.
+
+When the preference is on, a confirmed mission-arm transition (`false -> true`
+in the telemetry authority bit) starts a bounded 50 Hz recording if no run is
+already active. Releasing arm authority (`true -> false`), DISARM, STOP, lease
+expiry, link loss or sleep stops the run only if it was started automatically;
+a manual recording is never stopped by an arm transition. The auto-started flag
+is shown as `motionRecording.auto`.
+
+When a motion run completes, whether by explicit stop or by reaching
+`max_duration_s`/`max_file_mb`, `xbot-mission` analyzes the file in a
+background thread through the `xbot-metrics` library. It reads the run once,
+keeps its findings and asks `diff` to compare it with the previous
+`motion-*.jsonl` file in the same directory. The result is exposed as
+`motionRecording.analysis` in `/api/state`:
+
+- `status`: `idle`, `running`, `complete` or `error`;
+- `runFile`, `previousFile`, `analyzedUnixMs`;
+- `summary`: batch summary for the run (samples, duration, pitch RMS,
+  pitch-rate RMS, speed tracking error RMS, minimum battery, rule and severity
+  counts);
+- `findings` and `findingsTotal`: bounded detailed findings list plus the full
+  count;
+- `diff`: per-rule, per-severity and new/resolved deltas against the previous
+  run;
+- `error`: analysis or parse failure, shown without affecting recording or
+  control.
+
+The Motion recording card renders the analysis status, metrics, rule counts,
+previous-run comparison and findings using the same finding styles as the live
+diagnostics card. Analysis failure is reported in the card and never blocks
+the link or control path; the same runs can still be pulled and reviewed with
+the CLI.
+
 ## Review and triage workflow
 
-1. Record a run with the Settings → Motion recording card (or watch the live
-   panel during the same scenario).
-2. Pull the recording with `deploy/mission/pull-runs.sh` and inspect it with
-   `xbot-metrics --format findings` or `--findings-dir`.
+1. Record a run with the Settings → Motion recording card (or enable
+   Auto-activate on ARM and arm/disarm normally), and watch the live panel
+   during the same scenario.
+2. When the run stops, read the automatic post-run analysis and comparison in
+   the card. Pull the recording with `deploy/mission/pull-runs.sh` and inspect
+   it with `xbot-metrics --format findings` or `--findings-dir` when you need
+   the full evidence offline.
 3. Label each finding in the review notes as `confirmed`, `expected`,
    `false_positive` or `fixed`. Expected safety refusals (for example a tilt or
    not-idle ARM refusal) should stay `expected`, not be tuned away.
 4. For `confirmed` findings, change one gain, limit or command source at a
-   time, then record another run and compare before/after with
-   `xbot-metrics --compare`.
+   time, then record another run and check the automatic comparison or compare
+   pulled files with `xbot-metrics --compare`.
 5. Keep `false_positive` findings visible as threshold-calibration evidence;
    do not add live reactions until a rule is stable across real scenarios.
 

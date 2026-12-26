@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::features::analyze;
-use crate::findings::{analyze_findings, FindingSeverity};
+use crate::findings::{analyze_findings, Finding, FindingSeverity};
 use crate::record::{read_recording, MotionRun};
 
 /// Schema version of the batch summary and diff documents.
@@ -101,11 +101,15 @@ fn read_run(path: &Path) -> Result<MotionRun, String> {
 }
 
 fn summarize_run(file: String, run: &MotionRun) -> BatchRun {
-    let features = analyze(run);
     let findings = analyze_findings(run);
+    summarize_run_with_findings(file, run, &findings.findings)
+}
+
+fn summarize_run_with_findings(file: String, run: &MotionRun, findings: &[Finding]) -> BatchRun {
+    let features = analyze(run);
     let mut finding_counts = BTreeMap::new();
     let mut severity_counts = BTreeMap::new();
-    for finding in &findings.findings {
+    for finding in findings {
         *finding_counts.entry(finding.rule.clone()).or_insert(0) += 1;
         *severity_counts.entry(finding.severity).or_insert(0) += 1;
     }
@@ -211,6 +215,48 @@ pub fn analyze_file(path: &Path) -> Result<BatchSummary, String> {
         Err(error) => summary.failures.push(BatchFailure { file: label, error }),
     }
     Ok(summary)
+}
+
+/// A single run's batch summary together with its evidence-bearing findings.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileAnalysis {
+    pub summary: BatchSummary,
+    pub findings: Vec<Finding>,
+}
+
+/// Analyzes one motion-run file in a single read and keeps the detailed
+/// findings. An unreadable file is reported in `summary.failures`, matching
+/// `analyze_file`, with an empty findings list.
+pub fn analyze_file_with_findings(path: &Path) -> Result<FileAnalysis, String> {
+    let metadata =
+        fs::metadata(path).map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    if metadata.is_dir() {
+        return Err(format!(
+            "{} is a directory; expected a motion run file",
+            path.display()
+        ));
+    }
+    let mut summary = empty_summary();
+    let label = file_label(path);
+    match read_run(path) {
+        Ok(run) => {
+            let findings = analyze_findings(&run);
+            let batch_run = summarize_run_with_findings(label, &run, &findings.findings);
+            push_run(&mut summary, batch_run);
+            Ok(FileAnalysis {
+                summary,
+                findings: findings.findings,
+            })
+        }
+        Err(error) => {
+            summary.failures.push(BatchFailure { file: label, error });
+            Ok(FileAnalysis {
+                summary,
+                findings: Vec::new(),
+            })
+        }
+    }
 }
 
 /// Analyzes a directory or a single file.
@@ -610,6 +656,13 @@ mod tests {
         assert_eq!(summary.runs[0].file, "good.jsonl");
         assert_eq!(summary.failures.len(), 1);
         assert_eq!(summary.failures[0].file, "bad.jsonl");
+
+        let detail = analyze_file_with_findings(&dir.join("good.jsonl")).expect("detail");
+        assert_eq!(detail.summary.runs.len(), 1);
+        assert!(detail.findings.is_empty());
+        let broken = analyze_file_with_findings(&dir.join("bad.jsonl")).expect("failure detail");
+        assert_eq!(broken.summary.failures.len(), 1);
+        assert!(broken.findings.is_empty());
         let _ = fs::remove_dir_all(&dir);
     }
 }

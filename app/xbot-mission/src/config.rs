@@ -241,8 +241,9 @@ impl Default for CameraConfig {
 pub struct UiConfig {
     #[serde(default = "default_name")]
     pub name: String,
-    /// Persistent display settings shared by every browser, such as the ToF
-    /// overlay alignment. The file is created on the first change.
+    /// Persistent display and recording preferences shared by every browser,
+    /// such as the ToF overlay alignment and motion recording Auto-activate.
+    /// The file is created on the first change.
     #[serde(default = "default_ui_settings_file")]
     pub settings_file: PathBuf,
 }
