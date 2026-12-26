@@ -504,6 +504,13 @@ step 5 records why the integral is zero.
    60 rpm cap made the outer loop hunt at full speed: the 9° full-stick demand
    was still being tracked by the angle loop when the speed error reversed, so
    the wheel command surged forward and back.
+   The residual ~1.15 Hz standstill sway was traced on 2026-12-26 to the outer
+   speed-to-lean loop gain near the positive real axis at zero command. The
+   balance controller now scales that outer-loop output to 0.4 at centred
+   throttle and returns smoothly to full gain by 0.6 throttle, leaving the
+   validated manual drive and mapping response unchanged; see
+   [`docs/tuning-log.md`](tuning-log.md). A wheels-lifted 50 Hz check is still
+   required before judging the standstill improvement on the floor.
    The zero-wheel settle window let an arm at +4.3° tip to +6.1° before the
    loop started, and the first correction was a forward lurch. Arming now
    requires the chassis within `arm_tilt_limit_deg = 5.0` of the recorded

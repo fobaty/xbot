@@ -392,6 +392,30 @@ fn main() {
         for key in ["drive_tilt_limit_deg", "drive_speed_limit_rpm"] {
             output.push_str(&format!("    {key}: {}f32,\n", number("control", key)));
         }
+        let standstill_scale: f32 = number("control", "standstill_speed_scale")
+            .parse()
+            .unwrap_or_else(|_| {
+                panic!("robot.toml: [control] standstill_speed_scale is not f32")
+            });
+        assert!(
+            (0.0..=1.0).contains(&standstill_scale),
+            "robot.toml: [control] standstill_speed_scale must be in 0..=1"
+        );
+        let standstill_blend: f32 = number("control", "standstill_speed_blend_throttle")
+            .parse()
+            .unwrap_or_else(|_| {
+                panic!("robot.toml: [control] standstill_speed_blend_throttle is not f32")
+            });
+        assert!(
+            standstill_blend > 0.0 && standstill_blend <= 1.0,
+            "robot.toml: [control] standstill_speed_blend_throttle must be in (0, 1]"
+        );
+        output.push_str(&format!(
+            "    standstill_speed_scale: {standstill_scale}f32,\n"
+        ));
+        output.push_str(&format!(
+            "    standstill_speed_blend_throttle: {standstill_blend}f32,\n"
+        ));
         output.push_str("});\n");
     } else {
         output.push_str(

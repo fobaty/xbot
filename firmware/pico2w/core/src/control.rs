@@ -241,6 +241,16 @@ pub struct SpeedBalanceConfig {
     pub drive_tilt_limit_deg: f32,
     /// Wheel speed requested at full throttle, in rpm.
     pub drive_speed_limit_rpm: f32,
+    /// Fraction of the outer speed loop gain kept at zero throttle.
+    ///
+    /// The speed-to-lean feedback path is positive feedback through the angle
+    /// loop. Its gain is set for drive authority and leaves little phase margin
+    /// around 1 Hz when the wheels are stationary on the floor; scaling the loop
+    /// down with centred sticks damps that standstill sway without changing the
+    /// validated drive response.
+    pub standstill_speed_scale: f32,
+    /// Throttle magnitude at which the full outer speed loop gain returns.
+    pub standstill_speed_blend_throttle: f32,
 }
 
 /// Controller profile identifiers carried in `MOTION`.
@@ -308,6 +318,8 @@ pub struct SpeedBalanceController {
     steering_gain: f32,
     drive_tilt_limit_deg: f32,
     drive_speed_limit_rpm: f32,
+    standstill_speed_scale: f32,
+    standstill_speed_blend_throttle: f32,
     diagnostics: SpeedBalanceDiagnostics,
 }
 
@@ -315,7 +327,13 @@ impl SpeedBalanceController {
     /// Creates a controller from a validated configuration.
     pub fn new(config: SpeedBalanceConfig) -> Result<Self, CoreError> {
         let drive_speed_limit_rpm = checked(config.drive_speed_limit_rpm)?;
-        if drive_speed_limit_rpm <= 0.0 {
+        let standstill_speed_scale = checked(config.standstill_speed_scale)?;
+        let standstill_speed_blend_throttle = checked(config.standstill_speed_blend_throttle)?;
+        if drive_speed_limit_rpm <= 0.0
+            || !(0.0..=1.0).contains(&standstill_speed_scale)
+            || standstill_speed_blend_throttle <= 0.0
+            || standstill_speed_blend_throttle > 1.0
+        {
             return Err(CoreError::InvalidConfiguration);
         }
         Ok(Self {
@@ -339,8 +357,20 @@ impl SpeedBalanceController {
             steering_gain: checked(config.steering_gain)?,
             drive_tilt_limit_deg: checked(config.drive_tilt_limit_deg)?,
             drive_speed_limit_rpm,
+            standstill_speed_scale,
+            standstill_speed_blend_throttle,
             diagnostics: SpeedBalanceDiagnostics::default(),
         })
+    }
+
+    /// Smoothly restores the full outer-loop gain as throttle leaves centre.
+    ///
+    /// Scheduling on the commanded throttle, never on measured speed, keeps
+    /// the standstill gain change out of the feedback path itself.
+    fn speed_gain_scale(&self, throttle: f32) -> f32 {
+        let blend = (throttle.abs() / self.standstill_speed_blend_throttle).clamp(0.0, 1.0);
+        let smooth = blend * blend * (3.0 - 2.0 * blend);
+        self.standstill_speed_scale + (1.0 - self.standstill_speed_scale) * smooth
     }
 
     /// Latest successful-update diagnostics. Pure observation: reading this
@@ -426,7 +456,12 @@ impl SpeedBalanceController {
         self.previous_tilt_rad = Some(tilt_angle);
 
         let target_speed = throttle * self.drive_speed_limit_rpm;
-        let lean_fraction = self.speed_pid.update(target_speed - measured_speed, dt)?;
+        let gain_scale = self.speed_gain_scale(throttle);
+        let lean_fraction = clamp(
+            self.speed_pid.update(target_speed - measured_speed, dt)? * gain_scale,
+            -1.0,
+            1.0,
+        )?;
         let reference_deg = self.drive_tilt_limit_deg * lean_fraction;
         let tilt_deg = tilt_angle.to_degrees();
         let rate_deg_s = tilt_rate.to_degrees();
@@ -487,6 +522,8 @@ mod tests {
             integral_limit: 0.5,
             drive_tilt_limit_deg: 6.0,
             drive_speed_limit_rpm: 60.0,
+            standstill_speed_scale: 0.4,
+            standstill_speed_blend_throttle: 0.6,
         }
     }
 
@@ -721,6 +758,86 @@ mod tests {
             .update(0.0, 0.0, 1.0, 0.0, 0.005, 1.0)
             .unwrap();
         assert!(output.left < 0.0 && output.right < 0.0);
+    }
+
+    #[test]
+    fn standstill_scales_the_outer_speed_loop_down_smoothly() {
+        let mut config = speed_config();
+        config.speed_ki = 0.0;
+        config.speed_kd = 0.0;
+        let expected = |throttle: f32, measured: f32, scale: f32| {
+            let error = throttle * config.drive_speed_limit_rpm - measured;
+            config.speed_kp * error * scale
+        };
+        let controller = || SpeedBalanceController::new(config).unwrap();
+
+        let mut at_rest = controller();
+        at_rest.update(0.0, 20.0, 0.0, 0.0, 0.01, 1.0).unwrap();
+        let lean = at_rest.diagnostics().lean_fraction;
+        assert!((lean - expected(0.0, 20.0, 0.4)).abs() < 1e-6, "{lean}");
+
+        let mut half_blend = controller();
+        half_blend.update(0.0, 20.0, 0.3, 0.0, 0.01, 1.0).unwrap();
+        let lean = half_blend.diagnostics().lean_fraction;
+        assert!((lean - expected(0.3, 20.0, 0.7)).abs() < 1e-6, "{lean}");
+
+        let mut driving = controller();
+        driving.update(0.0, 20.0, 0.6, 0.0, 0.01, 1.0).unwrap();
+        let lean = driving.diagnostics().lean_fraction;
+        assert!((lean - expected(0.6, 20.0, 1.0)).abs() < 1e-6, "{lean}");
+
+        let mut reverse = controller();
+        reverse.update(0.0, 20.0, -0.6, 0.0, 0.01, 1.0).unwrap();
+        let lean = reverse.diagnostics().lean_fraction;
+        assert!((lean - expected(-0.6, 20.0, 1.0)).abs() < 1e-6, "{lean}");
+    }
+
+    #[test]
+    fn drive_gain_is_unchanged_above_the_blend_threshold() {
+        let mut fixed = speed_config();
+        fixed.standstill_speed_scale = 1.0;
+        let mut scheduled_controller = SpeedBalanceController::new(speed_config()).unwrap();
+        let mut fixed_controller = SpeedBalanceController::new(fixed).unwrap();
+        for throttle in [0.6, 0.75, -0.6, 1.0] {
+            let a = scheduled_controller
+                .update(0.03, 12.0, throttle, 0.0, 0.01, 1.0)
+                .unwrap();
+            let b = fixed_controller
+                .update(0.03, 12.0, throttle, 0.0, 0.01, 1.0)
+                .unwrap();
+            assert_eq!(a, b);
+            assert_eq!(
+                scheduled_controller.diagnostics().lean_fraction,
+                fixed_controller.diagnostics().lean_fraction
+            );
+        }
+    }
+
+    #[test]
+    fn invalid_standstill_gain_schedule_is_rejected() {
+        for config in [
+            SpeedBalanceConfig {
+                standstill_speed_scale: -0.1,
+                ..speed_config()
+            },
+            SpeedBalanceConfig {
+                standstill_speed_scale: 1.1,
+                ..speed_config()
+            },
+            SpeedBalanceConfig {
+                standstill_speed_blend_throttle: 0.0,
+                ..speed_config()
+            },
+            SpeedBalanceConfig {
+                standstill_speed_blend_throttle: 1.1,
+                ..speed_config()
+            },
+        ] {
+            assert!(matches!(
+                SpeedBalanceController::new(config),
+                Err(CoreError::InvalidConfiguration)
+            ));
+        }
     }
 
     #[test]

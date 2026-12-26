@@ -22,6 +22,8 @@ disconnect within reach for bench work.
 | `speed_kd` | `0.0` |
 | `drive_speed_limit_rpm` | `60.0` |
 | `drive_tilt_limit_deg` | `10.0` |
+| `standstill_speed_scale` | `0.4` (outer speed-loop gain fraction at centred throttle, added 2026-12-26) |
+| `standstill_speed_blend_throttle` | `0.6` (smoothstep back to full drive gain, added 2026-12-26) |
 | `speed_limit` | `0.5` |
 | `arm_tilt_limit_deg` | `5.0` |
 | `pitch_trim_deg` | `0.81` (coarse manual baseline; auto-home refines it after a centred hold on each armed session) |
@@ -590,3 +592,55 @@ banner remains reserved for real faults and refusals. Unit tests cover the
 grace, automatic restoration with and without a held stick, timeout release,
 navigation clearing, smoother reset and the web script syntax check; hardware validation
 with a simulated Wi-Fi stall on lifted wheels is still required.
+
+
+### Standstill oscillation root cause and gain schedule (2026-12-26)
+
+Five recent 50 Hz motion recordings in `.opencode-tmp/runs/` isolated the
+strong centred-stick jerk to the Pico balance loop, not the mission-side drive
+ramp: with sticks centred the mission setpoint is zero, yet pure zero-command
+windows showed pitch standard deviation 1.7-4.3°, peak excursions of roughly
+±5-8.5°, wheel speed standard deviation 7.5-15 rpm and a dominant component at
+1.0-1.8 Hz. The offline analyzers reported `monitor.balance_hold` pitch RMS
+3.23° (peak 7.23°) and `monitor.oscillation` at 1.2 Hz, 3.43° RMS, 14.18°
+peak-to-peak. During commanded drive at 0.6-0.9 throttle the same recordings
+held pitch within a few tenths of a degree, so the drive ramp was not the
+source and the full-gain drive response did not need to change.
+
+Spectral analysis of 24 standstill windows (N = 256, 50 Hz) found high coherence
+around 1.0-1.5 Hz with speed-to-lean gain near `drive_tilt_limit_deg *
+speed_kp = 0.1 deg/rpm`, placing the outer speed-loop feedback near the
+positive real axis at the ~1.2 Hz crossover. A refined linear model
+(`h = 0.06 m`, wheel plant `tau = 0.13 s`, `K = 380 rpm/unit`, 10 ms command
+delay and 40 ms feedback delay) reproduced exponential growth at the current
+gains and stayed unstable for measured-speed low-pass time constants of
+0.05-0.6 s. Lowering `speed_kp` to 0.005-0.006 (effective gain 0.05-0.06) gave
+margin across the fitted parameter variants, while lowering only `speed_kp`
+globally would halve full-stick launch lean or require doubling
+`drive_speed_limit_rpm`; raising `drive_tilt_limit_deg` while lowering
+`speed_kp` leaves the loop gain unchanged and does not stabilise it.
+
+The implemented fix schedules the outer speed-loop output by commanded
+throttle only, never by measured speed. At centre the loop is scaled to
+`standstill_speed_scale = 0.4`, giving effective `0.04 deg/rpm` (stable in the
+fitted model and well below the marginal range). A smoothstep over
+`|throttle|` to `standstill_speed_blend_throttle = 0.6` restores the validated
+gain before the 0.6-0.9 manual driving range and the 0.7 mapping cap, and the
+mission-side ramp makes the release transition continuous. This is a compiled
+Pico configuration change; the six-gain `TUNE` wire contract is unchanged and
+`TUNE` keeps the compiled schedule. `robot.toml` remains the numeric owner;
+unit tests cover the centre scale, half-blend midpoint, unchanged drive gain at
+and above the threshold, reverse symmetry and invalid-configuration rejection.
+
+The mission service version in this tree is `0.1.72` because the `robot.toml`
+hash changed. On 2026-12-26 the service was cross-built, deployed to
+`pi@xbot.local` and confirmed active at version `0.1.72`, limit `60.0`,
+`IDLE`, disarmed, `bench.tune = null`. The Pico image was rebuilt from the
+current tree (sha256
+`b13cb0e4a460b295ae6ff8f054c8fdc41a642bc95aa9143a219c8d580f160568`), flashed
+over SWD with write and verify success, and reset into `IDLE` disarmed with
+baseline/trim `0.81°`, `profileSaved = true`, no active fault and no
+imu timeout. No powered run has been done for this change yet; hardware
+verification still requires a wheels-lifted 50 Hz recording comparing
+standstill pitch RMS/peak and oscillation findings against the current ±5-7°
+before a floor run.

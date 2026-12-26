@@ -181,6 +181,19 @@ tilt_kd = 0.0006
 speed_kp = 0.01
 speed_ki = 0.0
 speed_kd = 0.0
+# Outer-loop gain schedule for a centred throttle. At low throttle the
+# velocity-source loop couples speed back into the lean reference with enough
+# gain to put the ~1.1-1.3 Hz standstill mode nearly on the positive real axis.
+# Scaling the speed loop by this fraction at centre removes that excitation
+# while preserving the validated drive gain above the blend threshold. The
+# blend is a smoothstep over |throttle| up to standstill_speed_blend_throttle;
+# the release ramp therefore changes gain continuously and the schedule depends
+# only on commanded throttle, never on measured speed, so it cannot form a
+# feedback nonlinearity. 0.4 gives an effective standstill gain of 0.04 deg/rpm
+# (speed_kp * drive_tilt_limit_deg * scale). 0.6 returns full gain by the
+# throttle range already validated for manual driving and mapping.
+standstill_speed_scale = 0.4
+standstill_speed_blend_throttle = 0.6
 # Pitch rate above which an arm request is refused because the chassis is
 # still moving, in degrees per second. The gyro shows a degree or two of noise
 # while the chassis is held still, so 15 rejects a push or a fall without

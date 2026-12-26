@@ -212,6 +212,21 @@ tests cover the profile caps, throttle release/reduction/reversal, steering
 slew responsiveness, link-recovery resets and the safety resets; a
 wheels-lifted check and a powered 50 Hz recording remain required.
 
+### 4.6 Implemented subset: standstill outer-loop gain schedule (2026-12-26)
+
+The centred-stick oscillation traced to the Pico outer speed loop: the
+speed-to-lean gain (`drive_tilt_limit_deg * speed_kp = 0.1 deg/rpm`) puts the
+~1.2 Hz velocity-source loop close to the positive real axis, so the P-only
+outer loop amplifies disturbances at standstill. Lowering the gain globally
+would also cut full-stick launch lean, while filtering measured speed alone
+left the mode unstable in the fitted model. The balance controller now scales
+its outer-loop output by a smoothstep of commanded throttle: 0.4 at centre,
+returning to the validated full gain by 0.6 throttle so manual driving and
+mapping keep their existing authority. The schedule depends on commanded
+throttle rather than measured speed, never changes the wire format or `TUNE`
+gains, and is compiled from `robot.toml`. Unit tests cover the schedule; a
+wheels-lifted 50 Hz recording and a floor comparison remain required.
+
 ## 5. Forward ToF soft braking
 
 The ToF remains a stop-only assist: it may remove forward motion, never arm,
