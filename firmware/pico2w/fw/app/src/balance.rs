@@ -265,10 +265,17 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 }
                 let centred_long_enough = auto_home_zero_since_ms
                     .is_some_and(|since| now.wrapping_sub(since) >= HOME_AUTO_SETTLE_MS);
+                // The 40 % standstill speed loop turns a residual trim error
+                // into a large creep, so capturing while it is still active
+                // rejects the window and starves the hold that would remove it.
+                // Wait for two consecutive quiet hold windows before capturing;
+                // auto-home then records a quiet stand and converts the
+                // ephemeral hold offset into the session home trim.
                 if !auto_home_applied
                     && !auto_home_pending
                     && auto_home_attempts < HOME_AUTO_MAX_ATTEMPTS
                     && centred_long_enough
+                    && hold.is_quiet()
                 {
                     auto_home_attempts += 1;
                     auto_home_pending = true;

@@ -37,9 +37,10 @@ reserved last 4 KiB flash sector and survives resets and SWD reflashes, and
 auto-home waits for centred sticks after each accepted ARM and averages a 4 s
 still window with spread and mean-speed guards, retrying after stick
 deflections (at most one trim applied per armed session); a bounded zero-command
-hold offset (4 s speed window, 2 rpm deadband, at most 0.2°/window, ±3° bound,
-reset when `BALANCE` ends or trim changes) then trims residual standstill creep
-(all RAM only and not exposed on the wire yet). Bench `MOTOR` and `TUNE` commands are available over USB and
+hold offset (1.5 s speed window, 2 rpm deadband, 0.02°/rpm-s gain, at most
+0.4°/window, ±3° bound, reset when `BALANCE` ends or trim changes) then trims
+residual standstill creep; auto-home waits for two consecutive quiet hold
+windows before capturing, and the active offset is reported in MOTION offset 42. Bench `MOTOR` and `TUNE` commands are available over USB and
 through the authenticated mission link. The radio is bound, and its channel
 map, arm interlock, failsafe, reverse drive and CRSF handset telemetry are
 verified on the assembled link; range/EMC and radio fault clearing remain open.

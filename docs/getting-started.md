@@ -418,18 +418,19 @@ step 5 records why the integral is zero.
      `robot.toml` baseline and their deviation; the captured value lasts until
      the Pico reboots.
    - **Web console, auto.** There is no mode selector: after every accepted arm
-     enters `BALANCE`, the firmware waits for `arm_settle_ms` and for the
-     sticks to stay centred for 1.5 s, then averages a continuous 4 s window.
-     It rejects the window if it has fewer than 200 samples, a pitch standard
-     deviation above 4.0°, or a mean wheel speed magnitude above 10 rpm, and a
-     stick deflection aborts it and resets the budget for the next centred hold;
-     up to three attempts are allowed per continuous hold, and one trim is
-     applied per session. A separate bounded zero-command hold offset (4 s
-     speed window, 2 rpm deadband, at most 0.2° per window, ±3° maximum) then
-     removes residual creep while the sticks stay centred; it pauses on a
-     command/capture or stale feedback and resets when `BALANCE` ends or the
-     home trim changes. This fine-tunes a working home; it cannot replace manual
-     home when the compiled trim is far off.
+     enters `BALANCE`, the firmware waits for `arm_settle_ms`, for the sticks
+     to stay centred for 1.5 s, and for the equilibrium hold to close two
+     consecutive windows inside its 2 rpm deadband, then averages a continuous
+     4 s window. It rejects the window if it has fewer than 200 samples, a pitch
+     standard deviation above 4.0°, or a mean wheel speed magnitude above
+     10 rpm, and a stick deflection aborts it and resets the budget for the next
+     centred hold; up to three attempts are allowed per continuous hold, and
+     one trim is applied per session. A separate bounded zero-command hold
+     offset (1.5 s speed window, 2 rpm deadband, 0.02°/rpm-s gain, at most 0.4°
+     per window, ±3° maximum) removes residual creep while the sticks stay
+     centred; it pauses on a command/capture or stale feedback and resets when
+     `BALANCE` ends or the home trim changes. This fine-tunes a working home;
+     it cannot replace manual home when the compiled trim is far off.
    - **Back to the compiled value.** Press `Restore robot.toml trim` under
      `Manual home calibration` while in `IDLE` with the motors off. This drops
      the RAM capture without a reboot, which is the quickest way out of a bad
@@ -622,6 +623,6 @@ heartbeat lapse.
 | Hardware identity and inventory | `docs/hardware.md`, `docs/bom.md` |
 | Fork branch, snapshot hashes and refresh | `firmware/stm32f103/SOURCES.md` |
 | Home trim baseline / per-session trim | `robot.toml [control] pitch_trim_deg` (persists in the image) and auto-home in Pico RAM after each ARM (retries after stick deflections, at most one applied trim per session); see [`docs/tuning-log.md`](tuning-log.md#persistence-across-power-loss-pi-reboot-and-pico-flash-2026-12-22) |
-| Zero-command equilibrium hold offset | Ephemeral in Pico RAM: 4 s speed window, 2 rpm deadband, `0.01°/rpm-s`, at most `0.2°` per window, offset bounded to `±3°` relative to the captured home trim; pauses on command/capture/stale feedback and resets when `BALANCE` ends or trim changes; not exposed in telemetry yet (`docs/motion.md` §4.4) |
+| Zero-command equilibrium hold offset | Ephemeral in Pico RAM: 1.5 s speed window, 2 rpm deadband, `0.02°/rpm-s`, at most `0.4°` per window, offset bounded to `±3°` relative to the captured home trim; pauses on command/capture/stale feedback and resets when `BALANCE` ends or trim changes; reported in MOTION offset 42 (`docs/motion.md` §4.4) |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector; survives reset, power loss and SWD image flash; recalibrate after mechanical change |
 | Mission config, service and ToF overlay settings | `/etc/xbot/mission.toml`, systemd `xbot-mission.service`, `/var/lib/xbot/ui-settings.json`; verified after reboot/flash in [`docs/tuning-log.md`](tuning-log.md#persistence-across-power-loss-pi-reboot-and-pico-flash-2026-12-22) |

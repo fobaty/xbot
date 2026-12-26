@@ -139,7 +139,9 @@ centred-stick 4 s window after `arm_settle_ms`, retrying after stick deflections
 (at most one trim per session); a bounded zero-command equilibrium hold offset
 then removes residual standstill creep without changing the captured home or
 the gains (see [`docs/motion.md`](docs/motion.md) §4.4 and
-[`docs/protocol.md`](docs/protocol.md)).
+[`docs/protocol.md`](docs/protocol.md)). Auto-home waits for the hold to settle
+inside its deadband before capturing, so slow standstill creep does not reject
+the trim window.
 
 A forward ToF assist adds a third local input. While a fresh frame shows a masked
 zone at or below `[tof] stop_mm`, the Pico clamps the forward component of the

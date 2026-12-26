@@ -363,27 +363,28 @@ Pico reboots; the permanent value remains `[control] pitch_trim_deg` in
 `robot.toml`. Manual capture records the chassis attitude while disarmed. Auto
 capture runs while balancing: the firmware first waits for `arm_settle_ms`,
 then requires both arbitrated throttle and steer to stay within 0.05 of centre
-for 1.5 s before starting. It averages every fresh attitude over a continuous
-4 s window, so standstill sway cancels instead of sampling only moments when
-the wheel correction crosses zero. The window is rejected if it contains fewer
-than 200 samples, its pitch standard deviation exceeds 4.0°, or its mean wheel
-speed magnitude exceeds 10 rpm. A stick deflection during the window aborts it.
-Each continuous centred-stick hold allows up to three auto attempts, and a stick
-deflection resets that attempt budget so a later still stand can retry; at most
-one trim is applied per armed session. Heartbeat and repeated ARM frames never
-restart an applied capture.
+for 1.5 s. The equilibrium hold must also have closed two consecutive windows
+inside its 2 rpm deadband before the capture starts, so a residual trim creep
+cannot reject the capture and starve the hold that removes it. It averages every
+fresh attitude over a continuous 4 s window, so standstill sway cancels instead
+of sampling only moments when the wheel correction crosses zero. The window is
+rejected if it contains fewer than 200 samples, its pitch standard deviation
+exceeds 4.0°, or its mean wheel speed magnitude exceeds 10 rpm. A stick
+deflection during the window aborts it. Each continuous centred-stick hold
+allows up to three auto attempts, and a stick deflection resets that attempt
+budget so a later still stand can retry; at most one trim is applied per armed
+session. Heartbeat and repeated ARM frames never restart an applied capture.
 
 In `BALANCE` after settling, with centred sticks, no active capture and fresh
 mainboard feedback, the firmware also runs a zero-command equilibrium hold. It
-averages measured wheel speed over a 4 s window and moves an ephemeral trim
+averages measured wheel speed over a 1.5 s window and moves an ephemeral trim
 offset toward zero mean speed: the mean magnitude must exceed 2 rpm, each
-window applies at most 0.2° with a 0.01°/rpm-s gain, and the offset is bounded to
+window applies at most 0.4° with a 0.02°/rpm-s gain, and the offset is bounded to
 ±3° relative to the captured home trim. A command, capture or stale feedback pauses
 the window while keeping the current offset; leaving `BALANCE` or changing the
 home trim resets the offset. It never changes the stored or captured home trim;
 the active offset is reported in MOTION offset 42. This keeps the P-only speed loop
-from settling at a small zero-throttle creep without reintroducing a speed
-integral.
+from settling at a zero-throttle creep without reintroducing a speed integral.
 
 HOME_BASE payload:
 

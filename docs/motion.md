@@ -150,33 +150,37 @@ do not turn the P-only loop into an integrator or erase a real slope.
   the control-path change carries the jitter statement required by
   `architecture.md`.
 
-### 4.4 Implemented subset (2026-12-24)
+### 4.4 Implemented subset (2026-12-24, updated 2026-12-26)
 
 Commit `0cdf19d` adds a reworked auto-home and a bounded zero-command
 equilibrium hold:
 
 - **Auto-home.** After `arm_settle_ms`, auto-home waits for arbitrated throttle
-  and steer to stay within 0.05 of centre for 1.5 s, then averages every fresh
-  raw pitch sample over a continuous 4 s window. The window is rejected with
-  fewer than 200 samples, pitch standard deviation above 4.0°, or mean wheel
-  speed magnitude above 10 rpm; a stick deflection aborts a running capture.
-  Up to three attempts are allowed per continuous centred hold and the budget
-  resets on stick deflection, while at most one trim is applied per armed
-  session. Requests are issued only in `BALANCE`. A successful trim change
-  resets the equilibrium hold offset.
+  and steer to stay within 0.05 of centre for 1.5 s, and for the equilibrium
+  hold to close two consecutive windows inside its 2 rpm deadband, then
+  averages every fresh raw pitch sample over a continuous 4 s window. The
+  window is rejected with fewer than 200 samples, pitch standard deviation above
+  4.0°, or mean wheel speed magnitude above 10 rpm; a stick deflection aborts a
+  running capture. Up to three attempts are allowed per continuous centred hold
+  and the budget resets on stick deflection, while at most one trim is applied
+  per armed session. Requests are issued only in `BALANCE`. A successful trim
+  change resets the equilibrium hold offset.
 - **Equilibrium hold.** In `BALANCE` after settling, with centred arbitrated
   sticks (both axes within 0.05), no active capture and fresh mainboard
   feedback, `EquilibriumHold` accumulates measured forward wheel speed over a
-  4 s window. When a window closes with at least 40 updates and a mean
+  1.5 s window. When a window closes with at least 40 updates and a mean
   magnitude above 2 rpm, an ephemeral trim offset moves by
-  `-0.01°/rpm-s * mean * window_s`, clamped to 0.2° per window and bounded to
-  ±3° relative to the captured home trim. The offset is subtracted from home-relative pitch in the
-  balance controller only; it never changes the stored or captured home trim,
-  the tilt guards or the gains, and `speed_ki` remains zero. A command, capture
-  or stale feedback pauses the window but keeps the current offset; leaving
-  `BALANCE` or changing the home trim resets it. Reaching the bound logs a Pico
-  warning once until the offset moves away. The offset is not exposed in
-  telemetry yet.
+  `-0.02°/rpm-s * mean * window_s`, clamped to 0.4° per window and bounded to
+  ±3° relative to the captured home trim. The offset is subtracted from
+  home-relative pitch in the balance controller only; it never changes the
+  stored or captured home trim, the tilt guards or the gains, and `speed_ki`
+  remains zero. A command, capture or stale feedback pauses the window but
+  keeps the current offset; leaving `BALANCE` or changing the home trim resets
+  it. Reaching the bound logs a Pico warning once until the offset moves away.
+  Auto-home waits for two consecutive hold windows inside the 2 rpm deadband
+  before it starts its capture, so the hold removes a standstill creep before
+  the permanent capture window can reject it; the active offset is reported in
+  MOTION offset 42.
 
 Two 2026-12-24 50 Hz recordings verified the subset: auto-home applied trim
 changes on new floor spots, a 24 s centred stand held `-0.7 rpm` mean, and a
@@ -185,8 +189,17 @@ after one hold offset update (`docs/tuning-log.md` has the full data).
 Directional floor slope still produces a forward/reverse P-droop mismatch during
 commanded drive (`speed ≈ target - 10 rpm/deg * tilt`); trim calibration is
 applied throughout the drive and is not the cause, and gains were not changed.
-Explicit `HOLD` mode, ramps, profiles, slope detection, hold-offset telemetry
-and bound reporting/rollback remain unimplemented (P2/P7).
+On 2026-12-26 a 33.6 s floor run after the standstill schedule confirmed the
+oscillation improvement (initial zero-command pitch RMS 0.95°, peak 3.06° vs
+3.23°/7.23° before) but exposed a forward pull: with the 40 % standstill speed
+loop the P-only speed loop drifted toward +34 rpm over ~10 s at centred sticks.
+The original 4 s window with 0.2° steps could not remove that creep before
+auto-home rejected its 4 s capture on the 10 rpm mean-speed gate, so the hold
+and auto-home starved each other and the effective offset stayed at zero. The
+1.5 s window, 0.02°/rpm-s gain, 0.4° step and auto-home quiet-window gate above
+fix that coordination; this change is built and unit-tested but not yet flashed
+or powered-verified. Explicit `HOLD` mode, ramps, profiles, slope detection and
+bound reporting/rollback remain unimplemented (P2/P7).
 
 ### 4.5 Implemented subset: mission-side manual drive ramp (2026-12-26)
 

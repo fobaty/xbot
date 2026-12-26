@@ -66,13 +66,14 @@ deviation of a RAM capture, and `Restore robot.toml trim` drops the capture in
 
 Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
 `BALANCE`, waits for centred sticks after `arm_settle_ms`, and averages every
-fresh attitude over a continuous 4 s window; fewer than 200 samples, a pitch
-standard deviation above 4.0°, or a mean wheel speed magnitude above 10 rpm is
-a rejection. A stick deflection aborts the window and resets the three-attempt budget for
-the next centred hold; each accepted arm applies at most one trim, so the
-effective trim updates while balancing without waiting on a heartbeat or a web
-click. After a capture, a separate bounded zero-command hold offset (4 s speed
-window, 2 rpm deadband, 0.01°/rpm-s gain, at most 0.2° per window, ±3° maximum)
+fresh attitude over a continuous 4 s window after the equilibrium hold has
+closed two consecutive windows inside its 2 rpm deadband; fewer than 200
+samples, a pitch standard deviation above 4.0°, or a mean wheel speed magnitude
+above 10 rpm is a rejection. A stick deflection aborts the window and resets
+the three-attempt budget for the next centred hold; each accepted arm applies
+at most one trim, so the effective trim updates while balancing without waiting
+on a heartbeat or a web click. The bounded zero-command hold offset (1.5 s speed
+window, 2 rpm deadband, 0.02°/rpm-s gain, at most 0.4° per window, ±3° maximum)
 trims residual standstill creep without changing the calibrated home. A command,
 capture or stale feedback pauses the window while keeping the offset; leaving
 `BALANCE` or changing the home trim resets it. Neither mode overrides the tilt

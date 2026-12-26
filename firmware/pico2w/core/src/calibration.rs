@@ -49,18 +49,24 @@ pub const HOME_AUTO_MAX_STDDEV_DEG: f32 = 4.0;
 pub const HOME_AUTO_MAX_MEAN_SPEED_RPM: f32 = 10.0;
 
 /// Continuous zero-command time before the equilibrium hold adapts.
-pub const HOLD_WINDOW_MS: u32 = 4_000;
+///
+/// The standstill speed loop runs at 40 % gain, so a residual trim error turns
+/// into a larger creep than at the old full gain. A shorter window keeps the
+/// hold responsive enough to cancel that creep before auto-home can capture
+/// the standstill, while still spanning more than one sway cycle.
+pub const HOLD_WINDOW_MS: u32 = 1_500;
 /// Fresh wheel-speed samples needed to close a hold window.
 pub const HOLD_MIN_SAMPLES: u32 = 40;
 /// Mean wheel speed below which the hold leaves its trim offset alone, rpm.
 pub const HOLD_SPEED_DEADBAND_RPM: f32 = 2.0;
 /// Gain from mean zero-command speed to effective trim, degrees per rpm-second.
 ///
-/// Slow on purpose: the hold corrects the residual P-only speed-loop offset
-/// without chasing the standstill sway or winding up like the speed integral.
-pub const HOLD_GAIN_DEG_PER_RPM_S: f32 = 0.01;
+/// Keeps the per-window loop gain below one with the 40 % standstill speed
+/// loop; it corrects the residual P-only speed-loop offset without chasing the
+/// standstill sway or winding up like the speed integral.
+pub const HOLD_GAIN_DEG_PER_RPM_S: f32 = 0.02;
 /// Maximum trim change from one hold window, in degrees.
-pub const HOLD_MAX_STEP_DEG: f32 = 0.2;
+pub const HOLD_MAX_STEP_DEG: f32 = 0.4;
 /// Bound on the ephemeral hold trim offset from the home trim, in degrees.
 pub const HOLD_TRIM_LIMIT_DEG: f32 = 3.0;
 
@@ -444,6 +450,8 @@ pub struct EquilibriumHold {
     window_since_ms: Option<u32>,
     sum_speed_rpm: f32,
     samples: u32,
+    last_window_mean_rpm: Option<f32>,
+    quiet_windows: u8,
 }
 
 impl EquilibriumHold {
@@ -453,11 +461,32 @@ impl EquilibriumHold {
             window_since_ms: None,
             sum_speed_rpm: 0.0,
             samples: 0,
+            last_window_mean_rpm: None,
+            quiet_windows: 0,
         }
     }
 
     pub const fn offset_deg(&self) -> f32 {
         self.offset_deg
+    }
+
+    /// Mean forward speed from the most recently completed window, if any.
+    pub const fn last_window_mean_rpm(&self) -> Option<f32> {
+        self.last_window_mean_rpm
+    }
+
+    /// True when the last completed window was inside the hold deadband.
+    pub fn last_window_quiet(&self) -> bool {
+        self.last_window_mean_rpm
+            .is_some_and(|mean| mean.is_finite() && mean.abs() <= HOLD_SPEED_DEADBAND_RPM)
+    }
+
+    /// True after consecutive windows stayed inside the hold deadband.
+    ///
+    /// Auto-home uses this to wait until the ephemeral hold has removed
+    /// zero-command creep before capturing a permanent trim.
+    pub fn is_quiet(&self) -> bool {
+        self.quiet_windows >= 2
     }
 
     /// Drops the learned offset and any partial window.
@@ -468,6 +497,12 @@ impl EquilibriumHold {
 
     /// Clears a partial window while holding the current offset.
     pub fn pause(&mut self) {
+        self.clear_window();
+        self.last_window_mean_rpm = None;
+        self.quiet_windows = 0;
+    }
+
+    fn clear_window(&mut self) {
         self.window_since_ms = None;
         self.sum_speed_rpm = 0.0;
         self.samples = 0;
@@ -498,9 +533,19 @@ impl EquilibriumHold {
         }
         let samples = self.samples;
         let mean = self.sum_speed_rpm / samples as f32;
-        self.pause();
-        if samples < HOLD_MIN_SAMPLES || !mean.is_finite() || mean.abs() <= HOLD_SPEED_DEADBAND_RPM
-        {
+        self.clear_window();
+        let quiet = samples >= HOLD_MIN_SAMPLES
+            && mean.is_finite()
+            && mean.abs() <= HOLD_SPEED_DEADBAND_RPM;
+        if samples >= HOLD_MIN_SAMPLES && mean.is_finite() {
+            self.last_window_mean_rpm = Some(mean);
+        }
+        if quiet {
+            self.quiet_windows = self.quiet_windows.saturating_add(1);
+            return None;
+        }
+        self.quiet_windows = 0;
+        if samples < HOLD_MIN_SAMPLES || !mean.is_finite() {
             return None;
         }
         let delta = clamp(
@@ -715,51 +760,96 @@ mod tests {
         }
     }
 
+    const HOLD_STEP_MS: u32 = 10;
+    const HOLD_WINDOW_STEPS: u32 = HOLD_WINDOW_MS / HOLD_STEP_MS;
+
+    fn close_hold_window(
+        hold: &mut EquilibriumHold,
+        now_ms: &mut u32,
+        speed_rpm: f32,
+    ) -> Option<f32> {
+        let mut adjusted = None;
+        for _ in 0..=HOLD_WINDOW_STEPS {
+            *now_ms += HOLD_STEP_MS;
+            adjusted = hold.update(*now_ms, speed_rpm);
+        }
+        adjusted
+    }
+
     #[test]
     fn hold_moves_the_trim_toward_zero_speed() {
         let mut hold = EquilibriumHold::new();
-        let mut adjusted = None;
-        for step in 1..=401 {
-            adjusted = hold.update(step * 10, 6.0);
-        }
+        let mut now = 0;
+        let adjusted = close_hold_window(&mut hold, &mut now, 6.0).unwrap();
+        let expected = -HOLD_GAIN_DEG_PER_RPM_S * 6.0 * (HOLD_WINDOW_MS as f32 / 1000.0);
+        assert!((adjusted - expected).abs() < 1e-5, "{adjusted}");
+        assert!((hold.offset_deg() - expected).abs() < 1e-5);
+        assert!(!hold.last_window_quiet());
+
+        let mut fast = EquilibriumHold::new();
+        let mut now = 0;
+        let adjusted = close_hold_window(&mut fast, &mut now, 20.0).unwrap();
         // Positive forward speed lowers the effective trim so the speed loop
         // leans back; the offset is capped to one step per window.
-        assert_eq!(adjusted, Some(-HOLD_MAX_STEP_DEG));
-        assert!((hold.offset_deg() + HOLD_MAX_STEP_DEG).abs() < 1e-6);
+        assert_eq!(adjusted, -HOLD_MAX_STEP_DEG);
+        assert!((fast.offset_deg() + HOLD_MAX_STEP_DEG).abs() < 1e-6);
 
-        let mut hold = EquilibriumHold::new();
-        for step in 1..=401 {
-            hold.update(step * 10, -6.0);
-        }
-        assert!((hold.offset_deg() - HOLD_MAX_STEP_DEG).abs() < 1e-6);
+        let mut reverse = EquilibriumHold::new();
+        let mut now = 0;
+        close_hold_window(&mut reverse, &mut now, -6.0);
+        assert!((reverse.offset_deg() - expected.abs()).abs() < 1e-5);
     }
 
     #[test]
     fn hold_ignores_small_drift_and_incomplete_windows() {
         let mut hold = EquilibriumHold::new();
-        for step in 1..=399 {
-            assert_eq!(hold.update(step * 10, 25.0), None);
+        for step in 1..HOLD_WINDOW_STEPS {
+            assert_eq!(hold.update(step * HOLD_STEP_MS, 25.0), None);
         }
         assert_eq!(hold.offset_deg(), 0.0);
+        assert_eq!(hold.last_window_mean_rpm(), None);
         hold.pause();
 
         let mut hold = EquilibriumHold::new();
-        for step in 1..=400 {
+        let mut adjusted = None;
+        for step in 1..=HOLD_WINDOW_STEPS + 1 {
             let speed = if step % 2 == 0 { 1.5 } else { -1.5 };
-            assert_eq!(hold.update(step * 10, speed), None);
+            adjusted = hold.update(step * HOLD_STEP_MS, speed);
         }
+        assert_eq!(adjusted, None);
         assert_eq!(hold.offset_deg(), 0.0);
+        assert!(hold.last_window_mean_rpm().unwrap().abs() < 0.05);
+        assert!(hold.last_window_quiet());
+        assert!(!hold.is_quiet());
+        let mut now = (HOLD_WINDOW_STEPS + 1) * HOLD_STEP_MS;
+        close_hold_window(&mut hold, &mut now, 1.5);
+        assert!(hold.last_window_quiet());
+        assert!(hold.is_quiet());
+        close_hold_window(&mut hold, &mut now, 3.0);
+        assert!(!hold.last_window_quiet());
+        assert!(!hold.is_quiet());
+        close_hold_window(&mut hold, &mut now, 1.5);
+        assert!(hold.last_window_quiet());
+        assert!(!hold.is_quiet());
+        close_hold_window(&mut hold, &mut now, -1.5);
+        assert!(hold.is_quiet());
+
+        hold.pause();
+        assert_eq!(hold.last_window_mean_rpm(), None);
+        assert!(!hold.last_window_quiet());
+        assert!(!hold.is_quiet());
     }
 
     #[test]
     fn hold_clamps_at_the_limit_and_resets_to_zero() {
         let mut hold = EquilibriumHold::new();
         for step in 1..=10_000 {
-            hold.update(step * 10, 20.0);
+            hold.update(step * HOLD_STEP_MS, 20.0);
         }
         assert!((hold.offset_deg() + HOLD_TRIM_LIMIT_DEG).abs() < 1e-6);
         hold.pause();
         assert!((hold.offset_deg() + HOLD_TRIM_LIMIT_DEG).abs() < 1e-6);
+        assert_eq!(hold.last_window_mean_rpm(), None);
         hold.reset();
         assert_eq!(hold.offset_deg(), 0.0);
     }

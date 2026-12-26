@@ -36,16 +36,18 @@ is needed. The image verified on 2026-12-22 for this working point was
 `firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw`,
 sha256 `f32f51260b17f26f1555df5576ccc9fdfdbb76bb5e551e9c205436d14f41854e`,
 flashed over SWD with write and verify success. Later firmware commits
-changed the image and auto-home was reworked on 2026-12-24: the current flashed
-image built from `0cdf19d` has sha256
-`62489b5837499233612f873a9962ae68054a75da3f593956decddca2bb6c800b`, was flashed
-and verified over SWD on 2026-12-24, and is covered by the equilibrium-hold
+changed the image and auto-home was reworked on 2026-12-24. The current flashed
+image built from the 2026-12-26 forward-pull fix has sha256
+`ff069f950cb08639996893f4e7be90a242cdf272ae5e7fce91c2fd5df7fe7c01`, was flashed
+and verified over SWD on 2026-12-26, and is covered by the equilibrium-hold
 sections below. The earlier low-correction 3.0° guard described in the older
 capture history below no longer applies; the current auto-home rule is the 4 s
-window with 4.0° spread and 10 rpm mean-speed gates plus the retry budget. The
-mission service in the current tree and on the robot is version `0.1.57`
-(confirmed by `/api/state` in the 2026-12-24 recordings) with
-`limits.driveSpeedLimitRpm = 60.0` and `limits.commandTimeoutMs = 250`.
+window with 4.0° spread and 10 rpm mean-speed gates plus the retry budget, and
+it is gated on two consecutive quiet equilibrium-hold windows inside the 2 rpm
+deadband so standstill creep cannot starve the hold. The mission service in the
+current tree and on the robot is version `0.1.72` (confirmed by `/api/state` in
+the 2026-12-26 floor recording) with `limits.driveSpeedLimitRpm = 60.0` and
+`limits.commandTimeoutMs = 250`.
 
 Bench result after fixing this point: the operator reports stable driving on
 smooth linoleum/laminate. In the capture with these gains, full-stick forward
@@ -61,7 +63,7 @@ approved yet.
 |---|---|---|---|
 | Gains, limits, `arm_tilt_limit_deg = 5.0`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; an image built from `robot.toml` at `e3f39ad` has these values. |
 | Per-session home trim | Pico RAM only; auto-home applies at most once per accepted ARM after a centred-stick hold (up to three attempts per continuous hold, budget reset on stick deflection) | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (verified captures: `−0.75°`, `−0.20°`, `+0.29°`). This adapts to floor slope and stance, which a fixed trim cannot. |
-| Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 4 s speed window, 2 rpm deadband, `0.01°/rpm-s`, at most `0.2°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends or a capture changes the home trim | Paused (offset held) during commands/captures/stale feedback; not exposed in `/api/state` yet. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean. |
+| Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 1.5 s speed window, 2 rpm deadband, `0.02°/rpm-s`, at most `0.4°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends or a capture changes the home trim | Paused (offset held) during commands/captures/stale feedback; reported in MOTION offset 42 and `/api/state` telemetry. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean; the 2026-12-26 window/gain change is pending powered verification. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
 | Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.57`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250` and `server.version = 0.1.57` were confirmed from `/api/state` in the 2026-12-24 recordings. |
 | Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
@@ -640,7 +642,66 @@ current tree (sha256
 `b13cb0e4a460b295ae6ff8f054c8fdc41a642bc95aa9143a219c8d580f160568`), flashed
 over SWD with write and verify success, and reset into `IDLE` disarmed with
 baseline/trim `0.81°`, `profileSaved = true`, no active fault and no
-imu timeout. No powered run has been done for this change yet; hardware
-verification still requires a wheels-lifted 50 Hz recording comparing
-standstill pitch RMS/peak and oscillation findings against the current ±5-7°
-before a floor run.
+imu timeout. A 33.6 s floor run followed; see the next section for the
+standstill result and the remaining forward pull.
+
+
+### Zero-command forward pull and auto-home/hold coordination (2026-12-26)
+
+The first floor run after the standstill schedule (33.6 s, 1648 frames,
+48.95 Hz, mission `0.1.72`, recording `motion-1798322209638.jsonl`) confirmed
+the oscillation fix but exposed a remaining centered-stick forward pull. The
+initial zero-command hold pitch RMS fell to `0.95°` (peak `3.06°`) from `3.23°`
+(peak `7.23°`) and the old sustained ~1.2 Hz limit cycle did not return, but
+measured speed rose from 0 to `+34 rpm` over ~10 s at zero throttle with pitch
+about `-1.2°` and reference `-1.5°`. The 40 % standstill speed loop leaves the
+P-only outer loop with `0.04 deg/rpm`; against this run's floor and trim error
+that produced roughly `25 rpm` of creep per degree of effective trim error.
+
+The original equilibrium hold could not keep up with that creep: its 4 s window
+and `0.01°/rpm-s` gain moved the offset by at most `0.2°` per window, while
+auto-home started its 4 s capture after only a 1.5 s centred-and-settled wait.
+The first auto capture (`1.81-5.86 s`) averaged about `20-25 rpm` and was
+rejected by the 10 rpm mean-speed gate; the second hold ran `5.79-7.31 s`, and
+the next capture started around `7.31 s` but was aborted when the operator began
+reversing at about `9.8 s`. `holdOffsetDeg` remained `0.0°` and `holdActive`
+never lasted a complete capture-free window, so the hold and auto-home
+deadlocked each other.
+
+This tree makes the hold responsive enough to remove the creep before
+auto-home captures and couples the two: the hold window is 1.5 s, its gain is
+`0.02°/rpm-s` with at most `0.4°` per window (offset bound remains `±3°`), and
+auto-home now requires two consecutive completed hold windows inside the 2 rpm
+deadband before requesting its 4 s capture. Against the measured ~25 rpm/deg
+droop the per-window loop gain is about 0.75; the hold still pauses on any
+command, capture or stale feedback and resets on `BALANCE` exit or trim change.
+When the capture applies, the recorded raw pitch already reflects the held
+standstill, so resetting the ephemeral offset leaves the same effective trim in
+the session home trim. `EquilibriumHold` tracks the completed-window quiet
+sequence for this gate, and unit tests cover the new window, step, deadband
+sequence and pause reset. All host and firmware quality gates pass and the
+Pico release image was flashed and verified over SWD on 2026-12-26.
+
+Bench validation after the flash (two lifted-wheel 50 Hz recordings on the same
+day, then a short floor run inside the second recording):
+
+- `motion-1798324397601.jsonl` (17.5 s, 853 frames, 48.8 Hz): the hold removed
+  the zero-command creep, offset converging to `-1.27°` and zero-command mean
+  speed resting at `+5.1 rpm` with pitch RMS `1.29°` (peak `3.56°`). Auto-home
+  still rejected its capture at 16.9 s (`standstill was not quiet enough`)
+  because the operator started moving before two quiet windows completed.
+- `motion-1798324432059.jsonl` (45.1 s, 2199 frames, 48.7 Hz): the hold
+  converged to `+0.42°` with zero-command speeds near zero, auto-home captured
+  on the quiet standstill and applied `trimDeg = -0.36°` at 30.75 s, and the
+  post-capture zero-command mean speed stayed at `-0.6 rpm` (hold offset only
+  `±0.5°`, ending near zero). The operator then drove forward/reverse at up to
+  full stick and disarmed cleanly at 45.1 s; live `/api/state` showed
+  `phase = applied`, `reject = 0` and calm standstill pitch. The first floor
+  run after the earlier standstill fix is the recording analyzed above.
+
+Other findings from the same recording, not changed here: reverse throttle
+`-0.87` reached only `-11.2 rpm` against `-52 rpm` commanded on the floor slope,
+six abrupt mission setpoint steps peaked at `12.1/s`, one 605 ms web-link
+degradation recovered inside the 1.5 s grace, and the Pico fault counters showed
+`crc_failure +60` and `mainboard_link_lost +1` near 16.2 s despite
+`feedbackFresh = 100%`.
