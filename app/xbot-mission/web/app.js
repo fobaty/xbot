@@ -421,6 +421,25 @@ const ui = {
   motionRecToggle: el("motion-rec-toggle"),
   motionRecStatus: el("motion-rec-status"),
   motionRecError: el("motion-rec-error"),
+  diagChip: el("diag-chip"),
+  diagState: el("diag-state"),
+  diagRate: el("diag-rate"),
+  diagSummary: el("diag-summary"),
+  diagAge: el("diag-age"),
+  diagHz: el("diag-hz"),
+  diagSamples: el("diag-samples"),
+  diagFindings: el("diag-findings"),
+  diagWarn: el("diag-warn"),
+  diagActiveCount: el("diag-active-count"),
+  diagRefusalAge: el("diag-refusal-age"),
+  diagRefusal: el("diag-refusal"),
+  diagActiveStatus: el("diag-active-status"),
+  diagActive: el("diag-active"),
+  diagRecentStatus: el("diag-recent-status"),
+  diagRecent: el("diag-recent"),
+  diagEventsStatus: el("diag-events-status"),
+  diagEvents: el("diag-events"),
+  diagLog: el("diag-log"),
   noiseState: el("noise-state"),
   noiseSummary: el("noise-summary"),
   noiseElapsed: el("noise-elapsed"),
@@ -1625,6 +1644,7 @@ function render() {
   renderMapping(snapshot.mapping);
   renderRecording(snapshot.recording);
   renderMotionRecording(snapshot.motionRecording, snapshot.motion);
+  renderDiagnostics(snapshot.diagnostics);
   renderAlert();
   renderHome(snapshot.home, limits);
   renderImuCalibration();
@@ -4188,6 +4208,221 @@ async function toggleMotionRecording() {
   } finally {
     motionRecordingBusy = false;
     if (snapshot) renderMotionRecording(snapshot.motionRecording, snapshot.motion);
+  }
+}
+
+function diagnosticsStatus(diag) {
+  if (!diag) return { status: "off", ageMs: null, rateHz: 0 };
+  if (diag.sampleAgeMs == null) return { status: "off", ageMs: null, rateHz: 0 };
+  const ageMs = Math.max(0, diag.sampleAgeMs + snapshotDrift());
+  const staleAfter = diag.staleAfterMs ?? 500;
+  const status = ageMs <= staleAfter ? "live" : "stale";
+  return {
+    status,
+    ageMs,
+    rateHz: status === "live" ? diag.sampleRateHz || 0 : 0,
+  };
+}
+
+function formatUptimeMs(ms) {
+  return `${(Number(ms || 0) / 1000).toFixed(2)} s`;
+}
+
+function formatEvidence(evidence) {
+  if (!evidence || typeof evidence !== "object") return "";
+  const parts = [];
+  for (const [key, value] of Object.entries(evidence)) {
+    if (key === "kind" || value == null) continue;
+    const shown =
+      typeof value === "number" && Number.isFinite(value)
+        ? String(Number(value.toFixed(3)))
+        : Array.isArray(value)
+          ? value.join(", ")
+          : String(value);
+    parts.push(`${key}=${shown}`);
+  }
+  return parts.join(" · ");
+}
+
+function diagnosticFindingItem(finding) {
+  const item = document.createElement("li");
+  item.className = "diag-finding " + (finding.severity || "info");
+  const head = document.createElement("div");
+  head.className = "diag-finding-head";
+  const severity = document.createElement("span");
+  severity.className =
+    "badge " + (finding.severity === "warn" ? "warn" : finding.severity === "critical" ? "bad" : "");
+  severity.textContent = finding.severity || "info";
+  const rule = document.createElement("b");
+  rule.textContent = finding.rule || "?";
+  const window = document.createElement("span");
+  window.className = "muted small";
+  const durationMs = Math.max(0, (finding.endMs || 0) - (finding.startMs || 0));
+  window.textContent =
+    `${formatUptimeMs(finding.startMs)}–${formatUptimeMs(finding.endMs)} ` +
+    `(${(durationMs / 1000).toFixed(1)} s, ${finding.samples || 0} samples)`;
+  head.append(severity, rule, window);
+  const summary = document.createElement("p");
+  summary.className = "diag-finding-summary";
+  summary.textContent = finding.summary || "";
+  item.append(head, summary);
+  const evidence = formatEvidence(finding.evidence);
+  if (evidence) {
+    const line = document.createElement("p");
+    line.className = "muted small diag-finding-evidence";
+    line.textContent = "evidence: " + evidence;
+    item.append(line);
+  }
+  const related = Array.isArray(finding.related) ? finding.related.filter(Boolean) : [];
+  if (related.length) {
+    const line = document.createElement("p");
+    line.className = "muted small diag-finding-related";
+    line.textContent = "related: " + related.join(", ");
+    item.append(line);
+  }
+  return item;
+}
+
+function renderDiagnosticFindingList(list, findings) {
+  const fragment = document.createDocumentFragment();
+  for (const finding of findings || []) {
+    fragment.append(diagnosticFindingItem(finding));
+  }
+  list.replaceChildren(fragment);
+}
+
+function diagnosticEventItem(event) {
+  const item = document.createElement("li");
+  item.className = "log diag-event " + (event.severity || "info");
+  const at = document.createElement("span");
+  at.className = "at";
+  at.textContent = formatUptimeMs(event.atMs);
+  at.title = `uptime ${event.atMs || 0} ms · seq ${event.seq ?? "?"}`;
+  const text = document.createElement("span");
+  text.className = "text";
+  const severity = event.severity ? event.severity.toUpperCase() : "INFO";
+  text.textContent =
+    `${(event.event || "event").toUpperCase()} ${severity} ${event.rule || "?"}` +
+    ` #${event.findingId ?? "?"} · ${event.summary || ""}`;
+  item.append(at, text);
+  return item;
+}
+
+function renderDiagnostics(diag) {
+  if (!diag) {
+    ui.diagChip.textContent = "DIAG --";
+    ui.diagChip.className = "chip";
+    ui.diagChip.title = "Live diagnostics status is unavailable on this service build; redeploy xbot-mission.";
+    ui.diagState.textContent = "--";
+    ui.diagState.className = "badge";
+    ui.diagRate.textContent = "--";
+    ui.diagSummary.textContent =
+      "Live diagnostics are unavailable on this service build; redeploy xbot-mission.";
+    for (const field of [
+      ui.diagAge,
+      ui.diagHz,
+      ui.diagFindings,
+      ui.diagWarn,
+      ui.diagActiveCount,
+    ]) {
+      field.textContent = "--";
+    }
+    ui.diagSamples.textContent = "0";
+    ui.diagRefusalAge.textContent = "--";
+    ui.diagRefusal.textContent = "No diagnostic snapshot.";
+    ui.diagActiveStatus.textContent = "--";
+    ui.diagRecentStatus.textContent = "--";
+    ui.diagEventsStatus.textContent = "--";
+    ui.diagLog.textContent = "--";
+    ui.diagActive.replaceChildren();
+    ui.diagRecent.replaceChildren();
+    ui.diagEvents.replaceChildren();
+    return;
+  }
+
+  const { status, ageMs, rateHz } = diagnosticsStatus(diag);
+  const counters = diag.counters || {};
+  const active = Array.isArray(diag.active) ? diag.active : [];
+  const recent = Array.isArray(diag.recent) ? diag.recent : [];
+  const events = Array.isArray(diag.events) ? diag.events : [];
+
+  ui.diagChip.textContent =
+    status === "live" ? "DIAG LIVE" : status === "stale" ? "DIAG STALE" : "DIAG OFF";
+  ui.diagChip.className = "chip" + (status === "live" ? " ok" : status === "stale" ? " warn" : "");
+  ui.diagChip.title = ageMs == null
+    ? "No 50 Hz MOTION frame observed yet; live diagnostics are idle."
+    : `Observe-only motion diagnostics ${status}: sample age ${Math.round(ageMs)} ms, ` +
+      `rate ${rateHz.toFixed(1)} Hz${active.length ? `, ${active.length} active finding(s)` : ""}`;
+
+  ui.diagState.textContent = status === "live" ? "LIVE" : status === "stale" ? "STALE" : "OFF";
+  ui.diagState.className =
+    "badge" + (status === "live" ? " on" : status === "stale" ? " warn" : "");
+  ui.diagRate.textContent = ageMs == null
+    ? "no motion samples"
+    : `${rateHz.toFixed(1)} Hz · ${Math.round(ageMs)} ms old`;
+
+  const byRule = counters.byRule || {};
+  const ruleSummary = Object.entries(byRule)
+    .map(([rule, count]) => `${rule.replace(/^monitor\./, "")} ${count}`)
+    .join(" · ");
+  const severity = counters.bySeverity || {};
+  ui.diagSummary.textContent =
+    `${counters.samples || 0} samples · ${counters.findingsTotal || 0} findings ` +
+    `(${severity.warn || 0} warn, ${severity.info || 0} info)` +
+    (ruleSummary ? ` · ${ruleSummary}` : "") +
+    " · observe-only";
+
+  ui.diagAge.textContent =
+    ageMs == null ? "--" : `${Math.round(ageMs)} ms`;
+  ui.diagHz.textContent = ageMs == null ? "--" : `${rateHz.toFixed(1)} Hz`;
+  ui.diagSamples.textContent = String(counters.samples || 0);
+  ui.diagFindings.textContent = String(counters.findingsTotal || 0);
+  ui.diagWarn.textContent = String(severity.warn || 0);
+  ui.diagActiveCount.textContent = String(active.length);
+
+  const refusal = diag.armRefusal;
+  if (refusal) {
+    const refusalAge = Math.max(0, (refusal.ageMs || 0) + snapshotDrift());
+    ui.diagRefusalAge.textContent = `${Math.round(refusalAge / 1000)} s ago`;
+    ui.diagRefusal.textContent =
+      `${refusal.reason || "unknown reason"}` +
+      `${refusal.catalogId ? ` (${refusal.catalogId})` : ""}` +
+      ` · at ${formatUptimeMs(refusal.atMs)}`;
+    ui.diagRefusal.className = "small warn-text";
+  } else {
+    ui.diagRefusalAge.textContent = "--";
+    ui.diagRefusal.textContent = "No ARM refusal observed.";
+    ui.diagRefusal.className = "muted small";
+  }
+
+  renderDiagnosticFindingList(ui.diagActive, active);
+  ui.diagActiveStatus.textContent = active.length
+    ? `${active.length} active`
+    : "none";
+  renderDiagnosticFindingList(ui.diagRecent, recent);
+  ui.diagRecentStatus.textContent = recent.length
+    ? `${recent.length} newest of ${counters.findingsTotal || recent.length}`
+    : "none";
+
+  const eventFragment = document.createDocumentFragment();
+  for (const event of events.slice(0, 50)) {
+    eventFragment.append(diagnosticEventItem(event));
+  }
+  ui.diagEvents.replaceChildren(eventFragment);
+  ui.diagEventsStatus.textContent = events.length
+    ? `${Math.min(events.length, 50)} newest of ${events.length}`
+    : "none";
+
+  const log = diag.log || {};
+  if (log.enabled) {
+    ui.diagLog.textContent =
+      `JSONL journal ${log.path || "diagnostics.jsonl"} · ${log.written || 0} written · ` +
+      `${formatBytes(log.bytes || 0)} · ${log.dropped || 0} dropped` +
+      `${log.lastError ? ` · ${log.lastError}` : ""}`;
+    ui.diagLog.className = "muted small" + (log.lastError ? " bad-text" : log.dropped > 0 ? " warn-text" : "");
+  } else {
+    ui.diagLog.textContent = "Diagnostic JSONL journal is off in this build.";
+    ui.diagLog.className = "muted small";
   }
 }
 

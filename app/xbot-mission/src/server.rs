@@ -89,6 +89,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/motion-recording", get(motion_recording_status))
         .route("/api/motion-recording/start", post(motion_recording_start))
         .route("/api/motion-recording/stop", post(motion_recording_stop))
+        .route("/api/diagnostics", get(diagnostics_status))
         .route(
             "/api/ui/tof-overlay",
             get(tof_overlay_get).post(tof_overlay_set),
@@ -308,6 +309,30 @@ mod tests {
             response.headers().get(header::CONTENT_TYPE).unwrap(),
             "application/json"
         );
+    }
+
+    #[tokio::test]
+    async fn diagnostics_route_needs_a_session_and_returns_a_read_only_snapshot() {
+        let state = state();
+        let response = diagnostics_status(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = diagnostics_status(State(state), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["status"], "off");
+        assert_eq!(json["counters"]["samples"], 0);
+        assert!(json["active"].as_array().is_some_and(Vec::is_empty));
+        assert!(json["events"].as_array().is_some_and(Vec::is_empty));
+        assert!(json["log"]["enabled"].is_boolean());
     }
 
     #[tokio::test]
@@ -1666,6 +1691,16 @@ async fn motion_recording_status(
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
     Json(state.motion_recording()).into_response()
+}
+
+async fn diagnostics_status(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.diagnostics(Instant::now()).await).into_response()
 }
 
 async fn motion_recording_start(

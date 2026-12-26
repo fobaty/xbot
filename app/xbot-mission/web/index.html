@@ -34,6 +34,7 @@
         <span id="radio-chip" class="chip" title="Radio transmitter ↔ XR1 receiver, via CRSF" hidden>RADIO</span>
         <span id="router-chip" class="chip" title="Raspberry Pi ↔ router Wi-Fi station uplink" hidden>ROUTER</span>
         <span id="ap-chip" class="chip" title="Access point ↔ this browser" hidden>AP</span>
+        <span id="diag-chip" class="chip" title="Observe-only live diagnostics over the 50 Hz MOTION stream">DIAG --</span>
         <span id="web-chip" class="chip" title="Round-trip time between the Raspberry Pi and this browser">WEB</span>
       </div>
       <span class="pack" title="Pack voltage and current from the BQ34Z100-G1 gauge; the voltage warn and stop limits come from robot.toml">
@@ -395,6 +396,56 @@
             <p id="nav-note" class="muted small">--</p>
           </div>
         </div>
+      </section>
+
+      <section class="card diagnostics-card card-wide" data-collapse="diagnostics">
+        <div class="card-head">
+          <h2>Live diagnostics</h2>
+          <div class="diag-head">
+            <span id="diag-state" class="badge">--</span>
+            <span id="diag-rate" class="muted small">--</span>
+          </div>
+        </div>
+        <p id="diag-summary" class="muted small">Not checked yet.</p>
+        <div class="stats diag-stats">
+          <div class="stat"><span>Stream age</span><b id="diag-age">--</b></div>
+          <div class="stat"><span>Stream rate</span><b id="diag-hz">--</b></div>
+          <div class="stat"><span>Samples</span><b id="diag-samples">0</b></div>
+          <div class="stat"><span>Findings</span><b id="diag-findings">0</b></div>
+          <div class="stat"><span>Warnings</span><b id="diag-warn">0</b></div>
+          <div class="stat"><span>Active now</span><b id="diag-active-count">0</b></div>
+        </div>
+        <div class="sub-head">
+          <h3>ARM refusal</h3>
+          <span id="diag-refusal-age" class="muted small">--</span>
+        </div>
+        <p id="diag-refusal" class="muted small">No ARM refusal observed.</p>
+        <div class="sub-head">
+          <h3>Active findings</h3>
+          <span id="diag-active-status" class="muted small">--</span>
+        </div>
+        <ul id="diag-active" class="diag-findings"></ul>
+        <div class="sub-head">
+          <h3>Recent findings</h3>
+          <span id="diag-recent-status" class="muted small">--</span>
+        </div>
+        <ul id="diag-recent" class="diag-findings"></ul>
+        <div class="sub-head">
+          <h3>Diagnostic events</h3>
+          <span id="diag-events-status" class="muted small">--</span>
+        </div>
+        <ol id="diag-events" class="events diag-event-list"></ol>
+        <p id="diag-log" class="muted small">--</p>
+        <p class="muted small hint">
+          Observe-only live monitors over the 50 Hz <code>MOTION</code> stream:
+          they never arm, edit <code>robot.toml</code>, change setpoints,
+          clear faults or affect balance. Findings and events are also appended
+          to the bounded JSONL journal (<code>diagnostics.jsonl</code>, previous
+          file rotated to <code>.1</code>) next to the motion recordings. Use
+          offline <code>xbot-metrics</code> to review a recorded run and label
+          findings confirmed, expected, false positive or fixed before tuning
+          and comparing another run.
+        </p>
       </section>
 
       <section class="card log-card card-wide" data-collapse="log">

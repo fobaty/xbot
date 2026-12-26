@@ -1,23 +1,24 @@
-# Diagnostics: entity catalog and offline findings
+# Diagnostics: entity catalog, offline findings and live monitoring
 
-This document describes the first diagnostics layer in `xbot-metrics`: a
-registry of robot-facing entities and an offline monitor pass over recorded
-50 Hz motion runs. The layer is read-only. It never edits `robot.toml`,
-firmware or a recording, and it never commands the robot.
+This document describes the diagnostics layers: a registry of robot-facing
+entities, an offline monitor pass over recorded 50 Hz motion runs and an
+observe-only live pass in `xbot-mission`. The layers are read-only. They never
+edit `robot.toml`, firmware or a recording, and they never arm, clear faults,
+change setpoints or command the robot.
 
-## Three layers
+## Layers
 
 | Layer | Where | Purpose |
 |---|---|---|
 | Catalog | `app/xbot-metrics/src/catalog.rs` | Stable IDs and diagnostic contracts for states, faults, refusals, errors, frames, parameters, commands, links, actions and monitors |
-| Findings | `app/xbot-metrics/src/findings.rs` | Evidence-bearing findings computed from a recorded motion run and its events |
+| Offline findings | `app/xbot-metrics/src/findings.rs` | Evidence-bearing findings computed from a recorded motion run and its events |
+| Live monitors | `app/xbot-mission/src/diagnostics.rs` | Same rules over the 50 Hz `MOTION` stream, shown in the UI and appended to a bounded JSONL journal |
 | Reactions | catalog `reaction` field | Highest automatic reaction a future live consumer may request for that entity |
 
-Only the first two layers produce output today. The reaction field is a
-contract ceiling, not an active controller: offline findings only observe.
-Existing bounded firmware mechanisms (zero-command hold, auto-home) remain the
-only runtime adaptations, and the Pico keeps ownership of faults, arming and
-balance.
+The reaction field is a contract ceiling, not an active controller: offline
+and live monitors only observe. Existing bounded firmware mechanisms
+(zero-command hold, auto-home) remain the only runtime adaptations, and the
+Pico keeps ownership of faults, arming and balance.
 
 ## Catalog
 
@@ -140,6 +141,52 @@ The comparison is count-based: it answers whether a change added, removed or
 shifted findings, not whether an individual capture is "good". Review the
 individual findings for any rule that moves.
 
+## Live monitoring
+
+`xbot-mission` runs an observe-only engine over every decoded `MOTION` frame
+and mission event:
+
+- `/api/state` includes a `diagnostics` snapshot; `/api/diagnostics` serves the
+  same snapshot directly and requires a logged-in session.
+- The web console shows a `DIAG LIVE` / `DIAG STALE` / `DIAG OFF` chip with
+  sample age and rate, active and recent findings with evidence and related
+  catalog IDs, the last ARM refusal reason, counters and the diagnostic event
+  tail.
+- Findings are mirrored with the offline rules, thresholds, evidence fields
+  and catalog IDs: command response divergence, oscillation episodes, balance
+  hold, power sag, smoothness and grouped ARM refusals. Streaming state is
+  bounded (1-2 s window buffers, recent findings, event tail and oscillation
+  episode length); a 50 Hz frame does not accumulate unbounded history.
+- Local arm-gate refusals and Pico rejection events both normalize to the same
+  reason and `refusal.arm.*` catalog ID. Mission protocol labels such as
+  `robot is not idle (press DISARM first)` map to the firmware label
+  (`state is not idle`) so live and offline findings group identically.
+- Diagnostic records (`kind: "finding"`, `event: "started"` or `"resolved"`)
+  are JSONL objects with `v: 1`, sequence number, uptime, rule, severity,
+  window, summary, related IDs and evidence. They are written by a background
+  thread through a bounded queue next to the motion recordings at
+  `<motion_recording.directory>/diagnostics.jsonl`; the queue drops instead of
+  stalling the link, and the file rotates to `diagnostics.jsonl.1` at 2 MiB.
+
+Live and offline parity is covered by `cargo test -p xbot-mission`: crafted
+frame and event runs must produce the same findings as `xbot-metrics`, and all
+rule and refusal IDs are checked against the catalog.
+
+## Review and triage workflow
+
+1. Record a run with the Settings → Motion recording card (or watch the live
+   panel during the same scenario).
+2. Pull the recording with `deploy/mission/pull-runs.sh` and inspect it with
+   `xbot-metrics --format findings` or `--findings-dir`.
+3. Label each finding in the review notes as `confirmed`, `expected`,
+   `false_positive` or `fixed`. Expected safety refusals (for example a tilt or
+   not-idle ARM refusal) should stay `expected`, not be tuned away.
+4. For `confirmed` findings, change one gain, limit or command source at a
+   time, then record another run and compare before/after with
+   `xbot-metrics --compare`.
+5. Keep `false_positive` findings visible as threshold-calibration evidence;
+   do not add live reactions until a rule is stable across real scenarios.
+
 ## Reaction ceiling ladder
 
 | Reaction | Meaning |
@@ -159,9 +206,11 @@ limit.
 ## Next steps
 
 1. Record 3-5 real baseline captures (straight cruise, full stick, sway at
-   standstill, expected tilt refusal) with `pull-runs.sh` and label false
-   positives before choosing live thresholds.
-2. Carry the catalog IDs into live mission events and the web dashboard.
-3. Add live monitors that only observe or advise.
+   standstill, expected tilt refusal) with `pull-runs.sh` and the live panel;
+   label false positives before calibrating thresholds.
+2. Review the live JSONL journal alongside pulled recordings and keep the
+   live/offline parity tests green whenever a rule changes.
+3. Add live reactions that only observe or advise where useful; keep the
+   default observe-only behavior.
 4. Enable bounded adaptation or protective reactions one at a time, each with
    evidence, rollback and a recorded before/after run.

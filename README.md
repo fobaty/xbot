@@ -234,7 +234,7 @@ xbot/
     ├── voice.md            # audio boundary, capture and noise log, wake and skills plan
     ├── navigation.md       # pose, odometry, mapping, records
     ├── motion.md           # condition-aware motion design, hold and adaptive profiles plan
-    ├── diagnostics.md      # entity catalog, offline findings and reaction ladder
+    ├── diagnostics.md      # entity catalog, offline/live findings and reaction ladder
     ├── protocol.md
     ├── safety.md
     ├── architecture.md
@@ -285,7 +285,7 @@ Firmware targets add their own cross-build checks, documented with each target.
 | [`docs/voice.md`](docs/voice.md) | Audio boundary, capture and noise log, wake and skills plan |
 | [`docs/navigation.md`](docs/navigation.md) | Pose, odometry, scan-matching, mapping, planning, calibration and recording conventions |
 | [`docs/motion.md`](docs/motion.md) | Condition-aware motion design, zero-command hold, surface profiles and adaptive driving plan |
-| [`docs/diagnostics.md`](docs/diagnostics.md) | Entity catalog, offline diagnostic findings and the reaction ceiling ladder |
+| [`docs/diagnostics.md`](docs/diagnostics.md) | Entity catalog, offline/live diagnostic findings and the reaction ceiling ladder |
 | [`docs/safety.md`](docs/safety.md) | State machine, watchdog chain, fault taxonomy |
 | [`docs/architecture.md`](docs/architecture.md) | Components, crate split, build order |
 | [`docs/apps.md`](docs/apps.md) | Mission tasks, triggers, runs, app catalog and automation API |

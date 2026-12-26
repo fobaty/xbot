@@ -32,6 +32,7 @@ use crate::config::{
     MotionRecordingConfig, NavigationConfig, RecordingConfig, SwdConfig,
 };
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps, MappingDriveSmoother};
+use crate::diagnostics::{Diagnostics, DiagnosticsInfo};
 use crate::gauge;
 use crate::motion_record::{LidarRef, MotionLog, MotionRunInfo, MotionStartError};
 use crate::odometry::{OdomStatus, OdometryInfo};
@@ -144,6 +145,19 @@ impl ControlError {
             Self::BenchOutOfRange => "bench demand must be within -1..=1",
             Self::BenchInvalidGains => "bench gains must be finite and within 0..=1",
         }
+    }
+}
+
+/// Refusal text used in the event log and live diagnostics. Arm-gate reasons
+/// reuse the Pico rejection labels so both REST errors and Pico rejections link
+/// to the same `refusal.arm.*` catalog entry.
+fn arm_refusal_reason(error: ControlError) -> &'static str {
+    match error {
+        ControlError::NotIdle => "robot is not idle (press DISARM first)",
+        ControlError::Sleeping => "sleep mode is active",
+        ControlError::TelemetryStale => "robot telemetry is stale",
+        ControlError::LinkDown => "mission link is not open",
+        other => other.message(),
     }
 }
 
@@ -603,6 +617,7 @@ struct Inner {
     logger: Recorder,
     runs: RunLog,
     motion_log: MotionLog,
+    diagnostics: Diagnostics,
     mapping_log: MappingRecorder,
     telemetry_every: u32,
     telemetry_frames: u64,
@@ -693,6 +708,7 @@ impl Inner {
             logger,
             runs,
             motion_log,
+            diagnostics: Diagnostics::in_memory(),
             mapping_log,
             telemetry_frames: 0,
             journal_last_at: None,
@@ -711,15 +727,13 @@ impl Inner {
 
     fn record_event(&mut self, now: Instant, level: &'static str, text: impl Into<String>) {
         let text = text.into();
+        let uptime_ms = self.uptime_ms(now);
         let mode = self.mode(now);
-        self.logger
-            .record_event(self.uptime_ms(now), level, &text, mode);
-        self.runs.send(Record::event(
-            self.uptime_ms(now),
-            format!("{level}: {text}"),
-        ));
-        self.motion_log
-            .record_event(self.uptime_ms(now), level, &text);
+        self.logger.record_event(uptime_ms, level, &text, mode);
+        self.runs
+            .send(Record::event(uptime_ms, format!("{level}: {text}")));
+        self.motion_log.record_event(uptime_ms, level, &text);
+        self.diagnostics.observe_event(uptime_ms, level, &text);
         if self.events.len() == EVENT_CAPACITY {
             let _ = self.events.pop_front();
         }
@@ -927,6 +941,18 @@ impl Inner {
     }
 
     fn arm(&mut self, now: Instant) -> Result<(), ControlError> {
+        let result = self.try_arm(now);
+        if let Err(error) = result {
+            self.record_event(
+                now,
+                "warn",
+                format!("ARM refused: {}", arm_refusal_reason(error)),
+            );
+        }
+        result
+    }
+
+    fn try_arm(&mut self, now: Instant) -> Result<(), ControlError> {
         if !self.link.open {
             return Err(ControlError::LinkDown);
         }
@@ -1745,9 +1771,10 @@ impl Inner {
     fn update_motion(&mut self, now: Instant, motion: Motion) {
         self.motion = Some(motion);
         self.motion_at = Some(now);
+        let uptime_ms = self.uptime_ms(now);
         let lidar = self.lidar_ref(now);
-        self.motion_log
-            .record_motion(self.uptime_ms(now), motion, lidar);
+        self.diagnostics.observe_motion(uptime_ms, now, motion);
+        self.motion_log.record_motion(uptime_ms, motion, lidar);
     }
 
     fn lidar_ref(&self, now: Instant) -> Option<LidarRef> {
@@ -2088,6 +2115,7 @@ impl Inner {
             },
             recording: self.runs.info(),
             motion_recording: self.motion_log.info(),
+            diagnostics: self.diagnostics.info(now, self.uptime_ms(now)),
             home,
             sleep: SleepInfo {
                 requested: self.sleep_requested_at.is_some(),
@@ -2290,6 +2318,7 @@ impl MissionState {
         );
         let lidar = LidarStatus::new(lidar.device, lidar.enabled);
         let runs = RunLog::start(&recording);
+        let diagnostics = Diagnostics::new(&motion_recording.directory);
         let motion_log = MotionLog::new(motion_recording);
         let mapping_control = MappingControl::new(&mapping);
         let mapping_log = mapping_control.recorder();
@@ -2309,19 +2338,21 @@ impl MissionState {
         let gauge = gauge::Monitor::new(gauge);
         let rpi = Arc::new(crate::rpi::Monitor::new());
         let started = Instant::now();
+        let mut inner = Inner::new(
+            device,
+            lidar,
+            &navigation,
+            &mapping,
+            started,
+            logger.clone(),
+            runs.clone(),
+            motion_log.clone(),
+            mapping_log.clone(),
+            camera.clone(),
+        );
+        inner.diagnostics = diagnostics;
         Arc::new(Self {
-            inner: RwLock::new(Inner::new(
-                device,
-                lidar,
-                &navigation,
-                &mapping,
-                started,
-                logger.clone(),
-                runs.clone(),
-                motion_log.clone(),
-                mapping_log.clone(),
-                camera.clone(),
-            )),
+            inner: RwLock::new(inner),
             started,
             sessions: Mutex::new(HashMap::new()),
             nav_view: RwLock::new(None),
@@ -2377,6 +2408,12 @@ impl MissionState {
 
     pub async fn snapshot(&self, now: Instant) -> Snapshot {
         self.inner.read().await.snapshot(now, &self.name)
+    }
+
+    /// Read-only live diagnostics snapshot for `/api/diagnostics`.
+    pub async fn diagnostics(&self, now: Instant) -> DiagnosticsInfo {
+        let inner = self.inner.read().await;
+        inner.diagnostics.info(now, inner.uptime_ms(now))
     }
 
     /// Reason the Pi must stay powered, or `None` when poweroff is safe.
@@ -3095,6 +3132,7 @@ pub struct Snapshot {
     pub mapping: MappingInfo,
     pub recording: RunInfo,
     pub motion_recording: MotionRunInfo,
+    pub diagnostics: DiagnosticsInfo,
     pub motion: Option<MotionInfo>,
     pub home: Option<HomeInfo>,
     /// Sleep mode: the page's intent and the Pico's confirmed state.
@@ -4347,6 +4385,36 @@ mod tests {
         assert_eq!(snapshot.tuning.wheel_speed_limit_rpm, WHEEL_SPEED_LIMIT_RPM);
         assert_eq!(snapshot.tuning.pitch_trim_deg, PITCH_TRIM_DEG);
         assert_eq!(snapshot.tuning.tof_gate_enabled, TOF_ENABLED);
+    }
+
+    #[test]
+    fn snapshot_carries_live_diagnostics_and_arm_refusal_events() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.update_motion(now, motion_frame());
+        let snapshot = inner.snapshot(now + Duration::from_millis(25), "XBOT");
+        assert_eq!(snapshot.diagnostics.status, "live");
+        assert_eq!(snapshot.diagnostics.sample_age_ms, Some(25));
+        assert_eq!(snapshot.diagnostics.counters.samples, 1);
+        assert_eq!(snapshot.diagnostics.sample_rate_hz, 0.0);
+
+        inner.record_event(
+            now + Duration::from_millis(30),
+            "warn",
+            "ARM refused: tilt limit exceeded",
+        );
+        let snapshot = inner.snapshot(now + Duration::from_millis(40), "XBOT");
+        let refusal = snapshot.diagnostics.arm_refusal.expect("last refusal");
+        assert_eq!(
+            refusal.catalog_id.as_deref(),
+            Some("refusal.arm.tilt_limit")
+        );
+        assert_eq!(refusal.age_ms, 10);
+        assert!(snapshot
+            .diagnostics
+            .active
+            .iter()
+            .any(|finding| finding.rule == crate::diagnostics::RULE_ARM_REFUSAL));
     }
 
     #[test]

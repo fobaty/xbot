@@ -8,6 +8,7 @@ mod audio;
 mod camera;
 mod config;
 mod control;
+mod diagnostics;
 mod gauge;
 mod lidar;
 mod link;

@@ -674,7 +674,16 @@ fn refusal_reason(text: &str, catalog: &catalog::Catalog) -> (String, Option<Str
             return (entry.summary.clone(), Some(entry.id.clone()));
         }
     }
-    let extracted = if let Some(index) = lower.find("rejected:") {
+    // Mission telemetry carries the protocol label for NotArmed, which differs
+    // from the firmware label used as the catalog summary.
+    if lower.contains("robot is not idle") {
+        if let Some(entry) = catalog.get("refusal.arm.not_armed") {
+            return (entry.summary.clone(), Some(entry.id.clone()));
+        }
+    }
+    let extracted = if let Some(index) = lower.find("refused:") {
+        text[index + "refused:".len()..].trim()
+    } else if let Some(index) = lower.find("rejected:") {
         text[index + "rejected:".len()..].trim()
     } else if let Some(index) = lower.find("reject:") {
         text[index + "reject:".len()..].trim()
@@ -689,7 +698,9 @@ fn arm_refusal_findings(run: &MotionRun) -> Vec<Finding> {
     let mut grouped: BTreeMap<String, (u64, u64, u64, Option<String>)> = BTreeMap::new();
     for event in &run.events {
         let lower = event.text.to_ascii_lowercase();
-        if !lower.contains("reject") {
+        let arm_event =
+            lower.contains("arm") && (lower.contains("reject") || lower.contains("refused"));
+        if !arm_event {
             continue;
         }
         let (reason, related) = refusal_reason(&event.text, &catalog);
@@ -1074,6 +1085,49 @@ mod tests {
             Evidence::ArmRefusal { reason, count, .. } => {
                 assert_eq!(reason, "tilt limit exceeded");
                 assert_eq!(*count, 2);
+            }
+            other => panic!("unexpected evidence {other:?}"),
+        }
+    }
+
+    #[test]
+    fn mission_arm_refused_events_normalize_protocol_labels_and_ignore_link_errors() {
+        let frames = (0..5)
+            .map(|seq| {
+                frame(seq, |m| {
+                    m.state = State::Idle.tag();
+                })
+            })
+            .collect();
+        let events = vec![
+            Event {
+                uptime_ms: 100,
+                unix_ms: 1_100,
+                level: "warn".to_owned(),
+                text: "ARM refused: robot is not idle (press DISARM first)".to_owned(),
+            },
+            Event {
+                uptime_ms: 200,
+                unix_ms: 1_200,
+                level: "error".to_owned(),
+                text: "DETAIL frame rejected: reflash the Pico with this build".to_owned(),
+            },
+        ];
+        let set = analyze_findings(&run(frames, events));
+        let refusals: Vec<&Finding> = set
+            .findings
+            .iter()
+            .filter(|finding| finding.rule == "monitor.arm_refusal")
+            .collect();
+        assert_eq!(refusals.len(), 1, "{:?}", refusals);
+        assert_eq!(
+            refusals[0].related,
+            vec!["refusal.arm.not_armed".to_owned()]
+        );
+        match &refusals[0].evidence {
+            Evidence::ArmRefusal { reason, count, .. } => {
+                assert_eq!(reason, "state is not idle");
+                assert_eq!(*count, 1);
             }
             other => panic!("unexpected evidence {other:?}"),
         }
