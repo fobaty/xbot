@@ -95,7 +95,9 @@ fn run() -> Result<(), String> {
     let Some(replay) = replay else {
         return Err("the recording is empty".to_owned());
     };
-    let (map, stats) = replay.finish();
+    let (map, stats) = replay
+        .finish()
+        .map_err(|error| format!("{}: {error}", options.run.display()))?;
     if stats.scans == 0 {
         return Err("the recording contains no complete scans".to_owned());
     }

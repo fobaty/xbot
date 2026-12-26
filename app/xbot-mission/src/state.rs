@@ -2712,6 +2712,27 @@ impl MissionState {
         inner.odometry.calibrated().then(|| inner.odometry.pose())
     }
 
+    /// Calibrated odometry pose placed at a scan timestamp. A scan that
+    /// arrived after the newest DETAIL frame is extrapolated across the short
+    /// gap; an older one is interpolated between the bracketing samples.
+    pub async fn localization_prior_at(&self, stamp_ms: u64) -> Option<Pose> {
+        let inner = self.inner.read().await;
+        if !inner.odometry.calibrated() {
+            return None;
+        }
+        inner.odometry.pose_at(stamp_ms)
+    }
+
+    /// Gyro yaw rate at a timestamp derived from the odometry sample history,
+    /// used to deskew a scan about its midpoint.
+    pub async fn gyro_yaw_rate_at(&self, stamp_ms: u64) -> Option<f64> {
+        let inner = self.inner.read().await;
+        if !inner.odometry.calibrated() {
+            return None;
+        }
+        inner.odometry.yaw_rate_at(stamp_ms)
+    }
+
     /// Fresh gyro yaw rate for per-scan deskew, in radians per second CCW.
     /// `None` when DETAIL is missing or stale: an old rate would keep bending
     /// new scans after the robot had already stopped.

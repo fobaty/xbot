@@ -177,6 +177,73 @@ impl Odometry {
     }
 }
 
+/// One wheel+gyro sample with the pose integrated up to its timestamp.
+///
+/// Odometry samples and LiDAR revolutions arrive on independent schedules, so
+/// a scan timestamp falls between two samples rather than on one. Keeping the
+/// sample list lets the mapper place each revolution at its own stamp instead
+/// of at the stamp of the most recent odometry frame.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OdometrySample {
+    pub stamp_ms: u64,
+    pub left_ticks: i32,
+    pub right_ticks: i32,
+    /// Gyro yaw rate reported by this sample, radians per second CCW.
+    pub yaw_rate_rad_s: f64,
+    /// Pose integrated up to `stamp_ms`.
+    pub pose: Pose,
+}
+
+/// Pose at `stamp_ms` along the step from `first` to `second`.
+///
+/// The whole-step pose in `second` already integrates wheel distance and yaw;
+/// scaling both by the elapsed fraction keeps the model continuous at both
+/// sample boundaries: fraction 0 is `first.pose`, fraction 1 is `second.pose`.
+/// Fractions outside (0, 1) extrapolate at the step's constant velocity and
+/// callers bound how far they extend.
+pub fn pose_between(
+    geometry: &WheelGeometry,
+    first: &OdometrySample,
+    second: &OdometrySample,
+    stamp_ms: u64,
+) -> Option<Pose> {
+    let span_ms = second.stamp_ms.checked_sub(first.stamp_ms)?;
+    if span_ms == 0 {
+        return None;
+    }
+    let frac = (stamp_ms as f64 - first.stamp_ms as f64) / span_ms as f64;
+    if !frac.is_finite() {
+        return None;
+    }
+    let left = i64::from(second.left_ticks.wrapping_sub(first.left_ticks)) as f64;
+    let right = i64::from(second.right_ticks.wrapping_sub(first.right_ticks)) as f64;
+    let distance = (left + right) / 2.0 * geometry.meters_per_tick() * frac;
+    let yaw_step = wrap(second.pose.yaw_rad - first.pose.yaw_rad);
+    let yaw_delta = yaw_step * frac;
+    let heading = first.pose.yaw_rad + yaw_delta / 2.0;
+    let pose = Pose {
+        x_m: first.pose.x_m + distance * heading.cos(),
+        y_m: first.pose.y_m + distance * heading.sin(),
+        yaw_rad: wrap(first.pose.yaw_rad + yaw_delta),
+    };
+    pose.is_finite().then_some(pose)
+}
+
+/// Gyro yaw rate at `stamp_ms`, linearly interpolated between two samples and
+/// clamped outside their timestamps.
+pub fn yaw_rate_between(
+    first: &OdometrySample,
+    second: &OdometrySample,
+    stamp_ms: u64,
+) -> Option<f64> {
+    let span_ms = second.stamp_ms.checked_sub(first.stamp_ms)?;
+    if span_ms == 0 || !first.yaw_rate_rad_s.is_finite() || !second.yaw_rate_rad_s.is_finite() {
+        return None;
+    }
+    let frac = ((stamp_ms as f64 - first.stamp_ms as f64) / span_ms as f64).clamp(0.0, 1.0);
+    Some(first.yaw_rate_rad_s + (second.yaw_rate_rad_s - first.yaw_rate_rad_s) * frac)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -313,5 +380,73 @@ mod tests {
             WheelGeometry::new(0.0825, 0.4, 0),
             Err(GeometryError::Ticks)
         );
+    }
+
+    fn sample_pair() -> (OdometrySample, OdometrySample) {
+        let geometry = geometry();
+        let first = OdometrySample {
+            stamp_ms: 0,
+            left_ticks: 0,
+            right_ticks: 0,
+            yaw_rate_rad_s: 0.0,
+            pose: Pose::ZERO,
+        };
+        let mut odometry = Odometry::new(geometry);
+        let ticks = (1.0 / geometry.meters_per_tick()).round() as i64;
+        let second_pose = odometry.drive_with_yaw(ticks, ticks, 0.2);
+        let second = OdometrySample {
+            stamp_ms: 100,
+            left_ticks: ticks as i32,
+            right_ticks: ticks as i32,
+            yaw_rate_rad_s: 2.0,
+            pose: second_pose,
+        };
+        (first, second)
+    }
+
+    #[test]
+    fn a_fractional_step_sits_between_the_two_samples() {
+        let geometry = geometry();
+        let (first, second) = sample_pair();
+        let distance = f64::from(second.left_ticks - first.left_ticks) * geometry.meters_per_tick();
+        let mid = pose_between(&geometry, &first, &second, 50).expect("mid pose");
+        let expected = Pose {
+            x_m: 0.5 * distance * 0.05_f64.cos(),
+            y_m: 0.5 * distance * 0.05_f64.sin(),
+            yaw_rad: 0.1,
+        };
+        assert!((mid.x_m - expected.x_m).abs() < 1e-12);
+        assert!((mid.y_m - expected.y_m).abs() < 1e-12);
+        assert!((mid.yaw_rad - expected.yaw_rad).abs() < 1e-12);
+        let end = pose_between(&geometry, &first, &second, 100).expect("end pose");
+        assert!((end.x_m - second.pose.x_m).abs() < 1e-12);
+        assert!((end.y_m - second.pose.y_m).abs() < 1e-12);
+        assert!((end.yaw_rad - second.pose.yaw_rad).abs() < 1e-12);
+        assert_eq!(
+            pose_between(&geometry, &first, &second, 100),
+            Some(second.pose)
+        );
+    }
+
+    #[test]
+    fn a_fraction_retained_past_the_second_sample_extrapolates() {
+        let geometry = geometry();
+        let (first, second) = sample_pair();
+        let distance = f64::from(second.left_ticks - first.left_ticks) * geometry.meters_per_tick();
+        let beyond = pose_between(&geometry, &first, &second, 150).expect("extrapolated");
+        assert!((beyond.x_m - 1.5 * distance * 0.15_f64.cos()).abs() < 1e-12);
+        assert!((beyond.y_m - 1.5 * distance * 0.15_f64.sin()).abs() < 1e-12);
+        assert!((beyond.yaw_rad - 0.3).abs() < 1e-12);
+        assert!(pose_between(&geometry, &first, &first, 50).is_none());
+    }
+
+    #[test]
+    fn gyro_rate_interpolates_and_clamps_between_samples() {
+        let (first, second) = sample_pair();
+        assert_eq!(yaw_rate_between(&first, &second, 0), Some(0.0));
+        assert_eq!(yaw_rate_between(&first, &second, 100), Some(2.0));
+        assert!((yaw_rate_between(&first, &second, 25).unwrap() - 0.5).abs() < 1e-12);
+        assert_eq!(yaw_rate_between(&first, &second, 500), Some(2.0));
+        assert_eq!(yaw_rate_between(&first, &first, 50), None);
     }
 }

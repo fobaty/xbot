@@ -369,7 +369,7 @@ impl LiveMapper {
         // one noisy return cannot paint a thick trail around every wall.
         let map = OccupancyMap::new(spec, MapConfig::default())
             .map_err(|error| format!("map: {error}"))?;
-        let tracker = matches!(config.mode, MappingMode::Handheld | MappingMode::Wheel)
+        let tracker = (config.mode == MappingMode::Handheld)
             .then(|| HandheldTracker::new(Pose::ZERO, bins, spec.resolution_m()));
         Ok(Self {
             mode: config.mode,
@@ -413,17 +413,9 @@ impl LiveMapper {
                 Ok(true)
             }
             MappingMode::Wheel => {
-                let prior = match odometry {
+                let pose = match odometry {
                     Some(pose) if pose.is_finite() => self.odom_base.relative_to(pose),
                     _ => self.pose,
-                };
-                let tracker = self.tracker.as_mut().expect("wheel mapper has a tracker");
-                let pose = tracker
-                    .update_with_prior(points, prior)
-                    .map_err(|error| format!("keyframe: {error}"))?;
-                let Some(pose) = pose else {
-                    self.skipped_scans += 1;
-                    return Ok(false);
                 };
                 self.pose = pose;
                 self.integrate(pose, points)?;
@@ -700,7 +692,7 @@ impl ActiveMapping {
 
 fn replay_mode(mode: MappingMode) -> ReplayMode {
     match mode {
-        MappingMode::Wheel => ReplayMode::WheelMatched,
+        MappingMode::Wheel => ReplayMode::Wheel,
         MappingMode::Handheld => ReplayMode::Handheld,
         MappingMode::Stationary => ReplayMode::Stationary,
     }
@@ -762,7 +754,9 @@ fn save_mapping_file(
     let Some(replay) = replay else {
         return Err("the recording is empty".to_owned());
     };
-    let (mut map, stats) = replay.finish();
+    let (mut map, stats) = replay
+        .finish()
+        .map_err(|error| format!("{}: {error}", session_path.display()))?;
     if stats.scans == 0 {
         return Err("the recording contains no complete scans".to_owned());
     }
@@ -985,12 +979,17 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
     let points = if current.mapper.mode == MappingMode::Wheel {
         // Wheel mapping replays with deskew enabled; the live preview applies
         // the same correction and recorded tilt so the operator sees the pose
-        // the saved map will use. Bench modes have no wheel prior and stay
-        // undeskewed in replay, but still share the tilt projection.
-        let yaw_rate = state
-            .gyro_yaw_rate_rad_s(Instant::now())
-            .await
-            .unwrap_or(0.0);
+        // the saved map will use. The deskew rate is taken at the revolution
+        // midpoint, matching the replay's interpolation between samples.
+        let period_ms = (period_s * 1000.0).round() as u64;
+        let midpoint_ms = scan.stamp_ms.saturating_sub(period_ms / 2);
+        let yaw_rate = match state.gyro_yaw_rate_at(midpoint_ms).await {
+            Some(rate) => rate,
+            None => state
+                .gyro_yaw_rate_rad_s(Instant::now())
+                .await
+                .unwrap_or(0.0),
+        };
         project_scan(
             &scan.ranges_mm,
             yaw_rate,
@@ -1013,7 +1012,7 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
         )
         .points
     };
-    let odometry = state.localization_prior().await;
+    let odometry = state.localization_prior_at(scan.stamp_ms).await;
     let label = match current
         .mapper
         .push_with_prior(&points, scan.stamp_ms, odometry)
@@ -1500,7 +1499,7 @@ mod tests {
     }
 
     #[test]
-    fn wheel_mode_uses_odometry_as_the_matching_prior() {
+    fn wheel_mode_places_scans_at_the_odometry_pose() {
         let mut mapper =
             LiveMapper::new(&mapping_config(MappingMode::Wheel), BINS).expect("mapper");
         let base = Pose {

@@ -8,10 +8,13 @@
 //! bench numbers exist the service reports an uncalibrated pose: raw wheel
 //! positions still reach a recording, but no metric pose is invented.
 
+use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
-use xbot_nav_core::{Odometry, Pose, WheelGeometry};
+use xbot_nav_core::{
+    pose_between, yaw_rate_between, Odometry, OdometrySample, Pose, WheelGeometry,
+};
 
 use crate::protocol::Detail;
 use crate::state::{WHEELBASE_M, WHEEL_RADIUS_M, WHEEL_TICKS_PER_REV};
@@ -28,6 +31,14 @@ const MAX_STEP: Duration = Duration::from_millis(500);
 /// The furthest one step may claim. No wheel covers a metre between two DETAIL
 /// frames; a larger delta is a counter reset or a reboot.
 const MAX_STEP_M: f64 = 1.0;
+
+/// Recent samples kept so a scan timestamp can be placed between them.
+const SAMPLE_HISTORY: usize = 32;
+
+/// How far past the newest sample a scan may be extrapolated. A DETAIL frame
+/// older than this is a lost link, so holding the last pose is safer than
+/// guessing motion from a stale velocity.
+const MAX_EXTRAPOLATION_MS: u64 = 250;
 
 /// Odometry state as the snapshot publishes it.
 #[derive(Clone, Debug, Serialize)]
@@ -52,6 +63,7 @@ pub struct OdometryInfo {
 pub struct OdomStatus {
     odometry: Option<Odometry>,
     last: Option<(Instant, i32, i32)>,
+    samples: VecDeque<OdometrySample>,
     stamp_ms: Option<u64>,
     steps: u64,
     rejected: u64,
@@ -102,13 +114,78 @@ impl OdomStatus {
         }
     }
 
+    /// Calibrated pose at `stamp_ms`, using the recent sample history.
+    ///
+    /// A scan can arrive after the newest DETAIL frame; the last two samples
+    /// then extrapolate across the short gap at their constant velocity. Past
+    /// [`MAX_EXTRAPOLATION_MS`] the newest pose is held instead.
+    pub fn pose_at(&self, stamp_ms: u64) -> Option<Pose> {
+        let geometry = self.odometry.as_ref()?.geometry();
+        let samples = &self.samples;
+        let first = samples.front()?;
+        if samples.len() == 1 || stamp_ms <= first.stamp_ms {
+            return Some(first.pose);
+        }
+        for (a, b) in samples.iter().zip(samples.iter().skip(1)) {
+            if stamp_ms <= b.stamp_ms {
+                return pose_between(&geometry, a, b, stamp_ms).or(Some(b.pose));
+            }
+        }
+        let last = samples.back().expect("nonempty");
+        let previous = samples
+            .iter()
+            .rev()
+            .nth(1)
+            .expect("history has at least two samples");
+        if stamp_ms.saturating_sub(last.stamp_ms) > MAX_EXTRAPOLATION_MS {
+            return Some(last.pose);
+        }
+        pose_between(&geometry, previous, last, stamp_ms).or(Some(last.pose))
+    }
+
+    /// Gyro yaw rate at `stamp_ms`, interpolated between recent samples and
+    /// clamped outside their timestamps.
+    pub fn yaw_rate_at(&self, stamp_ms: u64) -> Option<f64> {
+        let samples = &self.samples;
+        let first = samples.front()?;
+        if samples.len() == 1 || stamp_ms <= first.stamp_ms {
+            return Some(first.yaw_rate_rad_s);
+        }
+        for (a, b) in samples.iter().zip(samples.iter().skip(1)) {
+            if stamp_ms <= b.stamp_ms {
+                return yaw_rate_between(a, b, stamp_ms).or(Some(b.yaw_rate_rad_s));
+            }
+        }
+        Some(samples.back().expect("nonempty").yaw_rate_rad_s)
+    }
+
+    fn push_sample(&mut self, stamp_ms: u64, detail: &Detail, pose: Pose) {
+        let yaw_rate = if detail.gyro_z_deg_s.is_finite() {
+            f64::from(detail.gyro_z_deg_s).to_radians()
+        } else {
+            self.samples
+                .back()
+                .map_or(0.0, |sample| sample.yaw_rate_rad_s)
+        };
+        self.samples.push_back(OdometrySample {
+            stamp_ms,
+            left_ticks: detail.pos_l,
+            right_ticks: detail.pos_r,
+            yaw_rate_rad_s: yaw_rate,
+            pose,
+        });
+        if self.samples.len() > SAMPLE_HISTORY {
+            self.samples.pop_front();
+        }
+    }
+
     /// Feeds one DETAIL frame. Wheel positions are absolute, so a skipped stale
     /// frame loses no distance: the next fresh frame's delta covers the whole
     /// interval. Only the gyro angle of the skipped interval is dropped.
     pub fn observe(&mut self, now: Instant, detail: &Detail, stamp_ms: u64) {
-        let Some(odometry) = self.odometry.as_mut() else {
+        if self.odometry.is_none() {
             return;
-        };
+        }
         if detail
             .mainboard_age_ms
             .is_some_and(|age| age > STALE_INPUT_MS)
@@ -119,35 +196,51 @@ impl OdomStatus {
         }
 
         let current = (detail.pos_l, detail.pos_r);
+        let hold_pose = self.pose();
         let Some((at, left, right)) = self.last else {
             // First sample only sets the baseline; no motion is claimed for the
             // interval that ended before the service started.
             self.last = Some((now, current.0, current.1));
+            self.push_sample(stamp_ms, detail, hold_pose);
             return;
         };
 
         let dt = now.saturating_duration_since(at);
-        if dt.is_zero() || dt > MAX_STEP {
-            self.last = Some((now, current.0, current.1));
-            self.rejected += 1;
-            return;
+        let mut rejected = dt.is_zero() || dt > MAX_STEP;
+        let mut left_ticks = 0i64;
+        let mut right_ticks = 0i64;
+        if !rejected {
+            left_ticks = i64::from(current.0.wrapping_sub(left));
+            right_ticks = i64::from(current.1.wrapping_sub(right));
+            let travel = left_ticks.unsigned_abs().max(right_ticks.unsigned_abs()) as f64
+                * self
+                    .odometry
+                    .as_ref()
+                    .expect("checked calibrated")
+                    .geometry()
+                    .meters_per_tick();
+            rejected = travel > MAX_STEP_M;
         }
-
-        let left_ticks = i64::from(current.0.wrapping_sub(left));
-        let right_ticks = i64::from(current.1.wrapping_sub(right));
-        let travel = left_ticks.unsigned_abs().max(right_ticks.unsigned_abs()) as f64
-            * odometry.geometry().meters_per_tick();
-        if travel > MAX_STEP_M {
+        if rejected {
             self.last = Some((now, current.0, current.1));
             self.rejected += 1;
+            // An impossible step is a re-baseline: older samples describe a
+            // different counter or link session and must not be interpolated
+            // across the jump.
+            self.samples.clear();
+            self.push_sample(stamp_ms, detail, hold_pose);
             return;
         }
 
         let yaw_delta = f64::from(detail.gyro_z_deg_s).to_radians() * dt.as_secs_f64();
-        odometry.drive_with_yaw(left_ticks, right_ticks, yaw_delta);
+        let pose = {
+            let odometry = self.odometry.as_mut().expect("checked calibrated");
+            odometry.drive_with_yaw(left_ticks, right_ticks, yaw_delta)
+        };
         self.last = Some((now, current.0, current.1));
         self.stamp_ms = Some(stamp_ms);
         self.steps += 1;
+        self.push_sample(stamp_ms, detail, pose);
     }
 }
 
@@ -308,5 +401,58 @@ mod tests {
         assert_eq!(info.steps, 0);
         assert_eq!(info.x_m, 0.0);
         assert_eq!(info.stamp_ms, None);
+        assert_eq!(status.pose_at(50), None);
+        assert_eq!(status.yaw_rate_at(50), None);
+    }
+
+    #[test]
+    fn a_scan_between_samples_interpolates_pose_and_yaw_rate() {
+        let mut status = OdomStatus::with_geometry(Some(geometry()));
+        let start = Instant::now();
+        let per_tick = geometry().meters_per_tick();
+        let ticks = (1.0 / per_tick).round() as i32;
+        let distance = f64::from(ticks) * per_tick;
+        status.observe(start, &detail(0, 0, 0.0), 0);
+        status.observe(
+            start + Duration::from_millis(100),
+            &detail(ticks, ticks, 90.0),
+            100,
+        );
+
+        let mid = status.pose_at(50).expect("interpolated pose");
+        let yaw_mid = 9.0_f64.to_radians() * 0.5;
+        let heading_mid = yaw_mid * 0.5;
+        assert!((mid.yaw_rad - yaw_mid).abs() < 1e-12);
+        assert!((mid.x_m - 0.5 * distance * heading_mid.cos()).abs() < 1e-12);
+        assert!((mid.y_m - 0.5 * distance * heading_mid.sin()).abs() < 1e-12);
+
+        let ahead = status.pose_at(150).expect("extrapolated pose");
+        let yaw_ahead = 9.0_f64.to_radians() * 1.5;
+        let heading_ahead = yaw_ahead * 0.5;
+        assert!((ahead.yaw_rad - yaw_ahead).abs() < 1e-12);
+        assert!((ahead.x_m - 1.5 * distance * heading_ahead.cos()).abs() < 1e-12);
+        assert!((ahead.y_m - 1.5 * distance * heading_ahead.sin()).abs() < 1e-12);
+
+        let rate = status.yaw_rate_at(25).expect("midpoint rate");
+        assert!((rate - 22.5_f64.to_radians()).abs() < 1e-12);
+        assert!(
+            (status.yaw_rate_at(150).expect("late rate") - 90.0_f64.to_radians()).abs() < 1e-12
+        );
+    }
+
+    #[test]
+    fn a_stale_extrapolation_holds_the_last_pose() {
+        let mut status = OdomStatus::with_geometry(Some(geometry()));
+        let start = Instant::now();
+        status.observe(start, &detail(0, 0, 0.0), 0);
+        status.observe(
+            start + Duration::from_millis(100),
+            &detail(100, 100, 0.0),
+            100,
+        );
+        let last = status.pose();
+        let held = status.pose_at(400).expect("held pose");
+        assert_eq!(held, last);
+        assert_eq!(status.pose_at(0), Some(Pose::ZERO));
     }
 }

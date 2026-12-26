@@ -39,7 +39,9 @@ pub use keyframe::{Keyframe, KeyframeError, KeyframePolicy};
 pub use localize::{LocalizeError, MapLocalizer, RelocalizeConfig};
 pub use navigate::{AnchorSource, NavConfig, NavError, Navigator};
 pub use occupancy::{CellState, IntegrateReport, MapConfig, MapCounts, MapError, OccupancyMap};
-pub use odometry::{GeometryError, Odometry, WheelGeometry};
+pub use odometry::{
+    pose_between, yaw_rate_between, GeometryError, Odometry, OdometrySample, WheelGeometry,
+};
 pub use plan::{plan_path, Path, PlanConfig, PlanError};
 pub use scan::{
     points_from_ranges, points_from_ranges_deskewed, project_scan, scan_period_s, Attitude,

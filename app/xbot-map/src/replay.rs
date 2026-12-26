@@ -8,13 +8,18 @@
 //! from the gyro.
 //!
 //! Scans and wheel samples are recorded by different tasks, so a scan may be
-//! written before the wheel sample that ends its interval. The replay uses the
-//! newest pose at or before the scan, which loses at most one 10 Hz wheel
-//! sample, about a millimetre at mapping speed.
+//! written before the wheel sample that ends its interval. The replay keeps
+//! each scan pending until the next wheel sample brackets its stamp, then
+//! interpolates the pose to the scan time. Without that, a robot turning at
+//! 100 degrees per second would place the scan up to half a sample late and
+//! smear its walls across the map.
+
+use std::collections::VecDeque;
 
 use xbot_nav_core::{
-    project_scan, scan_period_s, Attitude, GeometryError, GridSpec, HandheldTracker, KeyframeError,
-    MapConfig, MapError, OccupancyMap, Odometry, Point, Pose, WheelGeometry,
+    pose_between, project_scan, scan_period_s, yaw_rate_between, Attitude, GeometryError, GridSpec,
+    HandheldTracker, KeyframeError, MapConfig, MapError, OccupancyMap, Odometry, OdometrySample,
+    Point, Pose, WheelGeometry,
 };
 use xbot_record::{OdomInfo, Record, ScanInfo};
 
@@ -24,6 +29,11 @@ const MAX_STEP_MS: u64 = 500;
 /// The furthest one step may claim. No wheel covers a metre between two DETAIL
 /// frames; a larger delta is a counter reset or a reboot.
 const MAX_STEP_M: f64 = 1.0;
+
+/// Recent wheel samples kept for interpolation. A scan waits at most one
+/// sample for its bracket, so a few samples are plenty while still covering a
+/// revolution whose midpoint falls slightly before its start stamp.
+const SAMPLE_HISTORY: usize = 8;
 
 /// How the recording's poses are obtained.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -128,9 +138,19 @@ pub struct Replay {
     tracker: Option<HandheldTracker>,
     pose: Pose,
     last: Option<(u64, i32, i32)>,
+    samples: Vec<OdometrySample>,
+    pending: VecDeque<PendingScan>,
     last_scan_stamp_ms: Option<u64>,
-    last_gyro_rad_s: f64,
     stats: ReplayStats,
+}
+
+/// A revolution waiting for the odometry sample that brackets its timestamp.
+#[derive(Clone, Debug)]
+struct PendingScan {
+    stamp_ms: u64,
+    period_s: f64,
+    ranges_mm: Vec<u16>,
+    attitude: Option<Attitude>,
 }
 
 impl Replay {
@@ -170,8 +190,9 @@ impl Replay {
             tracker,
             pose: config.start,
             last: None,
+            samples: Vec::new(),
+            pending: VecDeque::new(),
             last_scan_stamp_ms: None,
-            last_gyro_rad_s: 0.0,
             stats: ReplayStats {
                 scans: 0,
                 skipped_scans: 0,
@@ -207,57 +228,46 @@ impl Replay {
                     pitch_rad: attitude.pitch_rad,
                     roll_rad: attitude.roll_rad,
                 });
-                let points = {
-                    let projected =
-                        if matches!(self.mode, ReplayMode::Wheel | ReplayMode::WheelMatched) {
-                            project_scan(
-                                ranges_mm,
-                                self.last_gyro_rad_s,
-                                period_s,
-                                self.mount_yaw_deg,
-                                self.mirror,
-                                self.mount_z_m,
-                                attitude,
-                            )
-                        } else {
-                            project_scan(ranges_mm, 0.0, 0.0, 0.0, true, self.mount_z_m, attitude)
-                        };
-                    projected.points
-                };
                 match self.mode {
-                    ReplayMode::Wheel => {
-                        let pose = self
-                            .odometry
-                            .as_ref()
-                            .expect("wheel replay has odometry")
-                            .pose();
-                        self.integrate(pose, &points)?;
+                    ReplayMode::Wheel | ReplayMode::WheelMatched => {
+                        // A scan stamped at or before the newest sample (a
+                        // legacy recording or a repeated stamp) cannot wait for
+                        // a bracket that already exists; keep the old
+                        // newest-sample placement for it.
+                        if let Some(pose) = self.pose_at(*stamp_ms) {
+                            if self
+                                .samples
+                                .last()
+                                .is_some_and(|last| *stamp_ms <= last.stamp_ms)
+                            {
+                                let yaw_rate = self.gyro_rate_at(midpoint_ms(*stamp_ms, period_s));
+                                let scan = PendingScan {
+                                    stamp_ms: *stamp_ms,
+                                    period_s,
+                                    ranges_mm: ranges_mm.clone(),
+                                    attitude,
+                                };
+                                self.resolve_wheel_scan(&scan, pose, yaw_rate)?;
+                                return Ok(());
+                            }
+                        }
+                        self.pending.push_back(PendingScan {
+                            stamp_ms: *stamp_ms,
+                            period_s,
+                            ranges_mm: ranges_mm.clone(),
+                            attitude,
+                        });
                     }
-                    ReplayMode::WheelMatched => {
-                        let prior = self
-                            .odometry
-                            .as_ref()
-                            .expect("matched wheel replay has odometry")
-                            .pose();
-                        let tracker = self
-                            .tracker
-                            .as_mut()
-                            .expect("matched wheel replay has a tracker");
-                        let Some(pose) = tracker
-                            .update_with_prior(&points, prior)
-                            .map_err(ReplayError::Keyframe)?
-                        else {
-                            self.stats.skipped_scans += 1;
-                            return Ok(());
-                        };
-                        self.pose = pose;
-                        self.integrate(pose, &points)?;
-                        self.stats.pose = pose;
-                    }
-                    ReplayMode::Handheld => self.push_handheld(&points)?,
-                    ReplayMode::Stationary => {
-                        let pose = self.pose;
-                        self.integrate(pose, &points)?;
+                    ReplayMode::Handheld | ReplayMode::Stationary => {
+                        let points =
+                            project_scan(ranges_mm, 0.0, 0.0, 0.0, true, self.mount_z_m, attitude)
+                                .points;
+                        if self.mode == ReplayMode::Handheld {
+                            self.push_handheld(&points)?;
+                        } else {
+                            let pose = self.pose;
+                            self.integrate(pose, &points)?;
+                        }
                     }
                 }
             }
@@ -268,10 +278,8 @@ impl Replay {
                 gyro_z_dps,
                 ..
             } if matches!(self.mode, ReplayMode::Wheel | ReplayMode::WheelMatched) => {
-                if gyro_z_dps.is_finite() {
-                    self.last_gyro_rad_s = f64::from(*gyro_z_dps).to_radians();
-                }
                 self.observe_odom(*stamp_ms, *pos_l, *pos_r, *gyro_z_dps);
+                self.resolve_pending(*stamp_ms)?;
             }
             Record::Meta { .. }
             | Record::Odom { .. }
@@ -306,47 +314,200 @@ impl Replay {
         Ok(())
     }
 
+    fn resolve_wheel_scan(
+        &mut self,
+        scan: &PendingScan,
+        pose: Pose,
+        yaw_rate: f64,
+    ) -> Result<(), ReplayError> {
+        let points = project_scan(
+            &scan.ranges_mm,
+            yaw_rate,
+            scan.period_s,
+            self.mount_yaw_deg,
+            self.mirror,
+            self.mount_z_m,
+            scan.attitude,
+        )
+        .points;
+        match self.mode {
+            ReplayMode::Wheel => {
+                self.integrate(pose, &points)?;
+            }
+            ReplayMode::WheelMatched => {
+                let tracker = self
+                    .tracker
+                    .as_mut()
+                    .expect("matched wheel replay has a tracker");
+                let Some(pose) = tracker
+                    .update_with_prior(&points, pose)
+                    .map_err(ReplayError::Keyframe)?
+                else {
+                    self.stats.skipped_scans += 1;
+                    return Ok(());
+                };
+                self.pose = pose;
+                self.integrate(pose, &points)?;
+                self.stats.pose = pose;
+            }
+            ReplayMode::Handheld | ReplayMode::Stationary => unreachable!("wheel scan mode"),
+        }
+        Ok(())
+    }
+
+    fn resolve_pending(&mut self, up_to_ms: u64) -> Result<(), ReplayError> {
+        while self
+            .pending
+            .front()
+            .is_some_and(|scan| scan.stamp_ms <= up_to_ms)
+        {
+            let Some(scan) = self.pending.pop_front() else {
+                break;
+            };
+            let pose = self.pose_at(scan.stamp_ms).unwrap_or(self.pose);
+            let yaw_rate = self.gyro_rate_at(midpoint_ms(scan.stamp_ms, scan.period_s));
+            self.resolve_wheel_scan(&scan, pose, yaw_rate)?;
+        }
+        Ok(())
+    }
+
+    /// Pose at `stamp_ms` along the buffered sample history. A stamp between
+    /// two samples interpolates; past the newest sample the newest pose is
+    /// held, because an unbracketed revolution has no evidence of motion.
+    fn pose_at(&self, stamp_ms: u64) -> Option<Pose> {
+        let geometry = self.odometry.as_ref()?.geometry();
+        let samples = &self.samples;
+        let first = samples.first()?;
+        if samples.len() == 1 || stamp_ms <= first.stamp_ms {
+            return Some(first.pose);
+        }
+        for pair in samples.windows(2) {
+            let (first, second) = (&pair[0], &pair[1]);
+            if stamp_ms <= second.stamp_ms {
+                return pose_between(&geometry, first, second, stamp_ms).or(Some(second.pose));
+            }
+        }
+        Some(samples.last().expect("nonempty").pose)
+    }
+
+    fn gyro_rate_at(&self, stamp_ms: u64) -> f64 {
+        let samples = &self.samples;
+        let Some(first) = samples.first() else {
+            return 0.0;
+        };
+        if samples.len() == 1 || stamp_ms <= first.stamp_ms {
+            return first.yaw_rate_rad_s;
+        }
+        for pair in samples.windows(2) {
+            if stamp_ms <= pair[1].stamp_ms {
+                if let Some(rate) = yaw_rate_between(&pair[0], &pair[1], stamp_ms) {
+                    return rate;
+                }
+                break;
+            }
+        }
+        samples.last().expect("nonempty").yaw_rate_rad_s
+    }
+
+    fn push_sample(&mut self, sample: OdometrySample) {
+        self.samples.push(sample);
+        if self.samples.len() > SAMPLE_HISTORY {
+            self.samples.remove(0);
+        }
+    }
+
     fn observe_odom(&mut self, stamp_ms: u64, pos_l: i32, pos_r: i32, gyro_z_dps: f32) {
-        let Some(odometry) = self.odometry.as_mut() else {
+        let Some(geometry) = self.odometry.as_ref().map(Odometry::geometry) else {
             return;
         };
+        let yaw_rate = if gyro_z_dps.is_finite() {
+            f64::from(gyro_z_dps).to_radians()
+        } else {
+            self.samples
+                .last()
+                .map_or(0.0, |sample| sample.yaw_rate_rad_s)
+        };
+        let current_pose = self.odometry.as_ref().expect("checked geometry").pose();
         let Some((at, left, right)) = self.last else {
             // The first sample only sets the baseline; no motion is claimed for
             // the interval that ended before the recording started.
             self.last = Some((stamp_ms, pos_l, pos_r));
+            self.push_sample(OdometrySample {
+                stamp_ms,
+                left_ticks: pos_l,
+                right_ticks: pos_r,
+                yaw_rate_rad_s: yaw_rate,
+                pose: current_pose,
+            });
             return;
         };
 
         let dt_ms = stamp_ms.saturating_sub(at);
-        if dt_ms == 0 || dt_ms > MAX_STEP_MS {
-            self.last = Some((stamp_ms, pos_l, pos_r));
-            self.stats.rejected_steps += 1;
-            return;
-        }
-
         let left_ticks = i64::from(pos_l.wrapping_sub(left));
         let right_ticks = i64::from(pos_r.wrapping_sub(right));
         let travel = left_ticks.unsigned_abs().max(right_ticks.unsigned_abs()) as f64
-            * odometry.geometry().meters_per_tick();
-        if travel > MAX_STEP_M {
+            * geometry.meters_per_tick();
+        let rejected = dt_ms == 0 || dt_ms > MAX_STEP_MS || travel > MAX_STEP_M;
+        if rejected {
             self.last = Some((stamp_ms, pos_l, pos_r));
+            self.samples.clear();
+            self.push_sample(OdometrySample {
+                stamp_ms,
+                left_ticks: pos_l,
+                right_ticks: pos_r,
+                yaw_rate_rad_s: yaw_rate,
+                pose: current_pose,
+            });
             self.stats.rejected_steps += 1;
             return;
         }
 
-        let yaw_delta = f64::from(gyro_z_dps).to_radians() * dt_ms as f64 / 1000.0;
-        odometry.drive_with_yaw(left_ticks, right_ticks, yaw_delta);
+        let yaw_delta = yaw_rate * dt_ms as f64 / 1000.0;
+        let pose = {
+            let odometry = self.odometry.as_mut().expect("checked geometry");
+            odometry.drive_with_yaw(left_ticks, right_ticks, yaw_delta)
+        };
         self.last = Some((stamp_ms, pos_l, pos_r));
         self.stats.odom_samples += 1;
         if self.mode == ReplayMode::Wheel {
-            self.stats.pose = odometry.pose();
+            self.stats.pose = pose;
         }
+        self.push_sample(OdometrySample {
+            stamp_ms,
+            left_ticks: pos_l,
+            right_ticks: pos_r,
+            yaw_rate_rad_s: yaw_rate,
+            pose,
+        });
     }
 
     /// Ends the replay and yields the map with its counters.
-    pub fn finish(self) -> (OccupancyMap, ReplayStats) {
-        (self.map, self.stats)
+    ///
+    /// Scans still waiting for a following wheel sample are placed at the last
+    /// integrated sample pose: the recording ended before the robot's next
+    /// sample, and inventing motion past the last observation would misplace
+    /// the final revolution.
+    pub fn finish(mut self) -> Result<(OccupancyMap, ReplayStats), ReplayError> {
+        while let Some(scan) = self.pending.pop_front() {
+            let pose = self
+                .samples
+                .last()
+                .map(|sample| sample.pose)
+                .unwrap_or(self.pose);
+            let yaw_rate = self.gyro_rate_at(midpoint_ms(scan.stamp_ms, scan.period_s));
+            self.resolve_wheel_scan(&scan, pose, yaw_rate)?;
+        }
+        Ok((self.map, self.stats))
     }
+}
+
+fn midpoint_ms(stamp_ms: u64, period_s: f64) -> u64 {
+    let period_ms = if period_s.is_finite() && period_s > 0.0 {
+        (period_s * 1000.0).round() as u64
+    } else {
+        0
+    };
+    stamp_ms.saturating_sub(period_ms / 2)
 }
 
 #[cfg(test)]
@@ -438,7 +599,7 @@ mod tests {
             .push(&Record::odom(100, ticks, ticks, 0.0))
             .expect("step");
 
-        let (_, stats) = replay.finish();
+        let (_, stats) = replay.finish().expect("finish");
         assert_eq!(stats.odom_samples, 1);
         assert!((stats.pose.x_m - 0.2).abs() < 1e-4);
         assert!(stats.pose.y_m.abs() < 1e-9);
@@ -452,7 +613,7 @@ mod tests {
         // 90 degrees per second for 100 ms is 9 degrees.
         replay.push(&Record::odom(100, 0, 0, 90.0)).expect("turn");
 
-        let (_, stats) = replay.finish();
+        let (_, stats) = replay.finish().expect("finish");
         let expected = core::f64::consts::PI / 20.0;
         assert!((stats.pose.yaw_rad - expected).abs() < 1e-9);
     }
@@ -480,7 +641,7 @@ mod tests {
                 ))
                 .expect("scan");
         }
-        let (map, _) = replay.finish();
+        let (map, _) = replay.finish().expect("finish");
         let occupied = map.occupied_points();
         assert!(
             occupied
@@ -515,7 +676,7 @@ mod tests {
         for _ in 0..3 {
             tilted_replay.push(&tilted).expect("tilted scan");
         }
-        let (tilted_map, _) = tilted_replay.finish();
+        let (tilted_map, _) = tilted_replay.finish().expect("finish");
         assert!(
             tilted_map.occupied_points().is_empty(),
             "floor hit survived: {:?}",
@@ -531,7 +692,7 @@ mod tests {
         for _ in 0..3 {
             level_replay.push(&level).expect("level scan");
         }
-        let (level_map, _) = level_replay.finish();
+        let (level_map, _) = level_replay.finish().expect("finish");
         assert!(
             !level_map.occupied_points().is_empty(),
             "level scan should mark the wall"
@@ -549,7 +710,7 @@ mod tests {
             .push(&Record::odom(700, 1000, 1000, 0.0))
             .expect("still");
 
-        let (_, stats) = replay.finish();
+        let (_, stats) = replay.finish().expect("finish");
         assert_eq!(stats.rejected_steps, 1);
         // The zero-distance sample after the gap is a valid step: it claims no
         // motion, so it must not be counted as a rejection.
@@ -571,7 +732,7 @@ mod tests {
             replay.push(&forward_scan(2000)).expect("scan");
         }
 
-        let (map, stats) = replay.finish();
+        let (map, stats) = replay.finish().expect("finish");
         assert_eq!(stats.scans, 3);
         assert!(stats.rays >= 1);
         // The return is two metres ahead of the replayed pose, not of the
@@ -583,6 +744,60 @@ mod tests {
         );
         assert_ne!(
             map.state(Point::new(2.0, 0.0)),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
+    }
+
+    #[test]
+    fn a_scan_between_wheel_samples_uses_the_interpolated_pose() {
+        // The step from 0 to 100 ms covers 0.5 m; the revolution stamps at
+        // 50 ms and arrives before the wheel sample that brackets it. It must
+        // be drawn 0.25 m ahead, not at the previous sample's origin.
+        let mut replay = replay();
+        replay.push(&Record::odom(0, 0, 0, 0.0)).expect("baseline");
+        let ticks = ticks_for(0.5);
+        let mut scan = forward_scan(2000);
+        if let Record::Scan { stamp_ms, .. } = &mut scan {
+            *stamp_ms = 50;
+        }
+        for _ in 0..3 {
+            replay.push(&scan).expect("pending scan");
+        }
+        replay
+            .push(&Record::odom(100, ticks, ticks, 0.0))
+            .expect("bracket");
+
+        let (map, stats) = replay.finish().expect("finish");
+        assert_eq!(stats.scans, 3);
+        let expected = Point::new(0.25 + 2.0, 0.0);
+        assert_eq!(
+            map.state(expected),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
+        assert_ne!(
+            map.state(Point::new(2.0, 0.0)),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
+    }
+
+    #[test]
+    fn a_scan_arriving_after_its_bracket_still_interpolates() {
+        let mut replay = replay();
+        replay.push(&Record::odom(0, 0, 0, 0.0)).expect("baseline");
+        let ticks = ticks_for(0.5);
+        replay
+            .push(&Record::odom(100, ticks, ticks, 0.0))
+            .expect("bracket");
+        let mut scan = forward_scan(2000);
+        if let Record::Scan { stamp_ms, .. } = &mut scan {
+            *stamp_ms = 50;
+        }
+        for _ in 0..3 {
+            replay.push(&scan).expect("late scan");
+        }
+        let (map, _) = replay.finish().expect("finish");
+        assert_eq!(
+            map.state(Point::new(0.25 + 2.0, 0.0)),
             Some(xbot_nav_core::CellState::Occupied)
         );
     }
@@ -609,7 +824,7 @@ mod tests {
         replay
             .push(&Record::event(0, "armed".to_owned()))
             .expect("event");
-        let (_, stats) = replay.finish();
+        let (_, stats) = replay.finish().expect("finish");
         assert_eq!(stats.scans, 0);
         assert_eq!(stats.odom_samples, 0);
     }
@@ -637,7 +852,7 @@ mod tests {
         };
         replay.push(&room_scan(truth)).expect("second scan");
 
-        let (_, stats) = replay.finish();
+        let (_, stats) = replay.finish().expect("finish");
         assert_eq!(stats.scans, 2);
         assert!(stats.pose.x_m > 0.10, "{:?}", stats.pose);
         assert!(stats.pose.distance_to(&truth) < 0.03, "{:?}", stats.pose);
@@ -665,7 +880,7 @@ mod tests {
         replay.push(&room_scan(truth)).expect("second scan");
         replay.push(&room_scan(truth)).expect("third scan");
 
-        let (map, stats) = replay.finish();
+        let (map, stats) = replay.finish().expect("finish");
         assert_eq!(stats.odom_samples, 0);
         assert_eq!(stats.skipped_scans, 0);
         assert_eq!(stats.scans, 3);
@@ -699,7 +914,7 @@ mod tests {
         for _ in 0..3 {
             replay.push(&room_scan(Pose::ZERO)).expect("full scan");
         }
-        let (map, stats) = replay.finish();
+        let (map, stats) = replay.finish().expect("finish");
         assert_eq!(stats.skipped_scans, 1);
         assert_eq!(stats.scans, 3);
         assert_eq!(
@@ -723,7 +938,7 @@ mod tests {
         replay.push(&room_scan(Pose::ZERO)).expect("first scan");
         let empty = Record::scan(100, 0, 1, 0, vec![0; BINS], vec![0; BINS]);
         replay.push(&empty).expect("empty scan");
-        let (_, stats) = replay.finish();
+        let (_, stats) = replay.finish().expect("finish");
         assert_eq!(stats.scans, 1);
         assert_eq!(stats.skipped_scans, 1);
     }
@@ -750,7 +965,7 @@ mod tests {
         for _ in 0..3 {
             replay.push(&room_scan(start)).expect("scan");
         }
-        let (map, stats) = replay.finish();
+        let (map, stats) = replay.finish().expect("finish");
         assert_eq!(stats.odom_samples, 0);
         assert_eq!(stats.scans, 3);
         assert_eq!(stats.pose, start);
@@ -801,7 +1016,7 @@ mod tests {
             replay.push(&record).expect("scan");
         }
 
-        let (map, stats) = replay.finish();
+        let (map, stats) = replay.finish().expect("finish");
         assert_eq!(stats.scans, 3);
         for step in 0..8 {
             let angle = step as f64 * TAU / 8.0;

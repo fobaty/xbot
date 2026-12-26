@@ -363,15 +363,15 @@ mode or grid changes until it is stopped and saved.
 
 In `mode = "wheel"` the service takes the calibrated odometry pose at session
 start as the origin, stores that pose as the v2 odometry anchor on the saved
-map, and feeds the current relative wheel+gyro pose to the scan matcher as its
-prior. A trusted match corrects the prior when it stays within
-`PRIOR_MATCH_GATE_M = 0.5` m and `PRIOR_MATCH_GATE_RAD = π/6` of it; a weak or
-out-of-gate match falls back to the odometry pose instead of dropping the
-revolution, and only partial or too-sparse scans are skipped. Start fails with
-`"wheel mapping needs calibrated wheel geometry"` when `[geometry]` is not
-calibrated. A map is saved by replaying the same session through
-`ReplayMode::WheelMatched`, so the preview and the saved file share the prior,
-gate, deskew and occupancy policy.
+map, and places each revolution at the relative wheel+gyro pose interpolated
+to the scan timestamp. Wheel odometry is trusted as the pose source; the
+handheld scan-to-keyframe matcher is not run in this mode, because its
+per-scan corrections added jitter and warped walls on recorded runs. Start
+fails with `"wheel mapping needs calibrated wheel geometry"` when `[geometry]`
+is not calibrated. A map is saved by replaying the same session through
+`ReplayMode::Wheel`, so the preview and the saved file share the timestamp
+interpolation, deskew and occupancy policy.
+
 
 Two bench modes cover a rig without calibrated wheel geometry.
 `mode = "handheld"` reuses the consecutive-scan matcher as
@@ -379,14 +379,20 @@ Two bench modes cover a rig without calibrated wheel geometry.
 scans; `mode = "stationary"` integrates every revolution at `(0, 0, 0)`. Both
 are bench aids and never feed `[navigation]`.
 
-Per-scan yaw deskew uses the newest finite DETAIL gyro rate and the actual
-period between revolution stamps (clamped to plausible spin gaps, 20–200 ms,
-with a 100 ms nominal fallback). Each bin is rotated back to the
-end-of-revolution frame that stamps the scan using `mirror` and
-`mount_yaw_deg`, so a turning robot does not smear a wall across a revolution.
-The correction assumes a constant yaw rate over the revolution and has no
-per-point timestamps; the total rotation credited to one scan is capped at
-60°, and bench modes stay undeskewed.
+Recent DETAIL wheel+gyro samples are buffered so a scan can be placed at its
+own stamp rather than at the most recent sample: between two samples the
+wheel distance and gyro heading interpolate linearly, and a scan arriving
+after the newest sample is extrapolated across at most 250 ms at the last
+step's velocity before the newest pose is held. Replay waits for the next
+sample to bracket a scan, then interpolates; a final unbracketed revolution
+holds the newest pose. Per-scan yaw deskew uses the gyro rate interpolated at
+the revolution midpoint and the actual period between revolution stamps
+(clamped to plausible spin gaps, 20–200 ms, with a 100 ms nominal fallback).
+Each bin is rotated back to the end-of-revolution frame that stamps the scan
+using `mirror` and `mount_yaw_deg`, so a turning robot does not smear a wall
+across a revolution. The correction assumes a constant yaw rate over the
+revolution and has no per-point timestamps; the total rotation credited to one
+scan is capped at 60°, and bench modes stay undeskewed.
 
 #### Tilt compensation and 3D mapping
 
@@ -448,23 +454,25 @@ floor test crept briefly and stalled below the drive breakaway.
 
 `xbot-map` is the other half of the file contract. It reads a recording,
 recomputes the pose from the raw wheel positions and gyro rate with the same
-odometry policy the service uses, integrates every revolution at that pose and
-writes the checksummed map. Translation comes from the wheels and heading from
-the gyro; a lost-link gap or an impossible step is rejected and re-baselined,
-never spread over one interval.
+odometry policy the service uses, interpolates the pose to each revolution's
+timestamp while waiting for the wheel sample that brackets it, integrates the
+revolution and writes the checksummed map. Translation comes from the wheels
+and heading from the gyro; a lost-link gap or an impossible step is rejected
+and re-baselined, never spread over one interval.
 
 ```
 cargo run -p xbot-map --release -- run.jsonl room.map \
     --origin -12 -12 --cells 480 480 --resolution 0.05 --start 0 0 0
 ```
 
-`--matched` replays a calibrated run with `ReplayMode::WheelMatched`: the same
-wheel+gyro odometry is the prior, and scan matching against the last keyframe
-corrects it inside the prior gate, falling back to odometry on a weak or
-out-of-gate match. `--handheld` and `--stationary` are the bench modes for a
-rig without calibrated wheel geometry; both need no wheel geometry in the meta
-line, ignore recorded odometry, and cannot be combined with `--matched` or
-each other.
+`--matched` remains available for comparing a calibrated run with
+`ReplayMode::WheelMatched`: the same interpolated wheel+gyro odometry is the
+prior, and scan matching against the last keyframe corrects it inside the
+prior gate. It is a diagnostic mode and is not used by live wheel mapping.
+`--handheld` and `--stationary` are the bench modes for a rig without
+calibrated wheel geometry; both need no wheel geometry in the meta line,
+ignore recorded odometry, and cannot be combined with `--matched` or each
+other.
 
 The same three policies are available live in `xbot-mission` behind
 `mission.toml [mapping]` for a session that cannot wait for a recording. The
