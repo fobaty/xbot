@@ -34,7 +34,6 @@
         <span id="radio-chip" class="chip" title="Radio transmitter ↔ XR1 receiver, via CRSF" hidden>RADIO</span>
         <span id="router-chip" class="chip" title="Raspberry Pi ↔ router Wi-Fi station uplink" hidden>ROUTER</span>
         <span id="ap-chip" class="chip" title="Access point ↔ this browser" hidden>AP</span>
-        <span id="diag-chip" class="chip" title="Observe-only live diagnostics over the 50 Hz MOTION stream">DIAG --</span>
         <span id="web-chip" class="chip" title="Round-trip time between the Raspberry Pi and this browser">WEB</span>
       </div>
       <span class="pack" title="Pack voltage and current from the BQ34Z100-G1 gauge; the voltage warn and stop limits come from robot.toml">
@@ -160,17 +159,15 @@
       <section class="card camera-card" data-collapse="camera">
         <div class="card-head">
           <h2>Camera &amp; ToF</h2>
-          <button id="camera-toggle" class="primary" type="button">Activate camera</button>
-          <button id="camera-snapshot" class="ghost" type="button">Take snapshot</button>
-          <span id="camera-state" class="badge">--</span>
-        </div>
-        <div class="home-controls camera-controls">
-          <label class="tof-toggle" title="Activate the camera automatically when this card is expanded on the Drive view.">
-            <input id="camera-auto-activate" type="checkbox">
-            <span>Auto-activate</span>
-          </label>
-          <a id="camera-last-snapshot" class="hidden" href="#" target="_blank" rel="noopener">Last snapshot</a>
-          <span id="camera-action-status" class="muted small">--</span>
+          <div class="camera-head-actions">
+            <label class="camera-auto-toggle" title="Activate the camera automatically when this card is expanded on the Drive view.">
+              <input id="camera-auto-activate" type="checkbox">
+              <span>Auto-activate</span>
+            </label>
+            <button id="camera-toggle" class="primary" type="button">Activate camera</button>
+            <button id="camera-snapshot" class="ghost" type="button">Take snapshot</button>
+            <span id="camera-state" class="badge">--</span>
+          </div>
         </div>
         <div class="camera-stage">
           <img id="camera-stream" class="camera-stream hidden" alt="Live camera stream">
@@ -235,35 +232,42 @@
             <span id="tof-overlay-status" class="muted small">saved on the mission computer</span>
           </div>
         </details>
-        <div class="mb-rows camera-rows">
-          <div class="mb-row"><span>orientation</span><b id="camera-rotation">0°</b></div>
-          <div class="mb-row"><span>advisory vision</span><b id="camera-advisory">idle</b></div>
-          <div class="mb-row"><span>stream</span><b id="camera-detail">--</b></div>
-          <div class="mb-row"><span>saved snapshots</span><b id="camera-event-count">0</b></div>
+        <div class="camera-meta">
+          <div class="camera-meta-item"><span>orientation</span><b id="camera-rotation">0°</b></div>
+          <div class="camera-meta-item"><span>advisory</span><b id="camera-advisory">idle</b></div>
+          <div class="camera-meta-item"><span>stream</span><b id="camera-detail">--</b></div>
+          <div class="camera-meta-item"><span>snapshots</span><b id="camera-event-count">0</b></div>
+          <p id="camera-summary" class="camera-meta-device muted small">Camera is idle; no capture process runs until activated.</p>
+          <div class="camera-meta-foot">
+            <span id="camera-action-status" class="muted small"></span>
+            <a id="camera-last-snapshot" class="camera-meta-link hidden" href="#" target="_blank" rel="noopener">Last snapshot</a>
+          </div>
         </div>
-        <p id="camera-summary" class="muted small">Camera is idle; no capture process runs until activated.</p>
         <p id="camera-error" class="muted small bad-text"></p>
-        <p class="muted small hint">
-          Read-only perception: the camera never feeds the balance loop, arming
-          decision or a setpoint. Nothing starts at boot; activating opens the
-          MJPEG stream and stops it on deactivate or when no viewer remains
-          after the idle grace. Advisory vision is a frame-difference heuristic for
-          the operator, never a safety input. The forward 8&times;8 ToF overlay
-          is drawn in the canonical robot frame (top row at the upper edge);
-          Flip 180&deg; mirrors it when the sensor is mounted the other way
-          round, and ToF alignment shifts or scales the 8&times;8 grid so its
-          field of view lines up with the camera image. Together with the
-          overlay and floor-filter switches, these settings are stored on the
-          mission computer and shared by every browser. Floor filter hides zones
-          excluded by <code>[tof] zone_mask</code> (default bottom rows
-          6&ndash;7, bits 48&ndash;63, which see the floor or chassis); turn it
-          off to draw all 64 zones. Masked zones are still drawn with their real
-          returns when the floor filter is off, outlined with a dash so they
-          read differently from gate-counted zones. Masked zones never feed the
-          gate. The assist
-          only removes forward motion: steering and reverse stay available, and
-          losing the sensor opens the gate rather than stopping the robot.
-        </p>
+        <details class="camera-notes">
+          <summary class="muted small">Perception &amp; ToF notes</summary>
+          <p class="muted small hint">
+            Read-only perception: the camera never feeds the balance loop, arming
+            decision or a setpoint. Nothing starts at boot; activating opens the
+            MJPEG stream and stops it on deactivate or when no viewer remains
+            after the idle grace. Advisory vision is a frame-difference heuristic for
+            the operator, never a safety input. The forward 8&times;8 ToF overlay
+            is drawn in the canonical robot frame (top row at the upper edge);
+            Flip 180&deg; mirrors it when the sensor is mounted the other way
+            round, and ToF alignment shifts or scales the 8&times;8 grid so its
+            field of view lines up with the camera image. Together with the
+            overlay and floor-filter switches, these settings are stored on the
+            mission computer and shared by every browser. Floor filter hides zones
+            excluded by <code>[tof] zone_mask</code> (default bottom rows
+            6&ndash;7, bits 48&ndash;63, which see the floor or chassis); turn it
+            off to draw all 64 zones. Masked zones are still drawn with their real
+            returns when the floor filter is off, outlined with a dash so they
+            read differently from gate-counted zones. Masked zones never feed the
+            gate. The assist
+            only removes forward motion: steering and reverse stay available, and
+            losing the sensor opens the gate rather than stopping the robot.
+          </p>
+        </details>
       </section>
 
       <section class="card lidar-map-card" data-collapse="lidar-map">
@@ -279,68 +283,68 @@
           <div class="nav-map-box lidar-map-box">
             <div id="mapping-map-frame" class="nav-map-frame">
               <canvas id="mapping-canvas" aria-label="Live bench map"></canvas>
-            </div>
-          </div>
-          <div class="lidar-map-side">
-            <div class="lidar-map-stats">
-              <div class="stat-group">
-                <h3>LiDAR</h3>
-                <div class="stats">
-                  <div class="stat"><span>Scan age</span><b id="lidar-age">--</b></div>
-                  <div class="stat"><span>Coverage</span><b id="lidar-coverage">--</b></div>
-                  <div class="stat"><span>Frames/s</span><b id="lidar-fps">--</b></div>
-                  <div class="stat"><span>Revolutions</span><b id="lidar-revolutions">--</b></div>
-                  <div class="stat"><span>CRC errors</span><b id="lidar-crc">--</b></div>
-                  <div class="stat"><span>Skipped bytes</span><b id="lidar-skipped">--</b></div>
-                  <div class="stat"><span>Implausible</span><b id="lidar-implausible">--</b></div>
-                  <div class="stat"><span>Opens</span><b id="lidar-reconnects">--</b></div>
+              <div class="lidar-map-stats">
+                <div class="stat-group">
+                  <h3>LiDAR</h3>
+                  <div class="stats">
+                    <div class="stat"><span>Age</span><b id="lidar-age">--</b></div>
+                    <div class="stat"><span>Coverage</span><b id="lidar-coverage">--</b></div>
+                    <div class="stat"><span>FPS</span><b id="lidar-fps">--</b></div>
+                  </div>
+                </div>
+                <div class="stat-group">
+                  <h3>Live map</h3>
+                  <div class="stats">
+                    <div class="stat"><span>Mode</span><b id="mapping-mode">--</b></div>
+                    <div class="stat"><span>Pose</span><b id="mapping-pose">--</b></div>
+                    <div class="stat"><span>Scans</span><b id="mapping-scans">0</b></div>
+                    <div class="stat"><span>Occupied</span><b id="mapping-occupied">0</b></div>
+                    <div class="stat"><span>Free</span><b id="mapping-free">0</b></div>
+                  </div>
                 </div>
               </div>
-              <div class="stat-group">
-                <h3>Live map</h3>
-                <div class="stats">
-                  <div class="stat"><span>Mode</span><b id="mapping-mode">--</b></div>
-                  <div class="stat"><span>Pose</span><b id="mapping-pose">--</b></div>
-                  <div class="stat"><span>Scans</span><b id="mapping-scans">0</b></div>
-                  <div class="stat"><span>Skipped</span><b id="mapping-skipped">0</b></div>
-                  <div class="stat"><span>Occupied</span><b id="mapping-occupied">0</b></div>
-                  <div class="stat"><span>Free</span><b id="mapping-free">0</b></div>
-                  <div class="stat"><span>Outside</span><b id="mapping-outside">0</b></div>
-                  <div class="stat"><span>Rays</span><b id="mapping-rays">0</b></div>
-                </div>
-              </div>
-            </div>
-            <div class="lidar-map-notes">
-              <div id="mapping-config-row" class="mapping-config-row">
-                <label class="muted small" for="mapping-mode-select">Mode</label>
-                <select id="mapping-mode-select" aria-label="Live mapping mode">
-                  <option value="wheel">wheel</option>
-                  <option value="handheld">handheld</option>
-                  <option value="stationary">stationary</option>
-                </select>
-                <label class="muted small" for="mapping-grid-select">Grid</label>
-                <select id="mapping-grid-select" aria-label="Live map grid size">
-                  <option value="12">12 &times; 12 m</option>
-                  <option value="24">24 &times; 24 m</option>
-                </select>
-                <button id="mapping-config-apply" class="small ghost" type="button">Apply</button>
-                <span id="mapping-config-status" class="muted small">--</span>
-              </div>
-              <div class="mapping-control-row">
+              <div class="mapping-control-row map-overlay-controls">
                 <button id="mapping-fit" class="small ghost" type="button" title="Fit known map cells">Fit</button>
                 <button id="mapping-zoom-out" class="small ghost" type="button" aria-label="Zoom out">&minus;</button>
                 <button id="mapping-zoom-in" class="small ghost" type="button" aria-label="Zoom in">+</button>
-                <span id="mapping-control-status" class="muted small">--</span>
               </div>
-              <p id="mapping-save-status" class="muted small">--</p>
-              <p id="lidar-note" class="muted small">--</p>
-              <details class="lidar-map-details">
-                <summary class="muted small">Mapping details</summary>
-                <p id="mapping-note" class="muted small">--</p>
-              </details>
             </div>
           </div>
         </div>
+        <details class="lidar-map-details">
+          <summary class="muted small">LiDAR counters &amp; mapping details</summary>
+          <div class="lidar-map-details-body">
+            <div class="stats lidar-detail-stats">
+              <div class="stat"><span>Revolutions</span><b id="lidar-revolutions">--</b></div>
+              <div class="stat"><span>CRC errors</span><b id="lidar-crc">--</b></div>
+              <div class="stat"><span>Skipped bytes</span><b id="lidar-skipped">--</b></div>
+              <div class="stat"><span>Implausible</span><b id="lidar-implausible">--</b></div>
+              <div class="stat"><span>Opens</span><b id="lidar-reconnects">--</b></div>
+              <div class="stat"><span>Map skipped</span><b id="mapping-skipped">0</b></div>
+              <div class="stat"><span>Outside</span><b id="mapping-outside">0</b></div>
+              <div class="stat"><span>Rays</span><b id="mapping-rays">0</b></div>
+            </div>
+            <div id="mapping-config-row" class="mapping-config-row">
+              <label class="muted small" for="mapping-mode-select">Mode</label>
+              <select id="mapping-mode-select" aria-label="Live mapping mode">
+                <option value="wheel">wheel</option>
+                <option value="handheld">handheld</option>
+                <option value="stationary">stationary</option>
+              </select>
+              <label class="muted small" for="mapping-grid-select">Grid</label>
+              <select id="mapping-grid-select" aria-label="Live map grid size">
+                <option value="12">12 &times; 12 m</option>
+                <option value="24">24 &times; 24 m</option>
+              </select>
+              <button id="mapping-config-apply" class="small ghost" type="button">Apply</button>
+              <span id="mapping-config-status" class="muted small">--</span>
+            </div>
+            <p id="mapping-control-status" class="muted small">--</p>
+            <p id="mapping-save-status" class="muted small">--</p>
+            <p id="lidar-note" class="muted small">--</p>
+            <p id="mapping-note" class="muted small">--</p>
+          </div>
+        </details>
       </section>
 
       <section class="card nav-card card-wide" data-collapse="navigation">
@@ -415,45 +419,48 @@
           </div>
         </div>
         <p id="diag-summary" class="muted small">Not checked yet.</p>
-        <div class="stats diag-stats">
-          <div class="stat"><span>Stream age</span><b id="diag-age">--</b></div>
-          <div class="stat"><span>Stream rate</span><b id="diag-hz">--</b></div>
-          <div class="stat"><span>Samples</span><b id="diag-samples">0</b></div>
-          <div class="stat"><span>Findings</span><b id="diag-findings">0</b></div>
-          <div class="stat"><span>Warnings</span><b id="diag-warn">0</b></div>
-          <div class="stat"><span>Active now</span><b id="diag-active-count">0</b></div>
-        </div>
-        <div class="sub-head">
-          <h3>ARM refusal</h3>
+        <div class="diag-refusal-line">
+          <span class="muted small">ARM refusal</span>
+          <span id="diag-refusal" class="muted small">No ARM refusal observed.</span>
           <span id="diag-refusal-age" class="muted small">--</span>
         </div>
-        <p id="diag-refusal" class="muted small">No ARM refusal observed.</p>
-        <div class="sub-head">
-          <h3>Active findings</h3>
-          <span id="diag-active-status" class="muted small">--</span>
+        <div class="diag-columns">
+          <div class="diag-column">
+            <div class="sub-head">
+              <h3>Active findings</h3>
+              <span id="diag-active-status" class="muted small">--</span>
+            </div>
+            <ul id="diag-active" class="diag-findings"></ul>
+          </div>
+          <div class="diag-column">
+            <div class="sub-head">
+              <h3>Recent findings</h3>
+              <span id="diag-recent-status" class="muted small">--</span>
+            </div>
+            <ul id="diag-recent" class="diag-findings"></ul>
+          </div>
         </div>
-        <ul id="diag-active" class="diag-findings"></ul>
-        <div class="sub-head">
-          <h3>Recent findings</h3>
-          <span id="diag-recent-status" class="muted small">--</span>
-        </div>
-        <ul id="diag-recent" class="diag-findings"></ul>
-        <div class="sub-head">
-          <h3>Diagnostic events</h3>
-          <span id="diag-events-status" class="muted small">--</span>
-        </div>
-        <ol id="diag-events" class="events diag-event-list"></ol>
-        <p id="diag-log" class="muted small">--</p>
-        <p class="muted small hint">
-          Observe-only live monitors over the 50 Hz <code>MOTION</code> stream:
-          they never arm, edit <code>robot.toml</code>, change setpoints,
-          clear faults or affect balance. Findings and events are also appended
-          to the bounded JSONL journal (<code>diagnostics.jsonl</code>, previous
-          file rotated to <code>.1</code>) next to the motion recordings. Use
-          offline <code>xbot-metrics</code> to review a recorded run and label
-          findings confirmed, expected, false positive or fixed before tuning
-          and comparing another run.
-        </p>
+        <details class="diag-details">
+          <summary class="muted small">Events, journal &amp; monitor notes</summary>
+          <div class="diag-details-body">
+            <div class="sub-head">
+              <h3>Diagnostic events</h3>
+              <span id="diag-events-status" class="muted small">--</span>
+            </div>
+            <ol id="diag-events" class="events diag-event-list"></ol>
+            <p id="diag-log" class="muted small">--</p>
+            <p class="muted small hint">
+              Observe-only live monitors over the 50 Hz <code>MOTION</code> stream:
+              they never arm, edit <code>robot.toml</code>, change setpoints,
+              clear faults or affect balance. Findings and events are also appended
+              to the bounded JSONL journal (<code>diagnostics.jsonl</code>, previous
+              file rotated to <code>.1</code>) next to the motion recordings. Use
+              offline <code>xbot-metrics</code> to review a recorded run and label
+              findings confirmed, expected, false positive or fixed before tuning
+              and comparing another run.
+            </p>
+          </div>
+        </details>
       </section>
 
       <section class="card log-card card-wide" data-collapse="log">

@@ -207,7 +207,6 @@ const ui = {
   mappingOutside: el("mapping-outside"),
   mappingRays: el("mapping-rays"),
   mappingCanvas: el("mapping-canvas"),
-  mappingMapFrame: el("mapping-map-frame"),
   mappingNote: el("mapping-note"),
   mappingToggle: el("mapping-toggle"),
   mappingFit: el("mapping-fit"),
@@ -437,16 +436,9 @@ const ui = {
   motionAnalysisDiff: el("motion-analysis-diff"),
   motionAnalysisError: el("motion-analysis-error"),
   motionAnalysisFindings: el("motion-analysis-findings"),
-  diagChip: el("diag-chip"),
   diagState: el("diag-state"),
   diagRate: el("diag-rate"),
   diagSummary: el("diag-summary"),
-  diagAge: el("diag-age"),
-  diagHz: el("diag-hz"),
-  diagSamples: el("diag-samples"),
-  diagFindings: el("diag-findings"),
-  diagWarn: el("diag-warn"),
-  diagActiveCount: el("diag-active-count"),
   diagRefusalAge: el("diag-refusal-age"),
   diagRefusal: el("diag-refusal"),
   diagActiveStatus: el("diag-active-status"),
@@ -2826,17 +2818,25 @@ function mappingKnownBounds(view = mappingMap) {
 const MAPPING_MIN_SPAN_M = 0.4;
 const MAPPING_FIT_PADDING = 1.15;
 
+function mappingCanvasAspect(view = mappingMap) {
+  const rect = ui.mappingCanvas.getBoundingClientRect();
+  if (rect.width > 0 && rect.height > 0) return rect.width / rect.height;
+  return view.width / view.height;
+}
+
 function mappingMaxSpan(view = mappingMap) {
-  // The canvas matches the grid aspect, so covering the grid height also
-  // covers its full width; only a little margin beyond that is useful.
-  return view.height * mappingPixelMetres(view) * 1.25;
+  const pm = mappingPixelMetres(view);
+  const aspect = mappingCanvasAspect(view);
+  // Cover both grid dimensions at any canvas aspect so zooming out does not
+  // clip the map in a wide viewport; only a little margin beyond is useful.
+  return Math.max(view.height * pm, (view.width * pm) / aspect) * 1.25;
 }
 
 function fitMappingView() {
   if (!mappingMap) return;
   const bounds = mappingKnownBounds();
   const view = mappingMap;
-  const aspect = view.width / view.height;
+  const aspect = mappingCanvasAspect(view);
   const widthM = bounds.maxX - bounds.minX;
   const heightM = bounds.maxY - bounds.minY;
   let spanY = Math.max(heightM, widthM / aspect) * MAPPING_FIT_PADDING;
@@ -2872,7 +2872,7 @@ function mappingScreenToWorld(clientX, clientY) {
 
 function zoomMappingAt(factor, clientX, clientY) {
   if (!mappingMap || !mappingViewport) return;
-  const aspect = mappingMap.width / mappingMap.height;
+  const aspect = mappingCanvasAspect();
   const maxSpanY = mappingMaxSpan();
   let spanY = clamp(mappingViewport.spanY * factor, MAPPING_MIN_SPAN_M, maxSpanY);
   const spanX = spanY * aspect;
@@ -2959,7 +2959,6 @@ async function ensureMappingMap(mapping) {
     mappingMotionBitmap = drawMotionBitmap(view);
     mappingMapRevision = mapping.viewRevision;
     mappingMapError = "";
-    ui.mappingMapFrame.style.aspectRatio = `${view.width} / ${view.height}`;
     if (!mappingViewport || !mappingViewport.manual) fitMappingView();
     if (mapping.enabled) setMappingTools(true);
   } catch (error) {
@@ -2998,6 +2997,20 @@ function drawMappingMap(mapping) {
   const { ctx, width, height } = frame;
   ctx.clearRect(0, 0, width, height);
   if (!mappingMap || !mappingBitmap || !mapping || !mapping.enabled) return;
+  const aspect = width / height;
+  if (
+    mappingViewport &&
+    Math.abs(mappingViewport.spanX / mappingViewport.spanY - aspect) > 1e-3
+  ) {
+    if (!mappingViewport.manual) {
+      fitMappingView();
+    } else {
+      mappingViewport = {
+        ...mappingViewport,
+        spanX: mappingViewport.spanY * aspect,
+      };
+    }
+  }
   if (!mappingViewport) fitMappingView();
   const { centerX, centerY, spanX, spanY } = mappingViewport;
 
@@ -4570,24 +4583,11 @@ function diagnosticEventItem(event) {
 
 function renderDiagnostics(diag) {
   if (!diag) {
-    ui.diagChip.textContent = "DIAG --";
-    ui.diagChip.className = "chip";
-    ui.diagChip.title = "Live diagnostics status is unavailable on this service build; redeploy xbot-mission.";
     ui.diagState.textContent = "--";
     ui.diagState.className = "badge";
     ui.diagRate.textContent = "--";
     ui.diagSummary.textContent =
       "Live diagnostics are unavailable on this service build; redeploy xbot-mission.";
-    for (const field of [
-      ui.diagAge,
-      ui.diagHz,
-      ui.diagFindings,
-      ui.diagWarn,
-      ui.diagActiveCount,
-    ]) {
-      field.textContent = "--";
-    }
-    ui.diagSamples.textContent = "0";
     ui.diagRefusalAge.textContent = "--";
     ui.diagRefusal.textContent = "No diagnostic snapshot.";
     ui.diagActiveStatus.textContent = "--";
@@ -4606,15 +4606,7 @@ function renderDiagnostics(diag) {
   const recent = Array.isArray(diag.recent) ? diag.recent : [];
   const events = Array.isArray(diag.events) ? diag.events : [];
 
-  ui.diagChip.textContent =
-    status === "live" ? "DIAG LIVE" : status === "stale" ? "DIAG STALE" : "DIAG OFF";
-  ui.diagChip.className = "chip" + (status === "live" ? " ok" : status === "stale" ? " warn" : "");
-  ui.diagChip.title = ageMs == null
-    ? "No 50 Hz MOTION frame observed yet; live diagnostics are idle."
-    : `Observe-only motion diagnostics ${status}: sample age ${Math.round(ageMs)} ms, ` +
-      `rate ${rateHz.toFixed(1)} Hz${active.length ? `, ${active.length} active finding(s)` : ""}`;
-
-  ui.diagState.textContent = status === "live" ? "LIVE" : status === "stale" ? "STALE" : "OFF";
+  ui.diagState.textContent = status === "live" ? "DIAG LIVE" : status === "stale" ? "DIAG STALE" : "DIAG OFF";
   ui.diagState.className =
     "badge" + (status === "live" ? " on" : status === "stale" ? " warn" : "");
   ui.diagRate.textContent = ageMs == null
@@ -4631,14 +4623,6 @@ function renderDiagnostics(diag) {
     `(${severity.warn || 0} warn, ${severity.info || 0} info)` +
     (ruleSummary ? ` · ${ruleSummary}` : "") +
     " · observe-only";
-
-  ui.diagAge.textContent =
-    ageMs == null ? "--" : `${Math.round(ageMs)} ms`;
-  ui.diagHz.textContent = ageMs == null ? "--" : `${rateHz.toFixed(1)} Hz`;
-  ui.diagSamples.textContent = String(counters.samples || 0);
-  ui.diagFindings.textContent = String(counters.findingsTotal || 0);
-  ui.diagWarn.textContent = String(severity.warn || 0);
-  ui.diagActiveCount.textContent = String(active.length);
 
   const refusal = diag.armRefusal;
   if (refusal) {

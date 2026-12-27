@@ -149,10 +149,11 @@ and mission event:
 
 - `/api/state` includes a `diagnostics` snapshot; `/api/diagnostics` serves the
   same snapshot directly and requires a logged-in session.
-- The web console shows a `DIAG LIVE` / `DIAG STALE` / `DIAG OFF` chip with
-  sample age and rate, active and recent findings with evidence and related
-  catalog IDs, the last ARM refusal reason, counters and the diagnostic event
-  tail.
+- The web console's Live diagnostics card shows a `DIAG LIVE` / `DIAG STALE` /
+  `DIAG OFF` badge in its header with sample age and rate. The card keeps the
+  summary line, the last ARM refusal, active findings and recent findings
+  visible in two columns; the diagnostic event tail, JSONL journal status and
+  monitor notes sit in a collapsed details panel.
 - Findings are mirrored with the offline rules, thresholds, evidence fields
   and catalog IDs: command response divergence, oscillation episodes, balance
   hold, power sag, smoothness and grouped ARM refusals. Streaming state is

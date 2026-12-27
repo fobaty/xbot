@@ -183,8 +183,10 @@ touches the mission link.
   card is collapsed; the Settings Camera snapshots & ToF card holds rotation, the
   event-snapshot opt-in, storage and the snapshot library. A reload, Settings
   visit or brief hidden tab releases the viewer and reattaches while the backend
-  stream remains active; stop, logout and the idle timeout kill capture. Details
-  are in [`docs/camera.md`](../docs/camera.md).
+  stream remains active; stop, logout and the idle timeout kill capture. The
+  camera card keeps orientation, advisory vision, stream and snapshot state in
+  a compact status strip and folds the perception/ToF notes into a collapsed
+  details panel. Details are in [`docs/camera.md`](../docs/camera.md).
 - The header pack readout and Settings **Battery gauge** card show BQ34Z100-G1
   live voltage, current, state of charge, temperature and flags plus the
   persisted multi-day history; the Settings **Audio (I2S)** card drives
@@ -216,12 +218,17 @@ touches the mission link.
   bounded non-blocking queue so a slow card increments `dropped` instead of
   stalling the link. It never arms or changes control and is distinct from the
   startup `[recording]` run and its `REC` chip.
-- The merged **360° LiDAR & Live map** card shows LiDAR health (scan age and
-  coverage, frames per second, revolutions, CRC errors, skipped bytes,
-  implausible frames and port opens) and the live bench map readouts over the
-  map on narrow cards or beside it on wide cards, with the map capped to the
-  viewport height; `NO DEVICE` means the adapter is absent and the service is
-  retrying, and `STALE` means no revolution arrived within
+- The merged **360° LiDAR & Live map** card keeps the map large and overlays a
+  compact translucent readout along its top edge for LiDAR health (scan age,
+  coverage, frames per second) and the live bench map (mode, pose, scans,
+  occupied and free cells) in two groups; the remaining counters
+  (revolutions, CRC errors, skipped bytes, implausible frames, port opens, map
+  skipped/outside/rays), mapping mode/grid settings, session notes and
+  saved-map status live in the collapsed **LiDAR counters & mapping details**
+  panel. The map fills the card width with its height capped to fit the
+  viewport and keeps Fit/zoom controls over its bottom-right corner;
+  `NO DEVICE` means the adapter is absent and the service is retrying, and
+  `STALE` means no revolution arrived within
   `[lidar] scan_stale_ms`. With `[mapping] enabled = true`, the header
   **Start building map / Stop & save map** button next to the status badges
   opens a fresh
