@@ -109,23 +109,26 @@ into positive feedback. Do those checks before the first armed run.
   the service sends a new arm-flagged frame every control period; the Pico
   expires mission authority after `mission_authority_window_ms` without one.
   The first tick after ARM gets the arm-acknowledgement window so `/api/arm`
-  response latency cannot consume the lease before the page starts ticking;
-  after that every accepted tick refreshes the normal authority window.
-  A brief browser–service gap past the authority window does not immediately
-  drop the lease: for `[mission] link_recovery_ms` the service holds mission
-  authority at zero thrust and keeps the arm heartbeat alive, clears navigation
-  and resets the drive ramp, while the page shows a degraded-channel warning.
-  A fresh tick inside that grace restores the lease automatically, but motion
-  stays at zero until a tick carries centred sticks so a held stick cannot
-  resume the robot unseen; the page releases its virtual stick on recovery.
-  If the grace expires, the service releases mission authority as before. A
-  closed tab, a hidden tab, a long network loss, a service crash or a UART loss
-  therefore zeroes the mission setpoints and releases mission authority, but
-  the Pico keeps balancing: cutting the bridges mid-balance makes the robot
-  fall. Only an explicit `DISARM`/STOP (flag bit 1, console `DISARM`, or radio
-  disarm) leaves `BALANCE` for `IDLE`. The service repeats the stop bit as a
-  short burst until telemetry confirms `IDLE`, so it stops a balancing robot
-  without cancelling a console or radio session on every later frame.
+  response latency cannot consume the startup deadline before the page starts
+  ticking; after that every accepted tick refreshes the service lease, but the
+  lease no longer releases authority on a tick gap. A browser tick gap past
+  `[time] command_timeout_ms` enters semi-managed degraded mode instead: the
+  service keeps sending arm-flagged SETPOINT frames every control period,
+  holds the last accepted manual or navigation command at
+  `[mission] degraded_speed_fraction` with the drive-rate slew, and leaves the
+  Pico forward ToF gate active, while the page reports the degraded state, its
+  cause, tick gap, reduced speed and ToF gate status. A returning tick ends
+  degraded mode immediately and ramps speed back to full; the page does not
+  need to release its virtual stick and no centred-stick latch is used. The
+  service releases mission authority on an explicit `DISARM`/STOP, sleep, stale
+  telemetry, mission-link or UART loss, Pico authority loss, or an expired
+  startup deadline before the first tick. A service crash or UART loss also
+  stops the arm-flagged stream, so the Pico expires mission authority on its
+  own, and the Pico keeps balancing: cutting the bridges mid-balance makes the
+  robot fall. Only an explicit `DISARM`/STOP (flag bit 1, console `DISARM`, or
+  radio disarm) leaves `BALANCE` for `IDLE`. The service repeats the stop bit
+  as a short burst until telemetry confirms `IDLE`, so it stops a balancing
+  robot without cancelling a console or radio session on every later frame.
 - **Sleep (web)** — the night mode from the same page. It is accepted only while
   the chassis is disarmed and outside `BALANCE`/`DAMPING`; entry releases the
   mission lease and holds the indicator strip dark through every status code,
@@ -172,9 +175,11 @@ Sensor loss cannot stop the robot: a missing or stale frame (older than
 `[tof] stale_ms`) opens the gate, because losing the assist must not leave a
 balancing robot without forward authority. The gate runs after arbitration and
 before the controller, so it applies equally to console, radio and mission
-authority and can never add motion, raise a limit or arm the robot. `[tof]
-enabled = false` keeps the frame in telemetry but turns the clamp off entirely.
-The bottom two grid rows are masked by default because they see the floor; the mask lives in `[tof] zone_mask` and is adjusted after bench measurement.
+authority and can never add motion, raise a limit or arm the robot. It is
+enabled in `robot.toml`; setting `[tof] enabled = false` would keep the frame
+in telemetry but turn the clamp off entirely. The bottom two grid rows are
+masked by default because they see the floor; the mask lives in `[tof]
+zone_mask` and is adjusted after bench measurement.
 
 ## Watchdog chain
 

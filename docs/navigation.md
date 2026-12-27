@@ -242,8 +242,8 @@ consumes what the pipeline produced.
 
 The staleness default is the same 300 ms as `[lidar] scan_stale_ms`, and the
 supervisor does not replace the Pico's arbitration. The Pico still ignores
-mission setpoints while the RC stick moves and still expires the mission lease,
-so a link loss stops the robot even if this gate keeps proposing.
+mission setpoints while the RC stick moves and still expires mission
+authority, so a link loss stops the robot even if this gate keeps proposing.
 
 ## 8. Navigation loop
 
@@ -290,9 +290,10 @@ attitude and `mount_z_m` as the wheel mapper, then feeds the resulting floor-pla
 points to `Navigator::observe_odometry` with the calibrated odometry pose. When
 the supervisor asks to drive, the task
 calls `MissionState::tick_navigation`; if the mission gate refuses because the
-page is unarmed, the lease expired, STOP is latched or the robot is asleep, the
-task replaces the guard label with an explicit `hold: ...` reason, writes zero
-wheels and does not increment `steps`. Holds keep failing closed.
+page is unarmed, ARM expired before the first tick, STOP is latched or the
+robot is asleep, the task replaces the guard label with an explicit `hold: ...`
+reason, writes zero wheels and does not increment `steps`. Holds keep failing
+closed.
 
 Navigation is possession, not a second authority. The page posts a goal in map
 metres with `POST /api/nav/goal` and keeps its ordinary tick alive with
@@ -301,10 +302,14 @@ the task writes the follower's wheels through the same gate as the manual
 stick. A manual tick is refused with `NavigationActive` while a goal is
 engaged, `POST /api/nav/stop` releases the wheels again, and ARM loss, DISARM or
 STOP clears the goal on the server. Every hold is written as zero, so a lost
-scan, match or path cannot leave the last command on the wheels. Posting a goal
-does not arm the robot; ARM remains a separate operator action, and the page
-heartbeats only while it is visible, so hiding the tab drops the lease and the
-next navigation tick reports a hold until ARM is pressed again.
+scan, match or path cannot leave the last command on the wheels. After the
+first accepted tick, a browser tick stall does not release mission authority or
+clear the goal: the task keeps following the goal and its fresh follower
+setpoints are scaled at `[mission] degraded_speed_fraction` with the drive-rate
+slew while the Pico ToF gate stays active, then ramps back to full speed on the
+next accepted tick. Posting a goal does not arm
+the robot; ARM remains a separate operator action, and the startup ARM deadline
+still bounds the time before the first tick.
 
 The Navigation card is a full-width map workspace: `GET /api/nav/map` returns a
 native-resolution bitmap (`MapView::build_full`, one pixel per saved map cell,
@@ -607,7 +612,7 @@ a deliberate later change, not a tuning knob.
   start without a running mapper fails fast and wheel start fails without
   calibrated geometry.
 - The mission wiring is tested through the service state: a navigation setpoint
-  needs an engaged goal and a live arm lease, a manual tick is refused while
+  needs an engaged goal and a live arm session, a manual tick is refused while
   navigation owns the wheels, navigation stops cleanly, and a disabled section
   refuses a goal. The wheel-speed conversion is tested on its own: equal wheels
   give throttle without steer, an in-place turn keeps throttle at zero, both

@@ -68,7 +68,7 @@
       <section class="card control-card" data-collapse="drive">
         <div class="card-head drive-head">
           <h2>Drive</h2>
-          <span id="lease" class="muted small">no lease</span>
+          <span id="lease" class="muted small">no link</span>
           <div class="arm-row">
             <button id="arm" class="primary" type="button">ARM</button>
             <button id="disarm" class="ghost" type="button">DISARM</button>
@@ -145,14 +145,15 @@
         <p class="muted small link-line">
           <span>web</span> <b id="web-rtt">--</b>
           <span>tick</span> <b id="tick-gap">--</b>
-          <span>lease</span> <b id="lease-ms">--</b>
+          <span>link</span> <b id="lease-ms">--</b>
         </p>
         <p class="muted small hint">
-          Drag to drive. A brief network gap holds zero thrust and reconnects
-          automatically with the stick released; a longer loss expires the lease
-          and the Pico keeps balancing with zero thrust, so press DISARM before
-          the next ARM. Keyboard: W/S/A/D or arrows ramp smoothly; release every
-          key to centre.
+          Drag to drive. A browser tick stall past the command timeout enters
+          degraded mode: arm authority stays held, the last command slows to the
+          reduced speed fraction, the Pico ToF gate keeps blocking forward motion
+          into an obstacle, and the service waits for reconnect. Ticks resuming
+          ramp speed back to full; DISARM and STOP always zero the setpoints.
+          Keyboard: W/S/A/D or arrows ramp smoothly; release every key to centre.
         </p>
       </section>
 
@@ -184,7 +185,7 @@
             <b id="tof-nearest">--</b> nearest ·
             <b id="tof-valid">--</b> valid ·
             <b id="tof-age">--</b> ·
-            gate <b id="tof-gate">open</b>
+            gate <b id="tof-gate" title="Pico forward obstacle gate: removes forward throttle while a fresh masked ToF zone is at or below stop_mm; reverse and steering stay available, and stale or missing frames open the gate.">open</b>
           </span>
           <label class="tof-toggle">
             <input id="camera-tof-overlay" type="checkbox" checked>
@@ -536,7 +537,7 @@
           <div class="mb-row"><span>mission deadband</span><b id="tuning-deadband">--</b></div>
           <div class="mb-row"><span>arm tilt / rate</span><b id="tuning-arm-gate">--</b></div>
           <div class="mb-row"><span>arm settle</span><b id="tuning-arm-settle">--</b></div>
-          <div class="mb-row"><span>ToF movement gate</span><b id="tuning-tof-gate">--</b></div>
+          <div class="mb-row"><span>ToF movement gate</span><b id="tuning-tof-gate" title="Forward-only obstacle clamp compiled into the Pico; active during degraded web-link control and opened by stale or missing frames.">--</b></div>
         </div>
         <div class="sub-head"><h3>Home and IMU calibration</h3></div>
         <div class="mb-rows">

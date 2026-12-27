@@ -78,11 +78,17 @@ navigation health. It archives telemetry and detail to a rotating
 JSONL file with a 1 Hz unified mode/sensor/energy journal and mirrors the tail
 to the page. An explicit stop travels as a short `MISSION_FLAG_DISARM`
 burst, retried until telemetry confirms `IDLE`. The browser sends a small tick
-body while the page is visible; the service expires its own lease and the Pico
-expires mission authority independently. A transient tick gap inside
-`[mission] link_recovery_ms` holds arm-flagged zero setpoints and waiting
-neutral sticks before automatic recovery; a longer gap releases mission
-authority as before. Deployment scripts, systemd units and the NetworkManager
+body while the page is visible; the service streams arm-flagged SETPOINT
+frames at the control period, and the Pico expires mission authority on its own
+after `mission_authority_window_ms` without one. The startup lease bounds only
+the wait for the first accepted tick after ARM. After that first tick, a
+browser tick gap past `[time] command_timeout_ms` enters semi-managed degraded
+mode instead of releasing authority: the service keeps the arm heartbeat and
+the last accepted manual or navigation command at
+`[mission] degraded_speed_fraction` while the Pico ToF gate stays active,
+then ramps speed back when ticks resume. Explicit STOP/DISARM, sleep, stale
+telemetry, link loss, Pico authority loss and the startup deadline still
+release authority. Deployment scripts, systemd units and the NetworkManager
 AP/STA manager live in `deploy/mission/`.
 
 Mission automation is a separate layer inside the same service: a file-backed
@@ -101,8 +107,9 @@ scan against a saved map, plans and follows a path, and the navigation pump
 writes the resulting wheel speeds through the ordinary mission gate. The map
 file is produced offline by `xbot-map` from a `xbot-record` run, so the
 reference never moves under a live plan. Scans, odometry and goals never grant
-authority: a stale scan, refused match, missing map or lost browser lease holds
-zero wheel speeds, and the Pico still arbitrates every frame and lets the radio
+authority: a stale scan, refused match or missing map holds zero wheel speeds;
+a browser tick stall keeps the goal engaged at the degraded speed fraction
+until ticks resume. The Pico still arbitrates every frame and lets the radio
 stick win. The driver and navigation cores are I/O-free, so the same code can
 later run on a command post while the robot only executes.
 

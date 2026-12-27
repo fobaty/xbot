@@ -886,11 +886,14 @@ home, sensor and tilt gate as the console, and refuses while another authority
 is already armed. Releasing one authority only disarms when no other authority
 still holds the robot. Tilt cutoff overrides every source.
 
-The browser–service recovery grace is mission-side only and does not change the
-Pico wire byte: after the service's own lease window elapses, the service keeps
-sending arm-flagged zero SETPOINT frames at the control period for
-`[mission] link_recovery_ms`. The Pico therefore still sees a fresh authority
-heartbeat while motion is zero. A returning browser tick inside the grace
-refreshes the service lease, but the service keeps thrust at zero until both
-sticks are centred; otherwise the grace expires and the service stops sending
-the arm flag. Explicit `DISARM`/STOP and sleep bypass the grace immediately.
+Semi-managed degraded control is mission-side only and does not change the Pico
+wire byte: after the first accepted browser tick, a gap past
+`[time] command_timeout_ms` makes the service keep sending arm-flagged SETPOINT
+frames at the control period with the last accepted manual or navigation
+command scaled toward `[mission] degraded_speed_fraction`, while the Pico
+forward ToF gate stays active. The Pico therefore still sees a fresh authority
+heartbeat, and the page reports the degraded cause until ticks resume and ramp
+the scale back to full. The startup lease before the first accepted tick still
+expires at the ARM acknowledgement deadline. Explicit `DISARM`/STOP and sleep
+release mission authority immediately, as do stale telemetry, link loss and
+Pico authority loss.

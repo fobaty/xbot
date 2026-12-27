@@ -36,8 +36,9 @@ Automation lives in the mission layer. It is not a fourth arming authority.
   lease. The operator can take over or stop at any moment; the Pico gate and the
   physical pack disconnect stay above every task.
 - A task or application fault releases its lease and writes an audit record. It
-  never leaves a stale setpoint behind: authority expiry is evaluated by the
-  service and by the Pico independently.
+  never leaves a stale setpoint behind: Pico authority expiry and the service's
+  degraded-mode heartbeat are evaluated independently. A transient browser tick
+  stall slows the held command instead of cutting mission authority.
 - The web STOP remains a mission stop, not an emergency stop. It also cancels
   active task runs and latches web ARM off.
 

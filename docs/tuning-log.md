@@ -27,7 +27,7 @@ disconnect within reach for bench work.
 | `speed_limit` | `0.5` |
 | `arm_tilt_limit_deg` | `10.0` |
 | `pitch_trim_deg` | `0.81` (coarse manual baseline; auto-home refines it after a centred hold on each armed session) |
-| ToF movement gate | disabled (`[tof] enabled = false`) |
+| ToF movement gate | enabled (`[tof] enabled = true`, `stop_mm = 400`, `clear_mm = 600`, masked rows 6-7) |
 
 The six gains, the 60 rpm speed limit, the 10° arm window and the coarse home
 baseline are baked into the Pico image; the mission service embeds the same six
@@ -38,18 +38,21 @@ up the new gate. The image verified on 2026-12-22 for the previous 5.0° point w
 `firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw`,
 sha256 `f32f51260b17f26f1555df5576ccc9fdfdbb76bb5e551e9c205436d14f41854e`,
 flashed over SWD with write and verify success. Later firmware commits
-changed the image and auto-home was reworked on 2026-12-24. The current flashed
-image built from the 2026-12-26 arm-gate raise has sha256
-`948f810dacea7b8b28b4f76a64091070f59ed574bd26d88b2d820b3dcddfc33e`, was flashed
-and verified over SWD on 2026-12-26, and includes the earlier forward-pull fix
-and equilibrium-hold sections below. The earlier low-correction 3.0° guard
+changed the image and auto-home was reworked on 2026-12-24. The current flashed image, rebuilt after `[tof] enabled = true` and the
+arm-gate raise, has sha256
+`a32e9a455e39ccec4678e8633fec3b0d7080b6b7b57410c4b97ab1d531aabeaa`, was
+flashed and verified over SWD on 2026-12-26, and includes the earlier
+forward-pull fix, the forward ToF movement gate and the equilibrium-hold
+sections below. The earlier low-correction 3.0° guard
 described in the older capture history below no longer applies; the current
 auto-home rule is the 4 s window with 4.0° spread and 10 rpm mean-speed gates
 plus the retry budget, and it is gated on two consecutive quiet equilibrium-hold
 windows inside the 2 rpm deadband so standstill creep cannot starve the hold.
-The mission service in the current tree and on the robot is version `0.1.73`
-(confirmed by `/api/state` after the 2026-12-26 deploy) with
-`limits.driveSpeedLimitRpm = 60.0` and `limits.commandTimeoutMs = 250`.
+The mission service live on the robot is version `0.1.74` (confirmed by
+`/api/state` after the 2026-12-26 deploy) with
+`limits.driveSpeedLimitRpm = 60.0`, `limits.commandTimeoutMs = 250`,
+`tuning.tofGateEnabled = true` and
+`control.degradedSpeedFraction = 0.25`.
 
 Bench result after fixing this point: the operator reports stable driving on
 smooth linoleum/laminate. In the capture with these gains, full-stick forward
@@ -63,11 +66,11 @@ approved yet.
 
 | State | Owner and storage | Survives | Notes |
 |---|---|---|---|
-| Gains, limits, `arm_tilt_limit_deg = 10.0`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; the 2026-12-22 `e3f39ad` image baked `5.0` and must be reflashed to pick up `10.0`. |
+| Gains, limits, `arm_tilt_limit_deg = 10.0`, `[tof] enabled = true`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; the current 2026-12-26 image (`a32e9a45…`) bakes `arm_tilt_limit_deg = 10.0` and the enabled forward ToF gate. |
 | Per-session home trim | Pico RAM only; auto-home applies at most once per accepted ARM after a centred-stick hold (up to three attempts per continuous hold, budget reset on stick deflection) | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (verified captures: `−0.75°`, `−0.20°`, `+0.29°`). This adapts to floor slope and stance, which a fixed trim cannot. |
 | Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 1.5 s speed window, 2 rpm deadband, `0.02°/rpm-s`, at most `0.4°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends or a capture changes the home trim | Paused (offset held) during commands/captures/stale feedback; reported in MOTION offset 42 and `/api/state` telemetry. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean; the 2026-12-26 window/gain change is pending powered verification. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
-| Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.57`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250` and `server.version = 0.1.57` were confirmed from `/api/state` in the 2026-12-24 recordings. |
+| Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.74`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `server.version = 0.1.74`, `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250`, `tofGateEnabled = true` and `degradedSpeedFraction = 0.25` were confirmed from `/api/state` after the 2026-12-26 deploy. |
 | Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
 | Runtime `TUNE` | Pico RAM only | Not persistent by design | Live `/api/state` confirmed `bench.tune = null`; no experiment depends on it. |
 
@@ -107,7 +110,8 @@ armed on the floor, `home.phase` should go `capturing → applied` and
   the outer loop hunt at full speed), standstill/carpet integrals, slew
   limiting and speed-error clamping were all rolled back after persistent
   jerking.
-- The ToF gate is disabled for bench running (`[tof] enabled = false`).
+- The ToF gate was disabled for those earlier bench runs (`[tof] enabled =
+  false`); it is enabled in the current working point above.
 
 ### 40 rpm cap and the move to 60 rpm (2026-12-22)
 
@@ -575,27 +579,57 @@ ramp. Hardware validation of the final behavior is still needed: a
 wheels-lifted check and a short powered 50 Hz recording should confirm the
 smoothness monitor is clean before a floor run.
 
-### Bad-channel recovery grace instead of immediate lease loss (2026-12-26)
+### Semi-managed degraded control instead of cutting authority (2026-12-26)
 
-The operator asked to avoid cutting control on a transient Wi-Fi stall: the
-robot should be held safely at zero, the page should warn about the degraded
-channel, and control should recover instead of requiring a fresh ARM click.
-The mission service now keeps mission arm authority alive at zero for
-`[mission] link_recovery_ms = 1500` after the normal 600 ms browser tick window
-expires. During that grace it sends arm-flagged zero SETPOINT frames at the
-control period, clears navigation and resets the drive ramp so a returning
-command cannot step from the pre-outage state. A fresh tick inside the grace
-refreshes the lease automatically, but motion stays held until a tick has both
-sticks centred; the page drops its virtual stick as soon as recovery or the
-neutral latch appears. If the grace expires, the pre-existing lease-expiry
-path releases mission authority and the Pico keeps balancing. The Pico wire
-format and its own authority window are unchanged; explicit DISARM/STOP and
-sleep still bypass recovery immediately. The web page now shows a yellow
-channel-degraded countdown and a restored notice, while the stop/rejection
-banner remains reserved for real faults and refusals. Unit tests cover the
-grace, automatic restoration with and without a held stick, timeout release,
-navigation clearing, smoother reset and the web script syntax check; hardware validation
-with a simulated Wi-Fi stall on lifted wheels is still required.
+A live control drop in the 16:33 recording came from a ~2.11 s browser-to-Pi
+tick stall: the last accepted tick was at `16:33:02.847`, the page warned
+`web link degraded` at `00:33:03.496Z`, and the old `600 ms + 1500 ms` lease
+deadline released mission authority at `00:33:04.957Z`. Pico telemetry and
+balance stayed continuous (~50 Hz, max gap 32 ms) throughout. The operator
+rejected cutting control on that kind of transient stall. An earlier bounded
+zero-thrust grace was therefore replaced rather than tuned.
+
+After the first accepted tick, a browser tick gap past
+`[time] command_timeout_ms` (250 ms) now enters semi-managed degraded mode
+instead of zeroing or releasing mission authority. The service keeps sending
+arm-flagged SETPOINT frames at `[mission] control_period_ms`, holds the last
+accepted manual or navigation command at
+`[mission] degraded_speed_fraction = 0.25`, and slews that scale with
+`MANUAL_DRIVE_MAX_RATE_PER_S` so entry and recovery do not step. Navigation
+keeps proposing and is scaled in the same way. The Pico forward ToF gate stays
+active: a fresh masked zone at or below `stop_mm = 400` removes forward
+throttle while reverse and steering remain available, and stale or missing
+frames open the gate. The service waits for ticks to resume, then exits
+degraded mode on the next accepted tick and ramps speed back to full without a
+centred-stick latch or virtual-stick release. The page reports the degraded
+state, cause, tick gap, reduced speed and current ToF gate status, and logs the
+entry and restored events. Explicit STOP/DISARM, sleep, stale telemetry, link
+loss, Pico authority loss and the startup ARM deadline before any first tick
+still release authority; the startup deadline remains `max(600, 2400) = 2400
+ms`. The Pico wire format and its own authority window are unchanged. Unit
+tests cover degraded entry, held reduced speed, navigation scaling, ramp
+recovery, no neutral latch, long-gap authority retention and explicit release,
+and the web script passes the syntax check.
+
+Deployment and bench result (2026-12-26): the Pico was rebuilt with
+`[tof] enabled = true` (image sha256
+`a32e9a455e39ccec4678e8633fec3b0d7080b6b7b57410c4b97ab1d531aabeaa`, flashed
+and verified over SWD) and `xbot-mission` was redeployed as `0.1.74`; live
+`/api/state` reported `server.version = 0.1.74`, `tofGateEnabled = true`,
+`degradedSpeedFraction = 0.25`, `commandTimeoutMs = 250` and
+`driveSpeedLimitRpm = 60.0`. On the operator's floor run the link dropped and
+recovered repeatedly and the operator reported the drive was better. The
+mission journal recorded 55 degraded entries and 54 restored events with arm
+authority retained through every stall: tick gaps up to 1185 ms (907 ms in
+degraded), 733 ms (442 ms) and 783 ms (510 ms), plus a 292 ms navigation-stall
+degraded entry that kept the goal engaged; the last degraded entry ended with
+an explicit STOP rather than a restore. Explicit STOP and DISARM still released
+authority immediately. The ToF gate was enabled and ToF telemetry was
+present/fresh; no obstacle stop was logged during this session. One ARM attempt
+expired the 2400 ms startup lease
+because the first tick arrived at 2421 ms, which is the designed bound before
+any command exists and remains a candidate for a larger acknowledgement window
+if late first ticks recur after ARM.
 
 
 ### Standstill oscillation root cause and gain schedule (2026-12-26)

@@ -7,7 +7,8 @@
 //! for the page.
 //!
 //! Navigation is not an authority. It is refused unless the page engaged a goal
-//! and the arm lease is alive, and every hold is written as zero. The Pico still
+//! and mission arm is active, and every hold is written as zero. A browser tick
+//! stall keeps the goal engaged at the degraded speed fraction. The Pico still
 //! arbitrates each setpoint and the RC stick still wins.
 
 use std::fs;
@@ -35,12 +36,12 @@ use crate::state::{
 /// Turns a refused navigation setpoint into an operator-visible hold reason.
 ///
 /// The supervisor can be ready to drive while the mission gate still refuses
-/// because the page is unarmed, hidden or stopped. Leaving the raw guard label
-/// would claim motion that never reached the Pico.
+/// because the page is unarmed, STOP is latched or the robot is asleep. Leaving
+/// the raw guard label would claim motion that never reached the Pico.
 fn refusal_label(error: ControlError) -> String {
     match error {
         ControlError::LeaseExpired => {
-            "hold: not armed or web control lease expired; press ARM and keep this tab visible"
+            "hold: not armed or ARM expired before the first tick; press ARM and keep this tab visible"
                 .to_owned()
         }
         ControlError::NavigationIdle => "hold: no goal engaged".to_owned(),
@@ -445,8 +446,8 @@ pub async fn run(
                     steps += 1;
                 }
                 Err(error) => {
-                    // The page stopped authorizing, expired the lease or
-                    // latched STOP between the goal read and the write. Report
+                    // The page stopped authorizing, arm authority was lost or
+                    // STOP was latched between the goal read and the write. Report
                     // the refusal as a hold and zero the axes on the same gate.
                     log::debug!("navigation setpoint refused: {}", error.message());
                     label = refusal_label(error);
@@ -506,7 +507,7 @@ mod tests {
     fn refused_navigation_setpoints_become_operator_holds() {
         assert_eq!(
             refusal_label(ControlError::LeaseExpired),
-            "hold: not armed or web control lease expired; press ARM and keep this tab visible"
+            "hold: not armed or ARM expired before the first tick; press ARM and keep this tab visible"
         );
         assert_eq!(
             refusal_label(ControlError::Stopped),

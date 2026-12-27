@@ -184,9 +184,11 @@ changes a setpoint, clears faults or touches the Pico safety state machine.
 
 When the preference is on, a confirmed mission-arm transition (`false -> true`
 in the telemetry authority bit) starts a bounded 50 Hz recording if no run is
-already active. Releasing arm authority (`true -> false`), DISARM, STOP, lease
-expiry, link loss or sleep stops the run only if it was started automatically;
-a manual recording is never stopped by an arm transition. The auto-started flag
+already active. Releasing arm authority (`true -> false`), DISARM, STOP,
+startup lease expiry, link loss or sleep stops the run only if it was started
+automatically; a manual recording is never stopped by an arm transition. A
+browser tick stall after the first tick keeps arm authority in degraded mode,
+so it does not stop an auto-started recording. The auto-started flag
 is shown as `motionRecording.auto`.
 
 When a motion run completes, whether by explicit stop or by reaching

@@ -281,7 +281,9 @@ impl AxisSlew {
 /// Smooths manual throttle and steer before they enter the ordinary setpoint
 /// state. The Pico's balance loop, authority timeout and zero-command path stay
 /// unchanged; only the operator command is shaped, and STOP, DISARM, sleep,
-/// lease expiry, link loss or a stale heartbeat reset it to zero immediately.
+/// authority release, link loss or a stale heartbeat reset it to zero
+/// immediately. A browser tick stall keeps the ramp and scales its input down
+/// through degraded mode instead of resetting it.
 #[derive(Clone, Debug, Default)]
 pub struct DriveSmoother {
     throttle: AxisRamp,

@@ -15,16 +15,21 @@ imu_period_ms = 10.0
 # phase lag for this chassis and every 10 Hz hold fell in under a second. The
 # rate term is small enough that the 4-8 Hz chassis mode no longer saturates it.
 angle_period_ms = 10.0
-# Browser ticks over 2.4 GHz Wi-Fi show 100-400 ms gaps; the mission service
-# zeroes the setpoint at this window while the Pico keeps balancing. 250 ms
-# absorbs the common spikes; mission_authority_window_ms remains the deadman.
+# Browser ticks over 2.4 GHz Wi-Fi show 100-400 ms gaps. After the first tick,
+# a gap beyond this window puts the mission service into semi-managed degraded
+# mode: it keeps mission authority, holds the last command at the reduced
+# speed fraction and leaves the Pico ToF forward gate active until ticks
+# resume. Ticks resuming exit degraded mode immediately. 250 ms absorbs the
+# common spikes before any degradation starts.
 command_timeout_ms = 250.0
 # Office 2.4 GHz Wi-Fi shows 200-400 ms browser RTT spikes, and 300 ms expired
 # the web lease mid-hold while the service, UART and Pico stayed healthy. This
-# window covers browser ticks only: the service streams SETPOINT to the Pico
-# every control_period_ms over the local UART, so the Pico's copy never sees a
-# gap. 600 ms doubles the margin and still releases far faster than an operator
-# can react.
+# window covers Pico-visible mission frames only: the service streams SETPOINT
+# to the Pico every control_period_ms over the local UART, so it never sees a
+# browser tick gap while the service runs. 600 ms doubles the margin. A browser
+# tick gap after the first accepted tick enters degraded mode instead of
+# releasing authority; the startup ARM acknowledgement window still bounds the
+# time before that tick arrives.
 mission_authority_window_ms = 600.0
 radio_reassert_ms = 2000.0
 # Bench diagnosis needs the angle and the rate at better than the 3 Hz each
@@ -38,18 +43,20 @@ console_arm_timeout_ms = 300.0
 # Web joystick deadband as a fraction of full scale. The mission service applies
 # it before sending; the Pico still clamps every axis to -1..=1.
 deadband_fraction = 0.05
-# Mission service command period. The browser tick refreshes the web lease; the
-# Pico expires mission authority after mission_authority_window_ms without a new
-# arm-flagged SETPOINT frame.
+# Mission service command period. The service streams an arm-flagged SETPOINT
+# frame at this period; the Pico expires mission authority after
+# mission_authority_window_ms without one. Browser ticks refresh the startup
+# lease and drive degraded-mode detection, not this Pico heartbeat.
 control_period_ms = 50.0
-# After a browser tick gap passes mission_authority_window_ms, keep the mission
-# arm heartbeat alive at zero thrust for this bounded recovery grace instead of
-# dropping the lease on the first missed window. A Wi-Fi stall can reconnect
-# automatically, but motion stays zero until a recovered tick has centred sticks;
-# if the grace expires, mission authority is released and the Pico keeps
-# balancing. The Pico's own window only watches the service UART stream, which
-# keeps flowing at control_period_ms during recovery.
-link_recovery_ms = 1500.0
+# Speed fraction held while the browser tick link is degraded (a tick gap
+# beyond [time] command_timeout_ms after the first accepted tick). The mission
+# service keeps the arm heartbeat and the last accepted manual or navigation
+# command alive at this fraction instead of zeroing or releasing authority, so
+# the robot slows and stays controllable while the Pico ToF gate blocks forward
+# motion into an obstacle. Ticks resuming exit degraded mode immediately and
+# ramp the scale back to full; explicit STOP/DISARM, sleep, stale telemetry,
+# startup ARM expiry and link loss still release authority.
+degraded_speed_fraction = 0.25
 # Telemetry older than this is shown as stale in the web dashboard.
 telemetry_timeout_ms = 500.0
 
@@ -265,12 +272,11 @@ drive_tilt_limit_deg = 10.0
 # Without a fresh frame the gate opens and the robot behaves exactly as before.
 # Pico sleep parks the sensor after stop_ranging() by driving LPn low; wake
 # drives LPn high and re-runs the full microcode upload before ranging resumes.
-# Disabled for the bench drive-tuning runs: the live sensor saw a masked zone
-# near 350 mm, inside stop_mm = 400, which would clamp forward throttle once
-# BALANCE started. With enabled = false the gate is bypassed while frames and
-# zones are still reported, so ToF telemetry can be checked without slowing a
-# test run. Re-enable after checking the mounting view and zone_mask.
-enabled = false
+# Enabled as the forward collision guard, including during semi-managed
+# degraded web-link control. The gate is stop-only: a fresh masked zone at or
+# below stop_mm removes forward throttle, while reverse and steering stay
+# available; loss of fresh frames opens the gate so balancing is never blocked.
+enabled = true
 # 8x8 zones at 15 Hz, the sensor's maximum rate for this resolution. The
 # mission link carries the 64 zones in five chunked frames at 10 Hz.
 range_hz = 15
@@ -404,7 +410,7 @@ clearance_m = 0.15
 # the robot crept briefly and then stalled in both directions. The raised caps
 # still leave a gentle jerk-limited ramp, and the Pico balance controller and
 # speed/tilt guards are untouched. Ordinary release and reduction ramp down;
-# STOP, DISARM, sleep, lease expiry, link loss or a stale heartbeat resets to
+# STOP, DISARM, sleep, telemetry or link loss and a stale heartbeat reset to
 # zero immediately.
 max_throttle = 0.70
 max_steer = 0.45
@@ -417,8 +423,8 @@ max_jerk_per_s3 = 10.0
 # the Pico. Throttle keeps the full stick range through a jerk-limited
 # third-order ramp so release, reduction and direction change do not step.
 # Steering keeps the full stick range but uses a quick linear slew (below) so
-# small turn corrections stay responsive. STOP, DISARM, sleep, lease expiry,
-# link loss or a stale heartbeat still reset to zero immediately; the
+# small turn corrections stay responsive. STOP, DISARM, sleep, telemetry or
+# link loss and a stale heartbeat still reset to zero immediately; the
 # navigation follower and the RC/USB console paths do not pass through this
 # filter.
 max_rate_per_s = 2.4

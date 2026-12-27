@@ -126,14 +126,18 @@ touches the mission link.
 - **ARM** asks for mission authority with flag bit 0. The Pico applies the same
   gains, home, fresh-sensor and tilt gate as the console, and refuses while the
   radio or console already holds authority. The page shows the rejection code.
-- The browser refreshes a control lease while the page is visible; hiding the
-  tab, closing it, losing the network or losing the service zeroes the mission
-  setpoints. The first tick after ARM is allowed the arm-acknowledgement window
-  so a delayed `/api/arm` response does not start the lease already expired;
-  after that each tick extends the normal authority window, and a stalled tick
-  is aborted early enough for the retry to fit inside it. The Pico also expires
-  mission authority on its own, and keeps balancing: losing authority drops
-  thrust, it does not cut the bridges.
+- The browser sends a control tick while the page is visible. The first tick
+  after ARM is allowed the arm-acknowledgement window so a delayed `/api/arm`
+  response cannot expire the startup lease before the page starts ticking.
+  After that first accepted tick, a tick gap past `[time] command_timeout_ms`
+  enters degraded mode instead of releasing authority: the service keeps the
+  arm heartbeat and the last accepted command at
+  `[mission] degraded_speed_fraction` while the Pico forward ToF gate stays
+  active, waits for ticks to resume, then ramps speed back to full. The page
+  reports the degraded state, cause, tick gap and ToF gate status. A stalled
+  HTTP tick is aborted early enough that the next one can retry. The Pico also
+  expires mission authority on its own, and keeps balancing: losing authority
+  drops thrust, it does not cut the bridges.
 - **DISARM** and **STOP** clear the lease, latch web ARM off and send the
   explicit `MISSION_FLAG_DISARM` bit so the Pico leaves `BALANCE` for `IDLE`.
   The bit travels as a short burst retried once per second until telemetry
@@ -252,10 +256,12 @@ touches the mission link.
   the cursor and posts it, so a waypoint can be placed against the walls the
   planner sees. Posting a goal is
   not arming: the navigator only writes through the ordinary mission gate while
-  the page's `nav` heartbeat keeps the arm lease alive. A manual tick is
-  refused while navigation owns the wheels, and **NAV STOP**, DISARM, STOP or an
-  expired lease releases them. Every hold is zero, and a missing map or an
-  uncalibrated wheelbase leaves the manual path untouched.
+  the page's `nav` heartbeat keeps the arm session alive. A manual tick is
+  refused while navigation owns the wheels, and **NAV STOP**, DISARM, STOP or
+  startup ARM expiry releases them. After the first tick a browser tick stall
+  keeps the goal engaged at the degraded speed fraction until ticks resume.
+  Every hold is zero, and a missing map or an uncalibrated wheelbase leaves the
+  manual path untouched.
 - Every accepted frame and every service event is appended to a rotating JSONL
   archive under `[logging] directory` and mirrored to the **Live tail** in the
   **Mission log** panel; telemetry and detail rows can be hidden there. DETAIL

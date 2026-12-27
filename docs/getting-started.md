@@ -493,8 +493,10 @@ step 5 records why the integral is zero.
    `speed_kp × drive_speed_limit_rpm` and centring the stick commands the
    braking lean at once. The 19–21.12 experiments (speed gain/cap changes,
    carpet/standstill integrals, slew limiting and speed-error clamping) were
-   rolled back on 2026-12-21 to this baseline after persistent jerking; the
-   ToF gate is disabled for the bench runs.
+   rolled back on 2026-12-21 to this baseline after persistent jerking. The
+   forward ToF movement gate is enabled in `robot.toml` (`stop_mm = 400`,
+   `clear_mm = 600`) as the forward collision guard; earlier bench runs kept it
+   disabled.
    `speed_limit = 0.5` bounds the command to ten times
    the modelled recovery authority while a gain is still being proven;
    `drive_tilt_limit_deg = 10.0` matches `MAX_ANGLE_CONTROL`. The angle loop
@@ -588,7 +590,7 @@ directions; gains and `speed_ki` unchanged.
 
 Bench record 2026-12-21: the Pico was flashed over SWD with the rolled-back
 control baseline (`tilt_kp = 0.012`, `speed_kp = 0.01`, `drive_speed_limit_rpm =
-40`, ToF gate disabled). That step was completed on 2026-12-22 after the
+40`; the forward ToF gate is enabled in `robot.toml`). That step was completed on 2026-12-22 after the
 reassembly and BNO055 recalibration: `pitch_trim_deg` was written as `0.81`,
 the 60 rpm working image with restored auto-home and `arm_tilt_limit_deg = 5.0`
 was flashed, and the chassis held and drove forward and reverse on the floor;

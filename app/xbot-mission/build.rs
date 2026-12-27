@@ -379,13 +379,13 @@ fn main() {
     output.push_str(&format!(
         "pub const COMMAND_TIMEOUT_MS: f32 = {command_timeout}f32;\n"
     ));
-    let link_recovery = finite("mission", "link_recovery_ms");
+    let degraded_speed_fraction = finite("mission", "degraded_speed_fraction");
     assert!(
-        link_recovery > 0.0 && link_recovery <= 10_000.0,
-        "robot.toml: [mission] link_recovery_ms must be in (0, 10000]"
+        degraded_speed_fraction > 0.0 && degraded_speed_fraction <= 1.0,
+        "robot.toml: [mission] degraded_speed_fraction must be in (0, 1]"
     );
     output.push_str(&format!(
-        "pub const MISSION_LINK_RECOVERY_MS: f32 = {link_recovery}f32;\n"
+        "pub const MISSION_DEGRADED_SPEED_FRACTION: f32 = {degraded_speed_fraction}f32;\n"
     ));
     // The page must be told why an ARM request did not take. Four authority
     // windows leave room for a telemetry cycle without masking a refusal.

@@ -1,8 +1,9 @@
 "use strict";
 
-// The page is a deadman, not an authority. It requests mission arming, keeps
-// the Pico's heartbeat alive only while visible, and releases on every input
-// loss. The firmware still owns the arm gate and the command timeout.
+// The page is a deadman, not an authority. It requests mission arming and
+// sends control ticks while visible; a missing tick enters mission-side
+// degraded mode instead of disarming, and releasing every input writes zero.
+// The firmware still owns the arm gate and the command timeout.
 
 const TICK_MS = 50;
 const POLL_MS = 250;
@@ -538,13 +539,13 @@ let clientSignal = null;
 let clientLinkTimer = null;
 // Accepted-tick aborts and the round-trip samples, both for the control-link
 // diagnostics. A failed poll already marks the page stale; the counters show
-// whether the link is degrading before the lease actually dies.
+// the browser-to-Pi path stalling before degraded mode even starts.
 let tickAborts = 0;
 let lastAbortAt = null;
 // Consecutive aborted ticks drive the live link warning; the cumulative counter
 // stays with the diagnostics row.
 let tickAbortStreak = 0;
-let linkRecoveryWasActive = false;
+let linkDegradedWasActive = false;
 let linkRestoredNoticeUntil = 0;
 // One debug-port attach at a time; the endpoint itself is slow.
 let swdInFlight = false;
@@ -667,7 +668,7 @@ let tofSaveInFlight = false;
 let tofSaveQueued = false;
 let lastTofFrame = { tof: null, fresh: false };
 // Dismissal is tied to the exact stop reason, not to the banner. The live log
-// replays its tail after a reload, so a dismissed lease expiry would otherwise
+// replays its tail after a reload, so a dismissed control warning would otherwise
 // come back as if it had just happened.
 let alertDismissedKey = loadDismissedAlertKey();
 // Text the mission link asked for, so a recovered link can take it back without
@@ -698,10 +699,11 @@ const LOG_HISTORY_POLL_MS = 30000;
 // period still contains many warnings and state changes.
 const LOG_EVENTS_DOM_LIMIT = 400;
 // A stuck request must not hold the single in-flight slot forever: without
-// this timeout one Wi-Fi stall would stop the arm heartbeat until reload. It
-// must leave room inside the mission authority window (600 ms in robot.toml)
-// for the next 50 ms retry to reach the Pi after a lost request, so it stays
-// well below one window instead of consuming most of it.
+// this timeout one Wi-Fi stall would stop ticks until reload, so the service
+// would not see recovery until the stalled request fails. Staying below the
+// 600 ms mission authority window in robot.toml lets the 50 ms cadence retry
+// promptly; after the first tick the service already holds degraded authority
+// and keeps the arm heartbeat alive until ticks resume.
 const TICK_TIMEOUT_MS = 250;
 
 // ---------------------------------------------------------------- transport
@@ -796,7 +798,7 @@ function enterApp() {
 
 // The settings view is a separate page in the same document: the URL keeps the
 // choice, and leaving the drive view releases the virtual stick so a background
-// tab cannot keep a lease alive through a hidden control.
+// tab cannot keep commanding through a hidden control.
 function settingsVisible() {
   return !ui.settingsView.classList.contains("hidden");
 }
@@ -904,8 +906,9 @@ async function poll() {
 async function sendTick() {
   if (!loggedIn || !controlActive || document.visibilityState !== "visible") return;
   stepKeyboard(performance.now());
-  // A slow request must not stack ticks: each one refreshes the lease, so a
-  // backlog would keep authority alive after the page stopped producing input.
+  // A slow request must not stack ticks: each one refreshes the lease and
+  // carries the current stick, so a backlog would replay stale input after
+  // the operator already stopped.
   if (tickInFlight) return;
   tickInFlight = true;
   const controller = new AbortController();
@@ -933,9 +936,9 @@ async function sendTick() {
       return;
     }
     // A lost request is not an operator decision: keep the heartbeat loop
-    // alive so the next tick can restore the lease when Wi-Fi returns. The
-    // live warning names the degraded channel before the mission lease grace
-    // expires; a survivable stall never becomes a stop banner by itself.
+    // alive so the next tick can restore control when Wi-Fi returns. The
+    // mission service keeps arm authority and enters degraded mode after the
+    // command timeout; a survivable stall never becomes a stop banner by itself.
     tickAborts += 1;
     tickAbortStreak += 1;
     lastAbortAt = Date.now();
@@ -1656,13 +1659,12 @@ function render() {
   const wasActive = controlActive;
   if (!control.armRequested && !armed) controlActive = false;
   if (wasActive && !controlActive) resetStick();
-  // The mission holds a recovered session zero until the stick centres, so
-  // release the page stick as soon as recovery or the neutral latch appears.
-  if (control.linkRecovering || control.linkRecoveryNeutral) resetStick();
-  ui.lease.textContent = control.armRequested
-    ? `lease ${Math.max(0, Math.round(control.leaseMs))} ms`
-    : "no lease";
-  ui.lease.classList.toggle("muted", !control.armRequested);
+  ui.lease.textContent = control.linkDegraded
+    ? "degraded · arm held"
+    : control.armRequested
+      ? `lease ${Math.max(0, Math.round(control.leaseMs))} ms`
+      : "no link";
+  ui.lease.classList.toggle("muted", !control.armRequested && !control.linkDegraded);
   renderControlLink(control);
   updateLinkWarning(control);
 
@@ -2066,19 +2068,19 @@ function renderNavigation(nav) {
       notes.push(state);
     } else {
       notes.push(
-        "Click the map or type map metres and press Go, then press ARM; keep this tab visible so the heartbeat keeps the arm lease alive.",
+        "Click the map or type map metres and press Go, then press ARM; keep this tab visible so ticks keep flowing (a stalled tick holds the goal at reduced speed).",
       );
     }
   } else if (driving) {
     notes.push(
-      "driving: engaged goal, ARM lease and visible-tab heartbeat are all active; STOP always wins",
+      "driving: engaged goal, ARM authority and heartbeat are active; a stalled tick slows the goal instead of disarming; STOP always wins",
     );
   } else if (arrived) {
     notes.push("arrived inside the arrival radius; wheels held at zero");
   } else if (holding) {
     notes.push(state);
     notes.push(
-      "check ARM, STOP released and this tab visible; any hold writes zero wheels",
+      "check ARM and STOP released; scan or path holds write zero wheels, a stalled tab tick slows the goal until ticks resume",
     );
   } else if (state === "no pose" || state === "weak pose") {
     if (nav.matchError) {
@@ -2090,19 +2092,19 @@ function renderNavigation(nav) {
         `${state} against the saved map; global relocalization runs while odometry drifts`,
       );
     }
-    notes.push("needs ARM and a visible tab for the heartbeat to keep the lease alive");
+    notes.push("needs ARM; a stalled tab tick keeps ARM authority at reduced speed until ticks resume");
   } else if (state === "no scan" || state === "stale scan") {
     notes.push(`hold: ${state}; check the LiDAR card`);
-    notes.push("needs ARM and a visible tab for the heartbeat to keep the lease alive");
+    notes.push("needs ARM; a stalled tab tick keeps ARM authority at reduced speed until ticks resume");
   } else if (state === "no path") {
     if (!nav.planError) notes.push("hold: no path yet");
-    notes.push("needs ARM and a visible tab for the heartbeat to keep the lease alive");
+    notes.push("needs ARM; a stalled tab tick keeps ARM authority at reduced speed until ticks resume");
   } else if (state.startsWith("map error") || state.startsWith("no navigation map")) {
     notes.push(state);
   } else {
     notes.push(state);
     notes.push(
-      "needs engaged goal, ARM pressed and this tab visible; any hold writes zero wheels",
+      "needs engaged goal and ARM pressed; scan or path holds write zero wheels, a stalled tab tick slows the goal until ticks resume",
     );
   }
   ui.navNote.textContent = notes.join(" · ");
@@ -3807,7 +3809,11 @@ function renderControlLink(control) {
     `Round trip to the Raspberry Pi: now / worst in the last 60 s; ${aborts}` +
     (lastAbortAt ? `, last ${formatClock(lastAbortAt)}` : "");
 
-  if (control.armRequested) {
+  const percent = Math.round((Number(control.degradedSpeedFraction) || 0.25) * 100);
+  if (control.linkDegraded) {
+    ui.leaseMs.textContent = "held (degraded)";
+    ui.leaseMs.className = "warn-text";
+  } else if (control.armRequested) {
     const window = control.leaseWindowMs || 600;
     const left = Math.max(0, Math.round(control.leaseMs - drift));
     // The startup lease can exceed one normal window while waiting for the
@@ -3819,18 +3825,20 @@ function renderControlLink(control) {
     ui.leaseMs.textContent = "--";
     ui.leaseMs.className = "";
   }
-  ui.leaseMs.title = control.armRequested
-    ? "Web lease remaining; at zero the mission holds arm at zero for the recovery grace"
-    : "No lease: press ARM to start one";
+  ui.leaseMs.title = control.linkDegraded
+    ? `Browser tick stalled; mission arm authority is held at ${percent}% speed until ticks resume`
+    : control.armRequested
+      ? "Window remaining since the last browser tick; after the first tick a gap enters degraded mode and keeps arm authority"
+      : "No arm session: press ARM to start one";
 
   if (control.ticks > 0) {
-    const window = control.leaseWindowMs || 600;
+    const timeout = snapshot?.limits?.commandTimeoutMs || 250;
     ui.tickGap.textContent = `${control.tickGapMaxMs} ms`;
     ui.tickGap.className =
-      control.tickGapMaxMs > window ? "bad-text" : control.tickGapMaxMs > window * 0.75 ? "warn-text" : "ok-text";
+      control.tickGapMaxMs > timeout ? "bad-text" : control.tickGapMaxMs > timeout * 0.75 ? "warn-text" : "ok-text";
     ui.tickGap.title =
       `Widest gap between the ${control.ticks} ticks accepted since the last ARM; ` +
-      `the mission holds zero at ${window} ms and keeps the arm heartbeat through the recovery grace` +
+      `a gap over ${timeout} ms enters degraded mode at ${percent}% speed and keeps arm authority alive` +
       (control.tickAgeMs == null ? "" : `; last tick ${control.tickAgeMs} ms ago`);
   } else {
     ui.tickGap.textContent = "--";
@@ -3839,26 +3847,44 @@ function renderControlLink(control) {
   }
 }
 
-// Channel-quality notice independent of the stop banner: a lost tick or a
-// recovering lease is temporary, so it disappears once control is restored.
+// Summarises the Pico forward obstacle gate for the live link warning. The
+// gate is an assist: stale or missing frames open it and balancing continues.
+function tofGateStatus() {
+  const tuning = snapshot?.tuning;
+  if (!tuning?.tofGateEnabled) return "ToF gate disabled";
+  const tof = snapshot?.tof;
+  if (!tof || !tof.present) return "ToF gate open (no sensor frame)";
+  if (!tof.fresh) return "ToF gate open (stale frame)";
+  if (tof.blocked) {
+    const nearest = tof.nearestMm == null ? "" : `, nearest ${Math.round(tof.nearestMm)} mm`;
+    return `ToF gate blocking forward${nearest}`;
+  }
+  const stop = tuning.tofStopMm == null ? "" : `, stop ${tuning.tofStopMm} mm`;
+  return `ToF gate open${stop}`;
+}
+
+// Channel-quality notice independent of the stop banner: a stalled tick channel
+// is temporary, so it disappears once ticks resume and the speed ramps back up.
 function updateLinkWarning(control = snapshot?.control || {}) {
   if (!ui.linkWarning) return;
-  const recovering = Boolean(control.linkRecovering);
-  const neutral = Boolean(control.linkRecoveryNeutral);
+  const degraded = Boolean(control.linkDegraded);
   const now = Date.now();
-  if (linkRecoveryWasActive && !recovering && !neutral) {
+  if (linkDegradedWasActive && !degraded) {
     linkRestoredNoticeUntil = now + 2500;
   }
-  linkRecoveryWasActive = recovering || neutral;
+  linkDegradedWasActive = degraded;
   let text = "";
   let tone = "warn";
-  if (recovering) {
-    const left = Math.max(0, Math.round((control.linkRecoveryMs || 0) - snapshotDrift()));
-    text = `Channel degraded: no ticks from this page; holding zero thrust and waiting for reconnect (${left} ms left).`;
-  } else if (neutral) {
-    text = "Link restored: stick was not centred; release it to resume drive.";
+  if (degraded) {
+    const cause = control.linkDegradedCause || "browser-to-Pi tick stalled";
+    const percent = Math.round((Number(control.degradedSpeedFraction) || 0.25) * 100);
+    const gap = Math.max(0, Math.round((Number(control.tickAgeMs) || 0) + snapshotDrift()));
+    text =
+      `Channel degraded (${cause}): no browser tick for ${gap} ms; ` +
+      `holding last command at ${percent}% speed, arm authority kept, waiting for reconnect; ` +
+      `${tofGateStatus()}.`;
   } else if (now < linkRestoredNoticeUntil) {
-    text = "Link restored: control is active again.";
+    text = "Link restored: control is active again and speed is ramping back to full.";
     tone = "ok";
   } else if (tickAbortStreak > 0 && lastAbortAt && now - lastAbortAt < 2500) {
     text = `Channel busy: ${tickAbortStreak} tick${tickAbortStreak === 1 ? "" : "s"} timed out; retrying.`;

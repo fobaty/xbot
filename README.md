@@ -116,11 +116,13 @@ voltage limits.
 ![XBOT mission console in a browser](docs/images/xbot-mission.png)
 
 *The mission console served by the Raspberry Pi Zero 2 W: link and safety
-chips, ARM/DISARM with the lease countdown, attitude and heading gauges, the
+chips, ARM/DISARM with the link/arm status, attitude and heading gauges, the
 virtual stick, chassis telemetry and the live log.*
 
-The balance loop depends on neither external link: losing the radio or the
-mission computer zeroes setpoints, it does not cut the motor command. An
+The balance loop depends on neither external link: losing the radio zeroes its
+setpoints, and a browser tick stall after the first tick slows and holds the
+mission command at the degraded speed fraction while waiting for ticks to
+resume; neither cuts the motor command. An
 explicit `DISARM`/STOP is different: it asks the Pico to leave `BALANCE` for
 `IDLE` and de-energise the bridges. The robot arms from the console (a 10 Hz
 `ARM` heartbeat that also acts as the deadman), from the transmitter's arm

@@ -31,9 +31,10 @@ The current chassis and control path set the constraints:
   point drives on smooth linoleum/laminate, with a slow standstill sway and a
   measured zero-command creep (`+0.048 m/s`, `+5.6 rpm` in the 50 Hz ride
   capture recorded in `tuning-log.md`).
-- The forward ToF gate is implemented in `xbot-core` but disabled in
-  `robot.toml`. It only removes the forward component of the arbitrated
-  setpoint with hysteresis; it does not brake progressively.
+- The forward ToF gate is implemented in `xbot-core` and enabled in
+  `robot.toml`, including during degraded web-link control. It only removes
+  the forward component of the arbitrated setpoint with hysteresis; it does
+  not brake progressively.
 - The LiDAR navigation stack plans and follows at a single configured cruise
   speed and turns in place. Every refusal already becomes zero wheel speed.
 - `xbot-sim` designs and checks the inverted-pendulum balance gains from a
@@ -215,14 +216,16 @@ While a mapping session is active both axes use the capped `[mapping]` profile.
 The Pico balance loop, gains, speed/tilt guards, authority windows and
 navigation/console paths are unchanged.
 
-STOP, DISARM, sleep, lease expiry, telemetry or link loss, a stale setpoint and
-navigation takeover reset both axes to zero immediately. ARM, mapping
-start/stop and stale or non-finite input also reset the ramp, and a wall-clock
-gap is capped at 0.2 s so a stalled tick loop cannot turn into a step. During
-the bounded link-recovery grace the ramp is also reset on every recovery frame;
-after a returning tick the first non-zero stick request ramps from zero. Unit
-tests cover the profile caps, throttle release/reduction/reversal, steering
-slew responsiveness, link-recovery resets and the safety resets; a
+STOP, DISARM, sleep, startup lease expiry, telemetry or link loss, a stale
+setpoint and navigation takeover reset both axes to zero immediately. ARM,
+mapping start/stop and stale or non-finite input also reset the ramp, and a
+wall-clock gap is capped at 0.2 s so a stalled tick loop cannot turn into a
+step. A browser tick stall past `[time] command_timeout_ms` enters degraded mode
+instead of resetting the ramp: the last command is held at
+`[mission] degraded_speed_fraction`, the scale slews with the manual drive rate
+cap, and speed ramps back to full when ticks resume. Unit tests cover the
+profile caps, throttle release/reduction/reversal, steering slew
+responsiveness, degraded hold and recovery, and the safety resets; a
 wheels-lifted check and a powered 50 Hz recording remain required.
 
 ### 4.6 Implemented subset: standstill outer-loop gain schedule (2026-12-26)
@@ -266,7 +269,8 @@ Design:
 
 Prerequisites: close T3/T7 in `plan.md`. The mounted sensor's floor mask,
 mounting view and real range must be verified with the wheels lifted and on
-the floor before `[tof] enabled` is turned back on.
+the floor. The stop-only clamp is enabled in `robot.toml` now; soft braking
+must not replace it until those checks pass.
 
 Acceptance: braking from cruise speed stays inside the tilt guard and does not
 induce a fall or sustained oscillation; stopping distance is measured per
@@ -332,9 +336,9 @@ counter, and stopping flushes and syncs the file. Each run stops at
 The Settings card can also set **Auto-activate on ARM**, persisted server-side
 in `ui-settings.json` so it does not depend on an open browser. A confirmed
 mission-arm transition starts a run automatically when enabled and no run is
-active; releasing arm authority, disarming, stopping, link loss, lease expiry
-or sleep stops an auto-started run, while manually started runs stay under
-operator control.
+active; releasing arm authority, disarming, stopping, link loss, startup lease
+expiry or sleep stops an auto-started run, while manually started runs stay
+under operator control.
 
 When any run finishes, the mission service analyzes it in the background with
 the `xbot-metrics` library and compares its findings and feature summary with
