@@ -10,7 +10,7 @@
 //! dependency on the driver, and a slice of millimetres is all the algorithm
 //! needs.
 
-use crate::geometry::Point;
+use crate::geometry::{Point, Pose};
 
 /// Nominal revolution period of the spinning LiDAR, used when a caller has
 /// no valid pair of scan timestamps yet.
@@ -59,6 +59,41 @@ pub struct ProjectedScan {
     pub points: Vec<Point>,
     /// Beams dropped because the tilted scan plane hit the floor.
     pub floor_hits: usize,
+}
+
+/// Chassis attitude at a time relative to the scan stamp.
+///
+/// `offset_ms` is negative before the stamped revolution end and `0` at the
+/// stamp. A sorted timeline is replayed sample-and-hold, matching the live
+/// telemetry stream where each BNO055 sample represents the chassis until the
+/// next one arrives.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AttitudePoint {
+    pub offset_ms: i64,
+    pub attitude: Attitude,
+}
+
+/// Selects the attitude held at `seconds_before` before the scan stamp.
+///
+/// The timeline is ordered from oldest to newest. A target older than the
+/// first sample uses that first sample; a target after the newest sample holds
+/// the newest sample until the stamp, which is what telemetry does between
+/// 50 Hz samples.
+pub fn attitude_at_before(samples: &[AttitudePoint], seconds_before: f64) -> Option<Attitude> {
+    let first = samples.first()?;
+    if !seconds_before.is_finite() {
+        return first.attitude.is_finite().then_some(first.attitude);
+    }
+    let target_ms = -(seconds_before * 1000.0);
+    let mut chosen = first;
+    for sample in samples {
+        if (sample.offset_ms as f64) <= target_ms {
+            chosen = sample;
+        } else {
+            break;
+        }
+    }
+    chosen.attitude.is_finite().then_some(chosen.attitude)
 }
 
 /// Period of a revolution from two publication stamps. Falls back to the
@@ -129,6 +164,107 @@ pub fn points_from_ranges_deskewed(
 /// A zero/invalid `mount_height_m` or a missing/non-finite attitude disables
 /// tilt compensation and leaves the old 2D conversion unchanged, so older runs
 /// and stale IMU samples degrade safely.
+/// Projects one revolution with per-bin robot motion and attitude.
+///
+/// `pose_at_before(seconds)` returns the robot pose at a measurement time
+/// `seconds` before the stamped revolution end; `0.0` is the end pose. The
+/// closure uses the caller's frame as long as every sample is in one frame:
+/// each return is transformed into the end pose by `end⁻¹ ∘ measurement`,
+/// which deskews translation and rotation together. Relative yaw is clamped to
+/// [`MAX_DESKEW_YAW_RAD`] so a glitch cannot bend a whole revolution.
+/// `attitude_at_before(seconds)` supplies the chassis tilt at that same time.
+/// A missing/non-finite attitude or mount height disables tilt compensation for
+/// that bin.
+#[allow(clippy::too_many_arguments)]
+pub fn project_scan_timed(
+    ranges_mm: &[u16],
+    period_s: f64,
+    mount_yaw_deg: f64,
+    mirror: bool,
+    mount_height_m: f64,
+    pose_at_before: &dyn Fn(f64) -> Pose,
+    attitude_at_before: &dyn Fn(f64) -> Option<Attitude>,
+) -> ProjectedScan {
+    let bins = ranges_mm.len();
+    if bins == 0 {
+        return ProjectedScan::default();
+    }
+    let period_valid = period_s.is_finite() && period_s > 0.0;
+    let mount_turn = if mount_yaw_deg.is_finite() {
+        mount_yaw_deg / 360.0
+    } else {
+        0.0
+    };
+    let tilt_enabled = mount_height_m.is_finite() && mount_height_m > 0.0;
+    let step = core::f64::consts::TAU / bins as f64;
+    let end_pose = pose_at_before(0.0);
+    let end_valid = end_pose.is_finite();
+    let mut points = Vec::with_capacity(bins);
+    let mut floor_hits = 0usize;
+    for (index, range_mm) in ranges_mm.iter().enumerate() {
+        if *range_mm == 0 {
+            continue;
+        }
+        let bin_turn = index as f64 / bins as f64;
+        // Mechanical sensor angles grow clockwise while raw time grows with
+        // them; mirroring reverses bin order, so the time remaining before
+        // the stamped wrap depends on both the mirror and the mount yaw.
+        let remaining_turn = if mirror {
+            (bin_turn - mount_turn).rem_euclid(1.0)
+        } else {
+            (1.0 - bin_turn + mount_turn).rem_euclid(1.0)
+        };
+        let seconds_before = if period_valid && remaining_turn.is_finite() {
+            remaining_turn * period_s
+        } else {
+            0.0
+        };
+        let angle = index as f64 * step;
+        let range_m = f64::from(*range_mm) / 1000.0;
+        let (sensor_sin, sensor_cos) = angle.sin_cos();
+        let (mut x_m, mut y_m) = (range_m * sensor_cos, range_m * sensor_sin);
+        if tilt_enabled {
+            if let Some(attitude) =
+                attitude_at_before(seconds_before).filter(|attitude| attitude.is_finite())
+            {
+                // Positive chassis roll leans left; a right-handed rotation
+                // about chassis +x leans right, so the roll angle is negated.
+                let (pitch_sin, pitch_cos) = attitude.pitch_rad.sin_cos();
+                let (roll_rh_sin, roll_rh_cos) = (-attitude.roll_rad).sin_cos();
+                let vx = x_m;
+                let vy = y_m;
+                let vz = mount_height_m;
+                // Rx(-roll) then Ry(pitch): the chassis pitch axis is +y.
+                let y1 = vy * roll_rh_cos - vz * roll_rh_sin;
+                let z1 = vy * roll_rh_sin + vz * roll_rh_cos;
+                let x2 = vx * pitch_cos + z1 * pitch_sin;
+                let z2 = -vx * pitch_sin + z1 * pitch_cos;
+                if z2 <= FLOOR_HIT_CLEARANCE_M {
+                    floor_hits += 1;
+                    continue;
+                }
+                x_m = x2;
+                y_m = y1;
+            }
+        }
+        let mut point = Point::new(x_m, y_m);
+        if end_valid {
+            let measurement = pose_at_before(seconds_before);
+            if measurement.is_finite() {
+                let mut relative = end_pose.relative_to(measurement);
+                if relative.is_finite() {
+                    relative.yaw_rad = relative
+                        .yaw_rad
+                        .clamp(-MAX_DESKEW_YAW_RAD, MAX_DESKEW_YAW_RAD);
+                    point = relative.transform(point);
+                }
+            }
+        }
+        points.push(point);
+    }
+    ProjectedScan { points, floor_hits }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn project_scan(
     ranges_mm: &[u16],
@@ -496,5 +632,162 @@ mod tests {
         assert_eq!(right_down.floor_hits, 1);
         assert_eq!(right_down.points.len(), 1);
         assert!(right_down.points[0].y_m > 0.0);
+    }
+
+    #[test]
+    fn attitude_timeline_holds_the_latest_sample_at_or_before_the_target() {
+        let samples = [
+            AttitudePoint {
+                offset_ms: -120,
+                attitude: Attitude {
+                    pitch_rad: 0.1,
+                    roll_rad: 0.0,
+                },
+            },
+            AttitudePoint {
+                offset_ms: -60,
+                attitude: Attitude {
+                    pitch_rad: 0.2,
+                    roll_rad: 0.0,
+                },
+            },
+            AttitudePoint {
+                offset_ms: 0,
+                attitude: Attitude {
+                    pitch_rad: 0.3,
+                    roll_rad: 0.0,
+                },
+            },
+        ];
+        assert_eq!(
+            attitude_at_before(&samples, 0.2).map(|attitude| attitude.pitch_rad),
+            Some(0.1)
+        );
+        assert_eq!(
+            attitude_at_before(&samples, 0.09).map(|attitude| attitude.pitch_rad),
+            Some(0.1)
+        );
+        assert_eq!(
+            attitude_at_before(&samples, 0.06).map(|attitude| attitude.pitch_rad),
+            Some(0.2)
+        );
+        assert_eq!(
+            attitude_at_before(&samples, 0.03).map(|attitude| attitude.pitch_rad),
+            Some(0.2)
+        );
+        assert_eq!(
+            attitude_at_before(&samples, 0.0).map(|attitude| attitude.pitch_rad),
+            Some(0.3)
+        );
+        assert_eq!(attitude_at_before(&[], 0.0), None);
+    }
+
+    #[test]
+    fn timed_projection_matches_constant_yaw_deskew_without_translation() {
+        let ranges = [1000, 1000, 1000, 1000];
+        let rate = 0.4;
+        let period = 1.0;
+        let legacy = project_scan(&ranges, rate, period, 0.0, true, 0.0, None);
+        let timed = project_scan_timed(
+            &ranges,
+            period,
+            0.0,
+            true,
+            0.0,
+            &|seconds_before| Pose {
+                x_m: 0.0,
+                y_m: 0.0,
+                yaw_rad: -rate * seconds_before,
+            },
+            &|_| None,
+        );
+        assert_eq!(timed.points.len(), legacy.points.len());
+        for (a, b) in timed.points.iter().zip(&legacy.points) {
+            assert!(a.distance_to(*b) < 1e-12, "{a:?} vs {b:?}");
+        }
+    }
+
+    #[test]
+    fn timed_projection_removes_translation_during_the_revolution() {
+        let speed = 0.5;
+        let period = 0.1;
+        let ranges = [0, 0, 1000, 0];
+        let timed = project_scan_timed(
+            &ranges,
+            period,
+            0.0,
+            true,
+            0.0,
+            &|seconds_before| Pose {
+                x_m: -speed * seconds_before,
+                y_m: 0.0,
+                yaw_rad: 0.0,
+            },
+            &|_| None,
+        );
+        assert_eq!(timed.points.len(), 1);
+        // Bin 2 is half a revolution before the stamp, 0.025 m behind the
+        // end pose; the rear return moves back with that earlier pose.
+        assert!(
+            (timed.points[0].x_m + 1.025).abs() < 1e-12,
+            "{:?}",
+            timed.points[0]
+        );
+        assert!(timed.points[0].y_m.abs() < 1e-12);
+    }
+
+    #[test]
+    fn timed_projection_uses_attitude_at_each_bin_measurement_time() {
+        let ranges = [3000, 0, 3000, 0];
+        let timeline = [
+            AttitudePoint {
+                offset_ms: -100,
+                attitude: Attitude::LEVEL,
+            },
+            AttitudePoint {
+                offset_ms: 0,
+                attitude: Attitude {
+                    pitch_rad: 10.0_f64.to_radians(),
+                    roll_rad: 0.0,
+                },
+            },
+        ];
+        let timed = project_scan_timed(
+            &ranges,
+            0.1,
+            0.0,
+            true,
+            0.375,
+            &|_| Pose::ZERO,
+            &|seconds_before| attitude_at_before(&timeline, seconds_before),
+        );
+        // Bin 0 is measured at the stamp with 10 deg pitch and hits the floor;
+        // bin 2 is measured 50 ms earlier when the chassis was still level.
+        assert_eq!(timed.floor_hits, 1);
+        assert_eq!(timed.points.len(), 1);
+        assert!((timed.points[0].x_m + 3.0).abs() < 1e-9);
+        assert!(timed.points[0].y_m.abs() < 1e-9);
+    }
+
+    #[test]
+    fn timed_projection_clamps_relative_yaw() {
+        let ranges = [1000; 4];
+        let timed = project_scan_timed(
+            &ranges,
+            1.0,
+            0.0,
+            true,
+            0.0,
+            &|seconds_before| Pose {
+                x_m: 0.0,
+                y_m: 0.0,
+                yaw_rad: 2.0 * seconds_before,
+            },
+            &|_| None,
+        );
+        let point = timed.points[3];
+        let angle = point.y_m.atan2(point.x_m).rem_euclid(TAU);
+        let expected = (3.0 * TAU / 4.0 + MAX_DESKEW_YAW_RAD).rem_euclid(TAU);
+        assert!((angle - expected).abs() < 1e-9, "{angle} vs {expected}");
     }
 }

@@ -143,6 +143,22 @@ impl OdomStatus {
         pose_between(&geometry, previous, last, stamp_ms).or(Some(last.pose))
     }
 
+    /// True when the sample history brackets the revolution ending at
+    /// `stamp_ms` (or extrapolates no further than the normal limit), so per-bin
+    /// pose projection can use real odometry instead of a yaw-rate fallback.
+    pub fn motion_timeline_usable(&self, stamp_ms: u64) -> bool {
+        if !self.calibrated() || self.samples.len() < 2 {
+            return false;
+        }
+        let Some(first) = self.samples.front() else {
+            return false;
+        };
+        let Some(last) = self.samples.back() else {
+            return false;
+        };
+        stamp_ms >= first.stamp_ms && stamp_ms <= last.stamp_ms.saturating_add(MAX_EXTRAPOLATION_MS)
+    }
+
     /// Gyro yaw rate at `stamp_ms`, interpolated between recent samples and
     /// clamped outside their timestamps.
     pub fn yaw_rate_at(&self, stamp_ms: u64) -> Option<f64> {

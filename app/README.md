@@ -242,7 +242,10 @@ touches the mission link.
   protection; `handheld` and `stationary` remain bench modes for an uncalibrated
   rig. The default grid is 480 × 480 cells at 5 cm (24 m × 24 m); the card
   also switches mapping mode and the 12 m or 24 m grid while idle, and remembers
-  the choice in `/var/lib/xbot/ui-settings.json`. The live preview runs while
+  the choice in `/var/lib/xbot/ui-settings.json`. In the default `wheel` mode
+  the odometry-predicted pose is corrected against the growing occupancy map
+  after warmup, so long drives do not double walls; the live preview and the
+  saved replay run the same tracker. The live preview runs while
   idle and after a session is stopped, uses the same production thresholds as
   the saved map, so one noisy return cannot paint a thick trail around a static
   wall and an occupied cell takes only a quarter of a free update. The card's

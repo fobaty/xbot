@@ -119,16 +119,20 @@ into positive feedback. Do those checks before the first armed run.
   Pico forward ToF gate active, while the page reports the degraded state, its
   cause, tick gap, reduced speed and ToF gate status. A returning tick ends
   degraded mode immediately and ramps speed back to full; the page does not
-  need to release its virtual stick and no centred-stick latch is used. The
-  service releases mission authority on an explicit `DISARM`/STOP, sleep, stale
-  telemetry, mission-link or UART loss, Pico authority loss, or an expired
-  startup deadline before the first tick. A service crash or UART loss also
-  stops the arm-flagged stream, so the Pico expires mission authority on its
-  own, and the Pico keeps balancing: cutting the bridges mid-balance makes the
-  robot fall. Only an explicit `DISARM`/STOP (flag bit 1, console `DISARM`, or
-  radio disarm) leaves `BALANCE` for `IDLE`. The service repeats the stop bit
-  as a short burst until telemetry confirms `IDLE`, so it stops a balancing
-  robot without cancelling a console or radio session on every later frame.
+  need to release its virtual stick and no centred-stick latch is used. Web
+  `STOP` zeroes every setpoint, clears the navigation route and latches manual
+  and navigation commands until the next explicit ARM click. It keeps the
+  arm-flagged zero setpoint stream alive so the Pico holds `BALANCE` instead of
+  dropping the chassis. The service releases mission authority on an explicit
+  `DISARM`, sleep, stale telemetry, mission-link or UART loss, Pico authority
+  loss, or an expired startup deadline before the first tick. A service crash
+  or UART loss also stops the arm-flagged stream, so the Pico expires mission
+  authority on its own, and the Pico keeps balancing: cutting the bridges
+  mid-balance makes the robot fall. Only an explicit `DISARM` (flag bit 1,
+  console `DISARM`, or radio disarm) leaves `BALANCE` for `IDLE`. The service
+  repeats the disarm bit as a short burst until telemetry confirms `IDLE`, so
+  it stops a balancing robot without cancelling a console or radio session on
+  every later frame.
 - **Sleep (web)** — the night mode from the same page. It is accepted only while
   the chassis is disarmed and outside `BALANCE`/`DAMPING`; entry releases the
   mission lease and holds the indicator strip dark through every status code,
@@ -159,7 +163,8 @@ versa. A Pico fault or `E_STOP` always wins and clears every source.
 
 A disarmed robot still reports telemetry, and `MOTOR` remains the only
 open-loop way to energise the motors while disarmed. The web STOP is not an
-emergency stop: it zeroes mission setpoints and latches web ARM off, while the
+emergency stop: it zeroes mission setpoints, clears the navigation route and
+latches commands until the next ARM, while `DISARM` leaves `BALANCE` and the
 pack disconnect remains the only emergency path.
 
 ## Forward obstacle assist

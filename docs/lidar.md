@@ -142,23 +142,36 @@ about 50 Hz. The BNO055 runs in `IMUPLUS` (accelerometer and gyro); `heading_deg
 is fused IMU yaw used for yaw deskew, not a magnetometer compass, because motor
 current corrupts the magnetometer (`docs/hardware.md`). The mission state keeps
 a 0.5 s sample history only so the revolution window always has a preceding
-sample; when a revolution closes it averages over the measured interval between
-revolution stamps, clamped to 20–200 ms with a 100 ms nominal fallback. Each
-sample is held until the next sample and weighted by the time it covers in the
-window. A fixed 0.5 s average damped and lagged the chassis's ~1.15 Hz sway
+sample. When a revolution closes, the measured interval between revolution
+stamps, clamped to 20–200 ms with a 100 ms nominal fallback, drives two views of
+the same samples: a time-weighted revolution average and a per-bin attitude
+timeline stamped relative to the scan stamp. Each sample is held until the next
+sample. A fixed 0.5 s average damped and lagged the chassis's ~1.15 Hz sway
 instead of following the scan plane: on recorded 50 Hz runs its pitch error was
 0.7–3.6° mean and up to 5–10° peak, while a ~100 ms revolution window was
 about 0.3–0.9° mean. A newest sample older than 250 ms, a fresh DETAIL frame
 whose `imu_age_ms` is above 250 ms, or a non-finite value makes the attitude
 missing, and consumers fall back to the old level 2D plane instead of
-projecting with stale tilt. The captured attitude is stored with the scan record
-and in the live scan slot, so wheel mapping, navigation and `xbot-map` replay
-project the same revolution with the same tilt and `mount_z_m`. Projection
+projecting with stale tilt.
+
+Each bin is assigned its own measurement time from its angle fraction and the
+actual revolution period, using `mirror` and `mount_yaw_deg`; the scan has no
+per-point stamps, so this is an angle-derived time rather than a sensor
+timestamp. The mission state and `xbot-map` replay feed that time to
+`project_scan_timed`, which looks up the chassis attitude at the same instant
+and the odometry pose at the same instant. The point is transformed into the
+end-of-revolution frame by the relative SE(2) pose (translation and rotation),
+with the relative yaw capped at 60°, and then tilted in that frame. This removes
+both turning smear and forward-motion smear and applies tilt at the bin's
+measurement time instead of one revolution-wide average. If the odometry sample
+history cannot cover the revolution, projection falls back to yaw-only deskew
+at the midpoint gyro rate; if the recording has no attitude timeline, it falls
+back to the single averaged `attitude`. The individual attitude and the timeline
+are stored in the live scan slot and scan record, so wheel mapping, navigation,
+bench mapping and `xbot-map` replay use the same per-bin projection. Projection
 rotates `(r cosθ, r sinθ, mount_z_m)` by `Ry(pitch) · Rx(-roll)` with chassis
 pitch positive nose-down and chassis roll positive with the left side down;
-returns at or below `0.03 m` above the floor are dropped as floor hits. Scans
-have no per-point stamps, so one revolution-averaged attitude is applied to the
-whole revolution rather than bin by bin.
+returns at or below `0.03 m` above the floor are dropped as floor hits.
 
 ## 6. Driver
 

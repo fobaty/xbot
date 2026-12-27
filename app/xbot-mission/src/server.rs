@@ -548,6 +548,122 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn navigation_goal_accepts_single_and_waypoint_posts_with_validation() {
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            navigation: crate::config::NavigationConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let goal = || {
+            Json(NavGoalRequest {
+                x: Some(1.5),
+                y: Some(-0.5),
+                waypoints: None,
+            })
+        };
+        let response = nav_goal(State(state.clone()), HeaderMap::new(), goal()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+
+        let response = nav_goal(State(state.clone()), session(), goal()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["navigation"]["engaged"], true);
+        assert_eq!(
+            json["navigation"]["routePoints"],
+            serde_json::json!([[1.5, -0.5]])
+        );
+        assert_eq!(
+            state.navigation_route().await,
+            Some((1, vec![xbot_nav_core::Point::new(1.5, -0.5)]))
+        );
+
+        let response = nav_goal(
+            State(state.clone()),
+            session(),
+            Json(NavGoalRequest {
+                x: None,
+                y: None,
+                waypoints: Some(vec![[0.5, 0.0], [1.0, 0.5]]),
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            json["navigation"]["routePoints"],
+            serde_json::json!([[0.5, 0.0], [1.0, 0.5]])
+        );
+        assert_eq!(state.navigation_route().await.unwrap().0, 2);
+
+        for request in [
+            NavGoalRequest {
+                x: None,
+                y: None,
+                waypoints: None,
+            },
+            NavGoalRequest {
+                x: Some(0.0),
+                y: None,
+                waypoints: None,
+            },
+            NavGoalRequest {
+                x: Some(f64::NAN),
+                y: Some(0.0),
+                waypoints: None,
+            },
+            NavGoalRequest {
+                x: None,
+                y: None,
+                waypoints: Some(Vec::new()),
+            },
+            NavGoalRequest {
+                x: None,
+                y: None,
+                waypoints: Some(vec![[0.0, f64::INFINITY]]),
+            },
+        ] {
+            let response = nav_goal(State(state.clone()), session(), Json(request)).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+        assert_eq!(
+            state.navigation_route().await,
+            Some((
+                2,
+                vec![
+                    xbot_nav_core::Point::new(0.5, 0.0),
+                    xbot_nav_core::Point::new(1.0, 0.5)
+                ]
+            ))
+        );
+
+        let response = nav_stop(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(state.navigation_route().await, None);
+    }
+
+    #[tokio::test]
     async fn navigation_maps_need_a_session_reject_traversal_and_respect_disabled() {
         let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp")
@@ -842,6 +958,7 @@ mod tests {
                 0,
                 Some(scan),
                 None,
+                Vec::new(),
             )
             .await;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(2);
@@ -2381,8 +2498,12 @@ async fn tick(
 
 #[derive(Deserialize)]
 struct NavGoalRequest {
-    x: f64,
-    y: f64,
+    #[serde(default)]
+    x: Option<f64>,
+    #[serde(default)]
+    y: Option<f64>,
+    #[serde(default)]
+    waypoints: Option<Vec<[f64; 2]>>,
 }
 
 async fn nav_goal(
@@ -2393,11 +2514,43 @@ async fn nav_goal(
     if !authenticated(&state, &headers).await {
         return api_error(StatusCode::UNAUTHORIZED, "login required");
     }
-    let goal = xbot_nav_core::Point::new(request.x, request.y);
-    if !goal.is_finite() {
-        return api_error(StatusCode::BAD_REQUEST, "goal must be finite");
-    }
-    match state.engage_navigation(Instant::now(), goal).await {
+    let result = match request.waypoints {
+        Some(points) => {
+            if points.is_empty() {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "route must contain at least one waypoint",
+                );
+            }
+            let route: Vec<xbot_nav_core::Point> = points
+                .iter()
+                .map(|[x, y]| xbot_nav_core::Point::new(*x, *y))
+                .collect();
+            if route.iter().any(|point| !point.is_finite()) {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "route waypoints must be finite map coordinates",
+                );
+            }
+            state.engage_navigation_route(Instant::now(), route).await
+        }
+        None => match (request.x, request.y) {
+            (Some(x), Some(y)) => {
+                let goal = xbot_nav_core::Point::new(x, y);
+                if !goal.is_finite() {
+                    return api_error(StatusCode::BAD_REQUEST, "goal must be finite");
+                }
+                state.engage_navigation(Instant::now(), goal).await
+            }
+            _ => {
+                return api_error(
+                    StatusCode::BAD_REQUEST,
+                    "goal requires x/y or a waypoints list",
+                );
+            }
+        },
+    };
+    match result {
         Ok(()) => Json(state.snapshot(Instant::now()).await).into_response(),
         Err(error) => api_error(status_for(error), error.message()),
     }
@@ -2745,6 +2898,7 @@ fn status_for(error: ControlError) -> StatusCode {
         | ControlError::NotStill
         | ControlError::BenchNotIdle => StatusCode::CONFLICT,
         ControlError::OutOfRange
+        | ControlError::NavigationGoal
         | ControlError::BenchOutOfRange
         | ControlError::BenchInvalidGains => StatusCode::BAD_REQUEST,
         ControlError::NavigationOff => StatusCode::NOT_IMPLEMENTED,

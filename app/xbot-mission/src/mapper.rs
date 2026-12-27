@@ -19,15 +19,15 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_map::{Replay, ReplayConfig, ReplayMode};
-use xbot_nav_core::{
-    project_scan, GridSpec, HandheldTracker, MapConfig, OccupancyMap, Point, Pose,
-};
+use xbot_nav_core::{GridSpec, HandheldTracker, MapConfig, MapTracker, OccupancyMap, Point, Pose};
 use xbot_record::{Reader, Record};
 
 use crate::config::{MappingConfig, MappingMode};
 use crate::mapview::{LiveMapView, MotionArrow};
 use crate::runlog::{unix_ms, RunInfo, RunLog};
-use crate::state::{MappingReport, MissionState, LIDAR_BINS, LIDAR_MOUNT_Z_M};
+use crate::state::{
+    MappingReport, MissionState, LIDAR_BINS, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG, LIDAR_MOUNT_Z_M,
+};
 
 /// How often the bitmap is rebuilt while scans keep arriving. The page polls
 /// at 4 Hz and only needs a preview, while building the view walks every cell.
@@ -331,6 +331,7 @@ struct LiveMapper {
     mode: MappingMode,
     map: OccupancyMap,
     tracker: Option<HandheldTracker>,
+    map_tracker: Option<MapTracker>,
     /// Service odometry pose when the session opened. Wheel mode maps poses
     /// relative to it so the live frame matches the zero-origin replay.
     odom_base: Pose,
@@ -369,10 +370,12 @@ impl LiveMapper {
             .map_err(|error| format!("map: {error}"))?;
         let tracker = (config.mode == MappingMode::Handheld)
             .then(|| HandheldTracker::new(Pose::ZERO, bins, spec.resolution_m()));
+        let map_tracker = (config.mode == MappingMode::Wheel).then(MapTracker::new);
         Ok(Self {
             mode: config.mode,
             map,
             tracker,
+            map_tracker,
             odom_base: Pose::ZERO,
             pose: Pose::ZERO,
             scans: 0,
@@ -411,8 +414,12 @@ impl LiveMapper {
                 Ok(true)
             }
             MappingMode::Wheel => {
-                let pose = match odometry {
-                    Some(pose) if pose.is_finite() => self.odom_base.relative_to(pose),
+                let odometry = odometry.filter(|pose| pose.is_finite());
+                let pose = match (odometry, self.map_tracker.as_mut()) {
+                    (Some(odometry), Some(tracker)) => {
+                        let relative = self.odom_base.relative_to(odometry);
+                        tracker.track(&self.map, points, relative)
+                    }
                     _ => self.pose,
                 };
                 self.pose = pose;
@@ -974,7 +981,7 @@ async fn stop_mapping_session(
 }
 
 async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping, label: &str) {
-    let Some((scan, attitude)) = state.latest_scan_with_attitude().await else {
+    let Some((scan, attitude, attitude_timeline)) = state.latest_scan_timed().await else {
         return;
     };
     if current.last_stamp.is_some_and(|last| scan.stamp_ms <= last) {
@@ -987,17 +994,24 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
         // the same correction, recorded tilt and scan-stamp prior so the
         // operator sees the pose the saved map will use.
         state
-            .project_wheel_scan(&scan, attitude, previous_stamp)
+            .project_wheel_scan_timed(&scan, attitude, &attitude_timeline, previous_stamp)
             .await
     } else {
-        let points = project_scan(
+        // Bench modes stay at one pose, but bins still have measurement times,
+        // so the recorded attitude timeline drives per-bin tilt projection just
+        // like wheel mode and replay.
+        let period_s = xbot_nav_core::scan_period_s(previous_stamp, scan.stamp_ms);
+        let attitude_at = |seconds_before: f64| {
+            xbot_nav_core::attitude_at_before(&attitude_timeline, seconds_before).or(attitude)
+        };
+        let points = xbot_nav_core::project_scan_timed(
             &scan.ranges_mm,
-            0.0,
-            0.0,
-            0.0,
-            true,
+            period_s,
+            LIDAR_MOUNT_YAW_DEG,
+            LIDAR_MIRROR,
             LIDAR_MOUNT_Z_M,
-            attitude,
+            &|_| xbot_nav_core::Pose::ZERO,
+            &attitude_at,
         )
         .points;
         let odometry = state.localization_prior_at(scan.stamp_ms).await;
@@ -1239,14 +1253,7 @@ mod tests {
         let room =
             xbot_nav_core::synthetic::Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0))
                 .expect("room");
-        let origin = Point::new(pose.x_m, pose.y_m);
-        (0..BINS)
-            .filter_map(|beam| {
-                let angle = beam as f64 * TAU / BINS as f64;
-                let range = room.range(origin, pose.yaw_rad + angle);
-                (range > 0.0).then(|| Point::new(range * angle.cos(), range * angle.sin()))
-            })
-            .collect()
+        room.scan(pose, BINS, 0.0, 1)
     }
 
     fn scan_record(pose: Pose, stamp_ms: u64) -> Scan {
@@ -1520,6 +1527,49 @@ mod tests {
         );
     }
 
+    #[test]
+    fn wheel_mode_corrects_accumulated_odometry_drift_against_the_live_map() {
+        let mut mapper =
+            LiveMapper::new(&mapping_config(MappingMode::Wheel), BINS).expect("mapper");
+        let steps = 16u64;
+        let step = 0.08;
+        let biased_steps = 8u64;
+        let odom_bias = 0.04;
+        for index in 0..steps {
+            let stamp = index * 100;
+            let odom_x =
+                step * index as f64 + odom_bias * index.saturating_sub(biased_steps) as f64;
+            let odom = Pose {
+                x_m: odom_x,
+                y_m: 0.0,
+                yaw_rad: 0.0,
+            };
+            let truth = Pose {
+                x_m: step * index as f64,
+                y_m: 0.0,
+                yaw_rad: 0.0,
+            };
+            let points = room_points(truth);
+            assert!(mapper
+                .push_with_prior(&points, stamp, Some(odom))
+                .expect("scan"));
+        }
+        let truth = Pose {
+            x_m: step * (steps - 1) as f64,
+            y_m: 0.0,
+            yaw_rad: 0.0,
+        };
+        assert!(
+            mapper.pose.distance_to(&truth) < 0.05,
+            "pose {:?} truth {truth:?}",
+            mapper.pose
+        );
+        assert_eq!(
+            mapper.map.state(Point::new(3.0, 0.0)),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         // Unit tests run with the crate as the working directory; keep the
         // scratch files under the workspace target so nothing lands in /tmp.
@@ -1601,6 +1651,7 @@ mod tests {
                 0,
                 Some(scan),
                 None,
+                Vec::new(),
             )
             .await;
     }

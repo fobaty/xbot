@@ -22,7 +22,7 @@ use crate::localize::{LocalizeError, MapLocalizer, RelocalizeConfig};
 use crate::occupancy::OccupancyMap;
 use crate::plan::{plan_path, Path, PlanConfig, PlanError};
 use crate::scan_match::{MatchConfig, MatchError, MatchResult};
-use crate::supervise::{GuardOutput, SuperviseConfig, SuperviseError, Supervisor};
+use crate::supervise::{GuardOutput, GuardState, SuperviseConfig, SuperviseError, Supervisor};
 
 /// Tuning for the whole loop.
 ///
@@ -160,7 +160,7 @@ impl core::fmt::Display for NavError {
         let text = match self {
             NavError::Map => "map has no occupied cells",
             NavError::Config => "navigator configuration is unusable",
-            NavError::Goal => "goal must be finite",
+            NavError::Goal => "goal must be finite and non-empty",
         };
         formatter.write_str(text)
     }
@@ -223,7 +223,10 @@ pub struct Navigator {
     localizer: MapLocalizer,
     supervisor: Supervisor,
     config: NavConfig,
-    goal: Option<Point>,
+    /// Operator waypoints in map metres; the active goal is
+    /// `route[waypoint_index]`.
+    route: Vec<Point>,
+    waypoint_index: usize,
     path: Option<Path>,
     plan_error: Option<PlanError>,
     /// Pose the current path was planned from, for the replanning distance.
@@ -298,7 +301,8 @@ impl Navigator {
             localizer,
             supervisor,
             config,
-            goal: None,
+            route: Vec::new(),
+            waypoint_index: 0,
             path: None,
             plan_error: None,
             planned_from: None,
@@ -326,8 +330,19 @@ impl Navigator {
         &self.map
     }
 
+    /// Active waypoint, which is the goal the planner and follower serve now.
     pub fn goal(&self) -> Option<Point> {
-        self.goal
+        self.route.get(self.waypoint_index).copied()
+    }
+
+    /// Full operator route, including waypoints already reached.
+    pub fn route(&self) -> &[Point] {
+        &self.route
+    }
+
+    /// Index of the active waypoint in [`Navigator::route`].
+    pub fn waypoint_index(&self) -> usize {
+        self.waypoint_index
     }
 
     pub fn path(&self) -> Option<&Path> {
@@ -397,22 +412,35 @@ impl Navigator {
     /// The goal is only checked for finiteness here; whether the map can reach
     /// it is the planner's answer and lands in [`Navigator::plan_error`].
     pub fn set_goal(&mut self, goal: Point) -> Result<(), NavError> {
-        if !goal.is_finite() {
+        self.set_route(&[goal])
+    }
+
+    /// Accepts an ordered route of waypoints and drops the current path.
+    ///
+    /// Each waypoint is checked for finiteness here; reachability stays the
+    /// planner's answer and is reported through [`Navigator::plan_error`].
+    /// Posting the same route while it is still on its first leg keeps the
+    /// current path, so a heartbeat-like re-post does not waste a replan.
+    pub fn set_route(&mut self, waypoints: &[Point]) -> Result<(), NavError> {
+        if waypoints.is_empty() || waypoints.iter().any(|point| !point.is_finite()) {
             return Err(NavError::Goal);
         }
-        if self.goal != Some(goal) {
-            self.goal = Some(goal);
-            self.path = None;
-            self.plan_error = None;
-            self.planned_from = None;
-            self.attempted_at = None;
+        if self.route == waypoints && self.waypoint_index == 0 {
+            return Ok(());
         }
+        self.route = waypoints.to_vec();
+        self.waypoint_index = 0;
+        self.path = None;
+        self.plan_error = None;
+        self.planned_from = None;
+        self.attempted_at = None;
         Ok(())
     }
 
     /// Stops navigating. The supervisor then has no path and holds.
     pub fn clear_goal(&mut self) {
-        self.goal = None;
+        self.route.clear();
+        self.waypoint_index = 0;
         self.path = None;
         self.plan_error = None;
         self.planned_from = None;
@@ -467,11 +495,20 @@ impl Navigator {
             self.clear_relocalize_pending();
             // A running sweep was for an older scan; its result is stale now.
             self.relocalize_inflight = None;
-            // The stored anchor is already consistent; a map without one has
-            // just proved the odometry relation, so keep it for later ticks.
-            if self.anchor.is_none() && odometry.is_finite() {
-                if let Ok(matched) = &result {
-                    self.learn_anchor(odometry, matched.pose, AnchorSource::Learned);
+            // A trusted local match is the reference correcting the odometry
+            // frame. Tracking the implied anchor feeds that correction into
+            // the next prior instead of letting wheel/gyro drift accumulate
+            // until the local basin is lost. A map without an anchor has just
+            // proved the relation and records it as learned; an existing
+            // anchor keeps the provenance of its initial lock.
+            if let Ok(matched) = &result {
+                if self.anchor.is_none() {
+                    if odometry.is_finite() {
+                        self.learn_anchor(odometry, matched.pose, AnchorSource::Learned);
+                    }
+                } else {
+                    let source = self.anchor_source;
+                    self.learn_anchor(odometry, matched.pose, source);
                 }
             }
             return OdometryObservation {
@@ -599,15 +636,26 @@ impl Navigator {
     /// than `replan_distance_m`. A refused goal is retried no more often than
     /// `replan_period_ms`.
     pub fn step(&mut self, now_ms: u64) -> GuardOutput {
-        if let Some(goal) = self.goal {
+        if let Some(goal) = self.goal() {
             self.replan(now_ms, goal);
         }
-        self.supervisor.step(
+        let output = self.supervisor.step(
             now_ms,
             self.scan_stamp,
             self.matched.as_ref(),
             self.path.as_ref(),
-        )
+        );
+        // Arrival at one leg advances the router for the next tick. The
+        // arrival tick itself stays zero motion, so the next leg is planned
+        // from the freshly matched pose rather than carried over.
+        if output.state == GuardState::Arrived && self.waypoint_index + 1 < self.route.len() {
+            self.waypoint_index += 1;
+            self.path = None;
+            self.plan_error = None;
+            self.planned_from = None;
+            self.attempted_at = None;
+        }
+        output
     }
 
     fn replan(&mut self, now_ms: u64, goal: Point) {
@@ -1027,6 +1075,65 @@ mod tests {
     }
 
     #[test]
+    fn tracking_corrects_accumulated_odometry_drift_while_driving() {
+        let anchor = Pose {
+            x_m: 1.2,
+            y_m: -0.4,
+            yaw_rad: 0.7,
+        };
+        let mut saved = map();
+        saved.set_anchor(anchor).expect("anchor");
+        let mut navigator =
+            Navigator::new(saved, WHEELBASE_M, NavConfig::default()).expect("navigator");
+        assert_eq!(navigator.anchor_source(), AnchorSource::Stored);
+
+        let mut truth = Pose {
+            x_m: -1.5,
+            y_m: -1.0,
+            yaw_rad: 0.0,
+        };
+        let mut odometry = anchor.compose(truth);
+        let true_step = Pose {
+            x_m: 0.12,
+            y_m: 0.0,
+            yaw_rad: 0.18,
+        };
+        // The wheel scale is 20% long and the gyro over-reports every turn.
+        // Without feeding the local match back into the anchor, the prior
+        // would drift out of the matcher basin over the run.
+        let drifted_step = Pose {
+            x_m: 0.144,
+            y_m: 0.0,
+            yaw_rad: 0.20,
+        };
+        for tick in 0..18u64 {
+            let prior = navigator.odometry_prior(odometry);
+            assert!(
+                prior.distance_to(&truth) < 0.05 && prior.turn_to(&truth).abs() < 0.05,
+                "tick {tick}: prior {prior:?} drifted from truth {truth:?}"
+            );
+            let points = room().scan(truth, BEAMS, 0.01, 9);
+            let observation = navigator.observe_odometry(tick * 100 + 100, &points, odometry);
+            assert!(observation.relocalize.is_none());
+            let matched = observation.matched.expect("tracked match");
+            assert!(
+                matched.pose.distance_to(&truth) < 0.03,
+                "tick {tick}: matched {:?} vs truth {truth:?}",
+                matched.pose
+            );
+            truth = truth.compose(true_step);
+            odometry = odometry.compose(drifted_step);
+        }
+        let expected_anchor = odometry.compose(truth.inverse());
+        let tracked = navigator.anchor().expect("anchor");
+        assert!(
+            tracked.distance_to(&expected_anchor) < 0.08,
+            "{tracked:?} vs {expected_anchor:?}"
+        );
+        assert_eq!(navigator.anchor_source(), AnchorSource::Stored);
+    }
+
+    #[test]
     fn a_stale_scan_holds_even_with_a_path() {
         let mut navigator = navigator();
         navigator.set_goal(Point::new(2.0, 1.0)).expect("goal");
@@ -1173,5 +1280,96 @@ mod tests {
         let output = navigator.step(1_000);
         assert_eq!(output.state, crate::GuardState::Arrived);
         assert_eq!((output.left_mps, output.right_mps), (0.0, 0.0));
+    }
+}
+
+#[cfg(test)]
+mod route_tests {
+    use super::*;
+    use crate::synthetic::Room;
+    use crate::{GridSpec, MapConfig};
+
+    const RESOLUTION_M: f64 = 0.05;
+    const BEAMS: usize = 720;
+
+    fn room() -> Room {
+        Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room")
+    }
+
+    fn map() -> OccupancyMap {
+        let spec = GridSpec::new(Point::new(-3.5, -2.5), RESOLUTION_M, 140, 100).expect("grid");
+        let mut map = OccupancyMap::new(spec, MapConfig::default()).expect("map");
+        let pose = Pose {
+            x_m: 0.4,
+            y_m: -0.3,
+            yaw_rad: 0.2,
+        };
+        let scan = room().scan(pose, BEAMS, 0.01, 5);
+        for _ in 0..3 {
+            map.integrate(pose, &scan).expect("integrate");
+        }
+        map
+    }
+
+    #[test]
+    fn a_route_rejects_empty_and_non_finite_waypoints() {
+        let mut navigator = Navigator::new(map(), 0.5, NavConfig::default()).expect("navigator");
+        assert_eq!(navigator.set_route(&[]), Err(NavError::Goal));
+        assert_eq!(
+            navigator.set_route(&[Point::new(0.0, 0.0), Point::new(f64::NAN, 0.0)]),
+            Err(NavError::Goal)
+        );
+        assert!(navigator.route().is_empty());
+        assert!(navigator.goal().is_none());
+    }
+
+    #[test]
+    fn arrival_on_one_waypoint_advances_to_the_next() {
+        let mut navigator = Navigator::new(map(), 0.5, NavConfig::default()).expect("navigator");
+        let first = Point::new(-1.5, -1.0);
+        let second = Point::new(2.0, 1.0);
+        navigator.set_route(&[first, second]).expect("route");
+        assert_eq!(navigator.route(), &[first, second]);
+        assert_eq!(navigator.waypoint_index(), 0);
+        assert_eq!(navigator.goal(), Some(first));
+
+        let pose = Pose {
+            x_m: first.x_m,
+            y_m: first.y_m,
+            yaw_rad: 0.0,
+        };
+        let points = room().scan(pose, BEAMS, 0.01, 7);
+        navigator.observe(980, &points, pose);
+        assert_eq!(navigator.step(1_000).state, GuardState::Arrived);
+        // The arrival tick advances the router and clears the old path.
+        assert_eq!(navigator.waypoint_index(), 1);
+        assert_eq!(navigator.goal(), Some(second));
+        assert!(navigator.path().is_none());
+        // The next tick plans the second leg and drives.
+        assert_eq!(navigator.step(1_020).state, GuardState::Driving);
+
+        // Reposting the same route restarts it from the first waypoint.
+        navigator.set_route(&[first, second]).expect("repost");
+        assert_eq!(navigator.waypoint_index(), 0);
+        assert_eq!(navigator.goal(), Some(first));
+    }
+
+    #[test]
+    fn reposting_the_same_single_goal_keeps_the_planned_path() {
+        let mut navigator = Navigator::new(map(), 0.5, NavConfig::default()).expect("navigator");
+        let goal = Point::new(2.0, 1.0);
+        navigator.set_goal(goal).expect("goal");
+        let pose = Pose {
+            x_m: -1.5,
+            y_m: -1.0,
+            yaw_rad: 0.0,
+        };
+        let points = room().scan(pose, BEAMS, 0.01, 3);
+        navigator.observe(980, &points, pose);
+        navigator.step(1_000);
+        let planned = navigator.path().cloned();
+        assert!(planned.is_some());
+        navigator.set_goal(goal).expect("same goal");
+        assert_eq!(navigator.path(), planned.as_ref());
     }
 }

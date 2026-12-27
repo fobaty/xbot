@@ -370,6 +370,7 @@ pub async fn run(
     let mut ticker = tokio::time::interval(Duration::from_millis(MISSION_CONTROL_PERIOD_MS));
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut last_scan_stamp = None;
+    let mut last_route_revision = 0u64;
     let mut blocked: Option<String> = None;
     let mut steps = 0u64;
     let mut holds = 0u64;
@@ -396,6 +397,7 @@ pub async fn run(
                                 navigator = Some(next);
                                 map_error = None;
                                 last_scan_stamp = None;
+                                last_route_revision = 0;
                                 blocked = None;
                                 steps = 0;
                                 holds = 0;
@@ -470,28 +472,38 @@ pub async fn run(
             }
         }
 
-        // The page owns the goal. Losing the goal must reach the navigator on
-        // the same tick, or a stopped page would leave a live path behind.
-        match state.navigation_goal().await {
-            Some(goal) if nav.goal() != Some(goal) => {
-                if nav.set_goal(goal).is_err() {
+        // The page owns the route. Losing it must reach the navigator on the
+        // same tick, or a stopped page would leave a live path behind. The
+        // revision makes re-posting the same waypoints restart the route.
+        match state.navigation_route().await {
+            Some((revision, route)) if revision != last_route_revision => {
+                last_route_revision = revision;
+                if nav.set_route(&route).is_err() {
                     nav.clear_goal();
-                    blocked = Some("goal refused: it is not a finite point".to_owned());
+                    blocked = Some("route refused: waypoints must be finite".to_owned());
+                } else if blocked
+                    .as_deref()
+                    .is_some_and(|reason| reason.starts_with("route refused"))
+                {
+                    blocked = None;
                 }
             }
-            None if nav.goal().is_some() => nav.clear_goal(),
+            None if last_route_revision != 0 || !nav.route().is_empty() => {
+                last_route_revision = 0;
+                nav.clear_goal();
+            }
             _ => {}
         }
 
-        if let Some((scan, attitude)) = state.latest_scan_with_attitude().await {
+        if let Some((scan, attitude, attitude_timeline)) = state.latest_scan_timed().await {
             if last_scan_stamp != Some(scan.stamp_ms) {
                 let previous_stamp = last_scan_stamp;
                 last_scan_stamp = Some(scan.stamp_ms);
                 // Project and place the revolution with the same wheel-mode
-                // path the live mapper and replay use: midpoint gyro deskew,
-                // recorded tilt and the odometry pose at the scan stamp.
+                // path the live mapper and replay use: per-bin motion and
+                // attitude timeline and the odometry pose at the scan stamp.
                 let (points, prior) = state
-                    .project_wheel_scan(&scan, attitude, previous_stamp)
+                    .project_wheel_scan_timed(&scan, attitude, &attitude_timeline, previous_stamp)
                     .await;
                 match prior {
                     Some(prior) => {
@@ -555,6 +567,8 @@ pub async fn run(
         state
             .update_navigation(NavigationReport {
                 pose: nav.pose(),
+                goal: nav.goal(),
+                waypoint_index: nav.waypoint_index(),
                 path_m: nav.path().map(|path| path.length_m()),
                 path_points: nav
                     .path()

@@ -200,6 +200,7 @@ where
                 let now_ms = state.uptime_ms(now);
                 let mut scan = None;
                 let mut scan_attitude = None;
+                let mut scan_attitude_timeline = Vec::new();
                 for frame in &frames {
                     if let Some(completed) = builder.push(frame, now_ms) {
                         // Capture condition once per revolution so the saved
@@ -207,13 +208,15 @@ where
                         // actual revolution window.
                         let period_s = scan_period_s(last_scan_stamp, completed.stamp_ms);
                         last_scan_stamp = Some(completed.stamp_ms);
-                        let attitude = state.capture_attitude(now, period_s).await;
+                        let (attitude, attitude_timeline) =
+                            state.capture_attitude_window(now, period_s).await;
                         // Every revolution reaches the file, not just the last
                         // one in this chunk: a read spans more than one turn.
-                        state.record_scan(&completed, attitude);
+                        state.record_scan_timed(&completed, attitude, &attitude_timeline);
                         coverage = completed.coverage();
                         scan = Some(completed);
                         scan_attitude = attitude;
+                        scan_attitude_timeline = attitude_timeline;
                     }
                 }
                 let elapsed = now.saturating_duration_since(rate_at);
@@ -240,6 +243,7 @@ where
                         frames_per_second,
                         scan,
                         scan_attitude,
+                        scan_attitude_timeline,
                     )
                     .await;
             }
@@ -710,6 +714,7 @@ mod tests {
                 1800,
                 Some(scan),
                 None,
+                Vec::new(),
             )
             .await;
 

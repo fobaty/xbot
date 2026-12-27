@@ -183,10 +183,13 @@ tracking at those residuals still drove the follower. A trusted local
 match on an anchorless map records the effective anchor `B = O ∘ M⁻¹`
 (odometry pose `O`, matched map pose `M`), so later ticks start in the
 corrected frame; its source is reported as `none`, `stored`, `learned` or
-`relocalized`. Once an anchor exists, global relocalization never replaces it,
-and no sweep is started at all: the sweep result would only be discarded and
-the robot holds instead of turning a transient local miss into persistent weak
-poses. A map without an anchor may learn one from global relocalization only
+`relocalized`. Every later trusted local match also refreshes the effective
+anchor from the same relation, so the map-frame correction is fed into the next
+odometry prior instead of letting wheel scale error and gyro bias accumulate
+until the local basin is lost; the source keeps the provenance of the initial
+lock. Once an anchor exists, global relocalization never replaces it, and no
+sweep is started at all: the sweep result would only be discarded and the robot
+holds instead of turning a transient local miss into persistent weak poses. A map without an anchor may learn one from global relocalization only
 after `relocalize_confirmations` (default 3) consecutive sweeps agree on the
 implied anchor within `relocalize_confirm_distance_m` (0.20 m) and
 `relocalize_confirm_turn_rad` (10°); a failed or inconsistent sweep resets the
@@ -313,13 +316,15 @@ A missing or corrupt startup map is shown as a map error but does not stop the
 task or the manual path: the page can select a saved map at runtime.
 
 Each tick the task projects the newest revolution through the same
-`MissionState::project_wheel_scan` path as live wheel mapping and replay: it
-uses `project_scan` with the gyro rate interpolated at the revolution midpoint
-(fresh DETAIL rate as fallback before the first odometry sample), the same
-`mount_yaw_deg`, `mirror`, captured BNO055 attitude and `mount_z_m` as the wheel
-mapper, and the odometry prior interpolated at the scan stamp rather than the
-current tick pose. The resulting floor-plane points go to
-`Navigator::observe_odometry`. When
+`MissionState::project_wheel_scan_timed` path as live wheel mapping and replay:
+each bin uses its own measurement time with the odometry pose timeline, the
+captured BNO055 attitude timeline, and the same `mount_yaw_deg`, `mirror` and
+`mount_z_m` as the wheel mapper. The resulting floor-plane points go to
+`Navigator::observe_odometry` together with the odometry prior interpolated at
+the scan stamp rather than the current tick pose. When the odometry timeline
+cannot cover the revolution the task falls back to yaw-only deskew at the
+midpoint gyro rate; without an attitude timeline it falls back to the
+revolution-averaged attitude. When
 the supervisor asks to drive, the task
 calls `MissionState::tick_navigation`; if the mission gate refuses because the
 page is unarmed, ARM expired before the first tick, STOP is latched or the
@@ -327,14 +332,22 @@ robot is asleep, the task replaces the guard label with an explicit `hold: ...`
 reason, writes zero wheels and does not increment `steps`. Holds keep failing
 closed.
 
-Navigation is possession, not a second authority. The page posts a goal in map
-metres with `POST /api/nav/goal` and keeps its ordinary tick alive with
-`nav: true`: that heartbeat refreshes the arm lease without writing axes, and
-the task writes the follower's wheels through the same gate as the manual
-stick. A manual tick is refused with `NavigationActive` while a goal is
-engaged, `POST /api/nav/stop` releases the wheels again, and ARM loss, DISARM or
-STOP clears the goal on the server. Every hold is written as zero, so a lost
-scan, match or path cannot leave the last command on the wheels. After the
+Navigation is possession, not a second authority. The page posts a single goal
+`{x, y}` or an ordered route `{waypoints: [[x, y], ...]}` in map metres with
+`POST /api/nav/goal` and keeps its ordinary tick alive with `nav: true`: that
+heartbeat refreshes the arm lease without writing axes, and the task writes the
+follower's wheels through the same gate as the manual stick. A route holds up
+to 256 finite waypoints; the navigator drives each leg in order, zeroes motion
+on each arrival tick, then advances to the next waypoint. Every post bumps the
+route revision; re-posting the same route while still on its first leg keeps
+the current path, while re-posting it after waypoint advancement restarts from
+the first waypoint. A manual tick is refused with `NavigationActive` while a
+route is engaged,
+`POST /api/nav/stop` releases the wheels again, and ARM loss, DISARM or STOP
+clears the route on the server. STOP also latches commands at zero until the
+next ARM without requesting DISARM, so the Pico keeps balancing. Every hold is
+written as zero, so a lost scan, match or path cannot leave the last command on
+the wheels. After the
 first accepted tick, a browser tick stall does not release mission authority or
 clear the goal: the task keeps following the goal and its fresh follower
 setpoints are scaled at `[mission] degraded_speed_fraction` with the drive-rate
@@ -355,13 +368,20 @@ odometry prior ring and the goal cross, and the card shows match RMS,
 inliers/used, convergence and error, the prior pose, the anchor and its source,
 and the relocalization result and attempt count from the ordinary snapshot.
 The card header repeats Go, ARM, DISARM and STOP beside the state badge so the
-operator can engage the inline goal, arm, release or latch a stop without
+operator can engage the inline route, arm, release or latch a stop without
 scrolling back to the Drive or page header; these controls call the same
-handlers as the originals. Goal x/y inputs stay beside the diagnostics, and the
-single STOP clears the navigation goal and latches arm off, replacing the
-separate NAV STOP button (the `POST /api/nav/stop` endpoint remains available).
-The status note names each hold and states the workflow: set a goal with Go or
-a click, press ARM, and keep this tab visible for the `nav: true` heartbeat.
+handlers as the originals. Goal x/y inputs sit beside the Add and Clear list
+buttons next to the diagnostics; clicking the map appends a numbered pending
+waypoint, Add appends the typed coordinates, Clear list drops the pending
+route, and Go posts the pending route (or the typed point) as `waypoints`. The
+canvas draws pending waypoints dashed in cyan and engaged waypoints numbered
+with the active one highlighted, and the Goal stat shows the active waypoint
+and progress (`current/total`). The single STOP zeroes motion, clears the
+route and latches commands until the next ARM without requesting DISARM,
+replacing the separate NAV STOP button (the `POST /api/nav/stop` endpoint
+remains available). The status note names each hold and states the workflow:
+add waypoints on the map or type them and press Go, press ARM, and keep this
+tab visible for the `nav: true` heartbeat.
 A fixed translucent status line along the bottom of the console repeats the
 short operator state on every card: ARM authority or stop/sleep, auto or
 manual home calibration result, mapping mode and session state, and the
@@ -409,14 +429,21 @@ mode or grid changes until it is stopped and saved.
 
 In `mode = "wheel"` the service takes the calibrated odometry pose at session
 start as the origin, stores that pose as the session-tagged v3 odometry anchor
-on the saved map, and places each revolution at the relative wheel+gyro pose interpolated
-to the scan timestamp. Wheel odometry is trusted as the pose source; the
-handheld scan-to-keyframe matcher is not run in this mode, because its
-per-scan corrections added jitter and warped walls on recorded runs. Start
-fails with `"wheel mapping needs calibrated wheel geometry"` when `[geometry]`
-is not calibrated. A map is saved by replaying the same session through
-`ReplayMode::Wheel`, so the preview and the saved file share the timestamp
-interpolation, deskew and occupancy policy.
+on the saved map, and predicts each revolution at the relative wheel+gyro pose
+interpolated to the scan timestamp and per-bin deskewed. The prediction is then
+tracked against the growing occupancy map by the shared `MapTracker`: after five
+warmup scans, each revolution is aligned against a distance field built from
+the occupied cells and rebuilt every five scans. A match is accepted only when
+it converges with RMS at most 0.10 m, at least 60 inliers, at least one third of
+the used points as inliers, and a correction within 0.25 m and 10° of the
+odometry prediction. An accepted match replaces the predicted pose; a rejected
+or weak match falls back to the prediction, so a single bad revolution or a
+transient obstacle cannot tear the map. On the recorded 176 s run the
+incremental match removed about 0.8 m of accumulated drift and kept revisited
+walls single. Start fails with `"wheel mapping needs calibrated wheel geometry"`
+when `[geometry]` is not calibrated. A map is saved by replaying the same
+session through `ReplayMode::Wheel`, so the preview and the saved file share
+the timestamp interpolation, deskew, map tracking and occupancy policy.
 
 
 Two bench modes cover a rig without calibrated wheel geometry.
@@ -431,14 +458,18 @@ wheel distance and gyro heading interpolate linearly, and a scan arriving
 after the newest sample is extrapolated across at most 250 ms at the last
 step's velocity before the newest pose is held. Replay waits for the next
 sample to bracket a scan, then interpolates; a final unbracketed revolution
-holds the newest pose. Per-scan yaw deskew uses the gyro rate interpolated at
-the revolution midpoint and the actual period between revolution stamps
-(clamped to plausible spin gaps, 20–200 ms, with a 100 ms nominal fallback).
-Each bin is rotated back to the end-of-revolution frame that stamps the scan
-using `mirror` and `mount_yaw_deg`, so a turning robot does not smear a wall
-across a revolution. The correction assumes a constant yaw rate over the
-revolution and has no per-point timestamps; the total rotation credited to one
-scan is capped at 60°, and bench modes stay undeskewed.
+holds the newest pose. The buffered window covers at least a full revolution so
+each bin can be placed at its own measurement time. The actual period between
+revolution stamps is clamped to plausible spin gaps, 20–200 ms, with a 100 ms
+nominal fallback; `mirror` and `mount_yaw_deg` turn a bin index into the
+fraction of the revolution remaining before the stamped end. Each bin is
+transformed into the end-of-revolution frame by the relative SE(2) pose from
+the odometry timeline (translation and rotation), so a turning or driving robot
+does not smear a wall across a revolution, and the relative yaw credited to one
+scan is capped at 60°. If the odometry history cannot cover the revolution,
+projection falls back to yaw-only deskew by the midpoint gyro rate as for a
+legacy recording. Bench modes stay at one pose but still use the per-bin
+attitude timeline for tilt.
 
 #### Tilt compensation and 3D mapping
 
@@ -452,10 +483,11 @@ floor, `mount_yaw_deg = -90°`; the beam is roughly `0.035 m` above the BNO055
 Implemented per-scan tilt compensation:
 
 - `MissionState` retains 0.5 s of BNO055 pitch/roll telemetry samples so the
-  current revolution always has a preceding sample, then averages over the
-  revolution window only: the measured interval between revolution stamps
-  clamped to 20–200 ms, with a 100 ms nominal fallback. Each sample is held to
-  the next sample and weighted by the time it covers in the window. A fixed
+  current revolution always has a preceding sample. Over the revolution window
+  only (the measured interval between revolution stamps clamped to 20–200 ms,
+  with a 100 ms nominal fallback) it produces both a time-weighted revolution
+  average and a per-bin attitude timeline relative to the scan stamp. Each
+  sample is held to the next sample and weighted by the time it covers. A fixed
   0.5 s average damped and lagged the ~1.15 Hz standstill sway (0.7–3.6° mean
   error, 5–10° peak on recorded 50 Hz runs, versus about 0.3–0.9° mean at a
   ~100 ms window). A newest sample older than 250 ms, a fresh DETAIL frame with
@@ -465,25 +497,37 @@ Implemented per-scan tilt compensation:
   while magnetometer heading is not used because motor current corrupts it
   (`docs/hardware.md`).
 - The captured attitude is attached to the live scan and to the `scan` record
-  (`attitude { pitch_rad, roll_rad }`); `meta.scan.mount_z_m` records the mount
-  height. Older recordings without either field read as no tilt and zero height,
-  so replay keeps the legacy 2D conversion.
-- `project_scan` applies yaw deskew and then rotates the body-frame point
-  `(r cosθ, r sinθ, mount_z_m)` by `Ry(pitch) · Rx(-roll)` using the firmware
-  chassis signs: pitch positive nose-down, roll positive with the left side
-  down (lean right is negative). It keeps the horizontal `(x, y)` and drops any
-  return at or below `0.03 m` above the floor as a floor hit instead of
-  painting a phantom wall.
-- Wheel mapping, navigation and `xbot-map` replay use the recorded attitude and
-  height identically, so the live preview matches the saved map. Bench mapping
-  modes also apply tilt projection but stay undeskewed, matching their replay.
+  (`attitude { pitch_rad, roll_rad }` for the revolution average and
+  `attitude_timeline [{ offset_ms, pitch_rad, roll_rad }, ...]` for the per-bin
+  timeline); `meta.scan.mount_z_m` records the mount height. Older recordings
+  without these fields, or with an empty timeline, read as no tilt or reuse the
+  single `attitude`, and a missing `mount_z_m` reads as zero height, so replay
+  keeps the legacy 2D conversion.
+- `project_scan_timed` places each bin at its angle-derived measurement time:
+  the relative SE(2) pose from the odometry timeline puts it in the
+  end-of-revolution frame and `attitude_timeline` supplies pitch/roll at that
+  same time. It rotates `(r cosθ, r sinθ, mount_z_m)` by
+  `Ry(pitch) · Rx(-roll)` using the firmware chassis signs: pitch positive
+  nose-down, roll positive with the left side down (lean right is negative). It
+  keeps the horizontal `(x, y)` and drops any return at or below `0.03 m` above
+  the floor as a floor hit instead of painting a phantom wall. `project_scan`
+  remains the legacy single-rate, single-attitude helper.
+- Wheel mapping, navigation and `xbot-map` replay use the recorded attitude
+  timeline, pose timeline and height identically, so the live preview matches
+  the saved map. Bench mapping modes also apply per-bin tilt from the timeline
+  but stay at one pose and do not deskew translation or rotation, matching
+  their replay.
 
 Limitations:
 
-- Attitude is one revolution-averaged sample; scans have no per-point
-  timestamps, so within-revolution tilt motion is not deskewed and the average
-  is not a bin-by-bin compensation. The pivot is approximated at the wheel
-  contact point under the axle centre.
+- Scans have no per-point timestamps; bin time is inferred from angle fraction
+  and the actual revolution period, so a non-constant scan rate within one
+  revolution is not modelled. Odometry history that does not cover the whole
+  revolution falls back to yaw-only deskew at the midpoint gyro rate, and a
+  recording without an `attitude_timeline` falls back to the average attitude.
+  The BNO055 is sampled at telemetry rate, so tilt faster than that is held
+  between samples. The pivot is approximated at the wheel contact point under
+  the axle centre.
 - Evaluation on the recorded run: high-tilt scans (`|pitch|` 4–8°) aligned
   better to the tilt-built map with compensation than without (median endpoint
   residual 0.023 m vs 0.031 m; 81% of scans improved), but at the common 2–3°
@@ -525,10 +569,13 @@ cargo run -p xbot-map --release -- run.jsonl room.map \
     --origin -12 -12 --cells 480 480 --resolution 0.05 --start 0 0 0
 ```
 
-`--matched` remains available for comparing a calibrated run with
+The default `ReplayMode::Wheel` matches the live wheel mapper: the interpolated
+wheel+gyro pose is the prediction and `MapTracker` corrects it against the
+growing occupancy map with the warmup, rebuild, RMS, inlier and correction gates
+above. `--matched` remains available for comparing a calibrated run with
 `ReplayMode::WheelMatched`: the same interpolated wheel+gyro odometry is the
-prior, and scan matching against the last keyframe corrects it inside the
-prior gate. It is a diagnostic mode and is not used by live wheel mapping.
+prior, and scan matching against the last keyframe corrects it inside the prior
+gate. It is a diagnostic mode and is not used by live wheel mapping.
 `--handheld` and `--stationary` are the bench modes for a rig without
 calibrated wheel geometry; both need no wheel geometry in the meta line,
 ignore recorded odometry, and cannot be combined with `--matched` or each
@@ -601,7 +648,7 @@ codec is `xbot-record`; the mission service is its only writer.
 | Kind | Rate | Content |
 |---|---|---|
 | `meta` | once, first line | format version, creation time, scan config, odometry calibration (may be incomplete), source version |
-| `scan` | 10 Hz | `stamp_ms`, lidar timestamp, frames, points, ranges, intensities, optional captured `attitude` (pitch/roll radians) |
+| `scan` | 10 Hz | `stamp_ms`, lidar timestamp, frames, points, ranges, intensities, optional captured `attitude` (pitch/roll radians) and `attitude_timeline` (`offset_ms` relative to the scan stamp plus pitch/roll) |
 | `odom` | 10 Hz (per DETAIL frame) | `stamp_ms`, accumulated `pos_l`/`pos_r`, `gyro_z_dps` |
 | `health` | ~1 Hz | CRC, skipped, implausible, frames per second, revolutions, coverage |
 | `event` | on change | arming, fault, replug |
@@ -620,7 +667,8 @@ Rules:
   `mount_yaw_deg` and `mount_z_m`. Stored ranges are already in the robot frame;
   recordings made before `mount_yaw_deg` was recorded read the field as zero and
   keep the unrotated legacy frame. Recordings made before `mount_z_m` or scan
-  `attitude` read them as zero/absent and disable tilt compensation. Both
+  `attitude` read them as zero/absent and disable tilt compensation; a scan
+  without `attitude_timeline` falls back to its single `attitude`. All three
   fields are optional within format version 1, so older readers that ignore
   unknown fields remain compatible and older files still decode.
 - A torn last line is end of file: the writer may have died mid-line. A
@@ -628,8 +676,9 @@ Rules:
 
 ### Volume
 
-A 720-bin revolution is about 5.7 kB of decimal JSON, so a live run costs about
-57 kB/s, roughly 200 MB per hour including odometry. That is 2.5 times a packed
+A 720-bin revolution is about 6.0 kB of decimal JSON including the optional
+attitude timeline, so a live run costs about 60 kB/s, roughly 215 MB per hour
+including odometry. That is 2.5 times a packed
 binary layout, and it buys grep-able files, a crash-safe tail and no dependency
 on a container library. Packing the arrays into base64 halves the volume; it is
 a deliberate later change, not a tuning knob.
@@ -650,15 +699,20 @@ a deliberate later change, not a tuning knob.
   and ignores odometry, stationary mode keeps every scan at the start pose, and
   handheld mode skips a scan with too few returns or a partial first
   revolution. The tests also cover gyro-rate deskew timing and sign, the 60°
-  deskew cap, tilt-compensated replay dropping tilted floor returns while a
-  level scan keeps the wall, `--matched` correcting a small odometry error, and
-  the protected-occupied occupancy hysteresis. A synthetic run through the binary
+  deskew cap, per-bin translation deskew, per-bin attitude timeline dropping
+  only the tilted bins while level bins survive, tilt-compensated replay
+  dropping tilted floor returns while a level scan keeps the wall, `--matched`
+  correcting a small odometry error, and
+  the protected-occupied occupancy hysteresis, and wheel replay correcting
+  accumulated wheel bias against the growing map while an unmapped warmup keeps
+  raw odometry. A synthetic run through the binary
   wrote and re-read an 80 × 80 map with the expected counts.
   The live bench mapper shares that matcher: stationary mode integrates every
   revolution at the start pose, handheld mode skips a weak scan and advances on
-  a match, wheel mode uses the session-relative calibrated odometry pose as the
-  matching prior and falls back to odometry when a match is weak, and the task
-  publishes a view and counters through the service state. A started session
+  a match, wheel mode predicts the session-relative calibrated odometry pose and
+  tracks each revolution against the growing occupancy map, falling back to the
+  odometry prediction on a weak or out-of-gate match; the task publishes a view
+  and counters through the service state. A started session
   opens a fresh mapping recording, resets the preview and records scans and raw
   odometry independently of `[recording]`; stopping replays the file into a
   validated `.map`, reports saved counts and rejects an empty session, while a
@@ -712,7 +766,8 @@ a deliberate later change, not a tuning knob.
   without one, an earlier-session anchor is not trusted, a stored anchor
   converts a service odometry pose into map metres, a far-away prior on an
   asymmetric synthetic room recovers after three agreeing global sweeps and
-  learns the effective anchor, a conflicting global sweep does not replace a
+  learns the effective anchor, a stored anchor tracks trusted local corrections
+  while keeping its source, a conflicting global sweep does not replace a
   stored anchor, a
   trusted local match learns an anchor from an anchorless map, and a scan from
   a foreign room is refused instead of producing a confident wrong pose.
@@ -730,18 +785,29 @@ a deliberate later change, not a tuning knob.
   calibrated and feeds the `[navigation]` prior; without them it reports
   `calibrated: false` and stays at the origin. Wheel positions are still
   recorded as `odom` lines for a replay on a calibrated build. The live mapper
-  uses the calibrated odometry pose as its matching prior in default wheel mode
-  and the same hand-carried loop in handheld mode. The navigation task and live
-  wheel mapper share `MissionState::project_wheel_scan`; a regression test pins
-  its midpoint gyro rate and scan-stamp prior so both stay aligned with replay.
+  predicts the calibrated odometry pose and tracks it against the growing
+  occupancy map in default wheel mode, and uses the same hand-carried loop in
+  handheld mode. The map tracker is covered by unit and replay tests: warmup
+  keeps raw odometry, a mapped room pulls a drifted pose back inside the
+  correction gate, odometry steps accumulate from the last corrected pose, a
+  weak or out-of-grid observation falls back to odometry, an unmapped grid holds
+  the previous pose, and a straight drive with a 50% wheel over-report finishes
+  within 5 cm of truth with a single clean wall. The navigation task and live
+  wheel mapper share `MissionState::project_wheel_scan_timed`; regression tests
+  pin per-bin pose-history projection, its scan-stamp prior, and the yaw-only
+  midpoint-rate fallback without pose history so both stay aligned with replay.
+  The navigator's anchor tracking is covered by a driving test where a 20%
+  wheel-scale error and gyro over-report are corrected every tick instead of
+  accumulating into the prior.
   Saved-map deletion is covered at the file helper and HTTP layers: traversal,
   non-map files, missing maps, the active map and engaged navigation are
   refused, and an idle trial map is removed and disappears from the list.
 - Tilt capture and projection are covered by tests for timestamp-weighted hold
-  averaging over the actual revolution window, stale/absent IMU fallback, and
-  the saved `attitude` field; the sign and floor-rejection cases are covered by
-  `project_scan` tests. Real bench validation and height-aware 3D mapping remain
-  open.
+  averaging over the actual revolution window, per-bin timeline hold lookup,
+  stale/absent IMU fallback, and the saved `attitude`/`attitude_timeline`
+  fields; the sign and floor-rejection cases are covered by `project_scan` and
+  `project_scan_timed` tests. Real bench validation and height-aware 3D mapping
+  remain open.
 - `[recording] enabled = true` writes one file per service start: `meta` first,
   then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
   once per second and `event` on every operator-visible transition. A full queue

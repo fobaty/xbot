@@ -17,11 +17,11 @@
 use std::collections::VecDeque;
 
 use xbot_nav_core::{
-    pose_between, project_scan, scan_period_s, yaw_rate_between, Attitude, GeometryError, GridSpec,
-    HandheldTracker, KeyframeError, MapConfig, MapError, OccupancyMap, Odometry, OdometrySample,
-    Point, Pose, WheelGeometry,
+    attitude_at_before, pose_between, project_scan_timed, scan_period_s, yaw_rate_between,
+    Attitude, AttitudePoint, GeometryError, GridSpec, HandheldTracker, KeyframeError, MapConfig,
+    MapError, MapTracker, OccupancyMap, Odometry, OdometrySample, Point, Pose, WheelGeometry,
 };
-use xbot_record::{OdomInfo, Record, ScanInfo};
+use xbot_record::{OdomInfo, Record, ScanAttitudeSample, ScanInfo};
 
 /// A wheel sample older than this is a lost link, not one interval.
 const MAX_STEP_MS: u64 = 500;
@@ -33,12 +33,19 @@ const MAX_STEP_M: f64 = 1.0;
 /// Recent wheel samples kept for interpolation. A scan waits at most one
 /// sample for its bracket, so a few samples are plenty while still covering a
 /// revolution whose midpoint falls slightly before its start stamp.
-const SAMPLE_HISTORY: usize = 8;
+const SAMPLE_HISTORY: usize = 32;
+
+/// How far past the newest sample the per-bin pose timeline is trusted. Past
+/// this, replay deskews with the midpoint gyro rate like a legacy recording,
+/// matching the mission service's projection fallback.
+const MAX_TIMELINE_EXTRAPOLATION_MS: u64 = 250;
 
 /// How the recording's poses are obtained.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ReplayMode {
-    /// Recompute the pose from wheel ticks and the gyro, as the robot does.
+    /// Recompute the pose from wheel ticks and the gyro, as the robot does,
+    /// corrected by scan matching against the growing occupancy map. Falls
+    /// back to the odometry pose on a weak match or before the map has walls.
     Wheel,
     /// Wheel + gyro odometry corrected by scan matching against the last
     /// keyframe. Falls back to the odometry pose when a match is weak, so tilt
@@ -136,6 +143,7 @@ pub struct Replay {
     mount_yaw_deg: f64,
     mount_z_m: f64,
     tracker: Option<HandheldTracker>,
+    map_tracker: Option<MapTracker>,
     pose: Pose,
     last: Option<(u64, i32, i32)>,
     samples: Vec<OdometrySample>,
@@ -151,6 +159,7 @@ struct PendingScan {
     period_s: f64,
     ranges_mm: Vec<u16>,
     attitude: Option<Attitude>,
+    attitude_timeline: Vec<AttitudePoint>,
 }
 
 impl Replay {
@@ -179,6 +188,7 @@ impl Replay {
         };
         let tracker = matches!(config.mode, ReplayMode::Handheld | ReplayMode::WheelMatched)
             .then(|| HandheldTracker::new(config.start, scan.bins, config.grid.resolution_m()));
+        let map_tracker = (config.mode == ReplayMode::Wheel).then(MapTracker::new);
         Ok(Self {
             mode: config.mode,
             odometry,
@@ -188,6 +198,7 @@ impl Replay {
             mount_yaw_deg: scan.mount_yaw_deg,
             mount_z_m: scan.mount_z_m,
             tracker,
+            map_tracker,
             pose: config.start,
             last: None,
             samples: Vec::new(),
@@ -214,6 +225,7 @@ impl Replay {
                 stamp_ms,
                 ranges_mm,
                 attitude,
+                attitude_timeline,
                 ..
             } => {
                 if ranges_mm.len() != self.bins {
@@ -224,10 +236,8 @@ impl Replay {
                 }
                 let period_s = scan_period_s(self.last_scan_stamp_ms, *stamp_ms);
                 self.last_scan_stamp_ms = Some(*stamp_ms);
-                let attitude = attitude.map(|attitude| Attitude {
-                    pitch_rad: attitude.pitch_rad,
-                    roll_rad: attitude.roll_rad,
-                });
+                let attitude = attitude.map(to_attitude);
+                let attitude_timeline = to_timeline(attitude_timeline);
                 match self.mode {
                     ReplayMode::Wheel | ReplayMode::WheelMatched => {
                         // A scan stamped at or before the newest sample (a
@@ -240,14 +250,14 @@ impl Replay {
                                 .last()
                                 .is_some_and(|last| *stamp_ms <= last.stamp_ms)
                             {
-                                let yaw_rate = self.gyro_rate_at(midpoint_ms(*stamp_ms, period_s));
                                 let scan = PendingScan {
                                     stamp_ms: *stamp_ms,
                                     period_s,
                                     ranges_mm: ranges_mm.clone(),
                                     attitude,
+                                    attitude_timeline,
                                 };
-                                self.resolve_wheel_scan(&scan, pose, yaw_rate)?;
+                                self.resolve_wheel_scan(&scan, pose)?;
                                 return Ok(());
                             }
                         }
@@ -256,12 +266,19 @@ impl Replay {
                             period_s,
                             ranges_mm: ranges_mm.clone(),
                             attitude,
+                            attitude_timeline,
                         });
                     }
                     ReplayMode::Handheld | ReplayMode::Stationary => {
-                        let points =
-                            project_scan(ranges_mm, 0.0, 0.0, 0.0, true, self.mount_z_m, attitude)
-                                .points;
+                        let points = stationary_points(
+                            ranges_mm,
+                            period_s,
+                            self.mount_yaw_deg,
+                            self.mirror,
+                            self.mount_z_m,
+                            attitude,
+                            &attitude_timeline,
+                        );
                         if self.mode == ReplayMode::Handheld {
                             self.push_handheld(&points)?;
                         } else {
@@ -314,25 +331,18 @@ impl Replay {
         Ok(())
     }
 
-    fn resolve_wheel_scan(
-        &mut self,
-        scan: &PendingScan,
-        pose: Pose,
-        yaw_rate: f64,
-    ) -> Result<(), ReplayError> {
-        let points = project_scan(
-            &scan.ranges_mm,
-            yaw_rate,
-            scan.period_s,
-            self.mount_yaw_deg,
-            self.mirror,
-            self.mount_z_m,
-            scan.attitude,
-        )
-        .points;
+    fn resolve_wheel_scan(&mut self, scan: &PendingScan, pose: Pose) -> Result<(), ReplayError> {
+        let points = self.wheel_points(scan, pose);
         match self.mode {
             ReplayMode::Wheel => {
+                let tracker = self
+                    .map_tracker
+                    .as_mut()
+                    .expect("wheel replay has a map tracker");
+                let pose = tracker.track(&self.map, &points, pose);
+                self.pose = pose;
                 self.integrate(pose, &points)?;
+                self.stats.pose = pose;
             }
             ReplayMode::WheelMatched => {
                 let tracker = self
@@ -355,6 +365,73 @@ impl Replay {
         Ok(())
     }
 
+    /// Projects one wheel-mode revolution in the robot frame at its stamp.
+    ///
+    /// Each bin is placed at the pose and chassis attitude of its own
+    /// measurement time, matching `MissionState::project_wheel_scan_timed`.
+    /// Recordings without a per-bin attitude timeline fall back to the single
+    /// averaged attitude for every bin.
+    fn wheel_points(&self, scan: &PendingScan, end_pose: Pose) -> Vec<Point> {
+        let stamp_ms = scan.stamp_ms;
+        let timeline_usable = self.motion_timeline_usable(stamp_ms);
+        let fallback_rate = if timeline_usable {
+            0.0
+        } else {
+            self.gyro_rate_at(midpoint_ms(stamp_ms, scan.period_s))
+        };
+        let pose_at_before = |seconds_before: f64| -> Pose {
+            if timeline_usable {
+                if seconds_before.is_finite() && seconds_before > 0.0 {
+                    let elapsed_ms = (seconds_before * 1000.0).round() as u64;
+                    self.pose_at(stamp_ms.saturating_sub(elapsed_ms))
+                        .unwrap_or(end_pose)
+                } else {
+                    self.pose_at(stamp_ms).unwrap_or(end_pose)
+                }
+            } else {
+                let seconds = if seconds_before.is_finite() {
+                    seconds_before
+                } else {
+                    0.0
+                };
+                Pose {
+                    x_m: 0.0,
+                    y_m: 0.0,
+                    yaw_rad: -fallback_rate * seconds,
+                }
+            }
+        };
+        let attitude_at_before = |seconds_before: f64| -> Option<Attitude> {
+            attitude_at_before(&scan.attitude_timeline, seconds_before).or(scan.attitude)
+        };
+        project_scan_timed(
+            &scan.ranges_mm,
+            scan.period_s,
+            self.mount_yaw_deg,
+            self.mirror,
+            self.mount_z_m,
+            &pose_at_before,
+            &attitude_at_before,
+        )
+        .points
+    }
+
+    /// True when the recent sample history can place the revolution ending at
+    /// `stamp_ms` bin by bin instead of falling back to a midpoint gyro rate.
+    fn motion_timeline_usable(&self, stamp_ms: u64) -> bool {
+        if self.odometry.is_none() || self.samples.len() < 2 {
+            return false;
+        }
+        let Some(first) = self.samples.first() else {
+            return false;
+        };
+        let Some(last) = self.samples.last() else {
+            return false;
+        };
+        stamp_ms >= first.stamp_ms
+            && stamp_ms <= last.stamp_ms.saturating_add(MAX_TIMELINE_EXTRAPOLATION_MS)
+    }
+
     fn resolve_pending(&mut self, up_to_ms: u64) -> Result<(), ReplayError> {
         while self
             .pending
@@ -365,8 +442,7 @@ impl Replay {
                 break;
             };
             let pose = self.pose_at(scan.stamp_ms).unwrap_or(self.pose);
-            let yaw_rate = self.gyro_rate_at(midpoint_ms(scan.stamp_ms, scan.period_s));
-            self.resolve_wheel_scan(&scan, pose, yaw_rate)?;
+            self.resolve_wheel_scan(&scan, pose)?;
         }
         Ok(())
     }
@@ -494,11 +570,58 @@ impl Replay {
                 .last()
                 .map(|sample| sample.pose)
                 .unwrap_or(self.pose);
-            let yaw_rate = self.gyro_rate_at(midpoint_ms(scan.stamp_ms, scan.period_s));
-            self.resolve_wheel_scan(&scan, pose, yaw_rate)?;
+            self.resolve_wheel_scan(&scan, pose)?;
         }
         Ok((self.map, self.stats))
     }
+}
+
+fn to_attitude(attitude: xbot_record::ScanAttitude) -> Attitude {
+    Attitude {
+        pitch_rad: attitude.pitch_rad,
+        roll_rad: attitude.roll_rad,
+    }
+}
+
+fn to_timeline(samples: &[ScanAttitudeSample]) -> Vec<AttitudePoint> {
+    samples
+        .iter()
+        .map(|sample| AttitudePoint {
+            offset_ms: sample.offset_ms,
+            attitude: Attitude {
+                pitch_rad: sample.pitch_rad,
+                roll_rad: sample.roll_rad,
+            },
+        })
+        .collect()
+}
+
+/// Projects a bench/handheld revolution at one pose, using the per-bin
+/// attitude when the recording has one and the legacy single attitude when it
+/// does not.
+#[allow(clippy::too_many_arguments)]
+fn stationary_points(
+    ranges_mm: &[u16],
+    period_s: f64,
+    mount_yaw_deg: f64,
+    mirror: bool,
+    mount_z_m: f64,
+    attitude: Option<Attitude>,
+    attitude_timeline: &[AttitudePoint],
+) -> Vec<Point> {
+    let attitude_at = |seconds_before: f64| -> Option<Attitude> {
+        attitude_at_before(attitude_timeline, seconds_before).or(attitude)
+    };
+    project_scan_timed(
+        ranges_mm,
+        period_s,
+        mount_yaw_deg,
+        mirror,
+        mount_z_m,
+        &|_| Pose::ZERO,
+        &attitude_at,
+    )
+    .points
 }
 
 fn midpoint_ms(stamp_ms: u64, period_s: f64) -> u64 {
@@ -515,7 +638,7 @@ mod tests {
     use super::*;
     use core::f64::consts::TAU;
     use xbot_nav_core::Point;
-    use xbot_record::{ScanAttitude, ScanInfo};
+    use xbot_record::{ScanAttitude, ScanAttitudeSample, ScanInfo};
 
     const BINS: usize = 720;
 
@@ -560,6 +683,10 @@ mod tests {
     }
 
     fn room_scan(pose: Pose) -> Record {
+        room_scan_at(pose, 0)
+    }
+
+    fn room_scan_at(pose: Pose, stamp_ms: u64) -> Record {
         let room =
             xbot_nav_core::synthetic::Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0))
                 .expect("room");
@@ -570,7 +697,7 @@ mod tests {
                 (room.range(origin, angle) * 1000.0).round() as u16
             })
             .collect();
-        Record::scan(0, 0, 1, BINS as u32, ranges, vec![0; BINS])
+        Record::scan(stamp_ms, 0, 1, BINS as u32, ranges, vec![0; BINS])
     }
 
     fn replay() -> Replay {
@@ -696,6 +823,80 @@ mod tests {
         assert!(
             !level_map.occupied_points().is_empty(),
             "level scan should mark the wall"
+        );
+    }
+
+    #[test]
+    fn replay_applies_per_bin_attitude_from_the_timeline() {
+        let mut tilted_scan_info = scan_info();
+        tilted_scan_info.mount_z_m = 0.375;
+        let mut ranges = vec![0u16; BINS];
+        ranges[0] = 3000;
+        ranges[360] = 3000;
+        let timeline = vec![
+            ScanAttitudeSample {
+                offset_ms: -100,
+                pitch_rad: 0.0,
+                roll_rad: 0.0,
+            },
+            ScanAttitudeSample {
+                offset_ms: 0,
+                pitch_rad: 10.0_f64.to_radians(),
+                roll_rad: 0.0,
+            },
+        ];
+        let scan = Record::scan_with_attitude_timeline(
+            200,
+            0,
+            1,
+            2,
+            ranges,
+            vec![0; BINS],
+            None,
+            timeline,
+        );
+        let mut replay =
+            Replay::new(tilted_scan_info, odom_info(), config()).expect("tilted replay");
+        replay.push(&Record::odom(0, 0, 0, 0.0)).expect("baseline");
+        for _ in 0..3 {
+            replay.push(&scan).expect("scan");
+        }
+        let (map, _) = replay.finish().expect("finish");
+        let occupied = map.occupied_points();
+        // Bin 0 is measured at the stamp with 10 deg pitch and hits the floor;
+        // bin 360 is 50 ms earlier when the chassis was level and survives.
+        assert_eq!(occupied.len(), 1, "{occupied:?}");
+        assert!(occupied[0].x_m < -2.9 && occupied[0].x_m > -3.1);
+        assert!(occupied[0].y_m.abs() < 0.05);
+    }
+
+    #[test]
+    fn wheel_replay_deskews_translation_across_the_revolution() {
+        let mut replay = replay();
+        replay.push(&Record::odom(0, 0, 0, 0.0)).expect("baseline");
+        let ticks = ticks_for(0.1);
+        replay
+            .push(&Record::odom(100, ticks, ticks, 0.0))
+            .expect("step");
+        let mut ranges = vec![0u16; BINS];
+        ranges[360] = 1000;
+        for _ in 0..3 {
+            replay
+                .push(&Record::scan(100, 0, 1, 1, ranges.clone(), vec![0; BINS]))
+                .expect("scan");
+        }
+        let (map, stats) = replay.finish().expect("finish");
+        assert!((stats.pose.x_m - 0.1).abs() < 1e-3);
+        let occupied = map.occupied_points();
+        assert!(
+            occupied
+                .iter()
+                .any(|point| (point.x_m + 0.95).abs() < 0.03 && point.y_m.abs() < 0.03),
+            "{occupied:?}"
+        );
+        assert!(
+            !occupied.iter().any(|point| (point.x_m + 0.9).abs() < 0.01),
+            "undeskewed translation: {occupied:?}"
         );
     }
 
@@ -856,6 +1057,67 @@ mod tests {
         assert_eq!(stats.scans, 2);
         assert!(stats.pose.x_m > 0.10, "{:?}", stats.pose);
         assert!(stats.pose.distance_to(&truth) < 0.03, "{:?}", stats.pose);
+    }
+
+    #[test]
+    fn wheel_replay_corrects_accumulated_odometry_drift_against_the_map() {
+        // The first eight revolutions track truth, then the wheels start
+        // over-reporting every step by 0.04 m. Raw odometry accumulates 0.32 m
+        // of error; the mapped walls must keep the pose on the true path.
+        let mut replay = replay();
+        let steps = 16u64;
+        let step = 0.08;
+        let biased_steps = 8u64;
+        let odom_bias = 0.04;
+        let per_tick = WheelGeometry::new(0.0825, 0.4, 1024)
+            .expect("geometry")
+            .meters_per_tick();
+        replay.push(&Record::odom(0, 0, 0, 0.0)).expect("baseline");
+        for index in 0..steps {
+            let stamp = index * 100;
+            if index > 0 {
+                let odom_x =
+                    step * index as f64 + odom_bias * index.saturating_sub(biased_steps) as f64;
+                let ticks = (odom_x / per_tick).round() as i32;
+                replay
+                    .push(&Record::odom(stamp, ticks, ticks, 0.0))
+                    .expect("odometry");
+            }
+            let truth = Pose {
+                x_m: step * index as f64,
+                y_m: 0.0,
+                yaw_rad: 0.0,
+            };
+            replay.push(&room_scan_at(truth, stamp)).expect("scan");
+        }
+        let truth = Pose {
+            x_m: step * (steps - 1) as f64,
+            y_m: 0.0,
+            yaw_rad: 0.0,
+        };
+        let odom_end = Pose {
+            x_m: truth.x_m + odom_bias * (steps - 1 - biased_steps) as f64,
+            y_m: 0.0,
+            yaw_rad: 0.0,
+        };
+        let (map, stats) = replay.finish().expect("finish");
+        assert_eq!(stats.scans, steps);
+        assert!(
+            stats.pose.distance_to(&truth) < 0.05,
+            "pose {:?} truth {truth:?}",
+            stats.pose
+        );
+        assert!(
+            stats.pose.distance_to(&truth) < stats.pose.distance_to(&odom_end),
+            "pose {:?}",
+            stats.pose
+        );
+        // East wall near x = 3 at the end of the run must still be a clean
+        // wall, not a smeared band.
+        assert_eq!(
+            map.state(Point::new(3.0, 0.0)),
+            Some(xbot_nav_core::CellState::Occupied)
+        );
     }
 
     #[test]

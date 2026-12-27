@@ -175,6 +175,9 @@ const ui = {
   navMap: el("nav-map"),
   navX: el("nav-x"),
   navY: el("nav-y"),
+  navAdd: el("nav-add"),
+  navClear: el("nav-clear"),
+  navRoute: el("nav-route"),
   navGo: el("nav-go"),
   navArm: el("nav-arm"),
   navDisarm: el("nav-disarm"),
@@ -482,6 +485,8 @@ let radioChannelRange = null;
 let loggedIn = false;
 let controlActive = false;
 let navEngaged = false;
+// Waypoints clicked or typed locally and not yet sent with Go.
+let navPendingRoute = [];
 let navMap = null;
 let navBitmap = null;
 let navMapKey = "";
@@ -1028,20 +1033,69 @@ async function toggleSleep() {
   }
 }
 
-async function sendGoal() {
+function readNavGoalInput() {
   const x = Number(ui.navX.value);
   const y = Number(ui.navY.value);
-  if (!Number.isFinite(x) || !Number.isFinite(y)) {
+  if (ui.navX.value.trim() === "" || ui.navY.value.trim() === "" || !Number.isFinite(x) || !Number.isFinite(y)) {
     ui.navNote.textContent = "goal must be two finite numbers in map metres";
+    ui.navNote.style.color = "var(--bad)";
+    return null;
+  }
+  ui.navNote.style.color = "";
+  return [x, y];
+}
+
+function updatePendingRouteText() {
+  if (!ui.navRoute) return;
+  if (!navPendingRoute.length) {
+    ui.navRoute.textContent = "Pending route: none";
     return;
+  }
+  const points = navPendingRoute
+    .map(([x, y], index) => `${index + 1}: ${x.toFixed(2)}, ${y.toFixed(2)}`)
+    .join(" · ");
+  ui.navRoute.textContent = `Pending route (${navPendingRoute.length}): ${points}`;
+}
+
+function addPendingWaypoint(point) {
+  if (!point) return false;
+  if (navPendingRoute.length >= 256) {
+    ui.navNote.textContent = "route is limited to 256 waypoints";
+    return false;
+  }
+  navPendingRoute.push(point);
+  updatePendingRouteText();
+  redrawNavMap();
+  return true;
+}
+
+function addTypedWaypoint() {
+  const point = readNavGoalInput();
+  if (point) addPendingWaypoint(point);
+}
+
+function clearPendingRoute() {
+  navPendingRoute = [];
+  updatePendingRouteText();
+  redrawNavMap();
+}
+
+async function sendGoal() {
+  let route = navPendingRoute.slice();
+  if (!route.length) {
+    const point = readNavGoalInput();
+    if (!point) return;
+    route = [point];
   }
   try {
     setSnapshot(
       await api("/api/nav/goal", {
         method: "POST",
-        body: JSON.stringify({ x, y }),
+        body: JSON.stringify({ waypoints: route }),
       }),
     );
+    navPendingRoute = [];
+    updatePendingRouteText();
     render();
   } catch (error) {
     if (error.message === "unauthorized") return;
@@ -2018,10 +2072,14 @@ function renderNavigation(nav) {
   ui.navSteps.textContent = String(nav.steps);
   ui.navHolds.textContent = String(nav.holds);
   ui.navPose.textContent = navPoseText(nav.xM, nav.yM, nav.yawDeg);
+  const activeRoute = Array.isArray(nav.routePoints) ? nav.routePoints : [];
+  const routeIndex = Number.isFinite(nav.waypointIndex) ? nav.waypointIndex : 0;
   ui.navGoal.textContent =
     nav.goalXM == null
       ? "--"
-      : `${nav.goalXM.toFixed(2)}, ${nav.goalYM.toFixed(2)}`;
+      : activeRoute.length > 1
+        ? `${nav.goalXM.toFixed(2)}, ${nav.goalYM.toFixed(2)} (${Math.min(routeIndex + 1, activeRoute.length)}/${activeRoute.length})`
+        : `${nav.goalXM.toFixed(2)}, ${nav.goalYM.toFixed(2)}`;
   ui.navPath.textContent = nav.pathM == null ? "--" : `${nav.pathM.toFixed(2)} m`;
   ui.navWheels.textContent =
     nav.state === "driving"
@@ -2071,7 +2129,7 @@ function renderNavigation(nav) {
       notes.push(state);
     } else {
       notes.push(
-        "Click the map or type map metres and press Go, then press ARM; keep this tab visible so ticks keep flowing (a stalled tick holds the goal at reduced speed).",
+        "Click the map to add waypoints or type map metres and Add, press Go to send the route, then press ARM; keep this tab visible so ticks keep flowing (a stalled tick holds the goal at reduced speed).",
       );
     }
   } else if (driving) {
@@ -2500,7 +2558,7 @@ function updateNavMapNote(nav) {
   const span = navViewport ? ` · view ${navViewport.spanY.toFixed(1)} m tall` : "";
   ui.navMapNote.textContent =
     `${name}: ${navMap.width}×${navMap.height} at ${cellCm} cm/cell${span} · ` +
-    "green path, orange goal/prior, blue robot · drag pan, wheel zoom, click goal";
+    "green path, orange waypoint/prior, blue robot · drag pan, wheel zoom, click to add waypoint";
 }
 
 function drawNavMap(nav) {
@@ -2567,6 +2625,29 @@ function drawNavMap(nav) {
     ctx.stroke();
   }
 
+  const activeRoute = nav && Array.isArray(nav.routePoints) ? nav.routePoints : [];
+  const activeIndex = nav && Number.isFinite(nav.waypointIndex) ? nav.waypointIndex : 0;
+  if (activeRoute.length > 1) {
+    activeRoute.forEach((point, index) => {
+      const px = toX(point[0]);
+      const py = toY(point[1]);
+      const active = index === activeIndex;
+      const done = index < activeIndex;
+      ctx.strokeStyle = active ? "#ffb020" : done ? "rgba(52, 211, 153, 0.55)" : "rgba(255, 176, 32, 0.65)";
+      ctx.fillStyle = active ? "rgba(255, 176, 32, 0.25)" : "rgba(13, 20, 28, 0.65)";
+      ctx.lineWidth = active ? 2 : 1.25;
+      ctx.beginPath();
+      ctx.arc(px, py, active ? 7 : 5, 0, Math.PI * 2);
+      if (active || !done) ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = active ? "#ffb020" : done ? "rgba(52, 211, 153, 0.8)" : "#c7d2de";
+      ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(String(index + 1), px, py + 0.5);
+    });
+  }
+
   if (nav && nav.goalXM != null) {
     const gx = toX(nav.goalXM);
     const gy = toY(nav.goalYM);
@@ -2578,6 +2659,38 @@ function drawNavMap(nav) {
     ctx.moveTo(gx, gy - 7);
     ctx.lineTo(gx, gy + 7);
     ctx.stroke();
+  }
+
+  if (navPendingRoute.length) {
+    ctx.save();
+    ctx.strokeStyle = "#6ee7f9";
+    ctx.fillStyle = "rgba(110, 231, 249, 0.18)";
+    ctx.lineWidth = 1.5;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    navPendingRoute.forEach((point, index) => {
+      const px = toX(point[0]);
+      const py = toY(point[1]);
+      if (index === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    navPendingRoute.forEach((point, index) => {
+      const px = toX(point[0]);
+      const py = toY(point[1]);
+      ctx.beginPath();
+      ctx.arc(px, py, 5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.fillStyle = "#6ee7f9";
+      ctx.fillText(String(index + 1), px, py + 0.5);
+      ctx.fillStyle = "rgba(110, 231, 249, 0.18)";
+    });
+    ctx.restore();
   }
 
   if (nav && nav.xM != null) {
@@ -2617,7 +2730,7 @@ function navCanvasGoal(event) {
   const y = navMap.originYM + (row + 0.5) * pixelMetres;
   ui.navX.value = x.toFixed(2);
   ui.navY.value = y.toFixed(2);
-  sendGoal();
+  addPendingWaypoint([x, y]);
 }
 
 // ------------------------------------------------------- live bench map
@@ -6558,6 +6671,8 @@ function bindEvents() {
   ui.sleep.addEventListener("click", toggleSleep);
   ui.stop.addEventListener("click", stop);
   ui.navGo.addEventListener("click", sendGoal);
+  ui.navAdd.addEventListener("click", addTypedWaypoint);
+  ui.navClear.addEventListener("click", clearPendingRoute);
   ui.navArm.addEventListener("click", arm);
   ui.navDisarm.addEventListener("click", disarm);
   ui.navStopAll.addEventListener("click", stop);

@@ -20,6 +20,7 @@ mod grid;
 mod handheld;
 mod keyframe;
 mod localize;
+mod map_tracker;
 mod navigate;
 mod occupancy;
 mod odometry;
@@ -37,6 +38,7 @@ pub use grid::{GridError, GridSpec, MAX_GRID_CELLS};
 pub use handheld::HandheldTracker;
 pub use keyframe::{Keyframe, KeyframeError, KeyframePolicy};
 pub use localize::{LocalizeError, MapLocalizer, RelocalizeConfig};
+pub use map_tracker::MapTracker;
 pub use navigate::{
     AnchorSource, NavConfig, NavError, Navigator, OdometryObservation, RelocalizeJob,
     RelocalizeOutcome,
@@ -47,8 +49,9 @@ pub use odometry::{
 };
 pub use plan::{plan_path, Path, PlanConfig, PlanError};
 pub use scan::{
-    points_from_ranges, points_from_ranges_deskewed, project_scan, scan_period_s, Attitude,
-    ProjectedScan, FLOOR_HIT_CLEARANCE_M, NOMINAL_SCAN_PERIOD_S,
+    attitude_at_before, points_from_ranges, points_from_ranges_deskewed, project_scan,
+    project_scan_timed, scan_period_s, Attitude, AttitudePoint, ProjectedScan,
+    FLOOR_HIT_CLEARANCE_M, NOMINAL_SCAN_PERIOD_S,
 };
 pub use scan_match::{match_scan, MatchConfig, MatchError, MatchResult};
 pub use supervise::{GuardOutput, GuardState, SuperviseConfig, SuperviseError, Supervisor};

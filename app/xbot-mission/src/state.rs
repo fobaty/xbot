@@ -16,8 +16,10 @@ use serde::Serialize;
 use tokio::sync::{Mutex, Notify, RwLock};
 use xbot_core::state::State;
 use xbot_lidar::{ParserStats, Scan, ScanStats};
-use xbot_nav_core::{project_scan, scan_period_s, Attitude, Point, Pose};
-use xbot_record::{Record, ScanAttitude};
+use xbot_nav_core::{
+    attitude_at_before, project_scan_timed, scan_period_s, Attitude, AttitudePoint, Point, Pose,
+};
+use xbot_record::{Record, ScanAttitude, ScanAttitudeSample};
 
 use crate::mapper::{
     MappingCommand, MappingControl, MappingRecorder, MappingStartError, MappingStopError,
@@ -129,6 +131,8 @@ pub enum ControlError {
     NavigationOff,
     /// No goal is engaged, so a navigation setpoint has nothing to serve.
     NavigationIdle,
+    /// A navigation route was empty, too long or contained a non-finite point.
+    NavigationGoal,
     /// Sleep mode holds the Pico dark and disarmed; wake it first.
     Sleeping,
     /// Sleep was requested while the chassis still balances or holds authority.
@@ -153,6 +157,7 @@ impl ControlError {
             Self::NavigationActive => "navigation owns the wheels; press NAV STOP first",
             Self::NavigationOff => "navigation is disabled in [navigation]",
             Self::NavigationIdle => "no navigation goal is engaged",
+            Self::NavigationGoal => "navigation route must be a non-empty list of finite points",
             Self::Sleeping => "robot is asleep; wake it before arming",
             Self::NotStill => "sleep requires a disarmed, still robot",
             Self::BenchNotIdle => "bench test requires IDLE with no arm authority",
@@ -278,18 +283,29 @@ struct ControlState {
 /// the goal engaged at the degraded speed fraction. There is no second control
 /// path: the task writes through the same [`MissionState::tick_navigation`]
 /// gate the manual stick uses.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct NavState {
-    /// Goal in the map frame; `None` until the operator posts one.
-    goal: Option<Point>,
+    /// Ordered waypoints in the map frame; empty until the operator posts a route.
+    route: Vec<Point>,
+    /// Bumped on every operator route post so the navigation task recognises a
+    /// re-post of the same waypoint list as a new command.
+    revision: u64,
     /// True while the page has engaged navigation and not stopped it.
     authorized: bool,
 }
+
+/// Upper bound on waypoints in one posted route: far more than any indoor
+/// trip needs while keeping the snapshot and planner work bounded.
+const MAX_NAV_ROUTE_WAYPOINTS: usize = 256;
 
 /// What the navigation task last did, for the page.
 #[derive(Clone, Debug, Default)]
 pub struct NavigationReport {
     pub pose: Option<Pose>,
+    /// Active waypoint the follower is serving, when a route is engaged.
+    pub goal: Option<Point>,
+    /// Index of the active waypoint in the engaged route.
+    pub waypoint_index: usize,
     /// Length of the current path, metres.
     pub path_m: Option<f64>,
     /// Planned path waypoints in the map frame.
@@ -557,6 +573,8 @@ struct LidarStatus {
     /// Chassis attitude captured with `scan`; `None` when the IMU sample was
     /// missing or stale, in which case consumers fall back to a level plane.
     scan_attitude: Option<Attitude>,
+    /// Per-bin attitude timeline captured with `scan` over the revolution window.
+    scan_attitude_timeline: Vec<AttitudePoint>,
 }
 
 impl LidarStatus {
@@ -573,6 +591,7 @@ impl LidarStatus {
             scan: None,
             scan_at: None,
             scan_attitude: None,
+            scan_attitude_timeline: Vec::new(),
         }
     }
 
@@ -1511,56 +1530,69 @@ impl Inner {
     }
 
     fn stop(&mut self, now: Instant) {
-        let was_active = self.control.arm_requested
-            || self.control.lease_until.is_some()
-            || self.control.link_degraded;
+        // STOP latches motion at zero but keeps the arm heartbeat alive so the
+        // Pico holds BALANCE instead of dropping the chassis. Only an explicit
+        // DISARM asks the Pico to leave BALANCE for IDLE.
         self.control.clear_bench_motor();
-        self.control.arm_requested = false;
-        self.control.arm_requested_at = None;
-        self.control.last_tick_at = None;
-        self.control.lease_until = None;
         self.control.clear_degraded(Some(now));
         self.control.zero();
         self.drive_smoother.reset();
-        self.control.request_disarm();
         self.clear_navigation();
         self.stop_latched = true;
         self.record_event(
             now,
             "error",
-            "STOP: mission setpoints zeroed and web ARM latched off",
+            "STOP: mission setpoints zeroed, commands latched until ARM",
         );
-        if was_active {
-            self.note_arm_release(
-                now,
-                "STOP: mission setpoints zeroed and web ARM latched off",
-                "operator",
-            );
-        }
     }
 
     fn clear_navigation(&mut self) {
-        self.nav.goal = None;
+        self.nav.route.clear();
         self.nav.authorized = false;
     }
 
     fn engage_navigation(&mut self, now: Instant, goal: Point) -> Result<(), ControlError> {
+        self.engage_navigation_route(now, vec![goal])
+    }
+
+    fn engage_navigation_route(
+        &mut self,
+        now: Instant,
+        route: Vec<Point>,
+    ) -> Result<(), ControlError> {
         if !self.navigation_enabled {
             return Err(ControlError::NavigationOff);
         }
-        self.nav.goal = Some(goal);
+        if route.is_empty()
+            || route.len() > MAX_NAV_ROUTE_WAYPOINTS
+            || route.iter().any(|point| !point.is_finite())
+        {
+            return Err(ControlError::NavigationGoal);
+        }
+        self.nav.route = route;
+        self.nav.revision = self.nav.revision.wrapping_add(1);
         self.nav.authorized = true;
         // The task owns the axes from here; a manual value left behind must not
         // be the first thing the follower's failure surfaces.
         self.control.zero();
         self.drive_smoother.reset();
-        let text = format!("NAV goal {:.2} m, {:.2} m engaged", goal.x_m, goal.y_m);
+        let first = self.nav.route[0];
+        let text = if self.nav.route.len() == 1 {
+            format!("NAV goal {:.2} m, {:.2} m engaged", first.x_m, first.y_m)
+        } else {
+            format!(
+                "NAV route {} waypoints engaged (first {:.2} m, {:.2} m)",
+                self.nav.route.len(),
+                first.x_m,
+                first.y_m
+            )
+        };
         self.record_event(now, "info", &text);
         Ok(())
     }
 
     fn disengage_navigation(&mut self, now: Instant) {
-        if self.nav.goal.is_some() || self.nav.authorized {
+        if !self.nav.route.is_empty() || self.nav.authorized {
             self.clear_navigation();
             self.control.zero();
             self.drive_smoother.reset();
@@ -1570,7 +1602,15 @@ impl Inner {
 
     fn navigation_goal(&self) -> Option<Point> {
         if self.nav.authorized {
-            self.nav.goal
+            self.nav.route.last().copied()
+        } else {
+            None
+        }
+    }
+
+    fn navigation_route(&self) -> Option<(u64, Vec<Point>)> {
+        if self.nav.authorized && !self.nav.route.is_empty() {
+            Some((self.nav.revision, self.nav.route.clone()))
         } else {
             None
         }
@@ -1591,7 +1631,7 @@ impl Inner {
         if self.sleep_active(now) {
             return Err(ControlError::Sleeping);
         }
-        if self.nav.goal.is_none() || !self.nav.authorized {
+        if self.nav.route.is_empty() || !self.nav.authorized {
             return Err(ControlError::NavigationIdle);
         }
         if self.stop_latched {
@@ -1673,7 +1713,7 @@ impl Inner {
         if nav {
             // The task owns the axes only while there is a goal to serve; a
             // heartbeat without one leaves the stick usable.
-            self.nav.authorized = self.nav.goal.is_some();
+            self.nav.authorized = !self.nav.route.is_empty();
         } else {
             let throttle = apply_deadband(throttle, MISSION_DEADBAND_FRACTION);
             let steer = apply_deadband(steer, MISSION_DEADBAND_FRACTION);
@@ -1706,7 +1746,18 @@ impl Inner {
             self.drive_smoother.reset();
             return (0.0, 0.0, false, disarm);
         }
-        if self.stop_latched || !self.control.arm_requested {
+        if self.stop_latched {
+            // Keep sending an arm-flagged zero setpoint while STOP is latched:
+            // the page stopped ticking, and dropping the arm heartbeat here
+            // would release mission thrust instead of holding the chassis.
+            self.drive_smoother.reset();
+            self.control.throttle = 0.0;
+            self.control.steer = 0.0;
+            self.control.command_throttle = 0.0;
+            self.control.command_steer = 0.0;
+            return (0.0, 0.0, self.control.arm_requested, disarm);
+        }
+        if !self.control.arm_requested {
             self.drive_smoother.reset();
             return (0.0, 0.0, false, disarm);
         }
@@ -1914,16 +1965,11 @@ impl Inner {
         }
     }
 
-    /// Chassis attitude averaged over the revolution ending at `now`.
+    /// Checks freshness and returns the revolution window ending at `now`.
     ///
     /// `period_s` is the revolution duration between scan stamps; without a
-    /// usable value the nominal 100 ms window is used. Samples are held
-    /// between their timestamps and weighted by the part of the revolution
-    /// they cover, so a sparse boundary sample cannot pull the average and
-    /// the result tracks the sway seen while the scan plane was swept.
-    /// Returns `None` when no fresh BNO055 sample covers the scan, so consumers
-    /// fall back to the level 2D plane instead of projecting with stale tilt.
-    fn capture_attitude(&self, now: Instant, period_s: f64) -> Option<Attitude> {
+    /// usable value the nominal 100 ms window is used.
+    fn attitude_window(&self, now: Instant, period_s: f64) -> Option<Duration> {
         let newest = self.attitude_samples.back()?;
         if now.saturating_duration_since(newest.at) > ATTITUDE_MAX_AGE {
             return None;
@@ -1937,11 +1983,23 @@ impl Inner {
                 return None;
             }
         }
-        let window = if period_s.is_finite() && period_s > 0.0 {
+        Some(if period_s.is_finite() && period_s > 0.0 {
             Duration::from_secs_f64(period_s).clamp(ATTITUDE_MIN_WINDOW, ATTITUDE_MAX_WINDOW)
         } else {
             ATTITUDE_NOMINAL_WINDOW
-        };
+        })
+    }
+
+    /// Chassis attitude averaged over the revolution ending at `now`.
+    ///
+    /// Samples are held between their timestamps and weighted by the part of
+    /// the revolution they cover, so a sparse boundary sample cannot pull the
+    /// average. Returns `None` when no fresh BNO055 sample covers the scan, so
+    /// consumers fall back to the level 2D plane instead of projecting with
+    /// stale tilt.
+    fn capture_attitude(&self, now: Instant, period_s: f64) -> Option<Attitude> {
+        let window = self.attitude_window(now, period_s)?;
+        let newest = self.attitude_samples.back()?;
         let from = now.checked_sub(window).unwrap_or(now);
         let mut pitch = 0.0;
         let mut roll = 0.0;
@@ -1980,6 +2038,70 @@ impl Inner {
             }
         };
         attitude.is_finite().then_some(attitude)
+    }
+
+    /// Chassis attitude timeline held over the revolution ending at `now`.
+    ///
+    /// The first point is the last sample before the window so replay can hold
+    /// it over the start of the window exactly like the live weighted average.
+    fn capture_attitude_timeline(&self, now: Instant, period_s: f64) -> Vec<AttitudePoint> {
+        let Some(window) = self.attitude_window(now, period_s) else {
+            return Vec::new();
+        };
+        let from = now.checked_sub(window).unwrap_or(now);
+        let mut timeline = Vec::new();
+        let mut before_from: Option<&AttitudeSample> = None;
+        for sample in &self.attitude_samples {
+            if sample.at > now {
+                continue;
+            }
+            if sample.at < from {
+                before_from = Some(sample);
+                continue;
+            }
+            if timeline.is_empty() {
+                if let Some(previous) = before_from {
+                    timeline.push(AttitudePoint {
+                        offset_ms: -(now.saturating_duration_since(previous.at).as_millis() as i64),
+                        attitude: Attitude {
+                            pitch_rad: previous.pitch_rad,
+                            roll_rad: previous.roll_rad,
+                        },
+                    });
+                }
+            }
+            timeline.push(AttitudePoint {
+                offset_ms: -(now.saturating_duration_since(sample.at).as_millis() as i64),
+                attitude: Attitude {
+                    pitch_rad: sample.pitch_rad,
+                    roll_rad: sample.roll_rad,
+                },
+            });
+        }
+        if timeline.is_empty() {
+            if let Some(previous) = before_from {
+                timeline.push(AttitudePoint {
+                    offset_ms: -(now.saturating_duration_since(previous.at).as_millis() as i64),
+                    attitude: Attitude {
+                        pitch_rad: previous.pitch_rad,
+                        roll_rad: previous.roll_rad,
+                    },
+                });
+            }
+        }
+        timeline
+    }
+
+    /// Average attitude and per-bin timeline captured in one window check.
+    fn capture_attitude_window(
+        &self,
+        now: Instant,
+        period_s: f64,
+    ) -> (Option<Attitude>, Vec<AttitudePoint>) {
+        (
+            self.capture_attitude(now, period_s),
+            self.capture_attitude_timeline(now, period_s),
+        )
     }
 
     /// Closes a fault window and speaks only when the counters changed
@@ -2225,6 +2347,7 @@ impl Inner {
         self.lidar.last_error = Some(reason);
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn lidar_update(
         &mut self,
         now: Instant,
@@ -2233,6 +2356,7 @@ impl Inner {
         frames_per_second: u32,
         scan: Option<Scan>,
         attitude: Option<Attitude>,
+        attitude_timeline: Vec<AttitudePoint>,
     ) {
         if parser.frames > self.lidar.parser.frames {
             // A decoded frame proves the port and the adapter are alive again;
@@ -2246,6 +2370,7 @@ impl Inner {
             self.lidar.scan = Some(scan);
             self.lidar.scan_at = Some(now);
             self.lidar.scan_attitude = attitude;
+            self.lidar.scan_attitude_timeline = attitude_timeline;
         }
     }
 
@@ -2422,8 +2547,36 @@ impl Inner {
                 enabled: self.navigation_enabled,
                 map: self.navigation_map.clone(),
                 engaged: self.nav.authorized,
-                goal_x_m: self.nav.goal.map(|goal| goal.x_m),
-                goal_y_m: self.nav.goal.map(|goal| goal.y_m),
+                goal_x_m: self
+                    .nav
+                    .authorized
+                    .then(|| {
+                        self.navigation
+                            .goal
+                            .or_else(|| self.nav.route.last().copied())
+                    })
+                    .flatten()
+                    .map(|goal| goal.x_m),
+                goal_y_m: self
+                    .nav
+                    .authorized
+                    .then(|| {
+                        self.navigation
+                            .goal
+                            .or_else(|| self.nav.route.last().copied())
+                    })
+                    .flatten()
+                    .map(|goal| goal.y_m),
+                route_points: if self.nav.authorized {
+                    self.nav
+                        .route
+                        .iter()
+                        .map(|point| [point.x_m, point.y_m])
+                        .collect()
+                } else {
+                    Vec::new()
+                },
+                waypoint_index: self.navigation.waypoint_index,
                 x_m: self.navigation.pose.map(|pose| pose.x_m),
                 y_m: self.navigation.pose.map(|pose| pose.y_m),
                 yaw_deg: self.navigation.pose.map(|pose| pose.yaw_rad.to_degrees()),
@@ -2960,13 +3113,26 @@ impl MissionState {
         self.inner.write().await.engage_navigation(now, goal)
     }
 
+    pub async fn engage_navigation_route(
+        &self,
+        now: Instant,
+        route: Vec<Point>,
+    ) -> Result<(), ControlError> {
+        self.inner.write().await.engage_navigation_route(now, route)
+    }
+
     pub async fn disengage_navigation(&self, now: Instant) {
         self.inner.write().await.disengage_navigation(now);
     }
 
-    /// Goal the page engaged, or `None` when navigation is not authorized.
+    /// Final goal the page engaged, or `None` when navigation is not authorized.
     pub async fn navigation_goal(&self) -> Option<Point> {
         self.inner.read().await.navigation_goal()
+    }
+
+    /// Authorized route and its revision, or `None` when navigation is idle.
+    pub async fn navigation_route(&self) -> Option<(u64, Vec<Point>)> {
+        self.inner.read().await.navigation_route()
     }
 
     pub async fn update_navigation(&self, report: NavigationReport) {
@@ -3184,16 +3350,42 @@ impl MissionState {
     /// Newest revolution together with the chassis attitude captured when it
     /// closed, read atomically so a newer scan cannot lend its tilt to an older
     /// range set.
+    #[cfg(test)]
     pub async fn latest_scan_with_attitude(&self) -> Option<(Scan, Option<Attitude>)> {
         let inner = self.inner.read().await;
         let scan = inner.lidar.scan.clone()?;
         Some((scan, inner.lidar.scan_attitude))
     }
 
+    /// Newest revolution with both the revolution-average attitude and the
+    /// per-bin timeline captured when it closed.
+    pub async fn latest_scan_timed(&self) -> Option<(Scan, Option<Attitude>, Vec<AttitudePoint>)> {
+        let inner = self.inner.read().await;
+        let scan = inner.lidar.scan.clone()?;
+        Some((
+            scan,
+            inner.lidar.scan_attitude,
+            inner.lidar.scan_attitude_timeline.clone(),
+        ))
+    }
+
     /// Chassis pitch/roll averaged over the revolution closing at `now`, with
     /// the revolution duration between scan stamps.
+    #[cfg(test)]
     pub async fn capture_attitude(&self, now: Instant, period_s: f64) -> Option<Attitude> {
         self.inner.read().await.capture_attitude(now, period_s)
+    }
+
+    /// Average attitude and per-bin timeline captured in one window check.
+    pub async fn capture_attitude_window(
+        &self,
+        now: Instant,
+        period_s: f64,
+    ) -> (Option<Attitude>, Vec<AttitudePoint>) {
+        self.inner
+            .read()
+            .await
+            .capture_attitude_window(now, period_s)
     }
 
     /// Odometry pose used as the matching prior. `None` until the geometry is
@@ -3203,41 +3395,103 @@ impl MissionState {
         inner.odometry.calibrated().then(|| inner.odometry.pose())
     }
 
-    /// Projects one wheel-mapped revolution exactly as `xbot-map` replay does
-    /// and returns the odometry prior at the scan stamp.
-    ///
-    /// Both live mapping and navigation use this path: yaw deskew takes the
-    /// gyro rate at the revolution midpoint, with the fresh DETAIL rate as a
-    /// fallback before the first odometry sample exists, and the pose prior is
-    /// interpolated at the scan stamp instead of the current tick pose.
+    /// Projects one wheel-mapped revolution without a per-bin attitude
+    /// timeline, using the legacy single attitude for every bin.
+    #[cfg(test)]
     pub async fn project_wheel_scan(
         &self,
         scan: &Scan,
         attitude: Option<Attitude>,
         previous_stamp_ms: Option<u64>,
     ) -> (Vec<Point>, Option<Pose>) {
+        self.project_wheel_scan_timed(scan, attitude, &[], previous_stamp_ms)
+            .await
+    }
+
+    /// Projects one wheel-mapped revolution exactly as `xbot-map` replay does
+    /// and returns the odometry prior at the scan stamp.
+    ///
+    /// Every bin is transformed from the pose at its own measurement time into
+    /// the pose at the scan stamp, so translation and rotation are both
+    /// deskewed. The attitude at that same measurement time drives tilt and
+    /// floor-hit projection. When the odometry history cannot cover the
+    /// revolution, the projection falls back to a yaw-only rotation using the
+    /// midpoint gyro rate for compatibility with uncalibrated recordings.
+    pub async fn project_wheel_scan_timed(
+        &self,
+        scan: &Scan,
+        attitude: Option<Attitude>,
+        attitude_timeline: &[AttitudePoint],
+        previous_stamp_ms: Option<u64>,
+    ) -> (Vec<Point>, Option<Pose>) {
         let period_s = scan_period_s(previous_stamp_ms, scan.stamp_ms);
-        let period_ms = (period_s * 1000.0).round() as u64;
-        let midpoint_ms = scan.stamp_ms.saturating_sub(period_ms / 2);
-        let yaw_rate = match self.gyro_yaw_rate_at(midpoint_ms).await {
-            Some(rate) => rate,
-            None => self
-                .gyro_yaw_rate_rad_s(Instant::now())
-                .await
-                .unwrap_or(0.0),
+        let inner = self.inner.read().await;
+        let prior = inner
+            .odometry
+            .pose_at(scan.stamp_ms)
+            .filter(|_| inner.odometry.calibrated());
+        let timeline_usable = inner.odometry.motion_timeline_usable(scan.stamp_ms);
+        let fallback_rate = if timeline_usable {
+            0.0
+        } else {
+            let period_ms = (period_s * 1000.0).round() as u64;
+            let midpoint_ms = scan.stamp_ms.saturating_sub(period_ms / 2);
+            let odom_rate = inner
+                .odometry
+                .calibrated()
+                .then(|| inner.odometry.yaw_rate_at(midpoint_ms))
+                .flatten();
+            let fresh_detail = inner.detail.and_then(|detail| {
+                let at = inner.detail_at?;
+                if Instant::now().saturating_duration_since(at) > Duration::from_millis(250)
+                    || detail.imu_age_ms.is_some_and(|age| age > 250)
+                    || !detail.gyro_z_deg_s.is_finite()
+                {
+                    return None;
+                }
+                Some(f64::from(detail.gyro_z_deg_s).to_radians())
+            });
+            odom_rate.or(fresh_detail).unwrap_or(0.0)
         };
-        let points = project_scan(
+        let end_stamp = scan.stamp_ms;
+        let pose_at = |seconds_before: f64| -> Pose {
+            if timeline_usable {
+                let elapsed_ms = if seconds_before.is_finite() && seconds_before > 0.0 {
+                    (seconds_before * 1000.0).round() as u64
+                } else {
+                    0
+                };
+                inner
+                    .odometry
+                    .pose_at(end_stamp.saturating_sub(elapsed_ms))
+                    .unwrap_or(Pose::ZERO)
+            } else {
+                let seconds = if seconds_before.is_finite() {
+                    seconds_before
+                } else {
+                    0.0
+                };
+                Pose {
+                    x_m: 0.0,
+                    y_m: 0.0,
+                    yaw_rad: -fallback_rate * seconds,
+                }
+            }
+        };
+        let attitude_at = |seconds_before: f64| {
+            attitude_at_before(attitude_timeline, seconds_before).or(attitude)
+        };
+        let points = project_scan_timed(
             &scan.ranges_mm,
-            yaw_rate,
             period_s,
             LIDAR_MOUNT_YAW_DEG,
             LIDAR_MIRROR,
             LIDAR_MOUNT_Z_M,
-            attitude,
+            &pose_at,
+            &attitude_at,
         )
         .points;
-        let odometry = self.localization_prior_at(scan.stamp_ms).await;
-        (points, odometry)
+        (points, prior)
     }
 
     /// Calibrated odometry pose placed at a scan timestamp. A scan that
@@ -3253,6 +3507,7 @@ impl MissionState {
 
     /// Gyro yaw rate at a timestamp derived from the odometry sample history,
     /// used to deskew a scan about its midpoint.
+    #[cfg(test)]
     pub async fn gyro_yaw_rate_at(&self, stamp_ms: u64) -> Option<f64> {
         let inner = self.inner.read().await;
         if !inner.odometry.calibrated() {
@@ -3264,6 +3519,7 @@ impl MissionState {
     /// Fresh gyro yaw rate for per-scan deskew, in radians per second CCW.
     /// `None` when DETAIL is missing or stale: an old rate would keep bending
     /// new scans after the robot had already stopped.
+    #[cfg(test)]
     pub async fn gyro_yaw_rate_rad_s(&self, now: Instant) -> Option<f64> {
         let inner = self.inner.read().await;
         let detail = inner.detail?;
@@ -3433,7 +3689,19 @@ impl MissionState {
     /// Copies the finished revolution into the run file and any active mapping
     /// session. Called once per scan, so a recording always holds the same
     /// ranges the dashboard shows.
+    #[cfg(test)]
     pub fn record_scan(&self, scan: &Scan, attitude: Option<Attitude>) {
+        self.record_scan_timed(scan, attitude, &[]);
+    }
+
+    /// Copies a revolution with its per-bin attitude timeline into the run
+    /// file and any active mapping session.
+    pub fn record_scan_timed(
+        &self,
+        scan: &Scan,
+        attitude: Option<Attitude>,
+        attitude_timeline: &[AttitudePoint],
+    ) {
         let runs = self.runs.enabled();
         let mapping = self.mapping_log.enabled();
         if !runs && !mapping {
@@ -3443,8 +3711,17 @@ impl MissionState {
             pitch_rad: attitude.pitch_rad,
             roll_rad: attitude.roll_rad,
         });
+        let attitude_timeline: Vec<ScanAttitudeSample> = attitude_timeline
+            .iter()
+            .filter(|point| point.attitude.is_finite())
+            .map(|point| ScanAttitudeSample {
+                offset_ms: point.offset_ms,
+                pitch_rad: point.attitude.pitch_rad,
+                roll_rad: point.attitude.roll_rad,
+            })
+            .collect();
         let make = || {
-            Record::scan_with_attitude(
+            Record::scan_with_attitude_timeline(
                 scan.stamp_ms,
                 scan.lidar_timestamp_ms,
                 scan.frames,
@@ -3452,6 +3729,7 @@ impl MissionState {
                 scan.ranges_mm.clone(),
                 scan.intensities.clone(),
                 attitude,
+                attitude_timeline.clone(),
             )
         };
         if runs {
@@ -3507,6 +3785,7 @@ impl MissionState {
         self.inner.write().await.lidar_error(reason);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn lidar_update(
         &self,
         now: Instant,
@@ -3515,6 +3794,7 @@ impl MissionState {
         frames_per_second: u32,
         scan: Option<Scan>,
         attitude: Option<Attitude>,
+        attitude_timeline: Vec<AttitudePoint>,
     ) {
         let has_scan = scan.is_some();
         self.inner.write().await.lidar_update(
@@ -3524,6 +3804,7 @@ impl MissionState {
             frames_per_second,
             scan,
             attitude,
+            attitude_timeline,
         );
         if has_scan {
             self.scan_notify.notify_one();
@@ -3937,8 +4218,13 @@ pub struct NavigationInfo {
     pub map: String,
     /// The page has engaged navigation and not stopped it.
     pub engaged: bool,
+    /// Active waypoint the follower is serving.
     pub goal_x_m: Option<f64>,
     pub goal_y_m: Option<f64>,
+    /// Ordered engaged route, including already reached waypoints.
+    pub route_points: Vec<[f64; 2]>,
+    /// Index of the active waypoint in `route_points`.
+    pub waypoint_index: usize,
     pub x_m: Option<f64>,
     pub y_m: Option<f64>,
     pub yaw_deg: Option<f64>,
@@ -4047,6 +4333,7 @@ pub struct LoggingInfo {
 mod tests {
     use super::*;
     use crate::protocol::{AUTHORITY_CONSOLE, AUTHORITY_MISSION};
+    use xbot_nav_core::project_scan;
 
     fn telemetry(state: u8, authority: u8, rejection: u8) -> Telemetry {
         Telemetry {
@@ -4570,11 +4857,14 @@ mod tests {
         assert!(inner.control.link_degraded);
 
         inner.stop(late);
-        assert!(!inner.control.arm_requested);
+        // STOP keeps the arm heartbeat at zero without asking for DISARM, so
+        // the Pico stays in BALANCE while every command stays latched.
+        assert!(inner.control.arm_requested);
+        assert!(inner.stop_latched);
         assert!(!inner.control.link_degraded);
         let (throttle, steer, arm, disarm) = inner.next_frame(late);
-        assert_eq!((throttle, steer, arm), (0.0, 0.0, false));
-        assert!(disarm);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(arm && !disarm);
     }
     #[test]
     fn stop_latches_until_a_new_arm_click() {
@@ -4584,10 +4874,15 @@ mod tests {
         inner.tick(now, 0.5, -0.5, false).unwrap();
         inner.stop(now);
         assert!(inner.stop_latched);
+        assert!(inner.control.arm_requested);
         assert_eq!(inner.tick(now, 0.0, 0.0, false), Err(ControlError::Stopped));
-        inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
+        let (throttle, steer, arm, disarm) = inner.next_frame(now);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(arm && !disarm);
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
         assert_eq!(inner.arm(now), Ok(()));
         assert!(!inner.stop_latched);
+        inner.tick(now, 0.5, -0.5, false).unwrap();
     }
 
     #[test]
@@ -4762,6 +5057,69 @@ mod tests {
         assert!(!inner.control.link_degraded);
         assert_eq!(inner.navigation_goal(), None);
     }
+    #[test]
+    fn routes_validate_and_each_post_bumps_the_revision() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+
+        assert_eq!(
+            inner.engage_navigation_route(now, Vec::new()),
+            Err(ControlError::NavigationGoal)
+        );
+        assert_eq!(
+            inner.engage_navigation_route(now, vec![Point::new(f64::NAN, 0.0)]),
+            Err(ControlError::NavigationGoal)
+        );
+        assert_eq!(
+            inner.engage_navigation_route(
+                now,
+                vec![Point::new(0.0, 0.0); MAX_NAV_ROUTE_WAYPOINTS + 1]
+            ),
+            Err(ControlError::NavigationGoal)
+        );
+        assert_eq!(inner.navigation_route(), None);
+        assert_eq!(inner.navigation_goal(), None);
+
+        let route = vec![Point::new(0.5, 0.0), Point::new(1.0, 0.5)];
+        inner.engage_navigation_route(now, route.clone()).unwrap();
+        let (first_revision, engaged) = inner.navigation_route().unwrap();
+        assert_eq!(engaged, route);
+        assert_eq!(inner.navigation_goal(), Some(Point::new(1.0, 0.5)));
+        let snapshot = inner.snapshot(now, "test");
+        assert_eq!(
+            snapshot.navigation.route_points,
+            vec![[0.5, 0.0], [1.0, 0.5]]
+        );
+        assert_eq!(snapshot.navigation.waypoint_index, 0);
+        assert_eq!(snapshot.navigation.goal_x_m, Some(1.0));
+        assert_eq!(snapshot.navigation.goal_y_m, Some(0.5));
+
+        // Re-posting the identical route still restarts it, so the revision
+        // must change even when the waypoints do not.
+        inner.engage_navigation_route(now, route.clone()).unwrap();
+        let (second_revision, engaged) = inner.navigation_route().unwrap();
+        assert_eq!(engaged, route);
+        assert!(second_revision > first_revision);
+
+        inner.navigation = NavigationReport {
+            goal: Some(route[1]),
+            waypoint_index: 1,
+            ..Default::default()
+        };
+        let snapshot = inner.snapshot(now, "test");
+        assert_eq!(snapshot.navigation.waypoint_index, 1);
+        assert_eq!(snapshot.navigation.goal_x_m, Some(1.0));
+
+        inner.stop(now);
+        assert_eq!(inner.navigation_route(), None);
+        assert_eq!(inner.navigation_goal(), None);
+        let snapshot = inner.snapshot(now, "test");
+        assert!(snapshot.navigation.route_points.is_empty());
+        assert_eq!(snapshot.navigation.goal_x_m, None);
+    }
+
     #[test]
     fn navigation_is_refused_when_the_section_is_disabled() {
         let now = Instant::now();
@@ -5425,6 +5783,7 @@ mod tests {
                     points: 6,
                 }),
                 None,
+                Vec::new(),
             )
             .await;
         state.update_motion(now, motion_frame()).await;
@@ -5592,7 +5951,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn wheel_scan_projection_uses_midpoint_gyro_rate_and_scan_stamp_pose() {
+    async fn wheel_scan_projection_uses_per_bin_pose_history_and_scan_stamp_prior() {
         let state = MissionState::new(ServiceOptions {
             logging: LoggingConfig {
                 enabled: false,
@@ -5653,9 +6012,34 @@ mod tests {
                 || (current.y_m - expected_prior.y_m).abs() > 1e-9
         );
 
+        // With enough odometry history the projection places every bin at its
+        // own timestamp along the recorded trajectory instead of rotating the
+        // whole scan by one midpoint rate.
+        let odometry = state.inner.read().await.odometry.clone();
+        let expected = project_scan_timed(
+            &ranges,
+            0.1,
+            LIDAR_MOUNT_YAW_DEG,
+            LIDAR_MIRROR,
+            LIDAR_MOUNT_Z_M,
+            &|seconds_before| {
+                let elapsed_ms = if seconds_before > 0.0 {
+                    (seconds_before * 1000.0).round() as u64
+                } else {
+                    0
+                };
+                odometry
+                    .pose_at(1100u64.saturating_sub(elapsed_ms))
+                    .unwrap_or(Pose::ZERO)
+            },
+            &|_| attitude,
+        )
+        .points;
+        assert_eq!(points, expected);
+
         let midpoint_rate = state.gyro_yaw_rate_at(1050).await.expect("midpoint rate");
         assert!((midpoint_rate - 45.0_f64.to_radians()).abs() < 1e-9);
-        let expected = project_scan(
+        let midpoint_points = project_scan(
             &ranges,
             midpoint_rate,
             0.1,
@@ -5665,7 +6049,7 @@ mod tests {
             attitude,
         )
         .points;
-        assert_eq!(points, expected);
+        assert_ne!(points, midpoint_points);
 
         // The fresh 1150 ms DETAIL rate is 90 deg/s, not the 45 deg/s midpoint
         // rate; using it would bend this scan differently from replay.
@@ -5685,6 +6069,58 @@ mod tests {
         )
         .points;
         assert_ne!(points, fresh_points);
+    }
+
+    #[tokio::test]
+    async fn wheel_scan_projection_falls_back_to_midpoint_gyro_rate_without_history() {
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let start = state.started;
+        let mut first = detail(None, 0);
+        first.gyro_z_deg_s = 90.0;
+        state
+            .update_detail(start + Duration::from_millis(1000), first)
+            .await;
+
+        let mut ranges = vec![0u16; 720];
+        ranges[0] = 1000;
+        ranges[180] = 1000;
+        let scan = Scan {
+            ranges_mm: ranges.clone(),
+            intensities: vec![0; 720],
+            stamp_ms: 1100,
+            lidar_timestamp_ms: 0,
+            frames: 1,
+            points: 2,
+        };
+        let attitude = Some(Attitude {
+            pitch_rad: 0.0,
+            roll_rad: 0.0,
+        });
+        let (points, prior) = state.project_wheel_scan(&scan, attitude, Some(1000)).await;
+        assert_eq!(prior, Some(Pose::ZERO));
+        let midpoint_rate = state.gyro_yaw_rate_at(1050).await.expect("midpoint rate");
+        assert!((midpoint_rate - 90.0_f64.to_radians()).abs() < 1e-9);
+        let expected = project_scan(
+            &ranges,
+            midpoint_rate,
+            0.1,
+            LIDAR_MOUNT_YAW_DEG,
+            LIDAR_MIRROR,
+            LIDAR_MOUNT_Z_M,
+            attitude,
+        )
+        .points;
+        assert_eq!(points, expected);
     }
 
     #[tokio::test]
@@ -5894,6 +6330,7 @@ mod tests {
                 10,
                 Some(scan),
                 Some(attitude),
+                Vec::new(),
             )
             .await;
         let (_, stored) = state
@@ -5988,13 +6425,14 @@ mod tests {
         inner.stop(now);
         let (throttle, steer, arm, disarm) = inner.next_frame(now);
         assert_eq!((throttle, steer), (0.0, 0.0));
-        assert!(!arm && disarm);
+        assert!(arm && !disarm);
+        assert!(inner.stop_latched);
         assert_eq!(
             inner.drive_smoother.clone().step_manual(now, 0.5, 0.0),
             (0.0, 0.0)
         );
 
-        inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
         inner.arm(now).unwrap();
         inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
         for _ in 0..80 {
@@ -6026,9 +6464,10 @@ mod tests {
         assert!(inner.control.link_degraded);
         inner.stop(late);
         assert!(!inner.control.link_degraded);
+        assert!(inner.stop_latched);
         let (throttle, steer, arm, disarm) = inner.next_frame(late);
-        assert_eq!((throttle, steer, arm), (0.0, 0.0, false));
-        assert!(disarm);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(arm && !disarm);
         assert_eq!(
             inner
                 .drive_smoother

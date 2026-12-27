@@ -421,7 +421,8 @@ pub struct MappingConfig {
 #[serde(rename_all = "lowercase")]
 pub enum MappingMode {
     /// Calibrated wheel + gyro odometry corrected by scan matching against
-    /// the last keyframe; falls back to the odometry pose on a weak match.
+    /// the growing occupancy map; falls back to the odometry pose on a weak
+    /// match or before the map has walls.
     #[default]
     Wheel,
     /// Match consecutive revolutions by scan matching when odometry is absent.

@@ -163,16 +163,28 @@ impl HandheldTracker {
             }
         }
         let previous = self.pose;
-        let candidate = match matched {
-            Some(result) => result.pose,
-            None => match external_prior {
-                Some(prior) => prior,
+        let (pose, moved) = if let Some(prior) = external_prior {
+            // With wheel/gyro odometry as the prior, a trusted match is already
+            // a full pose estimate; holding it below the handheld deadband would
+            // quantise slow motion and discard the small per-scan drift
+            // corrections that keep a driven map aligned.
+            match matched {
+                Some(result) => (result.pose, true),
+                None => (
+                    prior,
+                    prior.distance_to(&previous) >= HOLD_TRANSLATION_M
+                        || prior.turn_to(&previous).abs() >= HOLD_ROTATION_RAD,
+                ),
+            }
+        } else {
+            let candidate = match matched {
+                Some(result) => result.pose,
                 None => return Ok(None),
-            },
+            };
+            let moved = candidate.distance_to(&previous) >= HOLD_TRANSLATION_M
+                || candidate.turn_to(&previous).abs() >= HOLD_ROTATION_RAD;
+            (if moved { candidate } else { previous }, moved)
         };
-        let moved = candidate.distance_to(&previous) >= HOLD_TRANSLATION_M
-            || candidate.turn_to(&previous).abs() >= HOLD_ROTATION_RAD;
-        let pose = if moved { candidate } else { previous };
 
         // Keep matching against the same keyframe until the sensor has really
         // travelled: rebuilding it every revolution would fold each scan's

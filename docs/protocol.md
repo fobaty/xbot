@@ -894,6 +894,8 @@ command scaled toward `[mission] degraded_speed_fraction`, while the Pico
 forward ToF gate stays active. The Pico therefore still sees a fresh authority
 heartbeat, and the page reports the degraded cause until ticks resume and ramp
 the scale back to full. The startup lease before the first accepted tick still
-expires at the ARM acknowledgement deadline. Explicit `DISARM`/STOP and sleep
+expires at the ARM acknowledgement deadline. Explicit `DISARM` and sleep
 release mission authority immediately, as do stale telemetry, link loss and
-Pico authority loss.
+Pico authority loss. Web `STOP` zeroes every setpoint, clears the navigation
+route and latches manual and navigation commands until the next ARM, while
+continuing arm-flagged zero frames so the Pico holds `BALANCE`.

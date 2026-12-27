@@ -356,7 +356,7 @@
               <button id="nav-go" class="primary" type="button">Go</button>
               <button id="nav-arm" class="primary" type="button">ARM</button>
               <button id="nav-disarm" class="ghost" type="button">DISARM</button>
-              <button id="nav-stop-all" class="danger" type="button" title="STOP clears the navigation goal and latches arm off">STOP</button>
+              <button id="nav-stop-all" class="danger" type="button" title="STOP zeroes motion and clears the navigation route until ARM">STOP</button>
             </div>
           </div>
         </div>
@@ -376,10 +376,10 @@
               <button id="nav-fit" class="small ghost" type="button" title="Fit known map cells">Fit</button>
               <button id="nav-zoom-out" class="small ghost" type="button" aria-label="Zoom out">&minus;</button>
               <button id="nav-zoom-in" class="small ghost" type="button" aria-label="Zoom in">+</button>
-              <span class="muted small">drag to pan · wheel to zoom · click to set goal</span>
+              <span class="muted small">drag to pan · wheel to zoom · click to add waypoint</span>
             </div>
             <div id="nav-map-frame" class="nav-map-frame">
-              <canvas id="nav-canvas" aria-label="Saved map; click to set a goal, drag to pan, wheel to zoom"></canvas>
+              <canvas id="nav-canvas" aria-label="Saved map; click to add a waypoint, press Go to send the route, drag to pan, wheel to zoom"></canvas>
             </div>
             <p id="nav-map-note" class="muted small">No map view yet.</p>
           </div>
@@ -405,7 +405,10 @@
               <input id="nav-x" type="number" step="0.05" value="0.00">
               <label class="muted small" for="nav-y">Goal y (m)</label>
               <input id="nav-y" type="number" step="0.05" value="0.00">
+              <button id="nav-add" class="small ghost" type="button" title="Append the typed point to the pending route">Add</button>
+              <button id="nav-clear" class="small ghost" type="button" title="Clear the pending waypoint list">Clear list</button>
             </div>
+            <p id="nav-route" class="muted small">Pending route: none</p>
             <p id="nav-note" class="muted small">--</p>
           </div>
         </div>

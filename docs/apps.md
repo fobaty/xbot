@@ -39,8 +39,9 @@ Automation lives in the mission layer. It is not a fourth arming authority.
   never leaves a stale setpoint behind: Pico authority expiry and the service's
   degraded-mode heartbeat are evaluated independently. A transient browser tick
   stall slows the held command instead of cutting mission authority.
-- The web STOP remains a mission stop, not an emergency stop. It also cancels
-  active task runs and latches web ARM off.
+- The web STOP remains a mission stop, not an emergency stop. It zeroes mission
+  setpoints, clears the navigation route and latches commands until the next
+  ARM without requesting DISARM, so the Pico keeps balancing.
 
 ## 3. Data root
 

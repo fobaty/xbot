@@ -41,6 +41,18 @@ pub struct ScanAttitude {
     pub roll_rad: f64,
 }
 
+/// One BNO055 attitude sample on the revolution timeline.
+///
+/// `offset_ms` is relative to the scan stamp: negative before the stamped
+/// revolution end, zero at the stamp. Replay holds each sample until the next
+/// one, matching the live 50 Hz telemetry capture.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct ScanAttitudeSample {
+    pub offset_ms: i64,
+    pub pitch_rad: f64,
+    pub roll_rad: f64,
+}
+
 /// Calibration used for odometry. Fields are optional because a run recorded
 /// before the bench measurements is still worth keeping; replay recomputes the
 /// pose only when the geometry is complete.
@@ -76,6 +88,11 @@ pub enum Record {
         /// the field and replay without tilt compensation.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         attitude: Option<ScanAttitude>,
+        /// Per-bin chassis attitude timeline for the revolution. Older runs
+        /// and legacy scan lines lack the field; replay then falls back to
+        /// the single averaged `attitude`.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        attitude_timeline: Vec<ScanAttitudeSample>,
     },
     /// One odometry sample, kept as raw inputs so replay runs the same model.
     Odom {
@@ -143,6 +160,31 @@ impl Record {
         intensities: Vec<u8>,
         attitude: Option<ScanAttitude>,
     ) -> Self {
+        Self::scan_with_attitude_timeline(
+            stamp_ms,
+            lidar_ms,
+            frames,
+            points,
+            ranges_mm,
+            intensities,
+            attitude,
+            Vec::new(),
+        )
+    }
+
+    /// Completed revolution with both the revolution average and the per-bin
+    /// attitude timeline used by per-bin tilt projection.
+    #[allow(clippy::too_many_arguments)]
+    pub fn scan_with_attitude_timeline(
+        stamp_ms: u64,
+        lidar_ms: u16,
+        frames: u32,
+        points: u32,
+        ranges_mm: Vec<u16>,
+        intensities: Vec<u8>,
+        attitude: Option<ScanAttitude>,
+        attitude_timeline: Vec<ScanAttitudeSample>,
+    ) -> Self {
         Record::Scan {
             v: FORMAT_VERSION,
             stamp_ms,
@@ -152,6 +194,7 @@ impl Record {
             ranges_mm,
             intensities,
             attitude,
+            attitude_timeline,
         }
     }
 
@@ -281,12 +324,24 @@ impl Record {
                     }
                 }
             }
-            Record::Scan { attitude, .. } => {
+            Record::Scan {
+                attitude,
+                attitude_timeline,
+                ..
+            } => {
                 if let Some(attitude) = attitude {
                     if !attitude.pitch_rad.is_finite() {
                         return Err(RecordError::NotFinite("pitch_rad"));
                     }
                     if !attitude.roll_rad.is_finite() {
+                        return Err(RecordError::NotFinite("roll_rad"));
+                    }
+                }
+                for sample in attitude_timeline {
+                    if !sample.pitch_rad.is_finite() {
+                        return Err(RecordError::NotFinite("pitch_rad"));
+                    }
+                    if !sample.roll_rad.is_finite() {
                         return Err(RecordError::NotFinite("roll_rad"));
                     }
                 }
@@ -389,6 +444,30 @@ mod tests {
                     roll_rad: -0.03,
                 }),
             ),
+            Record::scan_with_attitude_timeline(
+                2,
+                7,
+                180,
+                2160,
+                vec![0, 500, 8000],
+                vec![0, 12, 255],
+                Some(ScanAttitude {
+                    pitch_rad: 0.02,
+                    roll_rad: -0.03,
+                }),
+                vec![
+                    ScanAttitudeSample {
+                        offset_ms: -100,
+                        pitch_rad: 0.01,
+                        roll_rad: -0.02,
+                    },
+                    ScanAttitudeSample {
+                        offset_ms: 0,
+                        pitch_rad: 0.02,
+                        roll_rad: -0.03,
+                    },
+                ],
+            ),
             Record::odom(3, -120, 340, 1.25),
             Record::health(4, 0, 3, 1, 1800, 42, 0.97),
             Record::event(5, "armed".to_owned()),
@@ -475,13 +554,38 @@ mod tests {
             tilted.to_line(),
             Err(RecordError::NotFinite("pitch_rad"))
         ));
+        let bad_timeline = Record::scan_with_attitude_timeline(
+            1,
+            0,
+            1,
+            1,
+            vec![1000],
+            vec![0],
+            None,
+            vec![ScanAttitudeSample {
+                offset_ms: -10,
+                pitch_rad: 0.0,
+                roll_rad: f64::INFINITY,
+            }],
+        );
+        assert!(matches!(
+            bad_timeline.to_line(),
+            Err(RecordError::NotFinite("roll_rad"))
+        ));
     }
 
     #[test]
     fn an_older_scan_line_without_attitude_keeps_the_old_behaviour() {
         let line = r#"{"kind":"scan","v":1,"stamp_ms":2,"lidar_ms":7,"frames":180,"points":2160,"ranges_mm":[0,500,8000],"intensities":[0,12,255]}"#;
         match Record::from_line(line).expect("decode") {
-            Record::Scan { attitude, .. } => assert_eq!(attitude, None),
+            Record::Scan {
+                attitude,
+                attitude_timeline,
+                ..
+            } => {
+                assert_eq!(attitude, None);
+                assert!(attitude_timeline.is_empty());
+            }
             other => panic!("expected scan, got {other:?}"),
         }
         let line = r#"{"kind":"meta","v":1,"created_ms":1,"source":"old","scan":{"bins":720,"min_range_mm":30,"max_range_mm":8000,"mirror":true,"mount_yaw_deg":0.0},"odom":{"wheel_radius_m":null,"wheelbase_m":null,"ticks_per_rev":null}}"#;
