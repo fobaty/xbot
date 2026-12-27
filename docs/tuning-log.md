@@ -25,29 +25,31 @@ disconnect within reach for bench work.
 | `standstill_speed_scale` | `0.4` (outer speed-loop gain fraction at centred throttle, added 2026-12-26) |
 | `standstill_speed_blend_throttle` | `0.6` (smoothstep back to full drive gain, added 2026-12-26) |
 | `speed_limit` | `0.5` |
-| `arm_tilt_limit_deg` | `5.0` |
+| `arm_tilt_limit_deg` | `10.0` |
 | `pitch_trim_deg` | `0.81` (coarse manual baseline; auto-home refines it after a centred hold on each armed session) |
 | ToF movement gate | disabled (`[tof] enabled = false`) |
 
-The six gains, the 60 rpm speed limit, the 5° arm window and the coarse home
+The six gains, the 60 rpm speed limit, the 10° arm window and the coarse home
 baseline are baked into the Pico image; the mission service embeds the same six
 gains and `drive_speed_limit_rpm` from `robot.toml`. No runtime `TUNE` override
-is needed. The image verified on 2026-12-22 for this working point was
+is needed. The arm window was raised from 5.0° to 10.0° on 2026-12-26 so the
+operator can arm from a larger lean; rebuild and flash the Pico image to pick
+up the new gate. The image verified on 2026-12-22 for the previous 5.0° point was
 `firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw`,
 sha256 `f32f51260b17f26f1555df5576ccc9fdfdbb76bb5e551e9c205436d14f41854e`,
 flashed over SWD with write and verify success. Later firmware commits
 changed the image and auto-home was reworked on 2026-12-24. The current flashed
-image built from the 2026-12-26 forward-pull fix has sha256
-`ff069f950cb08639996893f4e7be90a242cdf272ae5e7fce91c2fd5df7fe7c01`, was flashed
-and verified over SWD on 2026-12-26, and is covered by the equilibrium-hold
-sections below. The earlier low-correction 3.0° guard described in the older
-capture history below no longer applies; the current auto-home rule is the 4 s
-window with 4.0° spread and 10 rpm mean-speed gates plus the retry budget, and
-it is gated on two consecutive quiet equilibrium-hold windows inside the 2 rpm
-deadband so standstill creep cannot starve the hold. The mission service in the
-current tree and on the robot is version `0.1.72` (confirmed by `/api/state` in
-the 2026-12-26 floor recording) with `limits.driveSpeedLimitRpm = 60.0` and
-`limits.commandTimeoutMs = 250`.
+image built from the 2026-12-26 arm-gate raise has sha256
+`948f810dacea7b8b28b4f76a64091070f59ed574bd26d88b2d820b3dcddfc33e`, was flashed
+and verified over SWD on 2026-12-26, and includes the earlier forward-pull fix
+and equilibrium-hold sections below. The earlier low-correction 3.0° guard
+described in the older capture history below no longer applies; the current
+auto-home rule is the 4 s window with 4.0° spread and 10 rpm mean-speed gates
+plus the retry budget, and it is gated on two consecutive quiet equilibrium-hold
+windows inside the 2 rpm deadband so standstill creep cannot starve the hold.
+The mission service in the current tree and on the robot is version `0.1.73`
+(confirmed by `/api/state` after the 2026-12-26 deploy) with
+`limits.driveSpeedLimitRpm = 60.0` and `limits.commandTimeoutMs = 250`.
 
 Bench result after fixing this point: the operator reports stable driving on
 smooth linoleum/laminate. In the capture with these gains, full-stick forward
@@ -61,7 +63,7 @@ approved yet.
 
 | State | Owner and storage | Survives | Notes |
 |---|---|---|---|
-| Gains, limits, `arm_tilt_limit_deg = 5.0`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; an image built from `robot.toml` at `e3f39ad` has these values. |
+| Gains, limits, `arm_tilt_limit_deg = 10.0`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; the 2026-12-22 `e3f39ad` image baked `5.0` and must be reflashed to pick up `10.0`. |
 | Per-session home trim | Pico RAM only; auto-home applies at most once per accepted ARM after a centred-stick hold (up to three attempts per continuous hold, budget reset on stick deflection) | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (verified captures: `−0.75°`, `−0.20°`, `+0.29°`). This adapts to floor slope and stance, which a fixed trim cannot. |
 | Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 1.5 s speed window, 2 rpm deadband, `0.02°/rpm-s`, at most `0.4°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends or a capture changes the home trim | Paused (offset held) during commands/captures/stale feedback; reported in MOTION offset 42 and `/api/state` telemetry. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean; the 2026-12-26 window/gain change is pending powered verification. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
@@ -705,3 +707,19 @@ six abrupt mission setpoint steps peaked at `12.1/s`, one 605 ms web-link
 degradation recovered inside the 1.5 s grace, and the Pico fault counters showed
 `crc_failure +60` and `mainboard_link_lost +1` near 16.2 s despite
 `feedbackFresh = 100%`.
+
+### Arm lean gate raised to 10° (2026-12-26)
+
+The operator asked to arm from a larger lean after `WARNING: ARM refused: tilt
+limit exceeded`; the gate was `arm_tilt_limit_deg = 5.0` since `e3f39ad`.
+`robot.toml` now sets `arm_tilt_limit_deg = 10.0` (still below the global
+`tilt_limit_deg = 30.0` cutoff) so the balance loop can recover from a larger
+starting lean. The mission version was bumped to `0.1.73` because the
+`robot.toml` hash changed. Both targets were rebuilt and deployed to
+`pi@xbot.local` on 2026-12-26: the Pico image (sha256
+`948f810dacea7b8b28b4f76a64091070f59ed574bd26d88b2d820b3dcddfc33e`) was
+written and verified over SWD, and the mission service was replaced and
+restarted. `/api/state` afterwards reported `IDLE`, disarmed, `bench.tune =
+null`, `server.version = 0.1.73`, `armTiltLimitDeg = 10.0`,
+`driveSpeedLimitRpm = 60.0`, `home.baselineTrimDeg = 0.81`,
+`imuCalibration.profileSaved = true`, no active fault and no IMU timeout.

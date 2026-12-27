@@ -514,10 +514,10 @@ step 5 records why the integral is zero.
    required before judging the standstill improvement on the floor.
    The zero-wheel settle window let an arm at +4.3° tip to +6.1° before the
    loop started, and the first correction was a forward lurch. Arming now
-   requires the chassis within `arm_tilt_limit_deg = 5.0` of the recorded
-   equilibrium, in addition to `arm_still_rate_deg_s`; five degrees still
-   refuses setting the robot down or leaning on purpose while allowing a small
-   stance or stale-home error to recover. Do not paste torque-mode gains from
+   requires the chassis within `arm_tilt_limit_deg = 10.0` of the recorded
+   equilibrium, in addition to `arm_still_rate_deg_s`; ten degrees allows
+   arming from a larger lean for the loop to recover while the global 30°
+   tilt cutoff still protects an armed run. Do not paste torque-mode gains from
    `xbot-sim`: that tool models `TRQ_MODE`, while this build is `SPD_MODE`.
    Expect to tune: these gains are a starting point, not a guarantee for this
    chassis. The `ki` terms are per second of real time whatever the loop periods

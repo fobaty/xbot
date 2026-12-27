@@ -202,11 +202,11 @@ standstill_speed_blend_throttle = 0.6
 arm_still_rate_deg_s = 15.0
 # Chassis lean above which an arm request is refused, in home-relative degrees.
 # The settle window holds both wheels at zero for arm_settle_ms, so arming while
-# already leaning lets the chassis tip further before the loop starts and the
-# first correction becomes a lurch. Five degrees still refuses an arm made
-# while setting the robot down or leaning on purpose, while allowing a small
-# stance error and a stale home trim to recover once the loop starts.
-arm_tilt_limit_deg = 5.0
+# already leaning lets the chassis tip further before the loop starts. Raised
+# from 5.0 on 2026-12-26 so the operator can arm from a larger lean and let the
+# balance loop recover; the global tilt_limit_deg = 30.0 cutoff still governs
+# running balance and an already-armed fall.
+arm_tilt_limit_deg = 10.0
 # Wheel speed requested at full throttle. 60 rpm is about 0.52 m/s at the
 # wheel (bench test 2026-12-22: 40 rpm held only about 0.15-0.20 m/s against
 # floor drag). The cap sets how hard the stick can push: a full-stick error
