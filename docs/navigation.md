@@ -223,9 +223,13 @@ the robot body is wider than a cell even when its centre would fit.
 The start cell is the one exception to those rules. The robot is in it, so an
 unknown start is accepted and the clearance margin is not applied there; a start
 cell that the map calls occupied is refused as a localisation or map
-disagreement. The goal must be passable: occupied is `GoalBlocked`, unknown is
-`GoalUnknown` unless unknown cells are allowed, and inside the clearance margin
-is `GoalBlocked`. A goal in the start cell is accepted as a direct step.
+disagreement. If clearance blocks every neighbour of the start cell, the planner
+may cross free cells within two clearance margins plus one cell diagonal of the
+start as an escape prefix, then full clearance applies to the rest of the path;
+a start boxed in by occupied cells still returns `NoPath`. The goal must be
+passable: occupied is `GoalBlocked`, unknown is `GoalUnknown` unless unknown
+cells are allowed, and inside the clearance margin is `GoalBlocked`. A goal in
+the start cell is accepted as a direct step.
 
 Every returned segment is checked cell by cell with the same traversal the map
 uses for its rays, so a shortcut cannot cross a cell a beam could not. The path

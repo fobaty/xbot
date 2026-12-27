@@ -13,7 +13,9 @@
 //! robot is in it, so an unknown start is accepted and the clearance margin is
 //! not applied there. A start cell the map calls occupied is refused, because
 //! that is a localisation or map disagreement and not something to plan
-//! through.
+//! through. When clearance blocks every neighbour of the start cell, the
+//! planner may cross free cells close to the start just long enough to reach
+//! normally passable space; clearance applies to the rest of the path.
 //!
 //! The planner owns no map and no clock. It is a pure function of the map, the
 //! pose, the goal and the config, so the same call runs on the robot or on the
@@ -188,8 +190,65 @@ pub fn plan_path(
         return Err(PlanError::GoalBlocked);
     }
 
-    let cells = search(&passable, start_cell, goal_cell)?;
-    Ok(Path::new(simplify(&passable, start_point, goal, &cells)))
+    // A single obstacle next to the robot can put every neighbour inside its
+    // clearance halo. Allow a bounded prefix through free cells near the start
+    // so the robot can leave that halo, without relaxing clearance elsewhere.
+    let margin = config.min_clearance_m + spec.resolution_m() * SQRT_2 / 2.0;
+    let escape_radius_m = if config.min_clearance_m > 0.0 {
+        2.0 * margin + spec.resolution_m() * SQRT_2
+    } else {
+        0.0
+    };
+    let escape = start_escape_mask(map, spec, start_cell, escape_radius_m);
+
+    let cells = search(&passable, &escape, start_cell, goal_cell)?;
+    Ok(Path::new(simplify(
+        &passable,
+        &escape,
+        start_point,
+        goal,
+        &cells,
+    )))
+}
+
+fn start_escape_mask(
+    map: &OccupancyMap,
+    spec: GridSpec,
+    start: (usize, usize),
+    radius_m: f64,
+) -> Vec<bool> {
+    let width = spec.width();
+    let height = spec.height();
+    let mut mask = vec![false; width * height];
+    if !(radius_m.is_finite() && radius_m > 0.0) {
+        return mask;
+    }
+    let resolution = spec.resolution_m();
+    let radius_cells = (radius_m / resolution).ceil() as isize;
+    let min_x = (start.0 as isize).saturating_sub(radius_cells).max(0) as usize;
+    let max_x = (start.0 as isize)
+        .saturating_add(radius_cells)
+        .min(width as isize - 1) as usize;
+    let min_y = (start.1 as isize).saturating_sub(radius_cells).max(0) as usize;
+    let max_y = (start.1 as isize)
+        .saturating_add(radius_cells)
+        .min(height as isize - 1) as usize;
+    for y in min_y..=max_y {
+        for x in min_x..=max_x {
+            let dx = (x as isize - start.0 as isize) as f64 * resolution;
+            let dy = (y as isize - start.1 as isize) as f64 * resolution;
+            if dx * dx + dy * dy > radius_m * radius_m {
+                continue;
+            }
+            let Some(centre) = spec.cell_centre(x, y) else {
+                continue;
+            };
+            if map.state(centre) == Some(CellState::Free) {
+                mask[y * width + x] = true;
+            }
+        }
+    }
+    mask
 }
 
 fn direct(start: Point, goal: Point) -> Vec<Point> {
@@ -256,37 +315,53 @@ impl Passable {
 }
 
 /// A* over the passable mask; returns the cell chain from start to goal.
+///
+/// The state has two layers: escaping (free cells near the start may be used
+/// without clearance) and cleared (normal passability only). The cleared layer
+/// is terminal, so the relaxed prefix cannot be re-entered later in the path.
 fn search(
     passable: &Passable,
+    escape: &[bool],
     start: (usize, usize),
     goal: (usize, usize),
 ) -> Result<Vec<(usize, usize)>, PlanError> {
     let spec = passable.spec;
     let width = spec.width();
     let height = spec.height();
+    let cells = width * height;
     let (unit, diagonal) = step_costs(spec)?;
 
     let start_index = start.1 * width + start.0;
     let goal_index = goal.1 * width + goal.0;
+    let start_cleared = passable.cells[start_index];
+    let start_state = if start_cleared {
+        start_index + cells
+    } else {
+        start_index
+    };
+    let goal_state = goal_index + cells;
+    let state_count = cells * 2;
 
-    let mut best = vec![u32::MAX; width * height];
-    let mut came = vec![u32::MAX; width * height];
-    let mut closed = vec![false; width * height];
+    let mut best = vec![u32::MAX; state_count];
+    let mut came = vec![u32::MAX; state_count];
+    let mut closed = vec![false; state_count];
     let mut open = BinaryHeap::new();
 
-    best[start_index] = 0;
-    open.push(Reverse((heuristic(start, goal, unit), 0, start_index)));
+    best[start_state] = 0;
+    open.push(Reverse((heuristic(start, goal, unit), 0, start_state)));
 
-    while let Some(Reverse((_, g, index))) = open.pop() {
-        if closed[index] || g != best[index] {
+    while let Some(Reverse((_, g, state))) = open.pop() {
+        if closed[state] || g != best[state] {
             continue;
         }
-        if index == goal_index {
-            return reconstruct(&came, start_index, goal_index, width);
+        if state == goal_state {
+            return reconstruct(&came, start_state, goal_state, cells, width);
         }
-        closed[index] = true;
+        closed[state] = true;
 
-        let cell = (index % width, index / width);
+        let cleared = state >= cells;
+        let cell_index = if cleared { state - cells } else { state };
+        let cell = (cell_index % width, cell_index / width);
         for (dx, dy) in STEPS {
             let nx = cell.0 as isize + dx;
             let ny = cell.1 as isize + dy;
@@ -295,16 +370,38 @@ fn search(
             }
             let (nx, ny) = (nx as usize, ny as usize);
             let neighbour = ny * width + nx;
-            if closed[neighbour] || !passable.cells[neighbour] {
+            let normal = passable.cells[neighbour];
+            let next_state = if cleared {
+                if !normal {
+                    continue;
+                }
+                neighbour + cells
+            } else if normal {
+                neighbour + cells
+            } else if escape_allowed(escape, neighbour) {
+                neighbour
+            } else {
+                continue;
+            };
+            if closed[next_state] {
                 continue;
             }
             let is_diagonal = dx != 0 && dy != 0;
             if is_diagonal {
                 // A diagonal step squeezes through a corner; the robot body
-                // cannot, so both cardinal neighbours must be passable too.
+                // cannot, so both cardinal neighbours must be passable in the
+                // layer the step starts from.
                 let beside_x = cell.1 * width + (cell.0 as isize + dx) as usize;
                 let beside_y = (cell.1 as isize + dy) as usize * width + cell.0;
-                if !passable.cells[beside_x] || !passable.cells[beside_y] {
+                let (allowed_x, allowed_y) = if cleared {
+                    (passable.cells[beside_x], passable.cells[beside_y])
+                } else {
+                    (
+                        passable.cells[beside_x] || escape_allowed(escape, beside_x),
+                        passable.cells[beside_y] || escape_allowed(escape, beside_y),
+                    )
+                };
+                if !allowed_x || !allowed_y {
                     continue;
                 }
             }
@@ -314,19 +411,23 @@ fn search(
             let Some(next_g) = g.checked_add(step) else {
                 continue;
             };
-            if next_g < best[neighbour] {
-                best[neighbour] = next_g;
-                came[neighbour] = index as u32;
+            if next_g < best[next_state] {
+                best[next_state] = next_g;
+                came[next_state] = state as u32;
                 open.push(Reverse((
                     next_g.saturating_add(heuristic((nx, ny), goal, unit)),
                     next_g,
-                    neighbour,
+                    next_state,
                 )));
             }
         }
     }
 
     Err(PlanError::NoPath)
+}
+
+fn escape_allowed(escape: &[bool], index: usize) -> bool {
+    escape.get(index).copied().unwrap_or(false)
 }
 
 /// Step costs in whole millimetres. The resolution must be at least 1 mm, or
@@ -356,20 +457,25 @@ fn reconstruct(
     came: &[u32],
     start: usize,
     goal: usize,
+    cells_per_layer: usize,
     width: usize,
 ) -> Result<Vec<(usize, usize)>, PlanError> {
-    let mut cells = vec![(goal % width, goal / width)];
+    let mut path = Vec::new();
     let mut current = goal;
-    while current != start {
+    loop {
+        let cell = current % cells_per_layer;
+        path.push((cell % width, cell / width));
+        if current == start {
+            break;
+        }
         let parent = came[current];
         if parent == u32::MAX {
             return Err(PlanError::NoPath);
         }
         current = parent as usize;
-        cells.push((current % width, current / width));
     }
-    cells.reverse();
-    Ok(cells)
+    path.reverse();
+    Ok(path)
 }
 
 /// Greedy line-of-sight shortening: from the current point, jump to the
@@ -377,6 +483,7 @@ fn reconstruct(
 /// blocked cell.
 fn simplify(
     passable: &Passable,
+    escape: &[bool],
     start: Point,
     goal: Point,
     cells: &[(usize, usize)],
@@ -399,7 +506,7 @@ fn simplify(
         // corner rather than accepting an unchecked shortcut.
         let mut next = accepted + 1;
         for index in (accepted + 1..raw.len()).rev() {
-            if visible(passable, from, raw[index]) {
+            if visible(passable, escape, from, raw[index]) {
                 next = index;
                 break;
             }
@@ -414,7 +521,7 @@ fn simplify(
 ///
 /// The cell holding `from` is skipped: it is the robot's own cell, which may be
 /// unknown because the map never clears the sensor cell.
-fn visible(passable: &Passable, from: Point, to: Point) -> bool {
+fn visible(passable: &Passable, escape: &[bool], from: Point, to: Point) -> bool {
     let Some(mut walk) = SegmentWalk::new(passable.spec, from, to) else {
         return false;
     };
@@ -427,7 +534,8 @@ fn visible(passable: &Passable, from: Point, to: Point) -> bool {
         if x >= passable.spec.width() || y >= passable.spec.height() {
             return false;
         }
-        if !passable.cell((x, y)) {
+        let index = y * passable.spec.width() + x;
+        if !passable.cells[index] && !escape_allowed(escape, index) {
             return false;
         }
     }
@@ -706,6 +814,50 @@ mod tests {
                 PlanConfig {
                     allow_unknown: false,
                     min_clearance_m: 0.25,
+                }
+            ),
+            Err(PlanError::NoPath)
+        );
+    }
+
+    #[test]
+    fn start_escapes_a_neighbour_clearance_halo() {
+        let mut map = room(60, 40);
+        // An occupied cell one grid step to the right puts every neighbour of
+        // the start inside the 0.2 m clearance halo.
+        map.set_cell_state(26, 20, CellState::Occupied);
+        let pose = start(2.55, 2.05);
+        let goal = Point::new(5.55, 2.05);
+        let config = PlanConfig {
+            allow_unknown: false,
+            min_clearance_m: 0.2,
+        };
+
+        let path = plan_path(&map, pose, goal, config).expect("escape from start halo");
+        assert_eq!(path.goal(), Some(goal));
+        assert!(path.length_m() >= 3.0);
+        for point in path.points() {
+            assert_ne!(map.state(*point), Some(CellState::Occupied), "{point:?}");
+        }
+    }
+
+    #[test]
+    fn a_sealed_start_still_has_no_path() {
+        let mut map = room(40, 40);
+        for y in 9..=11 {
+            for x in 9..=11 {
+                map.set_cell_state(x, y, CellState::Occupied);
+            }
+        }
+        map.set_cell_state(10, 10, CellState::Free);
+        assert_eq!(
+            plan_path(
+                &map,
+                start(1.05, 1.05),
+                Point::new(3.05, 3.05),
+                PlanConfig {
+                    allow_unknown: false,
+                    min_clearance_m: 0.2,
                 }
             ),
             Err(PlanError::NoPath)
