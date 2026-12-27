@@ -138,17 +138,27 @@ Mounting rules:
   traffic by a factor of three with no visible map change.
 
 Tilt compensation uses the BNO055 chassis pitch/roll sampled from telemetry at
-about 50 Hz. The mission state keeps a 0.5 s history and, when a revolution
-closes, averages the fresh samples inside that window into one chassis attitude.
-A sample older than 250 ms, a fresh DETAIL frame whose `imu_age_ms` is above
-250 ms, or a non-finite value makes the attitude missing, and consumers fall
-back to the old level 2D plane instead of projecting with stale tilt. The
-captured attitude is stored with the scan record and in the live scan slot, so
-wheel mapping, navigation and `xbot-map` replay project the same revolution with
-the same tilt and `mount_z_m`. Projection rotates `(r cosθ, r sinθ, mount_z_m)`
-by `Ry(pitch) · Rx(-roll)` with chassis pitch positive nose-down and chassis
-roll positive with the left side down; returns at or below `0.03 m` above the
-floor are dropped as floor hits.
+about 50 Hz. The BNO055 runs in `IMUPLUS` (accelerometer and gyro); `heading_deg`
+is fused IMU yaw used for yaw deskew, not a magnetometer compass, because motor
+current corrupts the magnetometer (`docs/hardware.md`). The mission state keeps
+a 0.5 s sample history only so the revolution window always has a preceding
+sample; when a revolution closes it averages over the measured interval between
+revolution stamps, clamped to 20–200 ms with a 100 ms nominal fallback. Each
+sample is held until the next sample and weighted by the time it covers in the
+window. A fixed 0.5 s average damped and lagged the chassis's ~1.15 Hz sway
+instead of following the scan plane: on recorded 50 Hz runs its pitch error was
+0.7–3.6° mean and up to 5–10° peak, while a ~100 ms revolution window was
+about 0.3–0.9° mean. A newest sample older than 250 ms, a fresh DETAIL frame
+whose `imu_age_ms` is above 250 ms, or a non-finite value makes the attitude
+missing, and consumers fall back to the old level 2D plane instead of
+projecting with stale tilt. The captured attitude is stored with the scan record
+and in the live scan slot, so wheel mapping, navigation and `xbot-map` replay
+project the same revolution with the same tilt and `mount_z_m`. Projection
+rotates `(r cosθ, r sinθ, mount_z_m)` by `Ry(pitch) · Rx(-roll)` with chassis
+pitch positive nose-down and chassis roll positive with the left side down;
+returns at or below `0.03 m` above the floor are dropped as floor hits. Scans
+have no per-point stamps, so one revolution-averaged attitude is applied to the
+whole revolution rather than bin by bin.
 
 ## 6. Driver
 

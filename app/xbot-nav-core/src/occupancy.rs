@@ -20,9 +20,12 @@ use crate::grid::{GridError, GridSpec, SegmentWalk};
 const MAGIC: [u8; 8] = *b"XBOTMAP\0";
 /// Format version 1 stores geometry and cells. Version 2 appends an optional
 /// odometry anchor: the service odometry pose that was the map origin when the
-/// map was recorded. Legacy v1 files still decode with no anchor.
-const FORMAT_VERSION: u16 = 2;
+/// map was recorded. Version 3 adds the service session that produced the
+/// anchor, so a restarted service can tell a live anchor from a stale one.
+/// Legacy v1 and v2 files still decode.
+const FORMAT_VERSION: u16 = 3;
 const LEGACY_VERSION: u16 = 1;
+const LEGACY_V2_VERSION: u16 = 2;
 const CONFIG_FIELDS: usize = 6;
 const TRAILER_LEN: usize = 8;
 
@@ -34,6 +37,8 @@ const HEADER_LEN: usize = SIZE_AT + 8;
 const ANCHOR_FLAG_AT: usize = HEADER_LEN;
 const ANCHOR_POSE_AT: usize = ANCHOR_FLAG_AT + 1;
 const HEADER_V2_LEN: usize = ANCHOR_POSE_AT + 24;
+const ANCHOR_SESSION_AT: usize = ANCHOR_POSE_AT + 24;
+const HEADER_V3_LEN: usize = ANCHOR_SESSION_AT + 8;
 
 /// Log-odds units per stored cell value.
 const LOG_ODDS_SCALE: f32 = 100.0;
@@ -207,6 +212,8 @@ pub struct OccupancyMap {
     /// wheel odometry. `None` means the map frame has no stored odometry link
     /// (legacy v1 files and bench modes).
     anchor: Option<Pose>,
+    /// Service session that recorded `anchor`; `None` in legacy v2 maps.
+    anchor_session: Option<u64>,
 }
 
 impl OccupancyMap {
@@ -220,6 +227,7 @@ impl OccupancyMap {
             min_scaled: (config.min_log_odds * LOG_ODDS_SCALE).round() as i32,
             max_scaled: (config.max_log_odds * LOG_ODDS_SCALE).round() as i32,
             anchor: None,
+            anchor_session: None,
         })
     }
 
@@ -236,17 +244,33 @@ impl OccupancyMap {
         self.anchor
     }
 
-    /// Records the odometry anchor an encoder writes into a v2 map.
+    /// Service session that recorded the map anchor, when the file carries it.
+    pub fn anchor_session(&self) -> Option<u64> {
+        self.anchor_session
+    }
+
+    /// Records the odometry anchor without a session tag.
     pub fn set_anchor(&mut self, anchor: Pose) -> Result<(), MapError> {
+        self.set_anchor_with_session(anchor, None)
+    }
+
+    /// Records the odometry anchor and the service session that produced it.
+    pub fn set_anchor_with_session(
+        &mut self,
+        anchor: Pose,
+        session: Option<u64>,
+    ) -> Result<(), MapError> {
         if !anchor.is_finite() {
             return Err(MapError::Pose);
         }
         self.anchor = Some(anchor);
+        self.anchor_session = session;
         Ok(())
     }
 
     pub fn clear_anchor(&mut self) {
         self.anchor = None;
+        self.anchor_session = None;
     }
 
     /// Log odds of the cell that contains `point`, or `None` outside the grid.
@@ -406,10 +430,11 @@ impl OccupancyMap {
     /// Layout, little-endian: 8-byte magic, `u16` version, six `f32` config
     /// values, `f64` resolution, two `f64` origin coordinates, `u32` width,
     /// `u32` height, then for version 2 an odometry anchor flag byte and three
-    /// `f64` pose values, then `width * height` `i16` cells, then an FNV-1a
-    /// `u64` checksum of everything before it. Version 1 stops after height.
+    /// `f64` pose values, then for version 3 the `u64` session tag, then
+    /// `width * height` `i16` cells, then an FNV-1a `u64` checksum of
+    /// everything before it. Version 1 stops after height.
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(HEADER_V2_LEN + self.cells.len() * 2 + TRAILER_LEN);
+        let mut bytes = Vec::with_capacity(HEADER_V3_LEN + self.cells.len() * 2 + TRAILER_LEN);
         bytes.extend_from_slice(&MAGIC);
         bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         for value in [
@@ -433,13 +458,14 @@ impl OccupancyMap {
                 bytes.extend_from_slice(&anchor.x_m.to_le_bytes());
                 bytes.extend_from_slice(&anchor.y_m.to_le_bytes());
                 bytes.extend_from_slice(&anchor.yaw_rad.to_le_bytes());
+                bytes.extend_from_slice(&self.anchor_session.unwrap_or(0).to_le_bytes());
             }
             None => {
                 bytes.push(0);
-                bytes.extend_from_slice(&[0_u8; 24]);
+                bytes.extend_from_slice(&[0_u8; 24 + 8]);
             }
         }
-        debug_assert_eq!(bytes.len(), HEADER_V2_LEN);
+        debug_assert_eq!(bytes.len(), HEADER_V3_LEN);
         for cell in &self.cells {
             bytes.extend_from_slice(&cell.to_le_bytes());
         }
@@ -449,7 +475,7 @@ impl OccupancyMap {
     }
 
     /// Parses bytes written by [`OccupancyMap::encode`]. Version 1 files decode
-    /// with no anchor; a version 2 anchor must carry a finite pose.
+    /// with no anchor; a version 2 or 3 anchor must carry a finite pose.
     ///
     /// Truncation, a foreign file, an unknown version, a length that disagrees
     /// with the header and a checksum mismatch are all errors: a damaged map
@@ -462,16 +488,23 @@ impl OccupancyMap {
             return Err(MapError::Magic);
         }
         let version = u16::from_le_bytes(bytes[8..10].try_into().expect("two bytes"));
-        if version != FORMAT_VERSION && version != LEGACY_VERSION {
+        if version != FORMAT_VERSION && version != LEGACY_V2_VERSION && version != LEGACY_VERSION {
             return Err(MapError::Version(version));
         }
-        let header_len = if version == LEGACY_VERSION {
-            HEADER_LEN
-        } else {
-            if bytes.len() < HEADER_V2_LEN + TRAILER_LEN {
-                return Err(MapError::Length);
+        let header_len = match version {
+            LEGACY_VERSION => HEADER_LEN,
+            LEGACY_V2_VERSION => {
+                if bytes.len() < HEADER_V2_LEN + TRAILER_LEN {
+                    return Err(MapError::Length);
+                }
+                HEADER_V2_LEN
             }
-            HEADER_V2_LEN
+            _ => {
+                if bytes.len() < HEADER_V3_LEN + TRAILER_LEN {
+                    return Err(MapError::Length);
+                }
+                HEADER_V3_LEN
+            }
         };
 
         let mut config_values = [0.0_f32; CONFIG_FIELDS];
@@ -522,6 +555,7 @@ impl OccupancyMap {
             return Err(MapError::Checksum);
         }
 
+        let mut anchor_session = None;
         let anchor = if version == LEGACY_VERSION {
             None
         } else {
@@ -539,6 +573,14 @@ impl OccupancyMap {
                     if !pose.is_finite() {
                         return Err(MapError::Anchor);
                     }
+                    if version == FORMAT_VERSION {
+                        let session = u64::from_le_bytes(
+                            body[ANCHOR_SESSION_AT..ANCHOR_SESSION_AT + 8]
+                                .try_into()
+                                .expect("eight bytes"),
+                        );
+                        anchor_session = (session != 0).then_some(session);
+                    }
                     Some(pose)
                 }
                 _ => return Err(MapError::Anchor),
@@ -554,6 +596,7 @@ impl OccupancyMap {
         let mut map = Self::new(spec, config)?;
         map.cells = stored;
         map.anchor = anchor;
+        map.anchor_session = anchor_session;
         Ok(map)
     }
 }
@@ -822,12 +865,21 @@ mod tests {
         let bytes = map.encode();
         let decoded = OccupancyMap::decode(&bytes).expect("decode");
         assert_eq!(decoded.anchor(), Some(anchor));
+        assert_eq!(decoded.anchor_session(), None);
         assert_eq!(decoded, map);
         assert_eq!(decoded.encode(), bytes);
+
+        map.set_anchor_with_session(anchor, Some(42))
+            .expect("anchor");
+        let decoded = OccupancyMap::decode(&map.encode()).expect("decode");
+        assert_eq!(decoded.anchor(), Some(anchor));
+        assert_eq!(decoded.anchor_session(), Some(42));
+        assert_eq!(decoded, map);
 
         map.clear_anchor();
         let decoded = OccupancyMap::decode(&map.encode()).expect("decode");
         assert_eq!(decoded.anchor(), None);
+        assert_eq!(decoded.anchor_session(), None);
         assert_eq!(
             map.set_anchor(Pose {
                 x_m: f64::NAN,
@@ -836,6 +888,50 @@ mod tests {
             }),
             Err(MapError::Pose)
         );
+    }
+
+    #[test]
+    fn a_version_two_anchor_decodes_without_a_session_tag() {
+        let anchor = Pose {
+            x_m: 0.8,
+            y_m: -0.6,
+            yaw_rad: 1.1,
+        };
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        map.integrate(Pose::ZERO, &[Point::new(1.0, 0.0)])
+            .expect("integrate");
+        let mut body = Vec::new();
+        body.extend_from_slice(&MAGIC);
+        body.extend_from_slice(&LEGACY_V2_VERSION.to_le_bytes());
+        for value in [
+            map.config.occupied_log_odds,
+            map.config.free_log_odds,
+            map.config.min_log_odds,
+            map.config.max_log_odds,
+            map.config.occupied_threshold,
+            map.config.free_threshold,
+        ] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        body.extend_from_slice(&map.spec.resolution_m().to_le_bytes());
+        body.extend_from_slice(&map.spec.origin().x_m.to_le_bytes());
+        body.extend_from_slice(&map.spec.origin().y_m.to_le_bytes());
+        body.extend_from_slice(&(map.spec.width() as u32).to_le_bytes());
+        body.extend_from_slice(&(map.spec.height() as u32).to_le_bytes());
+        body.push(1);
+        body.extend_from_slice(&anchor.x_m.to_le_bytes());
+        body.extend_from_slice(&anchor.y_m.to_le_bytes());
+        body.extend_from_slice(&anchor.yaw_rad.to_le_bytes());
+        for cell in &map.cells {
+            body.extend_from_slice(&cell.to_le_bytes());
+        }
+        let sum = checksum(&body);
+        body.extend_from_slice(&sum.to_le_bytes());
+
+        let decoded = OccupancyMap::decode(&body).expect("decode v2");
+        assert_eq!(decoded.anchor(), Some(anchor));
+        assert_eq!(decoded.anchor_session(), None);
+        assert_eq!(decoded.cells, map.cells);
     }
 
     fn v1_bytes(map: &OccupancyMap) -> Vec<u8> {
@@ -912,10 +1008,10 @@ mod tests {
         assert_eq!(OccupancyMap::decode(&foreign), Err(MapError::Magic));
 
         let mut future = bytes.clone();
-        future[8] = 3;
-        assert_eq!(OccupancyMap::decode(&future), Err(MapError::Version(3)));
+        future[8] = 4;
+        assert_eq!(OccupancyMap::decode(&future), Err(MapError::Version(4)));
 
-        // A v2 anchor with an invalid flag or non-finite pose is refused.
+        // A v3 anchor with an invalid flag or non-finite pose is refused.
         let mut map = OccupancyMap::new(spec(), MapConfig::default()).expect("map");
         map.set_anchor(Pose {
             x_m: 1.0,

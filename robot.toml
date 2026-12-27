@@ -401,6 +401,13 @@ arrival_m = 0.08
 # Keep the path this far from any occupied cell. The planner subtracts half a
 # cell diagonal, so 0.15 m is about one hull radius plus the map quantisation.
 clearance_m = 0.15
+# Largest accepted local-tracking RMS in metres. The synthetic room matches at
+# about 0.01 m, but a real 5 cm map carries cell quantisation, tilt smear and
+# run drift; a recorded wheel-mapping run measured 0.10-0.13 m (p50-p90), so
+# local tracking uses 0.15 m. Global relocalization keeps its stricter 0.05 m
+# default: on the same noisy map a loose sweep accepted wrong aliases and
+# foreign scans (docs/navigation.md §4).
+match_rms_m = 0.15
 
 [mapping]
 # Live mapping drive profile for the mission service. While a mapping session

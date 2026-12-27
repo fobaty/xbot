@@ -149,7 +149,14 @@ and mission event:
 
 - `/api/state` includes a `diagnostics` snapshot; `/api/diagnostics` serves the
   same snapshot directly and requires a logged-in session.
-- The web console's Live diagnostics card shows a `DIAG LIVE` / `DIAG STALE` /
+- The same snapshot carries observe-only runtime counters: maximum/last host
+  telemetry and 50 Hz control-tick gaps, host stall count, relocalize attempt
+  count and last/max off-thread sweep duration, plus the latest arm release
+  with its timing-classified cause (`host_stall`, `link_pico`, `link`, `pico`,
+  `operator`, `arm_gate` or `web`). These never feed a safety decision; they
+  explain whether a release followed a host stall or a link/Pico loss.
+- The web console's Live diagnostics card shows the ARM refusal, ARM release,
+  and runtime gap/relocalize counters, plus a `DIAG LIVE` / `DIAG STALE` /
   `DIAG OFF` badge in its header with sample age and rate. The card keeps the
   summary line, the last ARM refusal, active findings and recent findings
   visible in two columns; the diagnostic event tail, JSONL journal status and

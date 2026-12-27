@@ -20,16 +20,14 @@ use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_map::{Replay, ReplayConfig, ReplayMode};
 use xbot_nav_core::{
-    project_scan, scan_period_s, GridSpec, HandheldTracker, MapConfig, OccupancyMap, Point, Pose,
+    project_scan, GridSpec, HandheldTracker, MapConfig, OccupancyMap, Point, Pose,
 };
 use xbot_record::{Reader, Record};
 
 use crate::config::{MappingConfig, MappingMode};
 use crate::mapview::{LiveMapView, MotionArrow};
 use crate::runlog::{unix_ms, RunInfo, RunLog};
-use crate::state::{
-    MappingReport, MissionState, LIDAR_BINS, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG, LIDAR_MOUNT_Z_M,
-};
+use crate::state::{MappingReport, MissionState, LIDAR_BINS, LIDAR_MOUNT_Z_M};
 
 /// How often the bitmap is rebuilt while scans keep arriving. The page polls
 /// at 4 Hz and only needs a preview, while building the view walks every cell.
@@ -704,6 +702,7 @@ fn save_mapping_file(
     session_path: &Path,
     config: &MappingConfig,
     anchor: Option<Pose>,
+    anchor_session: Option<u64>,
     saved_ms: u64,
 ) -> Result<SavedMap, String> {
     let file = fs::File::open(session_path)
@@ -761,7 +760,7 @@ fn save_mapping_file(
         return Err("the recording contains no complete scans".to_owned());
     }
     if let Some(anchor) = anchor {
-        map.set_anchor(anchor)
+        map.set_anchor_with_session(anchor, anchor_session)
             .map_err(|error| format!("map anchor: {error}"))?;
     }
     let counts = map.counts();
@@ -938,9 +937,16 @@ async fn stop_mapping_session(
     let replay_config = config.clone();
     let replay_path = session_path.clone();
     let anchor = (config.mode == MappingMode::Wheel).then_some(current.mapper.odom_base);
+    let anchor_session = anchor.map(|_| state.odometry_session());
     let saved_ms = unix_ms();
     let result = match tokio::task::spawn_blocking(move || {
-        save_mapping_file(&replay_path, &replay_config, anchor, saved_ms)
+        save_mapping_file(
+            &replay_path,
+            &replay_config,
+            anchor,
+            anchor_session,
+            saved_ms,
+        )
     })
     .await
     {
@@ -974,34 +980,17 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
     if current.last_stamp.is_some_and(|last| scan.stamp_ms <= last) {
         return;
     }
-    let period_s = scan_period_s(current.last_stamp, scan.stamp_ms);
+    let previous_stamp = current.last_stamp;
     current.last_stamp = Some(scan.stamp_ms);
-    let points = if current.mapper.mode == MappingMode::Wheel {
+    let (points, odometry) = if current.mapper.mode == MappingMode::Wheel {
         // Wheel mapping replays with deskew enabled; the live preview applies
-        // the same correction and recorded tilt so the operator sees the pose
-        // the saved map will use. The deskew rate is taken at the revolution
-        // midpoint, matching the replay's interpolation between samples.
-        let period_ms = (period_s * 1000.0).round() as u64;
-        let midpoint_ms = scan.stamp_ms.saturating_sub(period_ms / 2);
-        let yaw_rate = match state.gyro_yaw_rate_at(midpoint_ms).await {
-            Some(rate) => rate,
-            None => state
-                .gyro_yaw_rate_rad_s(Instant::now())
-                .await
-                .unwrap_or(0.0),
-        };
-        project_scan(
-            &scan.ranges_mm,
-            yaw_rate,
-            period_s,
-            LIDAR_MOUNT_YAW_DEG,
-            LIDAR_MIRROR,
-            LIDAR_MOUNT_Z_M,
-            attitude,
-        )
-        .points
+        // the same correction, recorded tilt and scan-stamp prior so the
+        // operator sees the pose the saved map will use.
+        state
+            .project_wheel_scan(&scan, attitude, previous_stamp)
+            .await
     } else {
-        project_scan(
+        let points = project_scan(
             &scan.ranges_mm,
             0.0,
             0.0,
@@ -1010,9 +999,10 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
             LIDAR_MOUNT_Z_M,
             attitude,
         )
-        .points
+        .points;
+        let odometry = state.localization_prior_at(scan.stamp_ms).await;
+        (points, odometry)
     };
-    let odometry = state.localization_prior_at(scan.stamp_ms).await;
     let label = match current
         .mapper
         .push_with_prior(&points, scan.stamp_ms, odometry)

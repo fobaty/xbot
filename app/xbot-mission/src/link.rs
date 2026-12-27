@@ -30,7 +30,7 @@ const FRAME_CAPACITY: usize = 128;
 const SCRATCH_CAPACITY: usize = 64;
 const ENCODED_CAPACITY: usize = 128;
 
-pub async fn run(state: Arc<MissionState>, device: String) {
+pub async fn run(state: Arc<MissionState>, device: String, shutdown: Arc<tokio::sync::Notify>) {
     let mut reconnect_delay = Duration::from_millis(250);
     loop {
         match open(&device) {
@@ -39,13 +39,42 @@ pub async fn run(state: Arc<MissionState>, device: String) {
                 state.link_opened(now).await;
                 reconnect_delay = Duration::from_millis(250);
                 let (reader, writer) = tokio::io::split(stream);
-                let read = read_loop(reader, state.clone());
-                let write = write_loop(writer, state.clone());
-                tokio::pin!(read);
-                tokio::pin!(write);
-                let reason = tokio::select! {
-                    result = &mut read => result.err().map(|error| format!("read: {error}")),
-                    result = &mut write => result.err().map(|error| format!("write: {error}")),
+                // Separate tasks let the 50 Hz writer keep its deadline while
+                // the reader decodes a burst of telemetry frames.
+                let mut read = tokio::spawn(read_loop(reader, state.clone()));
+                let mut write = tokio::spawn(write_loop(writer, state.clone()));
+                enum Ended {
+                    Read(Result<io::Result<()>, tokio::task::JoinError>),
+                    Write(Result<io::Result<()>, tokio::task::JoinError>),
+                }
+                let ended = tokio::select! {
+                    _ = shutdown.notified() => {
+                        read.abort();
+                        write.abort();
+                        let _ = read.await;
+                        let _ = write.await;
+                        return;
+                    }
+                    result = &mut read => Ended::Read(result),
+                    result = &mut write => Ended::Write(result),
+                };
+                read.abort();
+                write.abort();
+                let _ = read.await;
+                let _ = write.await;
+                let reason = match ended {
+                    Ended::Read(result) => match result {
+                        Ok(Ok(())) => None,
+                        Ok(Err(error)) => Some(format!("read: {error}")),
+                        Err(error) if error.is_cancelled() => None,
+                        Err(error) => Some(format!("read task: {error}")),
+                    },
+                    Ended::Write(result) => match result {
+                        Ok(Ok(())) => None,
+                        Ok(Err(error)) => Some(format!("write: {error}")),
+                        Err(error) if error.is_cancelled() => None,
+                        Err(error) => Some(format!("write task: {error}")),
+                    },
                 };
                 state
                     .link_lost(
@@ -60,7 +89,10 @@ pub async fn run(state: Arc<MissionState>, device: String) {
                     .await;
             }
         }
-        tokio::time::sleep(reconnect_delay).await;
+        tokio::select! {
+            _ = shutdown.notified() => return,
+            _ = tokio::time::sleep(reconnect_delay) => {}
+        }
         reconnect_delay = (reconnect_delay * 2).min(Duration::from_secs(2));
     }
 }

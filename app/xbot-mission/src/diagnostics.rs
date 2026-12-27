@@ -213,6 +213,44 @@ pub struct ArmRefusalInfo {
     pub age_ms: u64,
 }
 
+/// Host-side timing counters and the latest classified arm release. These are
+/// counters, never safety inputs: they explain a stall after the fact.
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeCounters {
+    pub telemetry_gap_max_ms: u64,
+    pub telemetry_gap_last_ms: u64,
+    pub control_tick_gap_max_ms: u64,
+    pub control_tick_gap_last_ms: u64,
+    pub host_stalls: u64,
+    pub last_host_stall_ms: u64,
+    pub relocalize_attempts: u64,
+    pub relocalize_last_ms: Option<u64>,
+    pub relocalize_max_ms: u64,
+}
+
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmReleaseInfo {
+    pub reason: String,
+    /// `host_stall`, `link_pico`, `link`, `pico`, `operator`, `arm_gate`,
+    /// `web` or `other`.
+    pub cause: String,
+    pub at_ms: u64,
+    pub age_ms: u64,
+    pub telemetry_gap_ms: u64,
+    pub control_tick_gap_ms: u64,
+}
+
+#[derive(Clone, Debug)]
+struct LastArmRelease {
+    reason: String,
+    cause: &'static str,
+    at_ms: u64,
+    telemetry_gap_ms: u64,
+    control_tick_gap_ms: u64,
+}
+
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DiagnosticLogInfo {
@@ -236,6 +274,8 @@ pub struct DiagnosticsInfo {
     pub active: Vec<LiveFinding>,
     pub recent: Vec<LiveFinding>,
     pub arm_refusal: Option<ArmRefusalInfo>,
+    pub arm_release: Option<ArmReleaseInfo>,
+    pub runtime: RuntimeCounters,
     pub events: Vec<DiagnosticEvent>,
     pub log: DiagnosticLogInfo,
 }
@@ -256,6 +296,7 @@ pub struct Diagnostics {
     power_sag: PowerSagState,
     smoothness: SmoothnessState,
     refusals: ArmRefusalState,
+    arm_release: Option<LastArmRelease>,
     log: DiagnosticLog,
 }
 
@@ -288,6 +329,7 @@ impl Diagnostics {
             power_sag: PowerSagState::default(),
             smoothness: SmoothnessState::default(),
             refusals: ArmRefusalState::default(),
+            arm_release: None,
             log,
         }
     }
@@ -355,9 +397,38 @@ impl Diagnostics {
         self.apply(out);
     }
 
+    /// Records the latest arm release with its timing-based cause.
+    pub fn observe_arm_release(
+        &mut self,
+        uptime_ms: u64,
+        reason: &str,
+        cause: &'static str,
+        telemetry_gap_ms: u64,
+        control_tick_gap_ms: u64,
+    ) {
+        self.arm_release = Some(LastArmRelease {
+            reason: reason.to_owned(),
+            cause,
+            at_ms: uptime_ms,
+            telemetry_gap_ms,
+            control_tick_gap_ms,
+        });
+    }
+
     /// Builds the read-only diagnostics snapshot served in `/api/state` and
     /// `/api/diagnostics`.
     pub fn info(&self, now: Instant, uptime_ms: u64) -> DiagnosticsInfo {
+        self.info_with_runtime(now, uptime_ms, RuntimeCounters::default())
+    }
+
+    /// Same as [`Diagnostics::info`], including host timing counters supplied
+    /// by the caller that owns the serial link and control tick.
+    pub fn info_with_runtime(
+        &self,
+        now: Instant,
+        uptime_ms: u64,
+        runtime: RuntimeCounters,
+    ) -> DiagnosticsInfo {
         let sample_age_ms = self
             .last_sample_at
             .map(|at| now.saturating_duration_since(at).as_millis() as u64);
@@ -406,6 +477,14 @@ impl Diagnostics {
                 at_ms: last.at_ms,
                 age_ms: uptime_ms.saturating_sub(last.at_ms),
             });
+        let arm_release = self.arm_release.as_ref().map(|last| ArmReleaseInfo {
+            reason: last.reason.clone(),
+            cause: last.cause.to_owned(),
+            at_ms: last.at_ms,
+            age_ms: uptime_ms.saturating_sub(last.at_ms),
+            telemetry_gap_ms: last.telemetry_gap_ms,
+            control_tick_gap_ms: last.control_tick_gap_ms,
+        });
         DiagnosticsInfo {
             status,
             sample_age_ms,
@@ -415,6 +494,8 @@ impl Diagnostics {
             active,
             recent,
             arm_refusal,
+            arm_release,
+            runtime,
             events,
             log: self.log.info(),
         }

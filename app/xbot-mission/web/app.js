@@ -185,6 +185,7 @@ const ui = {
   navMapSelect: el("nav-map-select"),
   navMapRefresh: el("nav-map-refresh"),
   navMapLoad: el("nav-map-load"),
+  navMapDelete: el("nav-map-delete"),
   navMapSelectStatus: el("nav-map-select-status"),
   navMatch: el("nav-match"),
   navPrior: el("nav-prior"),
@@ -441,6 +442,9 @@ const ui = {
   diagSummary: el("diag-summary"),
   diagRefusalAge: el("diag-refusal-age"),
   diagRefusal: el("diag-refusal"),
+  diagReleaseAge: el("diag-release-age"),
+  diagRelease: el("diag-release"),
+  diagRuntime: el("diag-runtime"),
   diagActiveStatus: el("diag-active-status"),
   diagActive: el("diag-active"),
   diagRecentStatus: el("diag-recent-status"),
@@ -490,6 +494,7 @@ let navMapFilesLoading = false;
 let navMapFilesRetryAt = 0;
 let navMapSelection = "";
 let navMapSwitchBusy = false;
+let navMapDeleteBusy = false;
 let navMapSwitchError = "";
 let navViewport = null;
 let navDrag = null;
@@ -1984,8 +1989,14 @@ function updateNavDiagnostics(nav) {
       ? `none (${nav.anchorSource || "none"})`
       : `${navPoseText(nav.anchorXM, nav.anchorYM, nav.anchorYawDeg)} · ${nav.anchorSource || "unknown"}`;
   ui.navAnchor.title = `Odometry pose at the map origin; source: ${nav.anchorSource || "none"}`;
-  ui.navReloc.textContent = `${nav.relocalized ? "used" : "no"} · ${nav.relocalizeAttempts ?? 0}`;
-  ui.navReloc.title = "Global relocalization result and attempt count";
+  const relocTiming =
+    nav.relocalizeLastMs != null
+      ? ` · last ${Math.round(nav.relocalizeLastMs)} ms (max ${Math.round(nav.relocalizeMaxMs ?? 0)} ms)`
+      : "";
+  ui.navReloc.textContent =
+    `${nav.relocalized ? "used" : "no"} · ${nav.relocalizeAttempts ?? 0}${relocTiming}`;
+  ui.navReloc.title =
+    "Global relocalization result, attempt count and off-thread sweep duration";
 }
 
 function renderNavigation(nav) {
@@ -2109,21 +2120,35 @@ function renderNavigation(nav) {
 function updateNavMapPicker(nav) {
   const current = nav && nav.enabled ? nav.map || "" : "";
   const currentName = current ? current.split("/").pop() : "";
+  const selectedName = ui.navMapSelect.value;
+  const selectedIsActive = Boolean(selectedName) && selectedName === currentName;
+  const busy = navMapSwitchBusy || navMapDeleteBusy;
   ui.navMapSelect.disabled =
-    !nav || !nav.enabled || Boolean(nav.engaged) || navMapSwitchBusy || navMapFilesLoading;
-  ui.navMapRefresh.disabled = !nav || !nav.enabled || navMapFilesLoading;
+    !nav || !nav.enabled || Boolean(nav.engaged) || busy || navMapFilesLoading;
+  ui.navMapRefresh.disabled = !nav || !nav.enabled || navMapFilesLoading || navMapDeleteBusy;
   ui.navMapLoad.disabled =
     !nav ||
     !nav.enabled ||
     Boolean(nav.engaged) ||
-    navMapSwitchBusy ||
-    !ui.navMapSelect.value;
+    busy ||
+    !selectedName;
+  ui.navMapDelete.disabled =
+    !nav ||
+    !nav.enabled ||
+    Boolean(nav.engaged) ||
+    busy ||
+    navMapFilesLoading ||
+    !selectedName ||
+    selectedIsActive;
+  ui.navMapDelete.title = selectedIsActive
+    ? "Cannot delete the active navigation map"
+    : "Delete the selected saved map";
   if (!nav || !nav.enabled) {
     ui.navMapSelectStatus.textContent = "disabled in mission.toml";
     return;
   }
   if (nav.engaged) {
-    ui.navMapSelectStatus.textContent = "stop navigation before switching maps";
+    ui.navMapSelectStatus.textContent = "stop navigation before switching or deleting maps";
     return;
   }
   if (navMapSwitchError) {
@@ -2133,6 +2158,11 @@ function updateNavMapPicker(nav) {
   }
   if (navMapFilesLoading) {
     ui.navMapSelectStatus.textContent = "loading saved maps…";
+    ui.navMapSelectStatus.className = "muted small";
+    return;
+  }
+  if (navMapDeleteBusy) {
+    ui.navMapSelectStatus.textContent = "deleting map…";
     ui.navMapSelectStatus.className = "muted small";
     return;
   }
@@ -2206,7 +2236,7 @@ async function refreshNavMapFiles(force = false) {
 }
 
 async function switchNavMap() {
-  if (!loggedIn || navMapSwitchBusy) return;
+  if (!loggedIn || navMapSwitchBusy || navMapDeleteBusy) return;
   const name = ui.navMapSelect.value;
   if (!name) return;
   navMapSwitchBusy = true;
@@ -2233,6 +2263,41 @@ async function switchNavMap() {
   } finally {
     navMapSwitchBusy = false;
     if (snapshot && snapshot.navigation) renderNavigation(snapshot.navigation);
+  }
+}
+
+async function deleteNavMap() {
+  if (!loggedIn || navMapSwitchBusy || navMapDeleteBusy) return;
+  const name = ui.navMapSelect.value;
+  if (!name) return;
+  const nav = snapshot && snapshot.navigation;
+  const activeName = nav && nav.map ? nav.map.split("/").pop() : "";
+  if (name === activeName) {
+    navMapSwitchError = "cannot delete the active navigation map";
+    if (snapshot && snapshot.navigation) updateNavMapPicker(snapshot.navigation);
+    return;
+  }
+  if (!window.confirm(`Delete saved map ${name}?`)) return;
+  navMapDeleteBusy = true;
+  navMapSwitchError = "";
+  if (snapshot && snapshot.navigation) updateNavMapPicker(snapshot.navigation);
+  let deleted = false;
+  try {
+    await api("/api/nav/map", {
+      method: "DELETE",
+      body: JSON.stringify({ name }),
+    });
+    deleted = true;
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    navMapSwitchError = `delete map: ${error.message}`;
+  } finally {
+    navMapDeleteBusy = false;
+    if (deleted) {
+      navMapSelection = "";
+      navMapFilesLoaded = false;
+    }
+    if (snapshot && snapshot.navigation) updateNavMapPicker(snapshot.navigation);
   }
 }
 
@@ -4590,6 +4655,9 @@ function renderDiagnostics(diag) {
       "Live diagnostics are unavailable on this service build; redeploy xbot-mission.";
     ui.diagRefusalAge.textContent = "--";
     ui.diagRefusal.textContent = "No diagnostic snapshot.";
+    ui.diagReleaseAge.textContent = "--";
+    ui.diagRelease.textContent = "No diagnostic snapshot.";
+    ui.diagRuntime.textContent = "Runtime gaps and relocalize: --";
     ui.diagActiveStatus.textContent = "--";
     ui.diagRecentStatus.textContent = "--";
     ui.diagEventsStatus.textContent = "--";
@@ -4638,6 +4706,32 @@ function renderDiagnostics(diag) {
     ui.diagRefusal.textContent = "No ARM refusal observed.";
     ui.diagRefusal.className = "muted small";
   }
+
+  const release = diag.armRelease;
+  if (release) {
+    const releaseAge = Math.max(0, (release.ageMs || 0) + snapshotDrift());
+    ui.diagReleaseAge.textContent = `${Math.round(releaseAge / 1000)} s ago`;
+    ui.diagRelease.textContent =
+      `${release.reason || "unknown reason"} · cause ${release.cause || "unknown"}` +
+      ` · telemetry gap ${release.telemetryGapMs ?? 0} ms` +
+      ` · tick gap ${release.controlTickGapMs ?? 0} ms` +
+      ` · at ${formatUptimeMs(release.atMs)}`;
+    ui.diagRelease.className = "small warn-text";
+  } else {
+    ui.diagReleaseAge.textContent = "--";
+    ui.diagRelease.textContent = "No ARM release observed.";
+    ui.diagRelease.className = "muted small";
+  }
+
+  const runtime = diag.runtime || {};
+  ui.diagRuntime.textContent =
+    `Host gaps: telemetry max ${runtime.telemetryGapMaxMs ?? 0} ms ` +
+    `(last ${runtime.telemetryGapLastMs ?? 0} ms), control tick max ` +
+    `${runtime.controlTickGapMaxMs ?? 0} ms (last ${runtime.controlTickGapLastMs ?? 0} ms), ` +
+    `stalls ${runtime.hostStalls ?? 0} (last ${runtime.lastHostStallMs ?? 0} ms) · ` +
+    `relocalize ${runtime.relocalizeAttempts ?? 0} attempts, last ` +
+    `${runtime.relocalizeLastMs == null ? "--" : Math.round(runtime.relocalizeLastMs)} ms, max ` +
+    `${runtime.relocalizeMaxMs ?? 0} ms`;
 
   renderDiagnosticFindingList(ui.diagActive, active);
   ui.diagActiveStatus.textContent = active.length
@@ -6475,6 +6569,7 @@ function bindEvents() {
   });
   ui.navMapRefresh.addEventListener("click", () => refreshNavMapFiles(true));
   ui.navMapLoad.addEventListener("click", switchNavMap);
+  ui.navMapDelete.addEventListener("click", deleteNavMap);
   ui.navFit.addEventListener("click", () => {
     if (!navMap) return;
     navViewport = null;

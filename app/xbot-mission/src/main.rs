@@ -91,8 +91,24 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    // The serial link/control path gets its own runtime and OS thread so a
+    // navigation or mapping task that burns a worker cannot delay the 50 Hz
+    // heartbeat or the telemetry reader.
+    let link_runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(1)
+        .thread_name("xbot-link")
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("xbot-mission: cannot start link runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let link_handle = link_runtime.handle().clone();
 
-    runtime.block_on(async move {
+    let result = runtime.block_on(async move {
         let state = MissionState::new(state::ServiceOptions {
             password: config.server.password.clone(),
             name: config.ui.name.clone(),
@@ -160,8 +176,12 @@ fn main() -> ExitCode {
                 config.gauge.history_file.display()
             );
         }
-        let link = tokio::spawn(link::run(state.clone(), config.link.device.clone()));
         let shutdown = Arc::new(tokio::sync::Notify::new());
+        let link = link_handle.spawn(link::run(
+            state.clone(),
+            config.link.device.clone(),
+            shutdown.clone(),
+        ));
         let lidar = if config.lidar.enabled {
             log::info!(
                 "LiDAR {} at {} baud, {} bins",
@@ -227,11 +247,16 @@ fn main() -> ExitCode {
             None
         };
         let served = server::bind(state.clone(), address, &tls).await;
-        link.abort();
         // Park the motor and drop the map before the process exits; the shared
         // notify wakes both tasks, and a timeout keeps a wedged adapter from
         // holding the shutdown.
         shutdown.notify_waiters();
+        if tokio::time::timeout(std::time::Duration::from_secs(1), link)
+            .await
+            .is_err()
+        {
+            log::warn!("mission link did not stop within 1 s");
+        }
         if let Some(lidar) = lidar {
             let _ = tokio::time::timeout(std::time::Duration::from_secs(1), lidar).await;
         }
@@ -253,7 +278,9 @@ fn main() -> ExitCode {
                 ExitCode::FAILURE
             }
         }
-    })
+    });
+    link_runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+    result
 }
 
 fn parse_config_path() -> PathBuf {

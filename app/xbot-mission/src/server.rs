@@ -26,7 +26,7 @@ use crate::camera::{Camera, CameraError};
 use crate::config::MappingMode;
 use crate::mapper::{MappingStartError, MappingStopError, MappingUpdateError};
 use crate::motion_record::MotionStartError;
-use crate::nav::{self, MapFile, NavSelectError};
+use crate::nav::{self, MapFile, NavDeleteError, NavSelectError};
 use crate::network;
 use crate::protocol::{BenchGains, HomeMode};
 use crate::rpi;
@@ -111,7 +111,10 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/tick", post(tick))
         .route("/api/nav/goal", post(nav_goal))
         .route("/api/nav/stop", post(nav_stop))
-        .route("/api/nav/map", get(nav_map).post(nav_select_map))
+        .route(
+            "/api/nav/map",
+            get(nav_map).post(nav_select_map).delete(nav_delete_map),
+        )
         .route("/api/nav/maps", get(nav_maps))
         .route("/api/mapping/map", get(mapping_map))
         .route("/api/mapping/start", post(mapping_start))
@@ -617,6 +620,100 @@ mod tests {
         )
         .await;
         assert_eq!(response.status(), StatusCode::CONFLICT);
+        let _ = std::fs::remove_dir_all(directory);
+    }
+
+    #[tokio::test]
+    async fn navigation_map_deletion_requires_session_and_protects_active_and_engaged() {
+        let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "nav-delete-server-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+        std::fs::create_dir_all(&directory).unwrap();
+        let active = directory.join("active.map");
+        let trial = directory.join("trial.map");
+        std::fs::write(&active, b"active").unwrap();
+        std::fs::write(&trial, b"trial").unwrap();
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            navigation: crate::config::NavigationConfig {
+                enabled: true,
+                map: active.display().to_string(),
+            },
+            mapping: MappingConfig {
+                directory: directory.display().to_string(),
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+
+        let request = || {
+            Json(NavSelectMapRequest {
+                name: "trial.map".to_owned(),
+            })
+        };
+        let response = nav_delete_map(State(state.clone()), HeaderMap::new(), request()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        for (name, expected) in [
+            ("active.map", StatusCode::CONFLICT),
+            ("../trial.map", StatusCode::BAD_REQUEST),
+            ("missing.map", StatusCode::BAD_REQUEST),
+        ] {
+            let response = nav_delete_map(
+                State(state.clone()),
+                session(),
+                Json(NavSelectMapRequest {
+                    name: name.to_owned(),
+                }),
+            )
+            .await;
+            assert_eq!(response.status(), expected, "{name}");
+        }
+        assert!(active.exists() && trial.exists());
+
+        state
+            .engage_navigation(Instant::now(), xbot_nav_core::Point::new(0.5, 0.0))
+            .await
+            .expect("engage navigation");
+        let response = nav_delete_map(State(state.clone()), session(), request()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+        assert!(trial.exists());
+        state.disengage_navigation(Instant::now()).await;
+
+        let response = nav_delete_map(State(state.clone()), session(), request()).await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        assert!(!trial.exists());
+        assert!(active.exists());
+        let response = nav_maps(State(state.clone()), session()).await;
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        let names: Vec<&str> = json["maps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|map| map["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names, vec!["active.map"]);
         let _ = std::fs::remove_dir_all(directory);
     }
 
@@ -2372,6 +2469,26 @@ async fn nav_select_map(
         }
         Err(NavSelectError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
         Err(NavSelectError::Unavailable(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
+    }
+}
+
+async fn nav_delete_map(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<NavSelectMapRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state.delete_navigation_map(&request.name).await {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error @ (NavDeleteError::Engaged | NavDeleteError::Active)) => {
+            api_error(StatusCode::CONFLICT, &error.to_string())
+        }
+        Err(NavDeleteError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
+        Err(NavDeleteError::Unavailable(message)) => {
             api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
         }
     }

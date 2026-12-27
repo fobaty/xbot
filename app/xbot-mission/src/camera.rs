@@ -137,6 +137,10 @@ pub struct Camera {
 }
 
 struct Inner {
+    /// Runtime that owns capture/advisory work, captured when the camera is
+    /// built so events raised on the isolated link runtime never spawn heavy
+    /// capture tasks there.
+    event_runtime: Option<tokio::runtime::Handle>,
     config: CameraConfig,
     enabled: bool,
     status: StdRwLock<Status>,
@@ -218,6 +222,7 @@ impl Camera {
         };
         Arc::new(Self {
             inner: Arc::new(Inner {
+                event_runtime: tokio::runtime::Handle::try_current().ok(),
                 config: config.clone(),
                 enabled,
                 status: StdRwLock::new(Status {
@@ -566,7 +571,12 @@ impl Camera {
             }
             *last = Some(now);
         }
-        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        let Some(handle) = self
+            .inner
+            .event_runtime
+            .clone()
+            .or_else(|| tokio::runtime::Handle::try_current().ok())
+        else {
             return;
         };
         let camera = self.clone();
@@ -1022,7 +1032,11 @@ fn submit_advisory(inner: &Arc<Inner>, bytes: Arc<Vec<u8>>) {
     if inner.advisory_busy.swap(true, Ordering::SeqCst) {
         return;
     }
-    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+    let Some(handle) = inner
+        .event_runtime
+        .clone()
+        .or_else(|| tokio::runtime::Handle::try_current().ok())
+    else {
         inner.advisory_busy.store(false, Ordering::SeqCst);
         return;
     };

@@ -140,10 +140,12 @@ The map file is versioned and checksummed: magic, format version, the six
 configuration values, resolution, origin, width, height, the cells and an
 FNV-1a trailer. Version 2 appends an optional odometry anchor flag and pose, the
 service odometry pose that was the map origin when a wheel mapping session
-started; version 1 files still decode with no anchor. `encode` and `decode` are
-the only file I/O in the crate and the caller owns the file. A truncated,
-foreign, unknown-version, wrong-length, non-finite anchor or corrupted map is an
-error, never a plausible-looking map.
+started; version 3 adds the service session tag alongside the anchor pose.
+Version 1 and version 2 files still decode, with no anchor or with an untagged
+anchor respectively. `encode` and `decode` are the only file I/O in the crate
+and the caller owns the file. A truncated, foreign, unknown-version,
+wrong-length, non-finite anchor or corrupted map is an error, never a
+plausible-looking map.
 
 Localisation uses the saved map as the reference. `MapLocalizer::new` rasterises
 the occupied cells on the map's own grid once, at startup, and `localize` aligns
@@ -151,23 +153,44 @@ each live revolution to that field from the odometry prior with the same matcher
 as §3. A map with no occupied cells is refused instead of being matched against
 an empty field. `Navigator::observe_odometry` converts raw service odometry to
 the map frame through the anchor: `anchor.relative_to(odometry)` is
-`anchor⁻¹ ∘ odometry`, the motion since the mapping session origin. A version 2
-map saved by wheel mapping carries the session-start pose, which is exact only
-inside that odometry session; the mission service resets odometry to zero on
-restart, so a stored anchor from an earlier service run, a legacy v1 map or a
-map built in a bench mode can start far from the true pose.
+`anchor⁻¹ ∘ odometry`, the motion since the mapping session origin. A wheel
+mapping session tags the saved anchor with the service session that produced
+it. The mission service resets odometry to zero on restart, so `Navigator`
+trusts a stored anchor only when its session tag matches the live service
+session; a tag from an earlier run, an untagged v2 anchor, a legacy v1 map or a
+map built in a bench mode starts without an anchor and recovers through
+confirmed global relocalization instead of steering from a stale prior.
 
-When the local match is missing or untrusted, `MapLocalizer::relocalize` searches
-the whole map and every heading for a replacement, rate-limited by
-`relocalize_period_ms` (1000 ms by default). The deterministic coarse sweep
-scores a 48-point subsample on a 0.5 m by 15° grid against the map distance
-field, refines the eight best candidates with the full scan, and accepts only a
-converged match inside the supervisor's RMS and inlier gates. A trusted local
-match on an anchorless map or an accepted global match records the effective
-anchor `B = O ∘ M⁻¹` (odometry pose `O`, matched map pose `M`), so later ticks
-start in the corrected frame; its source is reported as `none`, `stored`,
-`learned` or `relocalized`. A foreign scan still yields no pose instead of a
-confident wrong one.
+When the local match is missing or untrusted and the map has no anchor yet,
+`MapLocalizer::relocalize` searches the whole map and every heading for a
+replacement, rate-limited by `relocalize_period_ms` (1000 ms by default). The
+sweep runs as one off-thread job on Tokio's blocking pool; at most one sweep is
+in flight, its result is applied only to the navigator/map and scan stamp that
+started it, and a stale result from a replaced map or a superseded anchor is
+discarded. `Navigator::observe_odometry` stays a cheap local match, so the async
+runtime workers never spend their time in the global sweep. The deterministic
+coarse sweep scores a 48-point subsample on a 0.5 m by 15° grid against the map
+distance field, refines the eight best candidates with the full scan, and
+accepts only a
+converged match inside the strict relocalization RMS gate (`accept_rms_m`,
+default 0.05 m) and the supervisor's inlier gate. The robot's
+`[navigation] match_rms_m = 0.15` relaxes only local tracking, where the odometry
+prior limits the search basin. It is deliberately not passed to the global
+sweep: on a recorded 5 cm map whose local matches measured about 0.10 m p50 and
+0.13 m p90, setting the sweep gate to 0.15 m accepted 13 of 15 sampled wrong
+global poses and accepted small foreign-room scans at 0.05–0.09 m, while local
+tracking at those residuals still drove the follower. A trusted local
+match on an anchorless map records the effective anchor `B = O ∘ M⁻¹`
+(odometry pose `O`, matched map pose `M`), so later ticks start in the
+corrected frame; its source is reported as `none`, `stored`, `learned` or
+`relocalized`. Once an anchor exists, global relocalization never replaces it,
+and no sweep is started at all: the sweep result would only be discarded and
+the robot holds instead of turning a transient local miss into persistent weak
+poses. A map without an anchor may learn one from global relocalization only
+after `relocalize_confirmations` (default 3) consecutive sweeps agree on the
+implied anchor within `relocalize_confirm_distance_m` (0.20 m) and
+`relocalize_confirm_turn_rad` (10°); a failed or inconsistent sweep resets the
+streak. A foreign scan still yields no pose instead of a confident wrong one.
 
 A map cell stands for its centre, so the reference cloud is quantised to half a
 cell and the localisation accuracy is bounded by the map resolution. On the
@@ -240,10 +263,14 @@ match and a missing path are each a named hold; a follower error lands in the
 same gate. A missing match is not re-localised here: the supervisor only
 consumes what the pipeline produced.
 
-The staleness default is the same 300 ms as `[lidar] scan_stale_ms`, and the
-supervisor does not replace the Pico's arbitration. The Pico still ignores
-mission setpoints while the RC stick moves and still expires mission
-authority, so a link loss stops the robot even if this gate keeps proposing.
+The staleness default is the same 300 ms as `[lidar] scan_stale_ms`. The
+supervisor's local match RMS gate comes from `robot.toml [navigation]
+match_rms_m` (0.15 m on the robot, against the 0.05 m algorithm default for the
+synthetic room); global relocalization keeps its own strict 0.05 m gate as
+described in §4. The supervisor does not replace the Pico's arbitration. The
+Pico still ignores mission setpoints while the RC stick moves and still expires
+mission authority, so a link loss stops the robot even if this gate keeps
+proposing.
 
 ## 8. Navigation loop
 
@@ -278,16 +305,21 @@ from a missing scan.
 `xbot-mission` pumps the loop when `mission.toml [navigation] enabled = true`.
 It loads the configured `map` at startup, reads the newest revolution and the
 calibrated odometry pose at the 20 ms control period, and turns the follower's
-wheel speeds into the firmware's two axes. Speeds and clearance come from
-`robot.toml [navigation]`; the wheelbase comes from `[geometry]`. A build
-without a measured wheelbase logs why and leaves the manual path untouched.
+wheel speeds into the firmware's two axes. Speeds, clearance and the local
+match RMS gate come from `robot.toml [navigation]`; the wheelbase comes from
+`[geometry]`. A build without a measured wheelbase logs why and leaves the
+manual path untouched.
 A missing or corrupt startup map is shown as a map error but does not stop the
 task or the manual path: the page can select a saved map at runtime.
 
-Each tick the task projects the newest revolution with `project_scan` and
-`gyro_yaw_rate_rad_s` using the same `mount_yaw_deg`, `mirror`, captured BNO055
-attitude and `mount_z_m` as the wheel mapper, then feeds the resulting floor-plane
-points to `Navigator::observe_odometry` with the calibrated odometry pose. When
+Each tick the task projects the newest revolution through the same
+`MissionState::project_wheel_scan` path as live wheel mapping and replay: it
+uses `project_scan` with the gyro rate interpolated at the revolution midpoint
+(fresh DETAIL rate as fallback before the first odometry sample), the same
+`mount_yaw_deg`, `mirror`, captured BNO055 attitude and `mount_z_m` as the wheel
+mapper, and the odometry prior interpolated at the scan stamp rather than the
+current tick pose. The resulting floor-plane points go to
+`Navigator::observe_odometry`. When
 the supervisor asks to drive, the task
 calls `MissionState::tick_navigation`; if the mission gate refuses because the
 page is unarmed, ARM expired before the first tick, STOP is latched or the
@@ -339,9 +371,16 @@ The same card lists saved maps and switches them without a service restart.
 `GET /api/nav/maps` returns the `.map` files directly in `[mapping] directory`
 (newest first); `POST /api/nav/map` accepts a bare `.map` file name, rejects
 directory traversal, refuses while navigation owns the wheels, and reloads
-the navigator and preview from the new file. The selection is persisted in
-`[ui] settings_file` (`/var/lib/xbot/ui-settings.json`) and overrides
-`[navigation] map` on the next service start while that file still exists.
+the navigator and preview from the new file. `DELETE /api/nav/map` takes the
+same JSON `{name}` body and deletes one idle trial map, returning 204; it
+rejects unauthenticated requests, traversal, missing or non-regular files and
+the currently active map (409), and refuses while navigation is engaged so an
+in-flight task or the persisted restart choice cannot point at a deleted file.
+The page adds a Delete button with a confirmation prompt, disables it for the
+active map and while engaged/busy, and refreshes the list after deletion. The
+selection is persisted in `[ui] settings_file` (`/var/lib/xbot/ui-settings.json`)
+and overrides `[navigation] map` on the next service start while that file still
+exists.
 
 Mapping is a separate pass from navigation: the robot only ever loads a saved
 map and the navigation reference never moves under a plan. For the calibrated
@@ -369,8 +408,8 @@ directory and resolution remain deployment facts. A running session refuses
 mode or grid changes until it is stopped and saved.
 
 In `mode = "wheel"` the service takes the calibrated odometry pose at session
-start as the origin, stores that pose as the v2 odometry anchor on the saved
-map, and places each revolution at the relative wheel+gyro pose interpolated
+start as the origin, stores that pose as the session-tagged v3 odometry anchor
+on the saved map, and places each revolution at the relative wheel+gyro pose interpolated
 to the scan timestamp. Wheel odometry is trusted as the pose source; the
 handheld scan-to-keyframe matcher is not run in this mode, because its
 per-scan corrections added jitter and warped walls on recorded runs. Start
@@ -412,11 +451,19 @@ floor, `mount_yaw_deg = -90°`; the beam is roughly `0.035 m` above the BNO055
 
 Implemented per-scan tilt compensation:
 
-- `MissionState` buffers BNO055 pitch/roll samples from telemetry for 0.5 s.
-  When a LiDAR revolution closes, it averages the fresh samples in that window
-  into one chassis attitude. A newest sample older than 250 ms, a fresh DETAIL
-  frame with `imu_age_ms > 250 ms`, or a non-finite value yields no attitude and
-  the old level-plane projection is used instead.
+- `MissionState` retains 0.5 s of BNO055 pitch/roll telemetry samples so the
+  current revolution always has a preceding sample, then averages over the
+  revolution window only: the measured interval between revolution stamps
+  clamped to 20–200 ms, with a 100 ms nominal fallback. Each sample is held to
+  the next sample and weighted by the time it covers in the window. A fixed
+  0.5 s average damped and lagged the ~1.15 Hz standstill sway (0.7–3.6° mean
+  error, 5–10° peak on recorded 50 Hz runs, versus about 0.3–0.9° mean at a
+  ~100 ms window). A newest sample older than 250 ms, a fresh DETAIL frame with
+  `imu_age_ms > 250 ms`, or a non-finite value yields no attitude and the old
+  level-plane projection is used instead. The BNO055 runs in `IMUPLUS`
+  (accelerometer and gyro); `heading_deg` is fused yaw used for yaw deskew,
+  while magnetometer heading is not used because motor current corrupts it
+  (`docs/hardware.md`).
 - The captured attitude is attached to the live scan and to the `scan` record
   (`attitude { pitch_rad, roll_rad }`); `meta.scan.mount_z_m` records the mount
   height. Older recordings without either field read as no tilt and zero height,
@@ -437,6 +484,12 @@ Limitations:
   timestamps, so within-revolution tilt motion is not deskewed and the average
   is not a bin-by-bin compensation. The pivot is approximated at the wheel
   contact point under the axle centre.
+- Evaluation on the recorded run: high-tilt scans (`|pitch|` 4–8°) aligned
+  better to the tilt-built map with compensation than without (median endpoint
+  residual 0.023 m vs 0.031 m; 81% of scans improved), but at the common 2–3°
+  tilt the paired difference was sub-centimetre because 5 cm cells and ~0.10 m
+  map drift dominated. Tilt projection improves scan-plane consistency; it does
+  not turn the saved map into a 3D map.
 - The saved format and planner are still a 2D floor grid. Height-aware or 3D
   occupancy storage, memory-budget evidence for the Zero 2 W, and planner rules
   for overhead or low-obstacle cells are not implemented. A height-aware map
@@ -643,7 +696,10 @@ a deliberate later change, not a tuning knob.
 - The supervisor is tested one refusal at a time: no scan, a stale stamp, a
   stamp from the future, no match, a weak match (RMS, inliers or convergence),
   no path and arrival each return zero wheel speeds with their own state, and a
-  fresh scan, a good match and a path pass the follower's speeds through.
+  fresh scan, a good match and a path pass the follower's speeds through. A
+  relaxed local `match_rms_m` does not relax global relocalization: the
+  navigation loop test keeps a foreign scan refused with no learned anchor even
+  when local tracking uses the real-map 0.15 m gate.
 - The navigation loop is tested end to end on the synthetic room: a map built
   from three revolutions, a goal across the room, and a pose prior that is
   deliberately wrong by 4 cm / 3 cm / 3° on every tick. The matcher corrects the
@@ -651,12 +707,15 @@ a deliberate later change, not a tuning knob.
   without entering an occupied cell. No scan, a stale scan, a refused match, a
   goal outside the map and a cleared goal each hold with zero wheel speeds, and
   a refused goal is retried once per `replan_period_ms`, not once per tick.
-- The odometry-anchor path is covered separately: v2 anchors round-trip while
-  legacy v1 maps decode without one, a stored anchor converts a service
-  odometry pose into map metres, a far-away prior on an asymmetric synthetic
-  room recovers through global relocalization and learns the effective anchor,
-  a trusted local match learns an anchor from an anchorless map, and a scan
-  from a foreign room is refused instead of producing a confident wrong pose.
+- The odometry-anchor path is covered separately: v3 session-tagged anchors
+  round-trip, v2 anchors decode without a tag while legacy v1 maps decode
+  without one, an earlier-session anchor is not trusted, a stored anchor
+  converts a service odometry pose into map metres, a far-away prior on an
+  asymmetric synthetic room recovers after three agreeing global sweeps and
+  learns the effective anchor, a conflicting global sweep does not replace a
+  stored anchor, a
+  trusted local match learns an anchor from an anchorless map, and a scan from
+  a foreign room is refused instead of producing a confident wrong pose.
   The native navigation map view keeps one pixel per 5 cm cell past the old
   preview cap, and the mission task reports a refused setpoint as a hold with
   zero wheels.
@@ -672,7 +731,17 @@ a deliberate later change, not a tuning knob.
   `calibrated: false` and stays at the origin. Wheel positions are still
   recorded as `odom` lines for a replay on a calibrated build. The live mapper
   uses the calibrated odometry pose as its matching prior in default wheel mode
-  and the same hand-carried loop in handheld mode.
+  and the same hand-carried loop in handheld mode. The navigation task and live
+  wheel mapper share `MissionState::project_wheel_scan`; a regression test pins
+  its midpoint gyro rate and scan-stamp prior so both stay aligned with replay.
+  Saved-map deletion is covered at the file helper and HTTP layers: traversal,
+  non-map files, missing maps, the active map and engaged navigation are
+  refused, and an idle trial map is removed and disappears from the list.
+- Tilt capture and projection are covered by tests for timestamp-weighted hold
+  averaging over the actual revolution window, stale/absent IMU fallback, and
+  the saved `attitude` field; the sign and floor-rejection cases are covered by
+  `project_scan` tests. Real bench validation and height-aware 3D mapping remain
+  open.
 - `[recording] enabled = true` writes one file per service start: `meta` first,
   then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
   once per second and `event` on every operator-visible transition. A full queue

@@ -12,6 +12,7 @@
 //! deliberate trade against memory rather than a free parameter.
 
 use core::f64::consts::{PI, TAU};
+use std::sync::Arc;
 
 use crate::field::DistanceField;
 use crate::geometry::{Point, Pose};
@@ -101,7 +102,7 @@ impl std::error::Error for LocalizeError {}
 /// A stored map prepared for scan matching.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MapLocalizer {
-    field: DistanceField,
+    field: Arc<DistanceField>,
 }
 
 impl MapLocalizer {
@@ -112,7 +113,7 @@ impl MapLocalizer {
             return Err(LocalizeError::EmptyMap);
         }
         Ok(Self {
-            field: DistanceField::from_points(&points, map.spec()),
+            field: Arc::new(DistanceField::from_points(&points, map.spec())),
         })
     }
 

@@ -16,7 +16,7 @@ use serde::Serialize;
 use tokio::sync::{Mutex, Notify, RwLock};
 use xbot_core::state::State;
 use xbot_lidar::{ParserStats, Scan, ScanStats};
-use xbot_nav_core::{Attitude, Point, Pose};
+use xbot_nav_core::{project_scan, scan_period_s, Attitude, Point, Pose};
 use xbot_record::{Record, ScanAttitude};
 
 use crate::mapper::{
@@ -24,7 +24,7 @@ use crate::mapper::{
     MappingUpdateError, SavedMap,
 };
 use crate::mapview::{LiveMapView, MapView};
-use crate::nav::{NavCommand, NavControl, NavSelectError};
+use crate::nav::{delete_map_file, NavCommand, NavControl, NavDeleteError, NavSelectError};
 
 use crate::audio::Audio;
 use crate::camera::Camera;
@@ -33,7 +33,7 @@ use crate::config::{
     MotionRecordingConfig, NavigationConfig, RecordingConfig, SwdConfig,
 };
 use crate::control::{apply_deadband, clamp_axis, forward_speed_mps, DriveSmoother};
-use crate::diagnostics::{Diagnostics, DiagnosticsInfo};
+use crate::diagnostics::{Diagnostics, DiagnosticsInfo, RuntimeCounters};
 use crate::gauge;
 use crate::motion_record::{LidarRef, MotionLog, MotionRunInfo, MotionStartError};
 use crate::odometry::{OdomStatus, OdometryInfo};
@@ -72,6 +72,11 @@ const BENCH_REFRESH_TIMEOUT: Duration = Duration::from_millis(BENCH_HOLD_MS);
 /// A sleep request that is not confirmed within this window is treated as
 /// failed, so a Pico reboot cannot leave the page waiting forever.
 const SLEEP_CONFIRM_GRACE: Duration = Duration::from_secs(2);
+/// A host-side gap at or above this counts as a runtime stall in the Live
+/// diagnostics counters and classifies a telemetry-stale arm release as a host
+/// stall rather than a link/Pico loss. It is well above normal jitter at the
+/// 20 ms control period and below the 500 ms telemetry timeout.
+const HOST_STALL_MIN_MS: u64 = 250;
 /// Per-frame faults (CRC retries, short IMU or mainboard gaps) only bump the
 /// Pico counters and are too frequent to log one line per frame. The archive
 /// keeps the running total in telemetry, so the event log only speaks when the
@@ -85,9 +90,17 @@ const FAULT_RATE_JUMP_FACTOR: u32 = 3;
 /// Unified journal row period. One sample per second matches the DETAIL log
 /// rate and keeps a long archive small enough for per-mode analysis.
 const JOURNAL_INTERVAL: Duration = Duration::from_secs(1);
-/// Telemetry attitude samples kept for revolution-window averaging. One scan
-/// takes 0.02-0.2 s, so half a second always spans the whole window at 50 Hz.
+/// Telemetry attitude samples kept so the average for a revolution can find
+/// the sample that precedes its start and interpolate across the window.
 const ATTITUDE_HISTORY: Duration = Duration::from_millis(500);
+/// Nominal revolution window when no scan period is available. The chassis
+/// sway is about 1.15 Hz, so averaging half a second lagged and damped the
+/// tilt; averaging the actual revolution follows the scan plane that produced
+/// the points.
+const ATTITUDE_NOMINAL_WINDOW: Duration = Duration::from_millis(100);
+/// Window bounds for one revolution, matching the scan-period clamp.
+const ATTITUDE_MIN_WINDOW: Duration = Duration::from_millis(20);
+const ATTITUDE_MAX_WINDOW: Duration = Duration::from_millis(200);
 /// Newest attitude sample older than this is stale: tilt compensation falls
 /// back to level instead of projecting with an old chassis angle.
 const ATTITUDE_MAX_AGE: Duration = Duration::from_millis(250);
@@ -291,6 +304,8 @@ pub struct NavigationReport {
     pub match_error: Option<String>,
     pub relocalized: bool,
     pub relocalize_attempts: u64,
+    pub relocalize_last_ms: Option<u64>,
+    pub relocalize_max_ms: u64,
     pub anchor: Option<Pose>,
     pub anchor_source: String,
     pub state: String,
@@ -599,6 +614,58 @@ struct AttitudeSample {
     roll_rad: f64,
 }
 
+/// Host-side arrival gaps measured as the mission sees them. Observe-only:
+/// nothing here changes control or safety timeouts.
+#[derive(Clone, Debug, Default)]
+struct HostTiming {
+    last_telemetry_at: Option<Instant>,
+    telemetry_gap_last_ms: u64,
+    telemetry_gap_max_ms: u64,
+    last_next_frame_at: Option<Instant>,
+    tick_gap_last_ms: u64,
+    tick_gap_max_ms: u64,
+    host_stalls: u64,
+    last_host_stall_ms: u64,
+    last_host_stall_at: Option<Instant>,
+}
+
+impl HostTiming {
+    fn record_telemetry(&mut self, now: Instant) {
+        if let Some(previous) = self.last_telemetry_at {
+            let gap_ms = now.saturating_duration_since(previous).as_millis() as u64;
+            self.telemetry_gap_last_ms = gap_ms;
+            self.telemetry_gap_max_ms = self.telemetry_gap_max_ms.max(gap_ms);
+            self.note_stall(now, gap_ms);
+        }
+        self.last_telemetry_at = Some(now);
+    }
+
+    fn record_next_frame(&mut self, now: Instant) {
+        if let Some(previous) = self.last_next_frame_at {
+            let gap_ms = now.saturating_duration_since(previous).as_millis() as u64;
+            self.tick_gap_last_ms = gap_ms;
+            self.tick_gap_max_ms = self.tick_gap_max_ms.max(gap_ms);
+            self.note_stall(now, gap_ms);
+        }
+        self.last_next_frame_at = Some(now);
+    }
+
+    fn note_stall(&mut self, now: Instant, gap_ms: u64) {
+        if gap_ms >= HOST_STALL_MIN_MS {
+            self.host_stalls = self.host_stalls.saturating_add(1);
+            self.last_host_stall_ms = gap_ms;
+            self.last_host_stall_at = Some(now);
+        }
+    }
+
+    fn recent_host_stall(&self, now: Instant) -> bool {
+        self.last_host_stall_at.is_some_and(|at| {
+            self.last_host_stall_ms >= HOST_STALL_MIN_MS
+                && now.saturating_duration_since(at) <= Duration::from_millis(200)
+        })
+    }
+}
+
 #[derive(Clone)]
 struct Inner {
     started: Instant,
@@ -631,6 +698,7 @@ struct Inner {
     last_detail_fault: Option<&'static str>,
     link: LinkStatus,
     control: ControlState,
+    timing: HostTiming,
     /// Mission-layer ramp for manual setpoints. The mapping session selects
     /// its capped profile; ordinary stick driving uses full-range limits.
     /// Reset by any stop, disarm, stale command or navigation takeover.
@@ -724,6 +792,7 @@ impl Inner {
                 reconnects: 0,
             },
             control: ControlState::new(),
+            timing: HostTiming::default(),
             drive_smoother: DriveSmoother::default(),
             nav: NavState::default(),
             navigation: NavigationReport::default(),
@@ -933,11 +1002,64 @@ impl Inner {
         None
     }
 
+    fn release_cause(&self, now: Instant, reason: &str) -> &'static str {
+        if reason.starts_with("telemetry stale") {
+            if self.timing.recent_host_stall(now) {
+                "host_stall"
+            } else {
+                "link_pico"
+            }
+        } else if reason.starts_with("web control lease expired") {
+            if self.timing.recent_host_stall(now) {
+                "host_stall"
+            } else {
+                "web"
+            }
+        } else if reason.starts_with("mission link lost") {
+            "link"
+        } else if reason.starts_with("Pico released") || reason.starts_with("Pico entered sleep") {
+            "pico"
+        } else if reason.starts_with("DISARM") || reason.starts_with("STOP") {
+            "operator"
+        } else if reason.starts_with("ARM refused") {
+            "arm_gate"
+        } else {
+            "other"
+        }
+    }
+
+    /// Reports the telemetry gap and control tick gap visible at `now`. The
+    /// telemetry figure is the age of the last frame, so a release triggered
+    /// by the stale timeout before the next telemetry frame decodes still
+    /// records the full observed gap rather than the previous normal interval.
+    fn release_gaps(&self, now: Instant) -> (u64, u64) {
+        let telemetry_gap_ms = self
+            .telemetry_at
+            .map(|at| now.saturating_duration_since(at).as_millis() as u64)
+            .unwrap_or_default()
+            .max(self.timing.telemetry_gap_last_ms);
+        (telemetry_gap_ms, self.timing.tick_gap_last_ms)
+    }
+
+    fn note_arm_release(&mut self, now: Instant, reason: &str, cause: &'static str) {
+        let (telemetry_gap_ms, tick_gap_ms) = self.release_gaps(now);
+        let uptime_ms = self.uptime_ms(now);
+        self.diagnostics.observe_arm_release(
+            uptime_ms,
+            reason,
+            cause,
+            telemetry_gap_ms,
+            tick_gap_ms,
+        );
+    }
+
     fn release_arm(&mut self, now: Instant, reason: &str) {
         if self.control.arm_requested
             || self.control.lease_until.is_some()
             || self.control.link_degraded
         {
+            let cause = self.release_cause(now, reason);
+            let (telemetry_gap_ms, tick_gap_ms) = self.release_gaps(now);
             self.control.arm_requested = false;
             self.control.arm_requested_at = None;
             self.control.lease_until = None;
@@ -945,7 +1067,25 @@ impl Inner {
             self.control.zero();
             self.drive_smoother.reset();
             self.clear_navigation();
-            self.record_event(now, "warn", reason);
+            let text = format!(
+                "{reason} [cause: {cause}; telemetry gap {telemetry_gap_ms} ms; control tick gap {tick_gap_ms} ms]"
+            );
+            self.record_event(now, "warn", text);
+            self.note_arm_release(now, reason, cause);
+        }
+    }
+
+    fn runtime_counters(&self) -> RuntimeCounters {
+        RuntimeCounters {
+            telemetry_gap_max_ms: self.timing.telemetry_gap_max_ms,
+            telemetry_gap_last_ms: self.timing.telemetry_gap_last_ms,
+            control_tick_gap_max_ms: self.timing.tick_gap_max_ms,
+            control_tick_gap_last_ms: self.timing.tick_gap_last_ms,
+            host_stalls: self.timing.host_stalls,
+            last_host_stall_ms: self.timing.last_host_stall_ms,
+            relocalize_attempts: self.navigation.relocalize_attempts,
+            relocalize_last_ms: self.navigation.relocalize_last_ms,
+            relocalize_max_ms: self.navigation.relocalize_max_ms,
         }
     }
 
@@ -1350,6 +1490,9 @@ impl Inner {
     }
 
     fn disarm(&mut self, now: Instant) {
+        let was_active = self.control.arm_requested
+            || self.control.lease_until.is_some()
+            || self.control.link_degraded;
         self.control.clear_bench_motor();
         self.control.arm_requested = false;
         self.control.arm_requested_at = None;
@@ -1362,9 +1505,15 @@ impl Inner {
         self.clear_navigation();
         self.stop_latched = false;
         self.record_event(now, "warn", "DISARM by web operator");
+        if was_active {
+            self.note_arm_release(now, "DISARM by web operator", "operator");
+        }
     }
 
     fn stop(&mut self, now: Instant) {
+        let was_active = self.control.arm_requested
+            || self.control.lease_until.is_some()
+            || self.control.link_degraded;
         self.control.clear_bench_motor();
         self.control.arm_requested = false;
         self.control.arm_requested_at = None;
@@ -1381,6 +1530,13 @@ impl Inner {
             "error",
             "STOP: mission setpoints zeroed and web ARM latched off",
         );
+        if was_active {
+            self.note_arm_release(
+                now,
+                "STOP: mission setpoints zeroed and web ARM latched off",
+                "operator",
+            );
+        }
     }
 
     fn clear_navigation(&mut self) {
@@ -1534,6 +1690,7 @@ impl Inner {
     /// arm here; a browser tick gap after the first tick keeps the arm
     /// heartbeat alive in degraded mode at reduced speed instead.
     fn next_frame(&mut self, now: Instant) -> (f32, f32, bool, bool) {
+        self.timing.record_next_frame(now);
         // Confirmation, not assumption: the stop is retried until the Pico
         // reports `IDLE` without mission authority, but only after at least one
         // flagged frame actually went out. Clearing on stale `IDLE` telemetry
@@ -1625,6 +1782,7 @@ impl Inner {
     }
 
     fn update_telemetry(&mut self, now: Instant, telemetry: Telemetry) {
+        self.timing.record_telemetry(now);
         let previous_state = self.telemetry.map(|old| old.state);
         let previous_authority = self.telemetry.map_or(0, |old| old.authority);
         let previous_rejection = self.telemetry.map(|old| old.rejection);
@@ -1695,14 +1853,12 @@ impl Inner {
                 self.control.zero();
                 self.drive_smoother.reset();
                 self.clear_navigation();
-                self.record_event(
-                    now,
-                    "warn",
-                    format!(
-                        "Pico released mission authority while armed: state {}",
-                        crate::protocol::state_name(telemetry.state)
-                    ),
+                let reason = format!(
+                    "Pico released mission authority while armed: state {}",
+                    crate::protocol::state_name(telemetry.state)
                 );
+                self.record_event(now, "warn", reason.clone());
+                self.note_arm_release(now, &reason, "pico");
             }
         }
         self.mission_was_armed = now_armed;
@@ -1758,10 +1914,16 @@ impl Inner {
         }
     }
 
-    /// Revolution-averaged chassis attitude for a scan closing at `now`.
+    /// Chassis attitude averaged over the revolution ending at `now`.
+    ///
+    /// `period_s` is the revolution duration between scan stamps; without a
+    /// usable value the nominal 100 ms window is used. Samples are held
+    /// between their timestamps and weighted by the part of the revolution
+    /// they cover, so a sparse boundary sample cannot pull the average and
+    /// the result tracks the sway seen while the scan plane was swept.
     /// Returns `None` when no fresh BNO055 sample covers the scan, so consumers
     /// fall back to the level 2D plane instead of projecting with stale tilt.
-    fn capture_attitude(&self, now: Instant) -> Option<Attitude> {
+    fn capture_attitude(&self, now: Instant, period_s: f64) -> Option<Attitude> {
         let newest = self.attitude_samples.back()?;
         if now.saturating_duration_since(newest.at) > ATTITUDE_MAX_AGE {
             return None;
@@ -1775,23 +1937,47 @@ impl Inner {
                 return None;
             }
         }
+        let window = if period_s.is_finite() && period_s > 0.0 {
+            Duration::from_secs_f64(period_s).clamp(ATTITUDE_MIN_WINDOW, ATTITUDE_MAX_WINDOW)
+        } else {
+            ATTITUDE_NOMINAL_WINDOW
+        };
+        let from = now.checked_sub(window).unwrap_or(now);
         let mut pitch = 0.0;
         let mut roll = 0.0;
-        let mut count = 0usize;
-        for sample in &self.attitude_samples {
-            if sample.at > now || now.saturating_duration_since(sample.at) > ATTITUDE_HISTORY {
+        let mut covered = 0.0;
+        for (index, sample) in self.attitude_samples.iter().enumerate() {
+            if sample.at > now {
                 continue;
             }
-            pitch += sample.pitch_rad;
-            roll += sample.roll_rad;
-            count += 1;
+            let hold_end = self
+                .attitude_samples
+                .get(index + 1)
+                .map_or(now, |next| next.at.min(now));
+            if hold_end <= from || hold_end <= sample.at {
+                continue;
+            }
+            let start = sample.at.max(from);
+            let seconds = hold_end.saturating_duration_since(start).as_secs_f64();
+            if seconds <= 0.0 {
+                continue;
+            }
+            pitch += sample.pitch_rad * seconds;
+            roll += sample.roll_rad * seconds;
+            covered += seconds;
         }
-        if count == 0 {
-            return None;
-        }
-        let attitude = Attitude {
-            pitch_rad: pitch / count as f64,
-            roll_rad: roll / count as f64,
+        let attitude = if covered > 0.0 {
+            Attitude {
+                pitch_rad: pitch / covered,
+                roll_rad: roll / covered,
+            }
+        } else {
+            // A single sample stamped exactly at `now` has no hold interval;
+            // use the newest fresh sample instead of dropping a valid tilt.
+            Attitude {
+                pitch_rad: newest.pitch_rad,
+                roll_rad: newest.roll_rad,
+            }
         };
         attitude.is_finite().then_some(attitude)
     }
@@ -2262,6 +2448,8 @@ impl Inner {
                 match_error: self.navigation.match_error.clone(),
                 relocalized: self.navigation.relocalized,
                 relocalize_attempts: self.navigation.relocalize_attempts,
+                relocalize_last_ms: self.navigation.relocalize_last_ms,
+                relocalize_max_ms: self.navigation.relocalize_max_ms,
                 anchor_x_m: self.navigation.anchor.map(|pose| pose.x_m),
                 anchor_y_m: self.navigation.anchor.map(|pose| pose.y_m),
                 anchor_yaw_deg: self.navigation.anchor.map(|pose| pose.yaw_rad.to_degrees()),
@@ -2309,7 +2497,11 @@ impl Inner {
             recording: self.runs.info(),
             motion_recording: self.motion_log.info(),
             motion_auto_activate: false,
-            diagnostics: self.diagnostics.info(now, self.uptime_ms(now)),
+            diagnostics: self.diagnostics.info_with_runtime(
+                now,
+                self.uptime_ms(now),
+                self.runtime_counters(),
+            ),
             home,
             sleep: SleepInfo {
                 requested: self.sleep_requested_at.is_some(),
@@ -2409,6 +2601,9 @@ pub struct MissionState {
     /// Service start on the monotonic clock: telemetry, scans and recording all
     /// stamp against it.
     started: Instant,
+    /// Service start wall-clock time, used to tag saved map anchors with the
+    /// odometry session that produced them.
+    started_unix_ms: u64,
     pub sessions: Mutex<HashMap<String, Instant>>,
     pub logs: Recorder,
     /// Offline run recording; `send` is a no-op unless `[recording] enabled`.
@@ -2542,6 +2737,7 @@ impl MissionState {
         let gauge = gauge::Monitor::new(gauge);
         let rpi = Arc::new(crate::rpi::Monitor::new());
         let started = Instant::now();
+        let started_unix_ms = crate::record::unix_ms();
         let mut inner = Inner::new(
             device,
             lidar,
@@ -2558,6 +2754,7 @@ impl MissionState {
         Arc::new(Self {
             inner: RwLock::new(inner),
             started,
+            started_unix_ms,
             sessions: Mutex::new(HashMap::new()),
             nav_view: RwLock::new(None),
             mapping_view: RwLock::new(None),
@@ -2849,6 +3046,19 @@ impl MissionState {
         self.inner.write().await.navigation_map = path;
     }
 
+    /// Deletes a saved map from the list while navigation is idle. The active
+    /// map stays protected because the navigator still owns its decoded copy
+    /// and the restart preference must not point at a missing file.
+    pub async fn delete_navigation_map(&self, name: &str) -> Result<(), NavDeleteError> {
+        let inner = self.inner.read().await;
+        if inner.nav.authorized {
+            return Err(NavDeleteError::Engaged);
+        }
+        let path = delete_map_file(self.mapping_directory(), name, &inner.navigation_map)?;
+        log::info!("navigation map deleted: {}", path.display());
+        Ok(())
+    }
+
     /// Publishes the map the live bench mapper last built, for its card.
     pub async fn set_mapping_view(&self, view: LiveMapView) {
         *self.mapping_view.write().await = Some(view);
@@ -2980,9 +3190,10 @@ impl MissionState {
         Some((scan, inner.lidar.scan_attitude))
     }
 
-    /// Revolution-averaged chassis pitch/roll for a scan closing at `now`.
-    pub async fn capture_attitude(&self, now: Instant) -> Option<Attitude> {
-        self.inner.read().await.capture_attitude(now)
+    /// Chassis pitch/roll averaged over the revolution closing at `now`, with
+    /// the revolution duration between scan stamps.
+    pub async fn capture_attitude(&self, now: Instant, period_s: f64) -> Option<Attitude> {
+        self.inner.read().await.capture_attitude(now, period_s)
     }
 
     /// Odometry pose used as the matching prior. `None` until the geometry is
@@ -2990,6 +3201,43 @@ impl MissionState {
     pub async fn localization_prior(&self) -> Option<Pose> {
         let inner = self.inner.read().await;
         inner.odometry.calibrated().then(|| inner.odometry.pose())
+    }
+
+    /// Projects one wheel-mapped revolution exactly as `xbot-map` replay does
+    /// and returns the odometry prior at the scan stamp.
+    ///
+    /// Both live mapping and navigation use this path: yaw deskew takes the
+    /// gyro rate at the revolution midpoint, with the fresh DETAIL rate as a
+    /// fallback before the first odometry sample exists, and the pose prior is
+    /// interpolated at the scan stamp instead of the current tick pose.
+    pub async fn project_wheel_scan(
+        &self,
+        scan: &Scan,
+        attitude: Option<Attitude>,
+        previous_stamp_ms: Option<u64>,
+    ) -> (Vec<Point>, Option<Pose>) {
+        let period_s = scan_period_s(previous_stamp_ms, scan.stamp_ms);
+        let period_ms = (period_s * 1000.0).round() as u64;
+        let midpoint_ms = scan.stamp_ms.saturating_sub(period_ms / 2);
+        let yaw_rate = match self.gyro_yaw_rate_at(midpoint_ms).await {
+            Some(rate) => rate,
+            None => self
+                .gyro_yaw_rate_rad_s(Instant::now())
+                .await
+                .unwrap_or(0.0),
+        };
+        let points = project_scan(
+            &scan.ranges_mm,
+            yaw_rate,
+            period_s,
+            LIDAR_MOUNT_YAW_DEG,
+            LIDAR_MIRROR,
+            LIDAR_MOUNT_Z_M,
+            attitude,
+        )
+        .points;
+        let odometry = self.localization_prior_at(scan.stamp_ms).await;
+        (points, odometry)
     }
 
     /// Calibrated odometry pose placed at a scan timestamp. A scan that
@@ -3175,6 +3423,11 @@ impl MissionState {
     /// and any later recording.
     pub fn uptime_ms(&self, now: Instant) -> u64 {
         now.saturating_duration_since(self.started).as_millis() as u64
+    }
+
+    /// Identifier of this service run's odometry session.
+    pub fn odometry_session(&self) -> u64 {
+        self.started_unix_ms
     }
 
     /// Copies the finished revolution into the run file and any active mapping
@@ -3703,6 +3956,8 @@ pub struct NavigationInfo {
     pub match_error: Option<String>,
     pub relocalized: bool,
     pub relocalize_attempts: u64,
+    pub relocalize_last_ms: Option<u64>,
+    pub relocalize_max_ms: u64,
     pub anchor_x_m: Option<f64>,
     pub anchor_y_m: Option<f64>,
     pub anchor_yaw_deg: Option<f64>,
@@ -4791,6 +5046,80 @@ mod tests {
     }
 
     #[test]
+    fn a_host_stall_release_is_classified_and_counted() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        let (_, _, arm, disarm) = inner.next_frame(now);
+        assert!(arm && !disarm);
+
+        // The host stalls for 800 ms: no outgoing frame and no telemetry
+        // decode happens during the gap, so the next frame must release.
+        let stalled = now + Duration::from_millis(800);
+        let (_, _, arm, disarm) = inner.next_frame(stalled);
+        assert!(!arm && !disarm, "stale telemetry releases the arm");
+        assert!(!inner.control.arm_requested);
+
+        let snapshot = inner.snapshot(stalled, "test");
+        assert_eq!(snapshot.diagnostics.runtime.host_stalls, 1);
+        assert_eq!(snapshot.diagnostics.runtime.control_tick_gap_max_ms, 800);
+        assert_eq!(snapshot.diagnostics.runtime.control_tick_gap_last_ms, 800);
+        let release = snapshot.diagnostics.arm_release.expect("arm release");
+        assert_eq!(release.cause, "host_stall");
+        assert_eq!(release.telemetry_gap_ms, 800);
+        assert_eq!(release.control_tick_gap_ms, 800);
+        assert_eq!(release.reason, "telemetry stale: mission arm released");
+        let text = inner
+            .events
+            .iter()
+            .map(|event| event.text.as_str())
+            .collect::<Vec<_>>()
+            .join(" | ");
+        assert!(text.contains("cause: host_stall"), "{text}");
+        assert!(text.contains("control tick gap 800 ms"), "{text}");
+    }
+
+    #[test]
+    fn a_link_or_pico_loss_is_not_misclassified_as_a_host_stall() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        let mut last = (0.0, 0.0, true, false);
+        for step in 1..=30u64 {
+            last = inner.next_frame(now + Duration::from_millis(step * 20));
+        }
+        assert!(!last.2, "telemetry stale after 500 ms releases");
+        assert!(!inner.control.arm_requested);
+        let snapshot = inner.snapshot(now + Duration::from_millis(600), "test");
+        assert_eq!(snapshot.diagnostics.runtime.host_stalls, 0);
+        assert_eq!(snapshot.diagnostics.runtime.control_tick_gap_max_ms, 20);
+        let release = snapshot.diagnostics.arm_release.expect("arm release");
+        assert_eq!(release.cause, "link_pico");
+        assert_eq!(release.telemetry_gap_ms, 520);
+        assert_eq!(release.control_tick_gap_ms, 20);
+    }
+
+    #[test]
+    fn runtime_counters_expose_relocalize_timing() {
+        let now = Instant::now();
+        let mut inner = inner_at(now);
+        inner.navigation = NavigationReport {
+            relocalize_attempts: 2,
+            relocalize_last_ms: Some(1300),
+            relocalize_max_ms: 1400,
+            ..NavigationReport::default()
+        };
+        let snapshot = inner.snapshot(now, "test");
+        assert_eq!(snapshot.navigation.relocalize_last_ms, Some(1300));
+        assert_eq!(snapshot.navigation.relocalize_max_ms, 1400);
+        assert_eq!(snapshot.diagnostics.runtime.relocalize_attempts, 2);
+        assert_eq!(snapshot.diagnostics.runtime.relocalize_last_ms, Some(1300));
+        assert_eq!(snapshot.diagnostics.runtime.relocalize_max_ms, 1400);
+    }
+
+    #[test]
     fn a_refused_arm_stops_after_the_ack_window() {
         let now = Instant::now();
         let mut inner = inner_at(now);
@@ -5263,6 +5592,102 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn wheel_scan_projection_uses_midpoint_gyro_rate_and_scan_stamp_pose() {
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let start = state.started;
+        let mut first = detail(None, 0);
+        first.gyro_z_deg_s = 0.0;
+        state
+            .update_detail(start + Duration::from_millis(1000), first)
+            .await;
+        let mut second = detail(None, 0);
+        second.pos_l = 10;
+        second.pos_r = 10;
+        second.gyro_z_deg_s = 90.0;
+        state
+            .update_detail(start + Duration::from_millis(1100), second)
+            .await;
+        let mut third = detail(None, 0);
+        third.pos_l = 20;
+        third.pos_r = 20;
+        third.gyro_z_deg_s = 90.0;
+        let detail_at = start + Duration::from_millis(1150);
+        state.update_detail(detail_at, third).await;
+
+        let mut ranges = vec![0u16; 720];
+        ranges[0] = 1000;
+        ranges[90] = 1000;
+        ranges[180] = 1000;
+        ranges[270] = 1000;
+        let scan = Scan {
+            ranges_mm: ranges.clone(),
+            intensities: vec![0; 720],
+            stamp_ms: 1100,
+            lidar_timestamp_ms: 0,
+            frames: 1,
+            points: 4,
+        };
+        let attitude = Some(Attitude {
+            pitch_rad: 0.05,
+            roll_rad: -0.02,
+        });
+        let (points, prior) = state.project_wheel_scan(&scan, attitude, Some(1000)).await;
+        let expected_prior = state
+            .localization_prior_at(1100)
+            .await
+            .expect("calibrated prior");
+        assert_eq!(prior, Some(expected_prior));
+        let current = state.localization_prior().await.expect("calibrated");
+        assert!(
+            (current.x_m - expected_prior.x_m).abs() > 1e-9
+                || (current.y_m - expected_prior.y_m).abs() > 1e-9
+        );
+
+        let midpoint_rate = state.gyro_yaw_rate_at(1050).await.expect("midpoint rate");
+        assert!((midpoint_rate - 45.0_f64.to_radians()).abs() < 1e-9);
+        let expected = project_scan(
+            &ranges,
+            midpoint_rate,
+            0.1,
+            LIDAR_MOUNT_YAW_DEG,
+            LIDAR_MIRROR,
+            LIDAR_MOUNT_Z_M,
+            attitude,
+        )
+        .points;
+        assert_eq!(points, expected);
+
+        // The fresh 1150 ms DETAIL rate is 90 deg/s, not the 45 deg/s midpoint
+        // rate; using it would bend this scan differently from replay.
+        let fresh_rate = state
+            .gyro_yaw_rate_rad_s(detail_at)
+            .await
+            .expect("fresh rate");
+        assert!((fresh_rate - 90.0_f64.to_radians()).abs() < 1e-9);
+        let fresh_points = project_scan(
+            &ranges,
+            fresh_rate,
+            0.1,
+            LIDAR_MOUNT_YAW_DEG,
+            LIDAR_MIRROR,
+            LIDAR_MOUNT_Z_M,
+            attitude,
+        )
+        .points;
+        assert_ne!(points, fresh_points);
+    }
+
+    #[tokio::test]
     async fn detail_frames_are_recorded_as_odometry_samples() {
         let directory = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/tmp")
@@ -5377,29 +5802,37 @@ mod tests {
         let second_at = start + Duration::from_millis(100);
         inner.update_telemetry(second_at, second);
 
-        // inner_at contributed one level sample at `start`; all three fall in
-        // the revolution window and are averaged.
+        // inner_at contributed one level sample at `start`. Over the 100 ms
+        // revolution ending at 120 ms, the samples hold for 30 ms (level),
+        // 50 ms (1 deg) and 20 ms (3 deg).
         let attitude = inner
-            .capture_attitude(start + Duration::from_millis(120))
+            .capture_attitude(start + Duration::from_millis(120), 0.1)
             .expect("fresh attitude");
-        assert!((attitude.pitch_rad.to_degrees() - 4.0 / 3.0).abs() < 1e-9);
-        assert!((attitude.roll_rad.to_degrees() + 2.0).abs() < 1e-9);
+        assert!((attitude.pitch_rad.to_degrees() - 1.1).abs() < 1e-9);
+        assert!((attitude.roll_rad.to_degrees() + 1.8).abs() < 1e-9);
+
+        // A shorter revolution drops the oldest hold instead of averaging it.
+        let short = inner
+            .capture_attitude(start + Duration::from_millis(120), 0.05)
+            .expect("short revolution attitude");
+        assert!((short.pitch_rad.to_degrees() - 1.8).abs() < 1e-9);
+        assert!((short.roll_rad.to_degrees() + 2.8).abs() < 1e-9);
 
         assert!(inner
-            .capture_attitude(second_at + ATTITUDE_MAX_AGE + Duration::from_millis(1))
+            .capture_attitude(second_at + ATTITUDE_MAX_AGE + Duration::from_millis(1), 0.1)
             .is_none());
 
         let mut stale_detail = detail(None, 0);
         stale_detail.imu_age_ms = Some(ATTITUDE_IMU_STALE_MS + 1);
         inner.update_detail(second_at, stale_detail);
         assert!(inner
-            .capture_attitude(second_at + Duration::from_millis(10))
+            .capture_attitude(second_at + Duration::from_millis(10), 0.1)
             .is_none());
         let mut fresh_detail = detail(None, 0);
         fresh_detail.imu_age_ms = Some(ATTITUDE_IMU_STALE_MS);
         inner.update_detail(second_at, fresh_detail);
         assert!(inner
-            .capture_attitude(second_at + Duration::from_millis(10))
+            .capture_attitude(second_at + Duration::from_millis(10), 0.1)
             .is_some());
 
         let mut invalid = telemetry(2, AUTHORITY_CONSOLE, 0);
@@ -5441,7 +5874,7 @@ mod tests {
         tilted.roll_deg = -0.75;
         state.update_telemetry(now, tilted).await;
         let attitude = state
-            .capture_attitude(now + Duration::from_millis(10))
+            .capture_attitude(now + Duration::from_millis(10), 0.1)
             .await
             .expect("fresh attitude");
         let scan = Scan {

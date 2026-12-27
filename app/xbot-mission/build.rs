@@ -514,6 +514,7 @@ fn main() {
         ("NAV_LOOKAHEAD_M", "lookahead_m"),
         ("NAV_ARRIVAL_M", "arrival_m"),
         ("NAV_CLEARANCE_M", "clearance_m"),
+        ("NAV_MATCH_RMS_M", "match_rms_m"),
     ] {
         let value = finite("navigation", key);
         assert!(

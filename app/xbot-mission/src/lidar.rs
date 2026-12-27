@@ -19,6 +19,7 @@ use tokio::sync::Notify;
 use tokio::time::MissedTickBehavior;
 use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits};
 use xbot_lidar::{Frame, FrameParser, ScanBuilder, ScanConfig};
+use xbot_nav_core::scan_period_s;
 
 use crate::state::{MissionState, LIDAR_BAUD};
 
@@ -163,6 +164,7 @@ where
     let mut rate_frames = 0u64;
     let mut frames_per_second = 0u32;
     let mut coverage = 0.0f32;
+    let mut last_scan_stamp = None;
 
     loop {
         tokio::select! {
@@ -201,8 +203,11 @@ where
                 for frame in &frames {
                     if let Some(completed) = builder.push(frame, now_ms) {
                         // Capture condition once per revolution so the saved
-                        // scan and the live mapper use the same tilt.
-                        let attitude = state.capture_attitude(now).await;
+                        // scan and the live mapper use the same tilt over the
+                        // actual revolution window.
+                        let period_s = scan_period_s(last_scan_stamp, completed.stamp_ms);
+                        last_scan_stamp = Some(completed.stamp_ms);
+                        let attitude = state.capture_attitude(now, period_s).await;
                         // Every revolution reaches the file, not just the last
                         // one in this chunk: a read spans more than one turn.
                         state.record_scan(&completed, attitude);

@@ -48,11 +48,13 @@ described in the older capture history below no longer applies; the current
 auto-home rule is the 4 s window with 4.0° spread and 10 rpm mean-speed gates
 plus the retry budget, and it is gated on two consecutive quiet equilibrium-hold
 windows inside the 2 rpm deadband so standstill creep cannot starve the hold.
-The mission service live on the robot is version `0.1.74` (confirmed by
-`/api/state` after the 2026-12-26 deploy) with
+The mission service live on the robot is version `0.1.76` (confirmed by
+`/api/state` after the 2026-12-27 deploy) with
 `limits.driveSpeedLimitRpm = 60.0`, `limits.commandTimeoutMs = 250`,
-`tuning.tofGateEnabled = true` and
-`control.degradedSpeedFraction = 0.25`.
+`tuning.tofGateEnabled = true`,
+`control.degradedSpeedFraction = 0.25` and the observe-only runtime counters
+(`diagnostics.runtime`) reporting host telemetry/tick gaps and relocalize
+timing.
 
 Bench result after fixing this point: the operator reports stable driving on
 smooth linoleum/laminate. In the capture with these gains, full-stick forward
@@ -70,7 +72,7 @@ approved yet.
 | Per-session home trim | Pico RAM only; auto-home applies at most once per accepted ARM after a centred-stick hold (up to three attempts per continuous hold, budget reset on stick deflection) | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (verified captures: `−0.75°`, `−0.20°`, `+0.29°`). This adapts to floor slope and stance, which a fixed trim cannot. |
 | Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 1.5 s speed window, 2 rpm deadband, `0.02°/rpm-s`, at most `0.4°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends or a capture changes the home trim | Paused (offset held) during commands/captures/stale feedback; reported in MOTION offset 42 and `/api/state` telemetry. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean; the 2026-12-26 window/gain change is pending powered verification. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
-| Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.74`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `server.version = 0.1.74`, `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250`, `tofGateEnabled = true` and `degradedSpeedFraction = 0.25` were confirmed from `/api/state` after the 2026-12-26 deploy. |
+| Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.76`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `server.version = 0.1.76`, `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250`, `tofGateEnabled = true`, `degradedSpeedFraction = 0.25` and `diagnostics.runtime` were confirmed from `/api/state` after the 2026-12-27 deploy. |
 | Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
 | Runtime `TUNE` | Pico RAM only | Not persistent by design | Live `/api/state` confirmed `bench.tune = null`; no experiment depends on it. |
 
@@ -757,3 +759,26 @@ restarted. `/api/state` afterwards reported `IDLE`, disarmed, `bench.tune =
 null`, `server.version = 0.1.73`, `armTiltLimitDeg = 10.0`,
 `driveSpeedLimitRpm = 60.0`, `home.baselineTrimDeg = 0.81`,
 `imuCalibration.profileSaved = true`, no active fault and no IMU timeout.
+
+### Mission stall isolation and runtime diagnostics (2026-12-27)
+
+Recording showed recurring ~1.3 s mission-runtime stalls that made telemetry
+look stale and released the mission arm at 09:59:48. The root cause was the
+synchronous global relocalization sweep running inline on a Tokio worker during
+weak-pose navigation. `MapLocalizer` now shares its distance field so a sweep
+can run as one off-thread `spawn_blocking` job; an existing anchor skips the
+sweep entirely, and stale or replaced-map results are discarded. The serial
+link and 50 Hz writer moved to a dedicated runtime with separate read/write
+tasks, and camera event work binds to the main runtime. The Live diagnostics
+snapshot now carries observe-only runtime counters (host telemetry/control-tick
+gaps, host stalls, relocalize attempts and last/max sweep duration) and the
+latest arm release classified as `host_stall`, `link_pico` or another cause;
+the same timing suffix is appended to telemetry-stale release events.
+
+Mission `0.1.76` was cross-built and deployed to `pi@xbot.local` on
+2026-12-27 (binary sha256
+`f07a1a4cea9d61df6352e9136b8b27f3be6d24d50ed258e048d094baefb62415`,
+service active, link open and telemetry fresh). Live `/api/state` confirmed
+`IDLE`, no authority, `server.version = 0.1.76`, `diagnostics.runtime`
+populated and no active fault. No Pico or STM32 firmware change was needed:
+the only `robot.toml` addition is the host-only navigation `match_rms_m` key.

@@ -21,16 +21,16 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_nav_core::{
-    project_scan, scan_period_s, FollowConfig, GuardState, NavConfig, Navigator, OccupancyMap,
-    PlanConfig, SuperviseConfig,
+    FollowConfig, GuardState, NavConfig, Navigator, OccupancyMap, PlanConfig, RelocalizeOutcome,
+    SuperviseConfig,
 };
 
 use crate::control::{setpoint_from_wheels, WheelScale};
 use crate::mapview::MapView;
 use crate::state::{
-    ControlError, MissionState, NavigationReport, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG,
-    LIDAR_MOUNT_Z_M, LIDAR_SCAN_STALE_MS, MISSION_CONTROL_PERIOD_MS, NAV_ARRIVAL_M,
-    NAV_CLEARANCE_M, NAV_DRIVE_MPS, NAV_LOOKAHEAD_M, NAV_TURN_MPS, WHEELBASE_M,
+    ControlError, MissionState, NavigationReport, LIDAR_SCAN_STALE_MS, MISSION_CONTROL_PERIOD_MS,
+    NAV_ARRIVAL_M, NAV_CLEARANCE_M, NAV_DRIVE_MPS, NAV_LOOKAHEAD_M, NAV_MATCH_RMS_M, NAV_TURN_MPS,
+    WHEELBASE_M,
 };
 
 /// Turns a refused navigation setpoint into an operator-visible hold reason.
@@ -153,6 +153,60 @@ impl std::fmt::Display for NavSelectError {
 
 impl std::error::Error for NavSelectError {}
 
+/// Why the page could not delete a saved navigation map.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NavDeleteError {
+    Engaged,
+    Active,
+    Invalid(String),
+    Unavailable(String),
+}
+
+impl std::fmt::Display for NavDeleteError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Engaged => formatter.write_str("stop navigation before deleting maps"),
+            Self::Active => formatter.write_str("cannot delete the active navigation map"),
+            Self::Invalid(message) | Self::Unavailable(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for NavDeleteError {}
+
+fn same_map_path(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    match (fs::canonicalize(left), fs::canonicalize(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// Deletes one saved map inside the configured directory, refusing the map
+/// the navigator currently holds so a restart cannot select a missing file.
+pub fn delete_map_file(
+    directory: &str,
+    name: &str,
+    active_map: &str,
+) -> Result<PathBuf, NavDeleteError> {
+    let path = resolve_map_file(directory, name).map_err(NavDeleteError::Invalid)?;
+    if same_map_path(&path, Path::new(active_map)) {
+        return Err(NavDeleteError::Active);
+    }
+    match fs::remove_file(&path) {
+        Ok(()) => Ok(path),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(NavDeleteError::Invalid(
+            format!("map {name} does not exist in {directory}"),
+        )),
+        Err(error) => Err(NavDeleteError::Unavailable(format!(
+            "{}: {error}",
+            path.display()
+        ))),
+    }
+}
+
 pub enum NavCommand {
     SelectMap {
         path: String,
@@ -236,7 +290,7 @@ fn load(map_path: &str) -> Result<OccupancyMap, String> {
 ///
 /// Every failure here is fatal for the task and harmless for the robot: the
 /// service keeps serving, the page shows why, and the manual path is untouched.
-fn build(map: OccupancyMap) -> Result<Navigator, String> {
+fn build(map: OccupancyMap, session: u64) -> Result<Navigator, String> {
     let wheelbase_m = WHEELBASE_M
         .ok_or_else(|| "robot.toml [geometry] wheelbase_m is not measured yet".to_owned())?;
     let config = NavConfig {
@@ -251,26 +305,29 @@ fn build(map: OccupancyMap) -> Result<Navigator, String> {
             min_clearance_m: NAV_CLEARANCE_M,
         },
         // One window for the dashboard and the gate: a scan the page calls
-        // stale must not still drive the follower.
+        // stale must not still drive the follower. The RMS gate is a robot
+        // calibration: a real 5 cm map smears by cell quantisation and run
+        // drift, so `robot.toml` sets it above the synthetic-room default.
         supervise: SuperviseConfig {
             scan_stale_ms: LIDAR_SCAN_STALE_MS,
+            match_rms_m: NAV_MATCH_RMS_M,
             ..SuperviseConfig::default()
         },
         ..NavConfig::default()
     };
-    Navigator::new(map, wheelbase_m, config).map_err(|error| error.to_string())
+    Navigator::new_for_session(map, wheelbase_m, config, session).map_err(|error| error.to_string())
 }
 
 /// Loads a saved map and prepares both the navigator and its preview.
-fn prepare(map_path: &str) -> Result<(Navigator, MapView), String> {
+fn prepare(map_path: &str, session: u64) -> Result<(Navigator, MapView), String> {
     let map = load(map_path)?;
     let view = MapView::build_full(&map);
-    let navigator = build(map)?;
+    let navigator = build(map, session)?;
     Ok((navigator, view))
 }
 
 async fn install_initial_map(state: &MissionState, map_path: &str) -> Result<Navigator, String> {
-    let (navigator, view) = prepare(map_path)?;
+    let (navigator, view) = prepare(map_path, state.odometry_session())?;
     state.set_navigation_view(view).await;
     log::info!(
         "navigation ready: {} with {} x {} cells",
@@ -316,14 +373,23 @@ pub async fn run(
     let mut blocked: Option<String> = None;
     let mut steps = 0u64;
     let mut holds = 0u64;
+    // At most one global relocalization sweep runs at a time, on Tokio's
+    // blocking pool so the async workers stay free for the serial link.
+    let mut relocalize_job: Option<(tokio::task::JoinHandle<RelocalizeOutcome>, Instant)> = None;
+    let mut relocalize_last_ms: Option<u64> = None;
+    let mut relocalize_max_ms = 0u64;
 
     loop {
         tokio::select! {
-            _ = shutdown.notified() => return,
+            _ = shutdown.notified() => {
+                // Returning drops any in-flight sweep handle, so its result
+                // is discarded instead of being applied later.
+                return;
+            }
             command = commands.recv() => {
                 match command {
                     Some(NavCommand::SelectMap { path, reply }) => {
-                        match prepare(&path) {
+                        match prepare(&path, state.odometry_session()) {
                             Ok((next, view)) => {
                                 let anchor = next.anchor();
                                 let anchor_source = next.anchor_source().to_string();
@@ -333,6 +399,11 @@ pub async fn run(
                                 blocked = None;
                                 steps = 0;
                                 holds = 0;
+                                // A sweep started against the old map must not
+                                // be applied to the new one.
+                                relocalize_job = None;
+                                relocalize_last_ms = None;
+                                relocalize_max_ms = 0;
                                 state.disengage_navigation(Instant::now()).await;
                                 state.set_navigation_map(path.clone()).await;
                                 state.set_navigation_view(view).await;
@@ -381,6 +452,24 @@ pub async fn run(
             continue;
         };
 
+        if relocalize_job
+            .as_ref()
+            .is_some_and(|(handle, _)| handle.is_finished())
+        {
+            let (handle, started) = relocalize_job.take().expect("finished job");
+            let elapsed_ms = started.elapsed().as_millis() as u64;
+            relocalize_last_ms = Some(elapsed_ms);
+            relocalize_max_ms = relocalize_max_ms.max(elapsed_ms);
+            match handle.await {
+                Ok(outcome) => {
+                    nav.apply_relocalize(outcome);
+                }
+                Err(error) => {
+                    log::warn!("navigation relocalize task failed: {error}");
+                }
+            }
+        }
+
         // The page owns the goal. Losing the goal must reach the navigator on
         // the same tick, or a stopped page would leave a live path behind.
         match state.navigation_goal().await {
@@ -396,28 +485,25 @@ pub async fn run(
 
         if let Some((scan, attitude)) = state.latest_scan_with_attitude().await {
             if last_scan_stamp != Some(scan.stamp_ms) {
-                let period_s = scan_period_s(last_scan_stamp, scan.stamp_ms);
+                let previous_stamp = last_scan_stamp;
                 last_scan_stamp = Some(scan.stamp_ms);
-                match state.localization_prior().await {
+                // Project and place the revolution with the same wheel-mode
+                // path the live mapper and replay use: midpoint gyro deskew,
+                // recorded tilt and the odometry pose at the scan stamp.
+                let (points, prior) = state
+                    .project_wheel_scan(&scan, attitude, previous_stamp)
+                    .await;
+                match prior {
                     Some(prior) => {
-                        // Project with the same convention, recorded tilt and
-                        // mounting height as wheel mapping so turning scans
-                        // line up with saved walls and floor hits are dropped.
-                        let yaw_rate = state
-                            .gyro_yaw_rate_rad_s(Instant::now())
-                            .await
-                            .unwrap_or(0.0);
-                        let points = project_scan(
-                            &scan.ranges_mm,
-                            yaw_rate,
-                            period_s,
-                            LIDAR_MOUNT_YAW_DEG,
-                            LIDAR_MIRROR,
-                            LIDAR_MOUNT_Z_M,
-                            attitude,
-                        )
-                        .points;
-                        nav.observe_odometry(scan.stamp_ms, &points, prior);
+                        let observation = nav.observe_odometry(scan.stamp_ms, &points, prior);
+                        if let Some(job) = observation.relocalize {
+                            // The navigator only emits a job when it considers
+                            // itself idle; replacing a handle whose result it
+                            // has already superseded discards that result.
+                            let started = Instant::now();
+                            relocalize_job =
+                                Some((tokio::task::spawn_blocking(move || job.run()), started));
+                        }
                         blocked = None;
                     }
                     None => {
@@ -483,6 +569,8 @@ pub async fn run(
                 match_error: nav.match_error().map(|error| error.to_string()),
                 relocalized: nav.relocalized(),
                 relocalize_attempts: nav.relocalize_attempts(),
+                relocalize_last_ms,
+                relocalize_max_ms,
                 anchor: nav.anchor(),
                 anchor_source: nav.anchor_source().to_string(),
                 state: label,
@@ -564,6 +652,48 @@ mod tests {
                 "{bad} should be rejected"
             );
         }
+        let _ = fs::remove_dir_all(directory);
+    }
+
+    #[test]
+    fn map_deletion_rejects_traversal_active_and_missing_files() {
+        let directory = scratch("delete");
+        fs::write(directory.join("active.map"), b"active").unwrap();
+        fs::write(directory.join("trial.map"), b"trial").unwrap();
+        fs::write(directory.join("notes.txt"), b"notes").unwrap();
+        fs::create_dir_all(directory.join("nested.map")).unwrap();
+        let active = directory.join("active.map").display().to_string();
+
+        let deleted = delete_map_file(directory.to_str().unwrap(), "trial.map", &active)
+            .expect("delete idle trial map");
+        assert_eq!(deleted, directory.join("trial.map"));
+        assert!(!directory.join("trial.map").exists());
+        assert!(directory.join("active.map").exists());
+
+        assert_eq!(
+            delete_map_file(directory.to_str().unwrap(), "active.map", &active),
+            Err(NavDeleteError::Active)
+        );
+        assert!(directory.join("active.map").exists());
+        for bad in [
+            "",
+            "../active.map",
+            "nested/map.map",
+            "notes.txt",
+            "missing.map",
+        ] {
+            assert!(
+                matches!(
+                    delete_map_file(directory.to_str().unwrap(), bad, &active),
+                    Err(NavDeleteError::Invalid(_))
+                ),
+                "{bad} should be rejected"
+            );
+        }
+        assert!(matches!(
+            delete_map_file(directory.to_str().unwrap(), "nested.map", &active),
+            Err(NavDeleteError::Invalid(_))
+        ));
         let _ = fs::remove_dir_all(directory);
     }
 

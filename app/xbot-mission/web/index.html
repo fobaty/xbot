@@ -369,6 +369,7 @@
               </select>
               <button id="nav-map-refresh" class="small ghost" type="button">Refresh</button>
               <button id="nav-map-load" class="small ghost" type="button">Load map</button>
+              <button id="nav-map-delete" class="small ghost danger-text" type="button" title="Delete the selected saved map">Delete</button>
               <span id="nav-map-select-status" class="muted small">--</span>
             </div>
             <div class="nav-map-controls">
@@ -424,6 +425,12 @@
           <span id="diag-refusal" class="muted small">No ARM refusal observed.</span>
           <span id="diag-refusal-age" class="muted small">--</span>
         </div>
+        <div class="diag-refusal-line">
+          <span class="muted small">ARM release</span>
+          <span id="diag-release" class="muted small">No ARM release observed.</span>
+          <span id="diag-release-age" class="muted small">--</span>
+        </div>
+        <p id="diag-runtime" class="muted small">Runtime gaps and relocalize: --</p>
         <div class="diag-columns">
           <div class="diag-column">
             <div class="sub-head">
