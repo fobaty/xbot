@@ -343,7 +343,9 @@ map and the navigation reference never moves under a plan. For the calibrated
 robot path the service records a run, `xbot-map` turns that file into a map,
 and the robot loads the result. A live session, `mission.toml [mapping]
 enabled = true`, adds a **Start building map / Stop & save map** control to
-the combined 360° LiDAR & Live map card. It defaults to `mode = "wheel"` on a
+the header of the combined 360° LiDAR & Live map card next to the LiDAR and
+mapping status badges so it stays reachable without scrolling. It defaults to
+`mode = "wheel"` on a
 24 m × 24 m grid (`origin_m = [-12.0, -12.0]`, `cells = [480, 480]`, 5 cm
 cells, about 0.5 MB). Start opens a fresh `mapping-<ms>.jsonl` in
 `[mapping] directory` independently of `[recording]`, clears the preview and

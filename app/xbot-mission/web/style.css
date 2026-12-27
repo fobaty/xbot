@@ -561,32 +561,44 @@ input:focus, select:focus, button:focus-visible {
 
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; }
 @media (max-width: 560px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
-/* The LiDAR health and live bench map share one card: the map spans the whole
-   card width and the readouts sit directly over the map in opposite corners,
-   like the ToF grid over the camera image. */
+/* The LiDAR health and live bench map share one card. Narrow cards keep the
+   map square and overlay the compact readouts; wide cards move the readouts
+   beside the map so the card stays within one viewport. The map itself is
+   capped by viewport height, and the build control lives in the header so it
+   never scrolls below the fold. */
 .lidar-map-card { container-type: inline-size; }
 .lidar-map-card .card-head { flex-wrap: wrap; }
 .lidar-map-card .card-head h2 { min-width: 0; }
-.lidar-map-badges {
+.lidar-map-head-actions {
   display: flex;
   flex-wrap: wrap;
+  align-items: center;
   justify-content: flex-end;
-  gap: 4px;
+  gap: 4px 6px;
   min-width: 0;
   margin-left: auto;
 }
-.lidar-map-badges .badge {
+.lidar-map-head-actions .badge {
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.lidar-map-grid { position: relative; display: grid; min-width: 0; }
-.lidar-map-box { grid-area: 1 / 1; min-width: 0; }
+.lidar-map-head-actions button { white-space: nowrap; }
+.lidar-map-grid {
+  position: relative;
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+  width: min(100%, clamp(160px, calc(100dvh - 360px), 620px));
+  margin-inline: auto;
+}
+.lidar-map-box { min-width: 0; }
+.lidar-map-side { display: grid; gap: 6px; min-width: 0; }
 .lidar-map-stats {
   position: absolute;
-  inset: 6px;
+  inset: 6px 6px auto;
   z-index: 1;
   display: grid;
   align-content: start;
@@ -645,39 +657,69 @@ input:focus, select:focus, button:focus-visible {
 #mapping-canvas { cursor: grab; touch-action: none; }
 #mapping-canvas.dragging { cursor: grabbing; }
 .lidar-map-notes {
-  position: absolute;
-  inset: auto 6px 6px;
-  z-index: 1;
   display: grid;
-  gap: 1px;
+  gap: 4px;
   min-width: 0;
-  pointer-events: none;
-  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95), 0 0 4px rgba(0, 0, 0, 0.8);
 }
-.lidar-map-notes p { margin: 0; font-size: 9px; line-height: 1.2; overflow-wrap: anywhere; }
+.lidar-map-notes p { margin: 0; font-size: 10px; line-height: 1.25; overflow-wrap: anywhere; }
+.lidar-map-notes .small { font-size: 10px; }
+.lidar-map-details { min-width: 0; }
+.lidar-map-details summary { cursor: pointer; font-size: 10px; line-height: 1.25; color: var(--muted); }
+.lidar-map-details p { margin-top: 3px; }
 .mapping-control-row,
 .mapping-config-row {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  pointer-events: auto;
+  gap: 4px 6px;
+  min-width: 0;
 }
 .mapping-control-row button,
 .mapping-config-row button {
-  min-height: 26px;
-  padding: 2px 9px;
-  font-size: 11px;
-  background: rgba(10, 16, 22, 0.78);
+  min-height: 24px;
+  padding: 2px 8px;
+  font-size: 10px;
 }
 .mapping-config-row select {
   min-height: 24px;
   padding: 1px 5px;
   border-radius: 6px;
   font-size: 10px;
-  background: rgba(10, 16, 22, 0.78);
+  background: var(--panel-2);
 }
 .mapping-config-row label { font-size: 9px; }
+@container (min-width: 520px) {
+  .lidar-map-grid {
+    width: 100%;
+    margin-inline: 0;
+    grid-template-columns: minmax(0, 1.35fr) minmax(190px, 0.85fr);
+    align-items: start;
+  }
+  .lidar-map-box { display: grid; justify-items: center; }
+  .lidar-map-box .nav-map-frame {
+    width: min(100%, clamp(160px, calc(100dvh - 300px), 620px));
+  }
+  .lidar-map-stats {
+    position: static;
+    inset: auto;
+    gap: 6px;
+    pointer-events: auto;
+  }
+  .lidar-map-stats .stat-group {
+    padding: 6px 8px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--panel-2);
+  }
+  .lidar-map-stats .stat-group h3 { text-shadow: none; }
+  .lidar-map-card .stats {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3px 8px;
+  }
+  .lidar-map-card .stat { padding: 0; text-shadow: none; }
+  .lidar-map-card .stat span { font-size: 9px; }
+  .lidar-map-card .stat b { font-size: 11px; }
+}
 @container (max-width: 340px) {
   .lidar-map-card .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }

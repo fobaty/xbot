@@ -268,71 +268,76 @@
       <section class="card lidar-map-card" data-collapse="lidar-map">
         <div class="card-head">
           <h2>360&deg; LiDAR &amp; Live map</h2>
-          <div class="lidar-map-badges">
+          <div class="lidar-map-head-actions">
             <span id="lidar-state" class="badge">--</span>
             <span id="mapping-state" class="badge">--</span>
+            <button id="mapping-toggle" class="small primary" type="button">Start building map</button>
           </div>
         </div>
         <div class="lidar-map-grid">
-          <div class="lidar-map-stats">
-            <div class="stat-group">
-              <h3>LiDAR</h3>
-              <div class="stats">
-                <div class="stat"><span>Scan age</span><b id="lidar-age">--</b></div>
-                <div class="stat"><span>Coverage</span><b id="lidar-coverage">--</b></div>
-                <div class="stat"><span>Frames/s</span><b id="lidar-fps">--</b></div>
-                <div class="stat"><span>Revolutions</span><b id="lidar-revolutions">--</b></div>
-                <div class="stat"><span>CRC errors</span><b id="lidar-crc">--</b></div>
-                <div class="stat"><span>Skipped bytes</span><b id="lidar-skipped">--</b></div>
-                <div class="stat"><span>Implausible</span><b id="lidar-implausible">--</b></div>
-                <div class="stat"><span>Opens</span><b id="lidar-reconnects">--</b></div>
-              </div>
-            </div>
-            <div class="stat-group">
-              <h3>Live map</h3>
-              <div class="stats">
-                <div class="stat"><span>Mode</span><b id="mapping-mode">--</b></div>
-                <div class="stat"><span>Pose</span><b id="mapping-pose">--</b></div>
-                <div class="stat"><span>Scans</span><b id="mapping-scans">0</b></div>
-                <div class="stat"><span>Skipped</span><b id="mapping-skipped">0</b></div>
-                <div class="stat"><span>Occupied</span><b id="mapping-occupied">0</b></div>
-                <div class="stat"><span>Free</span><b id="mapping-free">0</b></div>
-                <div class="stat"><span>Outside</span><b id="mapping-outside">0</b></div>
-                <div class="stat"><span>Rays</span><b id="mapping-rays">0</b></div>
-              </div>
-            </div>
-          </div>
           <div class="nav-map-box lidar-map-box">
             <div id="mapping-map-frame" class="nav-map-frame">
               <canvas id="mapping-canvas" aria-label="Live bench map"></canvas>
             </div>
           </div>
-          <div class="lidar-map-notes">
-            <div id="mapping-config-row" class="mapping-config-row">
-              <label class="muted small" for="mapping-mode-select">Mode</label>
-              <select id="mapping-mode-select" aria-label="Live mapping mode">
-                <option value="wheel">wheel</option>
-                <option value="handheld">handheld</option>
-                <option value="stationary">stationary</option>
-              </select>
-              <label class="muted small" for="mapping-grid-select">Grid</label>
-              <select id="mapping-grid-select" aria-label="Live map grid size">
-                <option value="12">12 &times; 12 m</option>
-                <option value="24">24 &times; 24 m</option>
-              </select>
-              <button id="mapping-config-apply" class="small ghost" type="button">Apply</button>
-              <span id="mapping-config-status" class="muted small">--</span>
+          <div class="lidar-map-side">
+            <div class="lidar-map-stats">
+              <div class="stat-group">
+                <h3>LiDAR</h3>
+                <div class="stats">
+                  <div class="stat"><span>Scan age</span><b id="lidar-age">--</b></div>
+                  <div class="stat"><span>Coverage</span><b id="lidar-coverage">--</b></div>
+                  <div class="stat"><span>Frames/s</span><b id="lidar-fps">--</b></div>
+                  <div class="stat"><span>Revolutions</span><b id="lidar-revolutions">--</b></div>
+                  <div class="stat"><span>CRC errors</span><b id="lidar-crc">--</b></div>
+                  <div class="stat"><span>Skipped bytes</span><b id="lidar-skipped">--</b></div>
+                  <div class="stat"><span>Implausible</span><b id="lidar-implausible">--</b></div>
+                  <div class="stat"><span>Opens</span><b id="lidar-reconnects">--</b></div>
+                </div>
+              </div>
+              <div class="stat-group">
+                <h3>Live map</h3>
+                <div class="stats">
+                  <div class="stat"><span>Mode</span><b id="mapping-mode">--</b></div>
+                  <div class="stat"><span>Pose</span><b id="mapping-pose">--</b></div>
+                  <div class="stat"><span>Scans</span><b id="mapping-scans">0</b></div>
+                  <div class="stat"><span>Skipped</span><b id="mapping-skipped">0</b></div>
+                  <div class="stat"><span>Occupied</span><b id="mapping-occupied">0</b></div>
+                  <div class="stat"><span>Free</span><b id="mapping-free">0</b></div>
+                  <div class="stat"><span>Outside</span><b id="mapping-outside">0</b></div>
+                  <div class="stat"><span>Rays</span><b id="mapping-rays">0</b></div>
+                </div>
+              </div>
             </div>
-            <div class="mapping-control-row">
-              <button id="mapping-toggle" class="small ghost" type="button">Start building map</button>
-              <button id="mapping-fit" class="small ghost" type="button" title="Fit known map cells">Fit</button>
-              <button id="mapping-zoom-out" class="small ghost" type="button" aria-label="Zoom out">&minus;</button>
-              <button id="mapping-zoom-in" class="small ghost" type="button" aria-label="Zoom in">+</button>
-              <span id="mapping-control-status" class="muted small">--</span>
+            <div class="lidar-map-notes">
+              <div id="mapping-config-row" class="mapping-config-row">
+                <label class="muted small" for="mapping-mode-select">Mode</label>
+                <select id="mapping-mode-select" aria-label="Live mapping mode">
+                  <option value="wheel">wheel</option>
+                  <option value="handheld">handheld</option>
+                  <option value="stationary">stationary</option>
+                </select>
+                <label class="muted small" for="mapping-grid-select">Grid</label>
+                <select id="mapping-grid-select" aria-label="Live map grid size">
+                  <option value="12">12 &times; 12 m</option>
+                  <option value="24">24 &times; 24 m</option>
+                </select>
+                <button id="mapping-config-apply" class="small ghost" type="button">Apply</button>
+                <span id="mapping-config-status" class="muted small">--</span>
+              </div>
+              <div class="mapping-control-row">
+                <button id="mapping-fit" class="small ghost" type="button" title="Fit known map cells">Fit</button>
+                <button id="mapping-zoom-out" class="small ghost" type="button" aria-label="Zoom out">&minus;</button>
+                <button id="mapping-zoom-in" class="small ghost" type="button" aria-label="Zoom in">+</button>
+                <span id="mapping-control-status" class="muted small">--</span>
+              </div>
+              <p id="mapping-save-status" class="muted small">--</p>
+              <p id="lidar-note" class="muted small">--</p>
+              <details class="lidar-map-details">
+                <summary class="muted small">Mapping details</summary>
+                <p id="mapping-note" class="muted small">--</p>
+              </details>
             </div>
-            <p id="mapping-save-status" class="muted small">--</p>
-            <p id="lidar-note" class="muted small">--</p>
-            <p id="mapping-note" class="muted small">--</p>
           </div>
         </div>
       </section>

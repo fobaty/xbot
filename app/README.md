@@ -212,12 +212,15 @@ touches the mission link.
   bounded non-blocking queue so a slow card increments `dropped` instead of
   stalling the link. It never arms or changes control and is distinct from the
   startup `[recording]` run and its `REC` chip.
-- The merged **360° LiDAR & Live map** card overlays LiDAR health (scan age and
+- The merged **360° LiDAR & Live map** card shows LiDAR health (scan age and
   coverage, frames per second, revolutions, CRC errors, skipped bytes,
-  implausible frames and port opens) and the live bench map readouts directly on
-  the map; `NO DEVICE` means the adapter is absent and the service is retrying,
-  and `STALE` means no revolution arrived within `[lidar] scan_stale_ms`. With
-  `[mapping] enabled = true`, **Start building map** opens a fresh
+  implausible frames and port opens) and the live bench map readouts over the
+  map on narrow cards or beside it on wide cards, with the map capped to the
+  viewport height; `NO DEVICE` means the adapter is absent and the service is
+  retrying, and `STALE` means no revolution arrived within
+  `[lidar] scan_stale_ms`. With `[mapping] enabled = true`, the header
+  **Start building map / Stop & save map** button next to the status badges
+  opens a fresh
   `mapping-<ms>.jsonl` under `[mapping] directory`, clears the preview and
   records scans, raw odometry and health independently of `[recording]`;
   **Stop & save map** flushes the session, replays it in the configured mode,
