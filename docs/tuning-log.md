@@ -72,7 +72,7 @@ approved yet.
 | Per-session home trim | Pico RAM only; auto-home applies at most once per accepted ARM after a centred-stick hold (up to three attempts per continuous hold, budget reset on stick deflection) | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (verified captures: `−0.75°`, `−0.20°`, `+0.29°`). This adapts to floor slope and stance, which a fixed trim cannot. |
 | Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 1.5 s speed window, 2 rpm deadband, `0.02°/rpm-s`, at most `0.4°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends or a capture changes the home trim | Paused (offset held) during commands/captures/stale feedback; reported in MOTION offset 42 and `/api/state` telemetry. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean; the 2026-12-26 window/gain change is pending powered verification. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
-| Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.76`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `server.version = 0.1.76`, `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250`, `tofGateEnabled = true`, `degradedSpeedFraction = 0.25` and `diagnostics.runtime` were confirmed from `/api/state` after the 2026-12-27 deploy. |
+| Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.77`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `server.version = 0.1.77`, `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250`, `tofGateEnabled = true`, `degradedSpeedFraction = 0.25` and `diagnostics.runtime` were confirmed from `/api/state` after the 2026-12-27 deploy. |
 | Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
 | Runtime `TUNE` | Pico RAM only | Not persistent by design | Live `/api/state` confirmed `bench.tune = null`; no experiment depends on it. |
 
@@ -782,3 +782,20 @@ service active, link open and telemetry fresh). Live `/api/state` confirmed
 `IDLE`, no authority, `server.version = 0.1.76`, `diagnostics.runtime`
 populated and no active fault. No Pico or STM32 firmware change was needed:
 the only `robot.toml` addition is the host-only navigation `match_rms_m` key.
+
+### Navigation tick race fixed (2026-12-27)
+
+The navigation run at 14:06 engaged a route and then stayed in degraded mode
+at 25% speed until DISARM. The motion trace showed throttle held at 0.090-0.096
+for 132 s with only local jitter. The page kept sending manual payload ticks
+until `/api/nav/goal` returned; a tick that reached the service after route
+ownership was granted got `409 NavigationActive`, which the old tick handler
+treated as a fatal control error and stopped all ticks. `/api/state` therefore
+saw a stalled tick channel and held the navigation command at the degraded
+fraction. Mission `0.1.77` keeps the heartbeat alive and switches the next
+tick to the navigation payload on that refusal, and synchronises `navEngaged`
+from the ARM snapshot before the first tick. Cross-built and deployed to
+`pi@xbot.local` on 2026-12-27 (binary sha256
+`23c6cdb7ea73f18d6ff717dde682e97e60c301e50d1023bf2185e416713c7d96`,
+service active, link open, `IDLE`, no authority, `server.version = 0.1.77`).
+No Pico or STM32 change and no `robot.toml` change.

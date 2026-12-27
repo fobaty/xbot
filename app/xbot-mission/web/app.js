@@ -727,7 +727,9 @@ async function api(path, options = {}) {
   const text = await response.text();
   const body = text ? JSON.parse(text) : null;
   if (!response.ok) {
-    throw new Error(body && body.error ? body.error : `request failed (${response.status})`);
+    const error = new Error(body && body.error ? body.error : `request failed (${response.status})`);
+    error.status = response.status;
+    throw error;
   }
   return body;
 }
@@ -932,6 +934,17 @@ async function sendTick() {
     }
   } catch (error) {
     if (error.message === "unauthorized") return;
+    if (
+      error.status === 409 &&
+      error.message === "navigation owns the wheels; press NAV STOP first"
+    ) {
+      // The server grants route ownership before its goal response updates
+      // navEngaged here, so a tick already in flight can still carry the
+      // manual payload. Keep the heartbeat alive and switch the next tick to
+      // the navigation payload instead of dropping control.
+      navEngaged = true;
+      return;
+    }
     if (!isTransportError(error)) {
       controlActive = false;
       setRejection(error.message);
@@ -964,6 +977,7 @@ async function arm() {
   try {
     setSnapshot(await api("/api/arm", { method: "POST" }));
     controlActive = true;
+    navEngaged = !!(snapshot && snapshot.navigation && snapshot.navigation.engaged);
     // Do not wait up to a full tick period for the first heartbeat: the server
     // gives startup only the arm-ack window, and the page may already have
     // spent part of it waiting for the `/api/arm` response.
