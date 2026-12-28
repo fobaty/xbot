@@ -53,7 +53,7 @@ Added to the robot:
 | Motion indicator | WS2812B-compatible smart LED, one pixel, `VDD` from 5.0 V through a silicon diode, GP6 data direct | Blue blink forward, red blink reverse, yellow blink armed and still, dim green disarmed, plus fault/link/pack codes; display-only |
 | 360° LiDAR | LDROBOT STL-27L (D800) with CP2102 adapter, 921 600 8N1 | Scan source for mapping and waypoint navigation on the mission computer; perception only, never in the balance path |
 | DC-DC | LM2596HVS buck, pack input, 5.0 V output, 2 A branch fuse | Pico 2 W, Raspberry Pi Zero 2 W, XR1, BNO055, ToF module, indicator strip and LiDAR adapter; everything except the mainboard |
-| Mission computer | Raspberry Pi Zero 2 W | Wi-Fi access point or router client, web UI, mission link, LiDAR ingest, offline mapping and navigation, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
+| Mission computer | Raspberry Pi Zero 2 W | Wi-Fi access point or router client, web UI with read-only Wi-Fi channel diagnostics, mission link, LiDAR ingest, offline mapping and navigation, mission-arm heartbeat and stop requests; the Pico decides, the Pi never commands torque directly |
 | Battery gauge | TI BQ34Z100-G1, I²C `0x55` on the Pi I2C1 bus, 1 MΩ / 22 kΩ divider and salvaged 5 mΩ low-side shunt | Pack voltage, current, state of charge, temperature and flags in the header and Settings card, plus multi-day history (30 days by default), mission history and journal energy totals; monitor only, never in the control or safety path |
 
 The transmitter and receiver must be bound on the same ExpressLRS major version.

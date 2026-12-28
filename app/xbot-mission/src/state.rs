@@ -39,6 +39,7 @@ use crate::control::{apply_deadband, clamp_axis, forward_speed_mps, DriveSmoothe
 use crate::diagnostics::{Diagnostics, DiagnosticsInfo, RuntimeCounters};
 use crate::gauge;
 use crate::motion_record::{LidarRef, MotionLog, MotionRunInfo, MotionStartError};
+use crate::network;
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
     BenchGains, BenchMotorCommand, BenchTuneCommand, Detail, HomeBaseStatus, HomeMode, HomeStatus,
@@ -2861,6 +2862,8 @@ pub struct MissionState {
     pub gauge: Arc<gauge::Monitor>,
     /// Read-only Raspberry Pi host telemetry for the Settings page.
     pub rpi: Arc<crate::rpi::Monitor>,
+    /// Read-only Wi-Fi channel diagnostics for the Settings page.
+    pub network: Arc<network::Monitor>,
     /// Capture-only microphone. Independent of the control path: the request
     /// path can save a clip, never a setpoint.
     pub audio: Arc<Audio>,
@@ -2963,6 +2966,7 @@ impl MissionState {
         };
         let gauge = gauge::Monitor::new(gauge);
         let rpi = Arc::new(crate::rpi::Monitor::new());
+        let network = Arc::new(network::Monitor::new());
         let started = Instant::now();
         let started_unix_ms = crate::record::unix_ms();
         let mut inner = Inner::new(
@@ -2997,6 +3001,7 @@ impl MissionState {
             swd,
             gauge,
             rpi,
+            network,
             audio,
             camera,
             tof_reassembler: Mutex::new(TofGridReassembler::default()),

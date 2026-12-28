@@ -687,6 +687,81 @@
         </div>
       </section>
 
+      <section class="card settings-card wifi-card" data-collapse="wifi">
+        <div class="card-head">
+          <h2>Wi-Fi channel diagnostics</h2>
+          <div class="diag-head">
+            <span id="wifi-diag-badge" class="badge">--</span>
+            <button id="wifi-diag-rescan" class="ghost small" type="button" title="Run an active scan; the link may blip briefly">Scan</button>
+            <button id="wifi-diag-refresh" class="ghost small" type="button">Refresh</button>
+          </div>
+        </div>
+        <p id="wifi-diag-summary" class="muted small">Waiting for channel diagnostics…</p>
+        <p id="wifi-diag-error" class="muted small bad-text"></p>
+        <div class="wifi-diag-body">
+          <div class="wifi-block wifi-overview">
+            <div class="sub-head">
+              <h3>Active link</h3>
+              <span id="wifi-diag-link-status" class="muted small">--</span>
+            </div>
+            <div id="wifi-diag-link" class="mb-rows"></div>
+          </div>
+          <div class="wifi-block wifi-interference">
+            <div class="sub-head"><h3>Interference &amp; quality</h3></div>
+            <div id="wifi-diag-interference" class="mb-rows"></div>
+          </div>
+          <div class="wifi-block wifi-spectrum-block">
+            <div class="sub-head">
+              <h3>Spectrum by channel</h3>
+              <span id="wifi-diag-spectrum-status" class="muted small">--</span>
+            </div>
+            <div id="wifi-diag-spectrum" class="wifi-spectrum" role="img" aria-label="Signal strength by Wi-Fi channel"></div>
+            <p class="muted small hint">
+              Blue is the combined level of all access points overlapping each
+              20 MHz channel; amber is interference from other networks only.
+              Green outline marks the channel in use, dashed marks the quietest
+              candidate estimate. It is a model from the cached scan, not a
+              calibrated RF sweep.
+            </p>
+          </div>
+          <div class="wifi-block wifi-traffic">
+            <div class="sub-head">
+              <h3>Data transfer</h3>
+              <span id="wifi-diag-traffic-status" class="muted small">--</span>
+            </div>
+            <div id="wifi-diag-traffic" class="wifi-rows"></div>
+          </div>
+          <div class="wifi-block wifi-radios">
+            <div class="sub-head"><h3>Radios</h3></div>
+            <div id="wifi-diag-radios" class="wifi-rows"></div>
+          </div>
+          <div class="wifi-block wifi-stations">
+            <div class="sub-head">
+              <h3>Stations</h3>
+              <span id="wifi-diag-stations-count" class="muted small">--</span>
+            </div>
+            <div id="wifi-diag-stations" class="wifi-rows"></div>
+          </div>
+          <div class="wifi-block wifi-nearby">
+            <div class="sub-head">
+              <h3>Nearby networks</h3>
+              <span id="wifi-diag-nearby-count" class="muted small">--</span>
+            </div>
+            <div id="wifi-diag-nearby" class="wifi-rows"></div>
+          </div>
+          <div class="wifi-block wifi-issues">
+            <div class="sub-head"><h3>Findings</h3></div>
+            <ul id="wifi-diag-issues" class="diag-findings"></ul>
+          </div>
+        </div>
+        <p class="muted small hint">
+          Read-only diagnostics collected with <code>iw</code> and Linux
+          interface counters. Polling never arms, changes a setpoint or touches
+          flight controls. <em>Scan</em> runs an active radio scan and can
+          briefly interrupt the link; passive refresh uses the cached scan.
+        </p>
+      </section>
+
       <section class="card settings-card gauge-card" data-collapse="gauge">
         <div class="card-head">
           <h2>Battery gauge (BQ34Z100-G1)</h2>

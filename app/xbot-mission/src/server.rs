@@ -121,6 +121,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/mapping/stop", post(mapping_stop))
         .route("/api/mapping/config", post(mapping_config))
         .route("/api/network", get(network_snapshot))
+        .route("/api/network/diagnostics", get(network_diagnostics))
         .route("/api/swd", get(swd_snapshot))
         .route("/api/gauge", get(gauge_snapshot))
         .route("/api/gauge/history", get(gauge_history))
@@ -2738,6 +2739,16 @@ async fn network_snapshot(State(state): State<Arc<MissionState>>, headers: Heade
     Json(network::snapshot().await).into_response()
 }
 
+async fn network_diagnostics(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.network.diagnostics().await).into_response()
+}
+
 /// Read-only Pico debug-port status for the Settings page. Slow by web
 /// standards (an OpenOCD attach plus two MEM-AP reads), so the page calls it on
 /// demand instead of polling.
@@ -3062,6 +3073,13 @@ mod rpi_tests {
         let response = rpi_snapshot(State(state.clone()), HeaderMap::new()).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let response = rpi_shutdown(State(state), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn network_diagnostics_needs_a_session() {
+        let state = state();
+        let response = network_diagnostics(State(state), HeaderMap::new()).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
     }
 

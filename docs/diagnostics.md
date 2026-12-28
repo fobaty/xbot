@@ -181,6 +181,20 @@ Live and offline parity is covered by `cargo test -p xbot-mission`: crafted
 frame and event runs must produce the same findings as `xbot-metrics`, and all
 rule and refusal IDs are checked against the catalog.
 
+## Wi-Fi channel diagnostics
+
+The Settings page **Wi-Fi channel diagnostics** card and
+`GET /api/network/diagnostics` expose an observe-only view of the channel used
+by the `wlan0` station uplink or the `uap0` access point. The mission service
+runs bounded `iw` queries and reads sysfs/netlink counters, keeping the
+previous sample in memory so RX/TX byte and packet rates are deltas between
+polls. It reports radios, link bitrates and counters, station dumps, channel
+survey busy/noise data, nearby BSSs, a per-20-MHz-channel spectrum estimate,
+traffic deltas, interference/quality estimates and findings. An empty scan
+cache is reported as a finding; only the explicit **Scan** action runs an
+active scan and it can briefly interrupt the link. The endpoint is read-only:
+it never arms, disarms, changes setpoints or touches the control path.
+
 ## Automatic recording and post-run analysis
 
 The Settings → Motion recording card has an **Auto-activate on ARM** checkbox.

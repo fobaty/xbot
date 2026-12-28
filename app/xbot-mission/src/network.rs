@@ -6,11 +6,22 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::process::Stdio;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
 
 use serde::Serialize;
 use tokio::process::Command;
+use tokio::time::timeout;
 
 const INTERFACES: [&str; 3] = ["eth0", "wlan0", "uap0"];
+const DIAGNOSTIC_INTERFACES: [&str; 3] = ["wlan0", "uap0", "eth0"];
+const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
+const MIN_RATE_INTERVAL_S: f64 = 0.2;
+const CHANNELS_24_GHZ: [u16; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
+const CHANNELS_5_GHZ: [u16; 25] = [
+    36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
+    149, 153, 157, 161, 165,
+];
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -97,10 +108,453 @@ pub struct SavedProfile {
     pub last_used: Option<i64>,
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiDiagnostics {
+    pub available: bool,
+    pub error: Option<String>,
+    pub radios: Vec<RadioInfo>,
+    pub uplink: Option<WifiLink>,
+    pub stations: Vec<StationStats>,
+    pub survey: Vec<ChannelSurvey>,
+    pub nearby: Vec<NearbyNetwork>,
+    pub spectrum: Vec<SpectrumChannel>,
+    pub interference: Option<InterferenceSummary>,
+    pub traffic: Vec<InterfaceTraffic>,
+    pub issues: Vec<WifiIssue>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RadioInfo {
+    pub interface: String,
+    /// `station`, `access-point` or `other`.
+    pub mode: String,
+    pub ssid: Option<String>,
+    pub mac: Option<String>,
+    pub channel: Option<u16>,
+    pub frequency_mhz: Option<u32>,
+    pub band: Option<String>,
+    pub width_mhz: Option<u32>,
+    pub center_frequency_mhz: Option<u32>,
+    pub tx_power_dbm: Option<f64>,
+    pub power_save: Option<bool>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiLink {
+    pub interface: String,
+    pub ssid: Option<String>,
+    pub bssid: Option<String>,
+    pub channel: Option<u16>,
+    pub frequency_mhz: Option<u32>,
+    pub band: Option<String>,
+    pub width_mhz: Option<u32>,
+    pub center_frequency_mhz: Option<u32>,
+    pub rssi_dbm: Option<i16>,
+    pub signal_percent: Option<u8>,
+    pub noise_dbm: Option<i16>,
+    pub rx_bitrate_mbps: Option<f64>,
+    pub tx_bitrate_mbps: Option<f64>,
+    pub rx_bitrate_detail: Option<String>,
+    pub tx_bitrate_detail: Option<String>,
+    pub expected_throughput_mbps: Option<f64>,
+    pub connected_seconds: Option<u64>,
+    pub inactive_ms: Option<u64>,
+    pub tx_retries: Option<u64>,
+    pub tx_failed: Option<u64>,
+    pub rx_drop_misc: Option<u64>,
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    pub rx_packets: Option<u64>,
+    pub tx_packets: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StationStats {
+    pub interface: String,
+    /// `uplink` for the access point the Pi is joined to, `client` for an AP station.
+    pub role: String,
+    pub mac: String,
+    pub signal_dbm: Option<i16>,
+    pub signal_avg_dbm: Option<i16>,
+    pub signal_percent: Option<u8>,
+    pub rx_bitrate_mbps: Option<f64>,
+    pub tx_bitrate_mbps: Option<f64>,
+    pub rx_bitrate_detail: Option<String>,
+    pub tx_bitrate_detail: Option<String>,
+    pub expected_throughput_mbps: Option<f64>,
+    pub rx_bytes: Option<u64>,
+    pub tx_bytes: Option<u64>,
+    pub rx_packets: Option<u64>,
+    pub tx_packets: Option<u64>,
+    pub tx_retries: Option<u64>,
+    pub tx_failed: Option<u64>,
+    pub rx_drop_misc: Option<u64>,
+    pub inactive_ms: Option<u64>,
+    pub connected_seconds: Option<u64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChannelSurvey {
+    pub interface: String,
+    pub frequency_mhz: Option<u32>,
+    pub channel: Option<u16>,
+    pub band: Option<String>,
+    pub in_use: bool,
+    pub noise_dbm: Option<i16>,
+    pub active_ms: Option<u64>,
+    pub busy_ms: Option<u64>,
+    pub rx_ms: Option<u64>,
+    pub tx_ms: Option<u64>,
+    pub busy_percent: Option<f32>,
+    pub rx_percent: Option<f32>,
+    pub tx_percent: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NearbyNetwork {
+    pub bssid: String,
+    pub ssid: String,
+    pub rssi_dbm: i16,
+    pub signal_percent: u8,
+    pub channel: Option<u16>,
+    pub frequency_mhz: Option<u32>,
+    pub band: Option<String>,
+    pub width_mhz: u32,
+    pub center_frequency_mhz: Option<u32>,
+    pub security: String,
+    pub associated: bool,
+    pub same_channel: bool,
+    pub adjacent_channel: bool,
+    /// Fraction of our active channel width covered by this BSS, in percent.
+    pub overlap_percent: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SpectrumChannel {
+    pub channel: u16,
+    pub frequency_mhz: u32,
+    pub band: String,
+    pub own: bool,
+    pub recommended: bool,
+    pub aps: u32,
+    pub interferers: u32,
+    pub strongest_dbm: Option<i16>,
+    /// Effective RF level from all BSSs overlapping this 20 MHz channel.
+    pub level_percent: u8,
+    /// Estimated interference from BSSs other than our own.
+    pub interference_percent: u8,
+    pub busy_percent: Option<f32>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterferenceSummary {
+    pub channel: u16,
+    pub frequency_mhz: u32,
+    pub band: String,
+    pub width_mhz: u32,
+    pub same_channel_count: u32,
+    pub adjacent_channel_count: u32,
+    pub overlapping_count: u32,
+    pub strongest_interferer_dbm: Option<i16>,
+    pub noise_dbm: Option<i16>,
+    pub busy_percent: Option<f32>,
+    pub rx_percent: Option<f32>,
+    pub tx_percent: Option<f32>,
+    pub interference_percent: Option<u8>,
+    /// `good`, `fair`, `poor` or `unknown`.
+    pub quality: String,
+    pub recommended_channel: Option<u16>,
+    pub scan_available: bool,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TrafficCounters {
+    pub rx_bytes: u64,
+    pub tx_bytes: u64,
+    pub rx_packets: u64,
+    pub tx_packets: u64,
+    pub rx_errors: u64,
+    pub tx_errors: u64,
+    pub rx_dropped: u64,
+    pub tx_dropped: u64,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InterfaceTraffic {
+    pub interface: String,
+    #[serde(flatten)]
+    pub counters: TrafficCounters,
+    pub rx_bytes_per_sec: Option<f64>,
+    pub tx_bytes_per_sec: Option<f64>,
+    pub rx_packets_per_sec: Option<f64>,
+    pub tx_packets_per_sec: Option<f64>,
+    pub sample_seconds: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiIssue {
+    pub code: String,
+    /// `info`, `warn` or `bad`.
+    pub severity: String,
+    pub message: String,
+}
+
+/// Holds the previous interface counters so throughput is a delta between
+/// polls instead of a lifetime average.
+#[derive(Default)]
+pub struct Monitor {
+    previous: Mutex<HashMap<String, (Instant, TrafficCounters)>>,
+}
+
+impl Monitor {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub async fn diagnostics(&self) -> WifiDiagnostics {
+        let (
+            wlan_info,
+            uap_info,
+            wlan_power_save,
+            uap_power_save,
+            wlan_link,
+            wlan_stations,
+            uap_stations,
+            wlan_survey,
+            uap_survey,
+            wlan_scan,
+            uap_scan,
+            traffic,
+        ) = tokio::join!(
+            iw_output(&["dev", "wlan0", "info"]),
+            iw_output(&["dev", "uap0", "info"]),
+            iw_output(&["dev", "wlan0", "get", "power_save"]),
+            iw_output(&["dev", "uap0", "get", "power_save"]),
+            iw_output(&["dev", "wlan0", "link"]),
+            iw_output(&["dev", "wlan0", "station", "dump"]),
+            iw_output(&["dev", "uap0", "station", "dump"]),
+            iw_output(&["dev", "wlan0", "survey", "dump"]),
+            iw_output(&["dev", "uap0", "survey", "dump"]),
+            iw_output(&["dev", "wlan0", "scan", "dump"]),
+            iw_output(&["dev", "uap0", "scan", "dump"]),
+            collect_traffic(),
+        );
+
+        let wlan_iw = wlan_info.as_deref().map(parse_iw_info);
+        let uap_iw = uap_info.as_deref().map(parse_iw_info);
+        let mut radios = Vec::new();
+        if let Some(info) = &wlan_iw {
+            radios.push(radio_info(
+                "wlan0",
+                info,
+                wlan_power_save.as_deref().and_then(parse_power_save),
+            ));
+        }
+        if let Some(info) = &uap_iw {
+            radios.push(radio_info(
+                "uap0",
+                info,
+                uap_power_save.as_deref().and_then(parse_power_save),
+            ));
+        }
+        let ap_interface = if uap_iw.is_some() {
+            Some("uap0".to_owned())
+        } else if wlan_iw
+            .as_ref()
+            .is_some_and(|info| normalize_mode(info.mode.as_deref()) == "access-point")
+        {
+            Some("wlan0".to_owned())
+        } else {
+            None
+        };
+        if let Some(interface) = ap_interface.as_deref() {
+            let ssid = ap_ssid().await;
+            if let Some(radio) = radios.iter_mut().find(|radio| radio.interface == interface) {
+                if radio.ssid.is_none() {
+                    radio.ssid = ssid;
+                }
+            }
+        }
+
+        let mut uplink = wlan_link.as_deref().and_then(parse_iw_link);
+        if let Some(link) = uplink.as_mut() {
+            if let Some(info) = &wlan_iw {
+                apply_radio_to_link(link, info);
+            }
+        }
+
+        let mut stations = Vec::new();
+        if let Some(text) = wlan_stations.as_deref() {
+            let role = if uplink.is_some() {
+                "uplink"
+            } else if ap_interface.as_deref() == Some("wlan0") {
+                "client"
+            } else {
+                "station"
+            };
+            stations.extend(parse_station_stats(text, "wlan0", role));
+        }
+        if let Some(text) = uap_stations.as_deref() {
+            stations.extend(parse_station_stats(text, "uap0", "client"));
+        }
+        if let Some(link) = uplink.as_mut() {
+            merge_uplink_station(link, &stations);
+        }
+
+        let mut survey = Vec::new();
+        if let Some(text) = wlan_survey.as_deref() {
+            survey.extend(parse_survey_dump(text, "wlan0"));
+        }
+        if let Some(text) = uap_survey.as_deref() {
+            survey.extend(parse_survey_dump(text, "uap0"));
+        }
+
+        let mut nearby = wlan_scan
+            .as_deref()
+            .map(parse_scan_dump)
+            .filter(|networks| !networks.is_empty())
+            .or_else(|| {
+                uap_scan
+                    .as_deref()
+                    .map(parse_scan_dump)
+                    .filter(|networks| !networks.is_empty())
+            })
+            .unwrap_or_default();
+        if nearby.is_empty() {
+            if let Some(text) = cached_nmcli_networks().await {
+                let parsed = parse_nmcli_wifi_list(&text);
+                if !parsed.is_empty() {
+                    nearby = parsed;
+                }
+            }
+        }
+        sort_and_dedup_networks(&mut nearby);
+        let scan_available = !nearby.is_empty();
+
+        let active = active_channel(uplink.as_ref(), &radios);
+        let active_survey = active
+            .as_ref()
+            .and_then(|active| select_survey(&survey, active));
+        if let (Some(link), Some(summary)) = (uplink.as_mut(), active.as_ref()) {
+            if link.noise_dbm.is_none() {
+                link.noise_dbm = active_survey.and_then(|entry| entry.noise_dbm);
+            }
+            if link.channel.is_none() {
+                link.channel = Some(summary.channel);
+            }
+            if link.frequency_mhz.is_none() {
+                link.frequency_mhz = Some(summary.frequency_mhz);
+            }
+            if link.band.is_none() {
+                link.band = Some(summary.band.clone());
+            }
+            if link.width_mhz.is_none() {
+                link.width_mhz = Some(summary.width_mhz);
+            }
+        }
+
+        let own_bssids = own_bssids(uplink.as_ref(), &radios);
+        let mut active_width = active
+            .as_ref()
+            .map(|active| active.width_mhz)
+            .unwrap_or(20)
+            .max(20);
+        if active_width == 0 {
+            active_width = 20;
+        }
+        annotate_nearby(&mut nearby, active.as_ref(), active_width, &own_bssids);
+
+        let band = active
+            .as_ref()
+            .map(|active| active.band.clone())
+            .or_else(|| dominant_band(&nearby));
+        let (mut spectrum, recommended) = build_spectrum(
+            band.as_deref(),
+            active.as_ref(),
+            &nearby,
+            &survey,
+            &own_bssids,
+            scan_available,
+        );
+        let interference = active.as_ref().map(|active| {
+            let mut summary = summarize_interference(
+                active,
+                active_width,
+                &nearby,
+                active_survey,
+                &own_bssids,
+                scan_available,
+            );
+            summary.recommended_channel = recommended;
+            let signal = relevant_signal(uplink.as_ref(), &stations);
+            summary.quality = quality(
+                signal,
+                summary.busy_percent,
+                summary.noise_dbm,
+                summary.interference_percent,
+            );
+            summary
+        });
+        if let Some(recommended) = recommended {
+            for entry in &mut spectrum {
+                entry.recommended = entry.channel == recommended;
+            }
+        }
+
+        let traffic = apply_traffic_rates(&self.previous, traffic);
+        let issues = build_issues(
+            uplink.as_ref(),
+            &stations,
+            &radios,
+            &traffic,
+            &nearby,
+            interference.as_ref(),
+            scan_available,
+        );
+        let available =
+            !radios.is_empty() || !stations.is_empty() || !nearby.is_empty() || !traffic.is_empty();
+        let error = if available {
+            None
+        } else {
+            Some("no Wi-Fi interface data (iw unavailable or wlan0/uap0 absent)".to_owned())
+        };
+        WifiDiagnostics {
+            available,
+            error,
+            radios,
+            uplink,
+            stations,
+            survey,
+            nearby,
+            spectrum,
+            interference,
+            traffic,
+            issues,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
 struct IwInfo {
     channel: Option<u16>,
     frequency_mhz: Option<u32>,
+    width_mhz: Option<u32>,
+    center_frequency_mhz: Option<u32>,
+    mac: Option<String>,
+    ssid: Option<String>,
+    mode: Option<String>,
+    tx_power_dbm: Option<f64>,
 }
 
 struct ProfileRow {
@@ -653,21 +1107,104 @@ async fn iw_info(name: &str) -> IwInfo {
 }
 
 fn parse_iw_info(text: &str) -> IwInfo {
+    let mut info = IwInfo::default();
     for line in text.lines() {
-        let Some(rest) = line.trim().strip_prefix("channel ") else {
-            continue;
-        };
-        let mut parts = rest.split_whitespace();
-        let channel = parts.next().and_then(|value| value.parse().ok());
-        let frequency_mhz = parts
-            .next()
-            .and_then(|value| value.trim_start_matches('(').parse().ok());
-        return IwInfo {
-            channel,
-            frequency_mhz,
-        };
+        let line = line.trim();
+        if let Some(value) = line.strip_prefix("addr ") {
+            info.mac = Some(value.trim().to_ascii_lowercase());
+        } else if let Some(value) = line.strip_prefix("ssid ") {
+            info.ssid = Some(value.trim().to_owned());
+        } else if let Some(value) = line.strip_prefix("type ") {
+            info.mode = Some(value.trim().to_owned());
+        } else if let Some(rest) = line.strip_prefix("channel ") {
+            let mut parts = rest.split_whitespace();
+            info.channel = parts.next().and_then(|value| value.parse().ok());
+            info.frequency_mhz = parts
+                .next()
+                .and_then(|value| value.trim_start_matches('(').parse().ok());
+            if let Some(value) = value_after_label(rest, "width:") {
+                info.width_mhz = parse_u32_first(value);
+            }
+            if let Some(value) = value_after_label(rest, "center1:") {
+                info.center_frequency_mhz = parse_u32_first(value);
+            }
+        } else if let Some(value) = line.strip_prefix("txpower ") {
+            info.tx_power_dbm = parse_f64_first(value);
+        }
     }
-    IwInfo::default()
+    if info.channel.is_none() {
+        info.channel = info.frequency_mhz.and_then(freq_to_channel);
+    }
+    if info.center_frequency_mhz.is_none() {
+        info.center_frequency_mhz = info.frequency_mhz;
+    }
+    info
+}
+
+fn normalize_mode(mode: Option<&str>) -> &'static str {
+    match mode
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "station" | "managed" => "station",
+        "ap" | "__ap" | "access-point" => "access-point",
+        _ => "other",
+    }
+}
+
+fn radio_info(interface: &str, info: &IwInfo, power_save: Option<bool>) -> RadioInfo {
+    RadioInfo {
+        interface: interface.to_owned(),
+        mode: normalize_mode(info.mode.as_deref()).to_owned(),
+        ssid: info.ssid.clone(),
+        mac: info.mac.clone(),
+        channel: info.channel,
+        frequency_mhz: info.frequency_mhz,
+        band: info.frequency_mhz.and_then(band_name).map(str::to_owned),
+        width_mhz: info.width_mhz,
+        center_frequency_mhz: info.center_frequency_mhz,
+        tx_power_dbm: info.tx_power_dbm,
+        power_save,
+    }
+}
+
+fn apply_radio_to_link(link: &mut WifiLink, info: &IwInfo) {
+    if link.channel.is_none() {
+        link.channel = info.channel;
+    }
+    if link.frequency_mhz.is_none() {
+        link.frequency_mhz = info.frequency_mhz;
+    }
+    if link.channel.is_none() {
+        link.channel = link.frequency_mhz.and_then(freq_to_channel);
+    }
+    if link.frequency_mhz.is_none() {
+        link.frequency_mhz = link
+            .channel
+            .and_then(|channel| channel_to_freq(channel, info.frequency_mhz.and_then(band_name)));
+    }
+    if link.band.is_none() {
+        link.band = link.frequency_mhz.and_then(band_name).map(str::to_owned);
+    }
+    if link.width_mhz.is_none() {
+        link.width_mhz = info.width_mhz.or(Some(20));
+    }
+    if link.center_frequency_mhz.is_none() {
+        link.center_frequency_mhz = info.center_frequency_mhz;
+    }
+}
+
+fn parse_power_save(text: &str) -> Option<bool> {
+    text.lines().find_map(|line| {
+        let value = line.trim().strip_prefix("Power save:")?.trim();
+        match value {
+            "on" => Some(true),
+            "off" => Some(false),
+            _ => None,
+        }
+    })
 }
 
 /// Station link quality of a Wi-Fi interface. An access point reports "Not
@@ -795,44 +1332,19 @@ fn parse_dnsmasq_leases(text: &str) -> HashMap<String, DhcpLease> {
 }
 
 fn parse_station_dump(text: &str) -> Vec<ApClient> {
-    let mut clients: Vec<ApClient> = Vec::new();
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("Station ") {
-            if let Some(mac) = rest.split_whitespace().next() {
-                clients.push(ApClient {
-                    mac: mac.to_ascii_lowercase(),
-                    hostname: None,
-                    ip: None,
-                    rssi_dbm: 0,
-                    signal_percent: 0,
-                    connected_seconds: None,
-                    rx_bitrate_mbps: None,
-                    tx_bitrate_mbps: None,
-                });
-            }
-            continue;
-        }
-        let Some(client) = clients.last_mut() else {
-            continue;
-        };
-        if let Some(value) = line.strip_prefix("signal:") {
-            if let Some(rssi_dbm) = parse_dbm(value) {
-                client.rssi_dbm = rssi_dbm;
-                client.signal_percent = signal_percent(rssi_dbm);
-            }
-        } else if let Some(value) = line.strip_prefix("connected time:") {
-            client.connected_seconds = value
-                .split_whitespace()
-                .next()
-                .and_then(|value| value.parse().ok());
-        } else if let Some(value) = line.strip_prefix("rx bitrate:") {
-            client.rx_bitrate_mbps = parse_mbps(value);
-        } else if let Some(value) = line.strip_prefix("tx bitrate:") {
-            client.tx_bitrate_mbps = parse_mbps(value);
-        }
-    }
-    clients
+    parse_station_stats(text, "", "")
+        .into_iter()
+        .map(|station| ApClient {
+            mac: station.mac,
+            hostname: None,
+            ip: None,
+            rssi_dbm: station.signal_dbm.unwrap_or(0),
+            signal_percent: station.signal_percent.unwrap_or(0),
+            connected_seconds: station.connected_seconds,
+            rx_bitrate_mbps: station.rx_bitrate_mbps,
+            tx_bitrate_mbps: station.tx_bitrate_mbps,
+        })
+        .collect()
 }
 
 fn parse_neighbor_ips(text: &str) -> HashMap<String, String> {
@@ -852,8 +1364,1343 @@ fn parse_neighbor_ips(text: &str) -> HashMap<String, String> {
     addresses
 }
 
-fn parse_mbps(text: &str) -> Option<f64> {
+async fn iw_output(args: &[&str]) -> Option<String> {
+    command_output_bounded("iw", args).await
+}
+
+async fn command_output_bounded(program: &str, args: &[&str]) -> Option<String> {
+    let mut command = Command::new(program);
+    command.args(args).stdin(Stdio::null()).kill_on_drop(true);
+    let output = timeout(COMMAND_TIMEOUT, command.output())
+        .await
+        .ok()?
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn parse_u32_first(text: &str) -> Option<u32> {
     text.split_whitespace().next()?.parse().ok()
+}
+
+fn parse_u64_first(text: &str) -> Option<u64> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
+fn parse_f64_first(text: &str) -> Option<f64> {
+    text.split_whitespace().next()?.parse().ok()
+}
+
+fn parse_leading_number(text: &str) -> Option<f64> {
+    let token = text.split_whitespace().next()?;
+    let number: String = token
+        .chars()
+        .take_while(|character| character.is_ascii_digit() || matches!(character, '.' | '-'))
+        .collect();
+    number.parse().ok()
+}
+
+fn value_after_label<'a>(text: &'a str, label: &str) -> Option<&'a str> {
+    let (_, rest) = text.split_once(label)?;
+    Some(rest.trim())
+}
+
+fn parse_bitrate(text: &str) -> (Option<f64>, Option<String>) {
+    let trimmed = text.trim();
+    let mut parts = trimmed.splitn(2, char::is_whitespace);
+    let value = parts.next().and_then(|value| value.parse::<f64>().ok());
+    let detail = parts
+        .next()
+        .map(str::trim)
+        .map(|detail| {
+            detail
+                .strip_prefix("MBit/s")
+                .or_else(|| detail.strip_prefix("Gbit/s"))
+                .unwrap_or(detail)
+                .trim()
+        })
+        .filter(|detail| !detail.is_empty())
+        .map(str::to_owned);
+    (value, detail)
+}
+
+fn parse_bytes_packets(text: &str) -> (Option<u64>, Option<u64>) {
+    let mut tokens = text.split_whitespace();
+    let bytes = tokens.next().and_then(|value| value.parse().ok());
+    let packets = text
+        .split_once('(')
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|value| value.parse().ok());
+    (bytes, packets)
+}
+
+fn parse_iw_link(text: &str) -> Option<WifiLink> {
+    let mut link = WifiLink {
+        interface: "wlan0".to_owned(),
+        ..WifiLink::default()
+    };
+    let mut connected = false;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Connected to ") {
+            connected = true;
+            link.bssid = rest.split_whitespace().next().map(str::to_ascii_lowercase);
+        } else if let Some(value) = line.strip_prefix("SSID:") {
+            link.ssid = Some(value.trim().to_owned());
+        } else if let Some(value) = line.strip_prefix("freq:") {
+            link.frequency_mhz = parse_u32_first(value);
+            link.channel = link.frequency_mhz.and_then(freq_to_channel);
+            link.band = link.frequency_mhz.and_then(band_name).map(str::to_owned);
+        } else if let Some(value) = line.strip_prefix("signal:") {
+            if let Some(rssi) = parse_dbm(value) {
+                link.rssi_dbm = Some(rssi);
+                link.signal_percent = Some(signal_percent(rssi));
+            }
+        } else if let Some(value) = line.strip_prefix("rx bitrate:") {
+            let (rate, detail) = parse_bitrate(value);
+            link.rx_bitrate_mbps = rate;
+            link.rx_bitrate_detail = detail;
+        } else if let Some(value) = line.strip_prefix("tx bitrate:") {
+            let (rate, detail) = parse_bitrate(value);
+            link.tx_bitrate_mbps = rate;
+            link.tx_bitrate_detail = detail;
+        } else if let Some(value) = line.strip_prefix("RX:") {
+            let (bytes, packets) = parse_bytes_packets(value);
+            link.rx_bytes = bytes;
+            link.rx_packets = packets;
+        } else if let Some(value) = line.strip_prefix("TX:") {
+            let (bytes, packets) = parse_bytes_packets(value);
+            link.tx_bytes = bytes;
+            link.tx_packets = packets;
+        }
+    }
+    connected.then_some(link)
+}
+
+fn parse_station_stats(text: &str, interface: &str, role: &str) -> Vec<StationStats> {
+    let mut stations: Vec<StationStats> = Vec::new();
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Station ") {
+            if let Some(mac) = rest.split_whitespace().next() {
+                stations.push(StationStats {
+                    interface: interface.to_owned(),
+                    role: role.to_owned(),
+                    mac: mac.to_ascii_lowercase(),
+                    ..StationStats::default()
+                });
+            }
+            continue;
+        }
+        let Some(station) = stations.last_mut() else {
+            continue;
+        };
+        if let Some(value) = line.strip_prefix("signal:") {
+            if let Some(rssi) = parse_dbm(value) {
+                station.signal_dbm = Some(rssi);
+                station.signal_percent = Some(signal_percent(rssi));
+            }
+        } else if let Some(value) = line.strip_prefix("signal avg:") {
+            station.signal_avg_dbm = parse_dbm(value);
+        } else if let Some(value) = line.strip_prefix("tx bitrate:") {
+            let (rate, detail) = parse_bitrate(value);
+            station.tx_bitrate_mbps = rate;
+            station.tx_bitrate_detail = detail;
+        } else if let Some(value) = line.strip_prefix("rx bitrate:") {
+            let (rate, detail) = parse_bitrate(value);
+            station.rx_bitrate_mbps = rate;
+            station.rx_bitrate_detail = detail;
+        } else if let Some(value) = line.strip_prefix("expected throughput:") {
+            station.expected_throughput_mbps = parse_leading_number(value);
+        } else if let Some(value) = line.strip_prefix("rx bytes:") {
+            station.rx_bytes = parse_u64_first(value);
+        } else if let Some(value) = line.strip_prefix("tx bytes:") {
+            station.tx_bytes = parse_u64_first(value);
+        } else if let Some(value) = line.strip_prefix("rx packets:") {
+            station.rx_packets = parse_u64_first(value);
+        } else if let Some(value) = line.strip_prefix("tx packets:") {
+            station.tx_packets = parse_u64_first(value);
+        } else if let Some(value) = line.strip_prefix("tx retries:") {
+            station.tx_retries = parse_u64_first(value);
+        } else if let Some(value) = line.strip_prefix("tx failed:") {
+            station.tx_failed = parse_u64_first(value);
+        } else if let Some(value) = line.strip_prefix("rx drop misc:") {
+            station.rx_drop_misc = parse_u64_first(value);
+        } else if let Some(value) = line.strip_prefix("connected time:") {
+            station.connected_seconds = parse_u64_first(value);
+        } else if let Some(value) = line.strip_prefix("inactive time:") {
+            station.inactive_ms = parse_u64_first(value);
+        }
+    }
+    stations
+}
+
+fn merge_uplink_station(link: &mut WifiLink, stations: &[StationStats]) {
+    let Some(bssid) = link.bssid.as_deref() else {
+        return;
+    };
+    let Some(station) = stations
+        .iter()
+        .find(|station| station.mac.eq_ignore_ascii_case(bssid))
+    else {
+        return;
+    };
+    if link.rssi_dbm.is_none() {
+        link.rssi_dbm = station.signal_dbm;
+        link.signal_percent = station.signal_percent;
+    }
+    if link.rx_bitrate_mbps.is_none() {
+        link.rx_bitrate_mbps = station.rx_bitrate_mbps;
+        link.rx_bitrate_detail = station.rx_bitrate_detail.clone();
+    }
+    if link.tx_bitrate_mbps.is_none() {
+        link.tx_bitrate_mbps = station.tx_bitrate_mbps;
+        link.tx_bitrate_detail = station.tx_bitrate_detail.clone();
+    }
+    link.expected_throughput_mbps = station.expected_throughput_mbps;
+    link.connected_seconds = station.connected_seconds;
+    link.inactive_ms = station.inactive_ms;
+    link.tx_retries = station.tx_retries;
+    link.tx_failed = station.tx_failed;
+    link.rx_drop_misc = station.rx_drop_misc;
+    if link.rx_bytes.is_none() {
+        link.rx_bytes = station.rx_bytes;
+    }
+    if link.tx_bytes.is_none() {
+        link.tx_bytes = station.tx_bytes;
+    }
+    if link.rx_packets.is_none() {
+        link.rx_packets = station.rx_packets;
+    }
+    if link.tx_packets.is_none() {
+        link.tx_packets = station.tx_packets;
+    }
+}
+
+fn percent_of(value: Option<u64>, total: Option<u64>) -> Option<f32> {
+    let value = value?;
+    let total = total?;
+    if total == 0 {
+        return None;
+    }
+    Some(((value as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32)
+}
+
+fn parse_survey_dump(text: &str, interface: &str) -> Vec<ChannelSurvey> {
+    let mut surveys = Vec::new();
+    let mut current: Option<ChannelSurvey> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if line.starts_with("Survey data from ") {
+            if let Some(entry) = current.take() {
+                surveys.push(entry);
+            }
+            current = Some(ChannelSurvey {
+                interface: interface.to_owned(),
+                ..ChannelSurvey::default()
+            });
+            continue;
+        }
+        let Some(entry) = current.as_mut() else {
+            continue;
+        };
+        let Some((key, value)) = line.split_once(':') else {
+            continue;
+        };
+        match key.trim() {
+            "frequency" => {
+                entry.frequency_mhz = parse_u32_first(value);
+                entry.channel = entry.frequency_mhz.and_then(freq_to_channel);
+                entry.band = entry.frequency_mhz.and_then(band_name).map(str::to_owned);
+                entry.in_use = value.contains("[in use]");
+            }
+            "noise" => entry.noise_dbm = parse_dbm(value),
+            "channel active time" => entry.active_ms = parse_u64_first(value),
+            "channel busy time" => entry.busy_ms = parse_u64_first(value),
+            "channel receive time" => entry.rx_ms = parse_u64_first(value),
+            "channel transmit time" => entry.tx_ms = parse_u64_first(value),
+            _ => {}
+        }
+    }
+    if let Some(entry) = current.take() {
+        surveys.push(entry);
+    }
+    for entry in &mut surveys {
+        entry.busy_percent = percent_of(entry.busy_ms, entry.active_ms);
+        entry.rx_percent = percent_of(entry.rx_ms, entry.active_ms);
+        entry.tx_percent = percent_of(entry.tx_ms, entry.active_ms);
+    }
+    surveys
+}
+
+#[derive(Default)]
+struct ScanBlock {
+    bssid: String,
+    associated: bool,
+    ssid: Option<String>,
+    freq: Option<u32>,
+    rssi: Option<i16>,
+    ds_channel: Option<u16>,
+    width_mhz: u32,
+    secondary_offset: i8,
+    vht_center_channel: Option<u32>,
+    privacy: bool,
+    rsn: bool,
+    wpa: bool,
+    sae: bool,
+    psk: bool,
+}
+
+impl ScanBlock {
+    fn finish(self) -> Option<NearbyNetwork> {
+        let width = match self.width_mhz {
+            40 | 80 | 160 => self.width_mhz,
+            _ if self.secondary_offset != 0 => 40,
+            _ => 20,
+        };
+        let frequency_mhz = self.freq.or_else(|| {
+            self.ds_channel
+                .and_then(|channel| channel_to_freq(channel, None))
+        });
+        let band = frequency_mhz.and_then(band_name).map(str::to_owned);
+        let channel = self
+            .ds_channel
+            .or_else(|| frequency_mhz.and_then(freq_to_channel));
+        let center_frequency_mhz = if width >= 80 {
+            self.vht_center_channel
+                .and_then(|center| channel_to_freq(center as u16, band.as_deref()).or(Some(center)))
+        } else if width == 40 {
+            frequency_mhz.map(|freq| {
+                if self.secondary_offset < 0 {
+                    freq.saturating_sub(10)
+                } else {
+                    freq.saturating_add(10)
+                }
+            })
+        } else {
+            frequency_mhz
+        };
+        let rssi_dbm = self.rssi.unwrap_or(-100);
+        let security = if self.sae && self.psk {
+            "WPA2/WPA3"
+        } else if self.sae {
+            "WPA3"
+        } else if self.rsn {
+            "WPA2"
+        } else if self.wpa {
+            "WPA"
+        } else if self.privacy {
+            "WEP"
+        } else {
+            "Open"
+        };
+        Some(NearbyNetwork {
+            bssid: self.bssid,
+            ssid: self.ssid.unwrap_or_default(),
+            rssi_dbm,
+            signal_percent: signal_percent(rssi_dbm),
+            channel,
+            frequency_mhz,
+            band,
+            width_mhz: width,
+            center_frequency_mhz,
+            security: security.to_owned(),
+            associated: self.associated,
+            ..NearbyNetwork::default()
+        })
+    }
+}
+
+fn is_mac_like(token: &str) -> bool {
+    token.len() == 17
+        && token
+            .char_indices()
+            .all(|(index, character)| match index % 3 {
+                2 => character == ':',
+                _ => character.is_ascii_hexdigit(),
+            })
+}
+
+fn parse_scan_dump(text: &str) -> Vec<NearbyNetwork> {
+    let mut networks = Vec::new();
+    let mut current: Option<ScanBlock> = None;
+    for line in text.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("BSS ") {
+            let token = rest.split(['(', ' ']).next().unwrap_or_default();
+            if is_mac_like(token) {
+                if let Some(block) = current.take() {
+                    if let Some(network) = block.finish() {
+                        networks.push(network);
+                    }
+                }
+                current = Some(ScanBlock {
+                    bssid: token.to_ascii_lowercase(),
+                    associated: rest.contains("-- associated"),
+                    ..ScanBlock::default()
+                });
+                continue;
+            }
+        }
+        let Some(block) = current.as_mut() else {
+            continue;
+        };
+        if line.starts_with("freq:") {
+            block.freq = parse_u32_first(line.trim_start_matches("freq:"));
+        } else if line.starts_with("signal:") {
+            block.rssi = parse_f64_first(line.trim_start_matches("signal:"))
+                .map(|value| value.round() as i16);
+        } else if line.starts_with("capability:") && line.contains("Privacy") {
+            block.privacy = true;
+        } else if let Some(value) = line.strip_prefix("SSID:") {
+            if block.ssid.is_none() {
+                block.ssid = Some(value.trim().to_owned());
+            }
+        } else if line.starts_with("DS Parameter set:") {
+            block.ds_channel = value_after_label(line, "channel")
+                .and_then(parse_u32_first)
+                .and_then(|value| u16::try_from(value).ok());
+        } else if line.starts_with("RSN:") {
+            block.rsn = true;
+        } else if line.starts_with("WPA:") {
+            block.wpa = true;
+        } else if let Some(value) = value_after_label(line, "Authentication suites:") {
+            let lower = value.to_ascii_lowercase();
+            if lower.contains("sae") {
+                block.sae = true;
+            }
+            if lower.contains("psk") {
+                block.psk = true;
+            }
+        } else if let Some(value) = value_after_label(line, "secondary channel offset:") {
+            let lower = value.to_ascii_lowercase();
+            if lower.contains("above") {
+                block.secondary_offset = 1;
+            } else if lower.contains("below") {
+                block.secondary_offset = -1;
+            }
+        } else if let Some(value) = value_after_label(line, "channel width:") {
+            let width = value.split('(').nth(1).and_then(parse_u32_first);
+            if let Some(width) = width {
+                if matches!(width, 40 | 80 | 160) {
+                    block.width_mhz = width;
+                }
+            }
+        } else if let Some(value) = value_after_label(line, "center freq segment 1:") {
+            block.vht_center_channel = parse_u32_first(value);
+        }
+    }
+    if let Some(block) = current.take() {
+        if let Some(network) = block.finish() {
+            networks.push(network);
+        }
+    }
+    networks
+}
+
+fn split_terse_fields(line: &str) -> Vec<String> {
+    let mut fields = Vec::new();
+    let mut field = String::new();
+    let mut characters = line.chars();
+    while let Some(character) = characters.next() {
+        if character == '\\' {
+            if let Some(next) = characters.next() {
+                field.push(next);
+            }
+        } else if character == ':' {
+            fields.push(std::mem::take(&mut field));
+        } else {
+            field.push(character);
+        }
+    }
+    fields.push(field);
+    fields
+}
+
+fn parse_nmcli_wifi_list(text: &str) -> Vec<NearbyNetwork> {
+    text.lines()
+        .filter_map(|line| {
+            let fields = split_terse_fields(line);
+            if fields.len() < 8 {
+                return None;
+            }
+            let bssid = fields[1].trim().to_ascii_lowercase();
+            if bssid.is_empty() {
+                return None;
+            }
+            let signal = fields[3].trim().parse::<u8>().unwrap_or(0).min(100);
+            let channel = parse_channel(fields[4].trim());
+            let freq = parse_u32_first(&fields[5]);
+            let channel = channel.or_else(|| freq.and_then(freq_to_channel));
+            let frequency_mhz =
+                freq.or_else(|| channel.and_then(|value| channel_to_freq(value, None)));
+            let channel = channel.or_else(|| frequency_mhz.and_then(freq_to_channel))?;
+            let band = frequency_mhz.and_then(band_name).map(str::to_owned);
+            let rssi_dbm = signal_percent_to_rssi(signal);
+            let mut security = fields[7].trim().to_owned();
+            if security == "--" {
+                security.clear();
+            }
+            if security.is_empty() {
+                security = "Open".to_owned();
+            }
+            Some(NearbyNetwork {
+                bssid,
+                ssid: fields[2].trim().to_owned(),
+                rssi_dbm,
+                signal_percent: signal,
+                channel: Some(channel),
+                frequency_mhz,
+                band,
+                width_mhz: 20,
+                center_frequency_mhz: frequency_mhz,
+                security,
+                associated: matches!(fields[0].trim(), "*" | "yes"),
+                ..NearbyNetwork::default()
+            })
+        })
+        .collect()
+}
+
+fn signal_percent_to_rssi(signal: u8) -> i16 {
+    // Inverse of `signal_percent` clamped to the mapped -50..=-100 dBm scale.
+    -100 + (i16::from(signal.min(100)) / 2)
+}
+
+async fn cached_nmcli_networks() -> Option<String> {
+    run(&[
+        "-t",
+        "-f",
+        "IN-USE,BSSID,SSID,SIGNAL,CHAN,FREQ,RATE,SECURITY",
+        "device",
+        "wifi",
+        "list",
+        "--rescan",
+        "no",
+    ])
+    .await
+    .ok()
+}
+
+fn sort_and_dedup_networks(networks: &mut Vec<NearbyNetwork>) {
+    networks.sort_by(|left, right| {
+        right
+            .rssi_dbm
+            .cmp(&left.rssi_dbm)
+            .then_with(|| left.bssid.cmp(&right.bssid))
+    });
+    let mut seen = std::collections::HashSet::new();
+    networks.retain(|network| seen.insert(network.bssid.clone()));
+}
+
+struct ActiveChannel {
+    channel: u16,
+    frequency_mhz: u32,
+    center_frequency_mhz: u32,
+    band: String,
+    width_mhz: u32,
+}
+
+fn make_active_channel(
+    channel: Option<u16>,
+    frequency_mhz: Option<u32>,
+    width_mhz: Option<u32>,
+    center_frequency_mhz: Option<u32>,
+) -> Option<ActiveChannel> {
+    let frequency_mhz =
+        frequency_mhz.or_else(|| channel.and_then(|value| channel_to_freq(value, None)))?;
+    let band = band_name(frequency_mhz)?;
+    let channel = channel.or_else(|| freq_to_channel(frequency_mhz))?;
+    Some(ActiveChannel {
+        channel,
+        frequency_mhz,
+        center_frequency_mhz: center_frequency_mhz.unwrap_or(frequency_mhz),
+        band: band.to_owned(),
+        width_mhz: width_mhz.unwrap_or(20).max(20),
+    })
+}
+
+fn active_channel(uplink: Option<&WifiLink>, radios: &[RadioInfo]) -> Option<ActiveChannel> {
+    if let Some(link) = uplink {
+        if let Some(active) = make_active_channel(
+            link.channel,
+            link.frequency_mhz,
+            link.width_mhz,
+            link.center_frequency_mhz,
+        ) {
+            return Some(active);
+        }
+    }
+    let ordered = radios
+        .iter()
+        .filter(|radio| radio.mode == "access-point")
+        .chain(radios.iter().filter(|radio| radio.mode != "access-point"));
+    for radio in ordered {
+        if let Some(active) = make_active_channel(
+            radio.channel,
+            radio.frequency_mhz,
+            radio.width_mhz,
+            radio.center_frequency_mhz,
+        ) {
+            return Some(active);
+        }
+    }
+    None
+}
+
+fn select_survey<'a>(
+    surveys: &'a [ChannelSurvey],
+    active: &ActiveChannel,
+) -> Option<&'a ChannelSurvey> {
+    surveys
+        .iter()
+        .find(|entry| entry.frequency_mhz == Some(active.frequency_mhz) && entry.in_use)
+        .or_else(|| {
+            surveys
+                .iter()
+                .find(|entry| entry.frequency_mhz == Some(active.frequency_mhz))
+        })
+        .or_else(|| surveys.iter().find(|entry| entry.in_use))
+}
+
+fn own_bssids(uplink: Option<&WifiLink>, radios: &[RadioInfo]) -> Vec<String> {
+    let mut ids = Vec::new();
+    if let Some(bssid) = uplink.and_then(|link| link.bssid.as_ref()) {
+        ids.push(bssid.to_ascii_lowercase());
+    }
+    for radio in radios {
+        if let Some(mac) = &radio.mac {
+            let mac = mac.to_ascii_lowercase();
+            if !mac.is_empty() && !ids.contains(&mac) {
+                ids.push(mac);
+            }
+        }
+    }
+    ids
+}
+
+fn is_own_network(network: &NearbyNetwork, own_bssids: &[String]) -> bool {
+    network.associated
+        || own_bssids
+            .iter()
+            .any(|bssid| bssid.eq_ignore_ascii_case(&network.bssid))
+}
+
+fn network_frequency(network: &NearbyNetwork) -> Option<u32> {
+    network.frequency_mhz.or_else(|| {
+        network
+            .channel
+            .and_then(|channel| channel_to_freq(channel, network.band.as_deref()))
+    })
+}
+
+fn network_center_frequency(network: &NearbyNetwork) -> Option<u32> {
+    if network.width_mhz > 20 {
+        network
+            .center_frequency_mhz
+            .or_else(|| network_frequency(network))
+    } else {
+        network.frequency_mhz.or(network.center_frequency_mhz)
+    }
+}
+
+fn overlap_fraction(freq_a: u32, width_a: u32, freq_b: u32, width_b: u32) -> f32 {
+    if width_a == 0 || width_b == 0 {
+        return 0.0;
+    }
+    let half_a = width_a as f32 / 2.0;
+    let half_b = width_b as f32 / 2.0;
+    let left = (freq_a as f32 - half_a).max(freq_b as f32 - half_b);
+    let right = (freq_a as f32 + half_a).min(freq_b as f32 + half_b);
+    ((right - left).max(0.0) / width_a as f32).clamp(0.0, 1.0)
+}
+
+fn annotate_nearby(
+    nearby: &mut [NearbyNetwork],
+    active: Option<&ActiveChannel>,
+    active_width: u32,
+    own_bssids: &[String],
+) {
+    let Some(active) = active else {
+        for network in nearby {
+            if is_own_network(network, own_bssids) {
+                network.associated = true;
+            }
+        }
+        return;
+    };
+    for network in nearby {
+        if is_own_network(network, own_bssids) {
+            network.associated = true;
+        }
+        network.same_channel = network.channel == Some(active.channel);
+        let Some(frequency) = network_center_frequency(network) else {
+            continue;
+        };
+        let fraction = overlap_fraction(
+            active.center_frequency_mhz,
+            active_width,
+            frequency,
+            network.width_mhz.max(20),
+        );
+        network.overlap_percent = Some((fraction * 100.0).clamp(0.0, 100.0));
+        network.adjacent_channel = fraction > 0.0 && !network.same_channel;
+    }
+}
+
+fn dominant_band(nearby: &[NearbyNetwork]) -> Option<String> {
+    let mut counts: HashMap<&'static str, usize> = HashMap::new();
+    for network in nearby {
+        if let Some(frequency) = network_frequency(network) {
+            if let Some(band) = band_name(frequency) {
+                *counts.entry(band).or_default() += 1;
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .max_by_key(|(band, count)| (*count, *band))
+        .map(|(band, _)| band.to_owned())
+}
+
+fn dbm_to_percent(dbm: f64) -> u8 {
+    // -100 dBm is the weak end of the scale; -30 dBm saturates the bar.
+    (((dbm + 100.0) / 70.0) * 100.0).clamp(0.0, 100.0).round() as u8
+}
+
+fn combined_dbm(terms: impl Iterator<Item = (i16, f32)>) -> Option<f64> {
+    let power: f64 = terms
+        .filter(|(_, weight)| *weight > 0.0)
+        .map(|(rssi_dbm, weight)| 10f64.powf(f64::from(rssi_dbm) / 10.0) * f64::from(weight))
+        .sum();
+    (power > 0.0).then(|| 10.0 * power.log10())
+}
+
+fn build_spectrum(
+    band: Option<&str>,
+    active: Option<&ActiveChannel>,
+    nearby: &[NearbyNetwork],
+    survey: &[ChannelSurvey],
+    own_bssids: &[String],
+    scan_available: bool,
+) -> (Vec<SpectrumChannel>, Option<u16>) {
+    let band_str = band.unwrap_or("2.4 GHz");
+    let mut channels: Vec<u16> = match band_str {
+        "5 GHz" => CHANNELS_5_GHZ.to_vec(),
+        "6 GHz" => Vec::new(),
+        _ => CHANNELS_24_GHZ.to_vec(),
+    };
+    if band_str == "6 GHz" {
+        let mut present: Vec<u16> = nearby
+            .iter()
+            .filter_map(|network| network.channel)
+            .collect();
+        if let Some(active) = active {
+            present.push(active.channel);
+        }
+        present.sort_unstable();
+        present.dedup();
+        channels = present;
+    }
+    if let Some(active) = active {
+        if !channels.contains(&active.channel) {
+            channels.push(active.channel);
+            channels.sort_unstable();
+        }
+    }
+    let mut spectrum = Vec::with_capacity(channels.len());
+    for channel in channels {
+        let Some(frequency) = channel_to_freq(channel, Some(band_str)) else {
+            continue;
+        };
+        let mut all_terms = Vec::new();
+        let mut other_terms = Vec::new();
+        let mut aps = 0u32;
+        let mut interferers = 0u32;
+        let mut strongest = None;
+        for network in nearby {
+            let Some(network_freq) = network_center_frequency(network) else {
+                continue;
+            };
+            let fraction = overlap_fraction(frequency, 20, network_freq, network.width_mhz.max(20));
+            if fraction <= 0.0 {
+                continue;
+            }
+            aps += 1;
+            all_terms.push((network.rssi_dbm, fraction));
+            if !is_own_network(network, own_bssids) {
+                interferers += 1;
+                other_terms.push((network.rssi_dbm, fraction));
+                strongest = Some(match strongest {
+                    Some(current) if current >= network.rssi_dbm => current,
+                    _ => network.rssi_dbm,
+                });
+            }
+        }
+        let level_percent = combined_dbm(all_terms.into_iter())
+            .map(dbm_to_percent)
+            .unwrap_or(0);
+        let interference_percent = combined_dbm(other_terms.into_iter())
+            .map(dbm_to_percent)
+            .unwrap_or(0);
+        let busy_percent = survey
+            .iter()
+            .find(|entry| entry.channel == Some(channel))
+            .and_then(|entry| entry.busy_percent);
+        let own = active.is_some_and(|active| {
+            overlap_fraction(
+                active.center_frequency_mhz,
+                active.width_mhz.max(20),
+                frequency,
+                20,
+            ) > 0.0
+        });
+        spectrum.push(SpectrumChannel {
+            channel,
+            frequency_mhz: frequency,
+            band: band_str.to_owned(),
+            own,
+            recommended: false,
+            aps,
+            interferers,
+            strongest_dbm: strongest,
+            level_percent,
+            interference_percent,
+            busy_percent,
+        });
+    }
+    let recommended = if scan_available && active.is_some() {
+        let active_channel = active.map(|active| active.channel);
+        let candidates: Vec<u16> = if band_str == "2.4 GHz" {
+            vec![1, 6, 11]
+        } else if band_str == "5 GHz" {
+            // Non-DFS channels only; recommending a radar channel would not be
+            // actionable on the stock radio without a DFS-capable hostapd.
+            vec![36, 40, 44, 48, 149, 153, 157, 161, 165]
+        } else {
+            spectrum.iter().map(|entry| entry.channel).collect()
+        };
+        let mut best: Option<(u16, u8, bool)> = None;
+        for channel in candidates {
+            let Some(entry) = spectrum.iter().find(|entry| entry.channel == channel) else {
+                continue;
+            };
+            let score = entry.interference_percent;
+            let current = active_channel == Some(channel);
+            let better = match best {
+                None => true,
+                Some((_, best_score, best_current)) => {
+                    score < best_score || (score == best_score && current && !best_current)
+                }
+            };
+            if better {
+                best = Some((channel, score, current));
+            }
+        }
+        best.map(|(channel, _, _)| channel)
+    } else {
+        None
+    };
+    (spectrum, recommended)
+}
+
+fn summarize_interference(
+    active: &ActiveChannel,
+    active_width: u32,
+    nearby: &[NearbyNetwork],
+    survey: Option<&ChannelSurvey>,
+    own_bssids: &[String],
+    scan_available: bool,
+) -> InterferenceSummary {
+    let mut same_channel_count = 0u32;
+    let mut adjacent_channel_count = 0u32;
+    let mut overlapping_count = 0u32;
+    let mut strongest_interferer_dbm = None;
+    let mut terms = Vec::new();
+    for network in nearby {
+        if is_own_network(network, own_bssids) {
+            continue;
+        }
+        let Some(frequency) = network_frequency(network) else {
+            continue;
+        };
+        let fraction = overlap_fraction(
+            active.center_frequency_mhz,
+            active_width,
+            network_center_frequency(network).unwrap_or(frequency),
+            network.width_mhz.max(20),
+        );
+        if network.channel == Some(active.channel) {
+            same_channel_count += 1;
+        }
+        if fraction > 0.0 {
+            overlapping_count += 1;
+            if network.channel != Some(active.channel) {
+                adjacent_channel_count += 1;
+            }
+            terms.push((network.rssi_dbm, fraction));
+            strongest_interferer_dbm = Some(match strongest_interferer_dbm {
+                Some(current) if current >= network.rssi_dbm => current,
+                _ => network.rssi_dbm,
+            });
+        }
+    }
+    let interference_percent = if scan_available {
+        Some(
+            combined_dbm(terms.into_iter())
+                .map(dbm_to_percent)
+                .unwrap_or(0),
+        )
+    } else {
+        None
+    };
+    InterferenceSummary {
+        channel: active.channel,
+        frequency_mhz: active.frequency_mhz,
+        band: active.band.clone(),
+        width_mhz: active_width,
+        same_channel_count,
+        adjacent_channel_count,
+        overlapping_count,
+        strongest_interferer_dbm,
+        noise_dbm: survey.and_then(|entry| entry.noise_dbm),
+        busy_percent: survey.and_then(|entry| entry.busy_percent),
+        rx_percent: survey.and_then(|entry| entry.rx_percent),
+        tx_percent: survey.and_then(|entry| entry.tx_percent),
+        interference_percent,
+        quality: "unknown".to_owned(),
+        recommended_channel: None,
+        scan_available,
+    }
+}
+
+fn relevant_signal(uplink: Option<&WifiLink>, stations: &[StationStats]) -> Option<i16> {
+    if let Some(rssi) = uplink.and_then(|link| link.rssi_dbm) {
+        return Some(rssi);
+    }
+    stations
+        .iter()
+        .filter(|station| station.role == "client")
+        .filter_map(|station| station.signal_dbm)
+        .min()
+}
+
+fn quality(
+    signal_dbm: Option<i16>,
+    busy_percent: Option<f32>,
+    noise_dbm: Option<i16>,
+    interference_percent: Option<u8>,
+) -> String {
+    let mut rank = 0u8;
+    if let Some(rssi) = signal_dbm {
+        if rssi <= -80 {
+            rank = rank.max(2);
+        } else if rssi <= -70 {
+            rank = rank.max(1);
+        }
+    }
+    if let Some(busy) = busy_percent {
+        if busy >= 70.0 {
+            rank = rank.max(2);
+        } else if busy >= 45.0 {
+            rank = rank.max(1);
+        }
+    }
+    if let Some(noise) = noise_dbm {
+        if noise >= -75 {
+            rank = rank.max(2);
+        } else if noise >= -85 {
+            rank = rank.max(1);
+        }
+    }
+    if let Some(interference) = interference_percent {
+        if interference >= 60 {
+            rank = rank.max(2);
+        } else if interference >= 30 {
+            rank = rank.max(1);
+        }
+    }
+    match rank {
+        0 => "good",
+        1 => "fair",
+        _ => "poor",
+    }
+    .to_owned()
+}
+
+fn push_issue(issues: &mut Vec<WifiIssue>, code: &str, severity: &str, message: String) {
+    issues.push(WifiIssue {
+        code: code.to_owned(),
+        severity: severity.to_owned(),
+        message,
+    });
+}
+
+fn build_issues(
+    uplink: Option<&WifiLink>,
+    stations: &[StationStats],
+    radios: &[RadioInfo],
+    traffic: &[InterfaceTraffic],
+    nearby: &[NearbyNetwork],
+    interference: Option<&InterferenceSummary>,
+    scan_available: bool,
+) -> Vec<WifiIssue> {
+    let mut issues = Vec::new();
+    if let Some(summary) = interference {
+        if let Some(signal) = relevant_signal(uplink, stations) {
+            if signal <= -80 {
+                push_issue(
+                    &mut issues,
+                    "weak_signal",
+                    "bad",
+                    format!("link signal {signal} dBm is very weak"),
+                );
+            } else if signal <= -70 {
+                push_issue(
+                    &mut issues,
+                    "weak_signal",
+                    "warn",
+                    format!("link signal {signal} dBm is weak"),
+                );
+            }
+        }
+        if let Some(busy) = summary.busy_percent {
+            if busy >= 70.0 {
+                push_issue(
+                    &mut issues,
+                    "channel_busy",
+                    "bad",
+                    format!("channel {} busy {busy:.0}% of the time", summary.channel),
+                );
+            } else if busy >= 45.0 {
+                push_issue(
+                    &mut issues,
+                    "channel_busy",
+                    "warn",
+                    format!("channel {} busy {busy:.0}% of the time", summary.channel),
+                );
+            }
+        }
+        if let Some(noise) = summary.noise_dbm {
+            if noise >= -75 {
+                push_issue(
+                    &mut issues,
+                    "high_noise",
+                    "bad",
+                    format!("noise floor {noise} dBm is high"),
+                );
+            } else if noise >= -85 {
+                push_issue(
+                    &mut issues,
+                    "high_noise",
+                    "warn",
+                    format!("noise floor {noise} dBm is elevated"),
+                );
+            }
+        }
+        if let Some(interference) = summary.interference_percent {
+            let strongest = summary
+                .strongest_interferer_dbm
+                .map(|dbm| format!(", strongest {dbm} dBm"))
+                .unwrap_or_default();
+            if interference >= 60 {
+                push_issue(
+                    &mut issues,
+                    "channel_interference",
+                    "bad",
+                    format!(
+                        "estimated interference {interference}% from {} overlapping AP(s){strongest}",
+                        summary.overlapping_count
+                    ),
+                );
+            } else if interference >= 30 {
+                push_issue(
+                    &mut issues,
+                    "channel_interference",
+                    "warn",
+                    format!(
+                        "estimated interference {interference}% from {} overlapping AP(s){strongest}",
+                        summary.overlapping_count
+                    ),
+                );
+            }
+            if summary.same_channel_count > 0 {
+                push_issue(
+                    &mut issues,
+                    "co_channel",
+                    "info",
+                    format!(
+                        "{} other AP(s) share channel {}{}",
+                        summary.same_channel_count, summary.channel, strongest
+                    ),
+                );
+            }
+        }
+        if let Some(recommended) = summary.recommended_channel {
+            if recommended != summary.channel {
+                push_issue(
+                    &mut issues,
+                    "channel_recommendation",
+                    "info",
+                    format!(
+                        "less congested {} channel estimate: {recommended} (current {})",
+                        summary.band, summary.channel
+                    ),
+                );
+            }
+        }
+    }
+    if let Some(link) = uplink {
+        if let (Some(retries), Some(packets)) = (link.tx_retries, link.tx_packets) {
+            if packets > 0 {
+                let ratio = retries as f64 / packets as f64;
+                if ratio >= 0.35 {
+                    push_issue(
+                        &mut issues,
+                        "tx_retries",
+                        "bad",
+                        format!(
+                            "uplink TX retries {retries} ({:.0}% of {packets} packets)",
+                            ratio * 100.0
+                        ),
+                    );
+                } else if ratio >= 0.15 {
+                    push_issue(
+                        &mut issues,
+                        "tx_retries",
+                        "warn",
+                        format!(
+                            "uplink TX retries {retries} ({:.0}% of {packets} packets)",
+                            ratio * 100.0
+                        ),
+                    );
+                }
+            }
+        }
+        if let (Some(failed), Some(packets)) = (link.tx_failed, link.tx_packets) {
+            if failed > 0 && packets > 0 {
+                let ratio = failed as f64 / packets as f64;
+                let severity = if ratio >= 0.1 { "bad" } else { "warn" };
+                push_issue(
+                    &mut issues,
+                    "tx_failed",
+                    severity,
+                    format!(
+                        "uplink TX failures {failed} ({:.1}% of {packets} packets)",
+                        ratio * 100.0
+                    ),
+                );
+            }
+        }
+    }
+    let weak_clients: Vec<i16> = stations
+        .iter()
+        .filter(|station| {
+            station.role == "client" && station.signal_dbm.is_some_and(|dbm| dbm <= -75)
+        })
+        .filter_map(|station| station.signal_dbm)
+        .collect();
+    if !weak_clients.is_empty() {
+        let weakest = weak_clients.iter().min().copied().unwrap_or_default();
+        let severity = if weakest <= -85 { "bad" } else { "warn" };
+        push_issue(
+            &mut issues,
+            "weak_client",
+            severity,
+            format!(
+                "{} AP client(s) at or below -75 dBm (weakest {weakest} dBm)",
+                weak_clients.len()
+            ),
+        );
+    }
+    if let Some(radio) = radios.iter().find(|radio| radio.power_save == Some(true)) {
+        push_issue(
+            &mut issues,
+            "power_save",
+            "warn",
+            format!(
+                "Wi-Fi power save is on for {} (adds latency spikes)",
+                radio.interface
+            ),
+        );
+    }
+    let rx_errors: u64 = traffic.iter().map(|entry| entry.counters.rx_errors).sum();
+    let tx_errors: u64 = traffic.iter().map(|entry| entry.counters.tx_errors).sum();
+    if rx_errors + tx_errors > 0 {
+        push_issue(
+            &mut issues,
+            "interface_errors",
+            "warn",
+            format!(
+                "interface counters show {} RX and {} TX errors",
+                rx_errors, tx_errors
+            ),
+        );
+    }
+    let dropped: u64 = traffic
+        .iter()
+        .map(|entry| entry.counters.rx_dropped + entry.counters.tx_dropped)
+        .sum();
+    if dropped > 0 {
+        push_issue(
+            &mut issues,
+            "interface_dropped",
+            "info",
+            format!("interface counters show {dropped} dropped packet(s)"),
+        );
+    }
+    if !scan_available {
+        push_issue(
+            &mut issues,
+            "scan_unavailable",
+            "info",
+            "nearby scan cache is empty; run Scan to populate the spectrum".to_owned(),
+        );
+    } else if nearby.is_empty() {
+        push_issue(
+            &mut issues,
+            "no_neighbors",
+            "info",
+            "no nearby access points reported in the cached scan".to_owned(),
+        );
+    }
+    if issues.is_empty() {
+        push_issue(
+            &mut issues,
+            "ok",
+            "info",
+            "no significant Wi-Fi problems detected".to_owned(),
+        );
+    }
+    issues
+}
+
+async fn counter(directory: &str, name: &str) -> Option<u64> {
+    tokio::fs::read_to_string(format!("{directory}/{name}"))
+        .await
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
+
+async fn read_traffic(interface: &str) -> Option<(String, TrafficCounters)> {
+    let directory = format!("/sys/class/net/{interface}/statistics");
+    let (rx_bytes, tx_bytes, rx_packets, tx_packets, rx_errors, tx_errors, rx_dropped, tx_dropped) = tokio::join!(
+        counter(&directory, "rx_bytes"),
+        counter(&directory, "tx_bytes"),
+        counter(&directory, "rx_packets"),
+        counter(&directory, "tx_packets"),
+        counter(&directory, "rx_errors"),
+        counter(&directory, "tx_errors"),
+        counter(&directory, "rx_dropped"),
+        counter(&directory, "tx_dropped"),
+    );
+    let rx_bytes = rx_bytes?;
+    let tx_bytes = tx_bytes?;
+    Some((
+        interface.to_owned(),
+        TrafficCounters {
+            rx_bytes,
+            tx_bytes,
+            rx_packets: rx_packets.unwrap_or(0),
+            tx_packets: tx_packets.unwrap_or(0),
+            rx_errors: rx_errors.unwrap_or(0),
+            tx_errors: tx_errors.unwrap_or(0),
+            rx_dropped: rx_dropped.unwrap_or(0),
+            tx_dropped: tx_dropped.unwrap_or(0),
+        },
+    ))
+}
+
+async fn collect_traffic() -> Vec<(String, TrafficCounters)> {
+    let entries = tokio::join!(
+        read_traffic(DIAGNOSTIC_INTERFACES[0]),
+        read_traffic(DIAGNOSTIC_INTERFACES[1]),
+        read_traffic(DIAGNOSTIC_INTERFACES[2]),
+    );
+    [entries.0, entries.1, entries.2]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+fn apply_traffic_rates(
+    previous: &Mutex<HashMap<String, (Instant, TrafficCounters)>>,
+    samples: Vec<(String, TrafficCounters)>,
+) -> Vec<InterfaceTraffic> {
+    let now = Instant::now();
+    let mut guard = previous
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut traffic = Vec::with_capacity(samples.len());
+    for (interface, counters) in samples {
+        let mut entry = InterfaceTraffic {
+            interface: interface.clone(),
+            counters: counters.clone(),
+            ..InterfaceTraffic::default()
+        };
+        if let Some((sampled_at, old)) = guard.get(&interface) {
+            let seconds = now.saturating_duration_since(*sampled_at).as_secs_f64();
+            if seconds >= MIN_RATE_INTERVAL_S
+                && counters.rx_bytes >= old.rx_bytes
+                && counters.tx_bytes >= old.tx_bytes
+            {
+                entry.rx_bytes_per_sec = Some((counters.rx_bytes - old.rx_bytes) as f64 / seconds);
+                entry.tx_bytes_per_sec = Some((counters.tx_bytes - old.tx_bytes) as f64 / seconds);
+                entry.rx_packets_per_sec =
+                    Some(counters.rx_packets.saturating_sub(old.rx_packets) as f64 / seconds);
+                entry.tx_packets_per_sec =
+                    Some(counters.tx_packets.saturating_sub(old.tx_packets) as f64 / seconds);
+                entry.sample_seconds = Some(seconds);
+            }
+        }
+        guard.insert(interface, (now, counters));
+        traffic.push(entry);
+    }
+    traffic
+}
+
+fn band_name(frequency_mhz: u32) -> Option<&'static str> {
+    match frequency_mhz {
+        2400..=2500 => Some("2.4 GHz"),
+        4900..=5900 => Some("5 GHz"),
+        5925..=7125 => Some("6 GHz"),
+        _ => None,
+    }
+}
+
+fn freq_to_channel(frequency_mhz: u32) -> Option<u16> {
+    match frequency_mhz {
+        2400..=2500 => {
+            if frequency_mhz == 2484 {
+                Some(14)
+            } else if (2407..=2472).contains(&frequency_mhz) {
+                u16::try_from((frequency_mhz - 2407) / 5).ok()
+            } else {
+                None
+            }
+        }
+        4900..=5900 => u16::try_from((frequency_mhz - 5000) / 5).ok(),
+        5925..=7125 => u16::try_from((frequency_mhz - 5950) / 5).ok(),
+        _ => None,
+    }
+}
+
+fn channel_to_freq(channel: u16, band: Option<&str>) -> Option<u32> {
+    match band {
+        Some("5 GHz") => Some(5000 + u32::from(channel) * 5),
+        Some("6 GHz") => Some(5950 + u32::from(channel) * 5),
+        Some("2.4 GHz") | None => match channel {
+            1..=13 => Some(2407 + u32::from(channel) * 5),
+            14 => Some(2484),
+            36..=177 => Some(5000 + u32::from(channel) * 5),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 async fn value(args: &[&str]) -> Result<String, String> {
@@ -1263,5 +3110,328 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
         assert_eq!(secret_property(" sae "), Some("sae-password"));
         assert_eq!(secret_property("wpa-eap"), None);
         assert_eq!(secret_property(""), None);
+    }
+
+    #[test]
+    fn iw_info_parses_width_center_power_and_identity() {
+        let info = parse_iw_info(
+            "Interface wlan0\n\taddr AA:BB:CC:DD:EE:FF\n\tssid Home\n\ttype AP\n\
+             \tchannel 36 (5180 MHz), width: 80 MHz, center1: 5210 MHz\n\
+             \ttxpower 31.00 dBm\n",
+        );
+        assert_eq!(info.channel, Some(36));
+        assert_eq!(info.frequency_mhz, Some(5180));
+        assert_eq!(info.width_mhz, Some(80));
+        assert_eq!(info.center_frequency_mhz, Some(5210));
+        assert_eq!(info.mac.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+        assert_eq!(info.ssid.as_deref(), Some("Home"));
+        assert_eq!(info.mode.as_deref(), Some("AP"));
+        assert_eq!(info.tx_power_dbm, Some(31.0));
+        assert_eq!(normalize_mode(info.mode.as_deref()), "access-point");
+        assert_eq!(parse_power_save("Power save: off\n"), Some(false));
+        assert_eq!(parse_power_save("Power save: on\n"), Some(true));
+        assert_eq!(parse_power_save("garbage\n"), None);
+    }
+
+    #[test]
+    fn iw_link_reports_channel_signal_bitrates_and_counters() {
+        let link = parse_iw_link(
+            "Connected to AA:BB:CC:DD:EE:FF (on wlan0)\n\
+             \tSSID: Home\n\tfreq: 2437\n\
+             \tRX: 123456 bytes (789 packets)\n\tTX: 654321 bytes (321 packets)\n\
+             \tsignal: -56 dBm\n\
+             \trx bitrate: 72.2 MBit/s VHT-MCS 7 20MHz VHT-NSS 1\n\
+             \ttx bitrate: 144.4 MBit/s VHT-MCS 7 20MHz short GI VHT-NSS 2\n",
+        )
+        .unwrap();
+        assert_eq!(link.bssid.as_deref(), Some("aa:bb:cc:dd:ee:ff"));
+        assert_eq!(link.ssid.as_deref(), Some("Home"));
+        assert_eq!(link.channel, Some(6));
+        assert_eq!(link.frequency_mhz, Some(2437));
+        assert_eq!(link.band.as_deref(), Some("2.4 GHz"));
+        assert_eq!(link.rssi_dbm, Some(-56));
+        assert_eq!(link.signal_percent, Some(88));
+        assert_eq!(link.rx_bitrate_mbps, Some(72.2));
+        assert_eq!(
+            link.rx_bitrate_detail.as_deref(),
+            Some("VHT-MCS 7 20MHz VHT-NSS 1")
+        );
+        assert_eq!(link.tx_bitrate_mbps, Some(144.4));
+        assert_eq!(link.rx_bytes, Some(123_456));
+        assert_eq!(link.rx_packets, Some(789));
+        assert_eq!(link.tx_bytes, Some(654_321));
+        assert_eq!(link.tx_packets, Some(321));
+        assert!(parse_iw_link("Not connected.\n").is_none());
+    }
+
+    #[test]
+    fn station_stats_carry_bytes_retries_and_throughput() {
+        let stations = parse_station_stats(
+            "Station AA:BB:CC:DD:EE:01 (on uap0)\n\
+             \tinactive time:\t120 ms\n\trx bytes:\t1000\n\trx packets:\t10\n\
+             \ttx bytes:\t2000\n\ttx packets:\t20\n\ttx retries:\t3\n\ttx failed:\t1\n\
+             \trx drop misc:\t2\n\tsignal:  \t-47 [-52, -48] dBm\n\
+             \tsignal avg:\t-49 dBm\n\
+             \ttx bitrate:\t65.0 MBit/s VHT-MCS 6 20MHz VHT-NSS 1\n\
+             \trx bitrate:\t72.2 MBit/s VHT-MCS 7 20MHz VHT-NSS 1\n\
+             \texpected throughput:\t45.2Mbps\n\tconnected time:\t100 seconds\n",
+            "uap0",
+            "client",
+        );
+        assert_eq!(stations.len(), 1);
+        let station = &stations[0];
+        assert_eq!(station.mac, "aa:bb:cc:dd:ee:01");
+        assert_eq!(station.role, "client");
+        assert_eq!(station.signal_dbm, Some(-47));
+        assert_eq!(station.signal_avg_dbm, Some(-49));
+        assert_eq!(station.rx_bytes, Some(1000));
+        assert_eq!(station.tx_packets, Some(20));
+        assert_eq!(station.tx_retries, Some(3));
+        assert_eq!(station.tx_failed, Some(1));
+        assert_eq!(station.rx_drop_misc, Some(2));
+        assert_eq!(station.expected_throughput_mbps, Some(45.2));
+        assert_eq!(station.connected_seconds, Some(100));
+        assert_eq!(station.inactive_ms, Some(120));
+        assert_eq!(station.tx_bitrate_mbps, Some(65.0));
+        assert_eq!(station.rx_bitrate_mbps, Some(72.2));
+    }
+
+    #[test]
+    fn survey_dump_yields_busy_and_noise_per_channel() {
+        let surveys = parse_survey_dump(
+            "Survey data from wlan0\n\
+             \tfrequency:\t\t\t5180 MHz [in use]\n\
+             \tnoise:\t\t\t\t-95 dBm\n\
+             \tchannel active time:\t\t1000 ms\n\
+             \tchannel busy time:\t\t250 ms\n\
+             \tchannel receive time:\t\t150 ms\n\
+             \tchannel transmit time:\t\t100 ms\n\
+             Survey data from wlan0\n\
+             \tfrequency:\t\t\t2412 MHz\n",
+            "wlan0",
+        );
+        assert_eq!(surveys.len(), 2);
+        assert!(surveys[0].in_use);
+        assert_eq!(surveys[0].channel, Some(36));
+        assert_eq!(surveys[0].band.as_deref(), Some("5 GHz"));
+        assert_eq!(surveys[0].noise_dbm, Some(-95));
+        assert_eq!(surveys[0].busy_percent, Some(25.0));
+        assert_eq!(surveys[0].rx_percent, Some(15.0));
+        assert_eq!(surveys[0].tx_percent, Some(10.0));
+        assert!(!surveys[1].in_use);
+        assert_eq!(surveys[1].channel, Some(1));
+    }
+
+    #[test]
+    fn scan_dump_parses_widths_security_hidden_ssid_and_associated_flag() {
+        let networks = parse_scan_dump(
+            "BSS aa:bb:cc:dd:ee:ff(on wlan0) -- associated\n\
+             \tlast seen: 0.000s [boottime]\n\tfreq: 2437\n\tsignal: -45.00 dBm\n\
+             \tcapability: ESS Privacy ShortSlotTime (0x0411)\n\
+             \tInformation elements from Probe Response frame:\n\
+             \t\t SSID: Home\n\t\t DS Parameter set: channel 6\n\
+             \t\t RSN:\n\t\t\t * Version: 1\n\
+             \t\t\t * Authentication suites: PSK SAE\n\
+             \t\t HT Operation:\n\t\t\t * primary channel: 6\n\
+             \t\t\t * secondary channel offset: above\n\
+             BSS 11:22:33:44:55:66 (on wlan0)\n\tfreq: 5180\n\
+             \tsignal: -70.00 dBm\n\tcapability: ESS (0x0401)\n\
+             \tInformation elements from Probe Response frame:\n\
+             \t\t SSID: \n\t\t DS Parameter set: channel 36\n\
+             \t\t VHT Operation:\n\t\t\t * channel width: 1 (80 MHz)\n\
+             \t\t\t * center freq segment 1: 42\n",
+        );
+        assert_eq!(networks.len(), 2);
+        let first = &networks[0];
+        assert!(first.associated);
+        assert_eq!(first.bssid, "aa:bb:cc:dd:ee:ff");
+        assert_eq!(first.ssid, "Home");
+        assert_eq!(first.rssi_dbm, -45);
+        assert_eq!(first.channel, Some(6));
+        assert_eq!(first.width_mhz, 40);
+        assert_eq!(first.center_frequency_mhz, Some(2447));
+        assert_eq!(first.security, "WPA2/WPA3");
+        let second = &networks[1];
+        assert!(!second.associated);
+        assert_eq!(second.ssid, "");
+        assert_eq!(second.channel, Some(36));
+        assert_eq!(second.band.as_deref(), Some("5 GHz"));
+        assert_eq!(second.width_mhz, 80);
+        assert_eq!(second.center_frequency_mhz, Some(5210));
+        assert_eq!(second.security, "Open");
+    }
+
+    #[test]
+    fn nmcli_cached_scan_fallback_unescapes_colons() {
+        let networks = parse_nmcli_wifi_list(
+            "*:AA\\:BB\\:CC\\:DD\\:EE\\:FF:Lab\\:bench:74:6:2437 MHz:130 Mbit/s:WPA2\n\
+             :11\\:22\\:33\\:44\\:55\\:66::40:11:2462 MHz:54 Mbit/s:\n",
+        );
+        assert_eq!(networks.len(), 2);
+        assert_eq!(networks[0].bssid, "aa:bb:cc:dd:ee:ff");
+        assert_eq!(networks[0].ssid, "Lab:bench");
+        assert_eq!(networks[0].channel, Some(6));
+        assert_eq!(networks[0].rssi_dbm, -63);
+        assert!(networks[0].associated);
+        assert_eq!(networks[1].ssid, "");
+        assert_eq!(networks[1].security, "Open");
+    }
+
+    #[test]
+    fn spectrum_weights_overlapping_channels_and_recommends_quiet_channel() {
+        let active = ActiveChannel {
+            channel: 6,
+            frequency_mhz: 2437,
+            center_frequency_mhz: 2437,
+            band: "2.4 GHz".to_owned(),
+            width_mhz: 20,
+        };
+        let mut nearby = vec![
+            NearbyNetwork {
+                bssid: "aa:bb:cc:dd:ee:ff".to_owned(),
+                ssid: "Home".to_owned(),
+                rssi_dbm: -40,
+                signal_percent: 100,
+                channel: Some(6),
+                frequency_mhz: Some(2437),
+                band: Some("2.4 GHz".to_owned()),
+                width_mhz: 20,
+                center_frequency_mhz: Some(2437),
+                security: "WPA2".to_owned(),
+                associated: true,
+                ..NearbyNetwork::default()
+            },
+            NearbyNetwork {
+                bssid: "11:22:33:44:55:66".to_owned(),
+                ssid: "Neighbor".to_owned(),
+                rssi_dbm: -70,
+                signal_percent: 60,
+                channel: Some(6),
+                frequency_mhz: Some(2437),
+                band: Some("2.4 GHz".to_owned()),
+                width_mhz: 20,
+                center_frequency_mhz: Some(2437),
+                security: "WPA2".to_owned(),
+                ..NearbyNetwork::default()
+            },
+            NearbyNetwork {
+                bssid: "22:33:44:55:66:77".to_owned(),
+                ssid: "Adjacent".to_owned(),
+                rssi_dbm: -75,
+                signal_percent: 50,
+                channel: Some(8),
+                frequency_mhz: Some(2447),
+                band: Some("2.4 GHz".to_owned()),
+                width_mhz: 20,
+                center_frequency_mhz: Some(2447),
+                security: "WPA2".to_owned(),
+                ..NearbyNetwork::default()
+            },
+        ];
+        let own = vec!["aa:bb:cc:dd:ee:ff".to_owned()];
+        annotate_nearby(&mut nearby, Some(&active), 20, &own);
+        assert!(nearby[0].associated);
+        assert!(nearby[1].same_channel);
+        assert!(nearby[2].adjacent_channel);
+        assert_eq!(nearby[2].overlap_percent, Some(50.0));
+
+        let (spectrum, recommended) =
+            build_spectrum(Some("2.4 GHz"), Some(&active), &nearby, &[], &own, true);
+        let channel6 = spectrum.iter().find(|entry| entry.channel == 6).unwrap();
+        assert!(channel6.own);
+        assert_eq!(channel6.aps, 3);
+        assert_eq!(channel6.interferers, 2);
+        assert!(channel6.level_percent > channel6.interference_percent);
+        assert!(channel6.interference_percent > 0);
+        let channel1 = spectrum.iter().find(|entry| entry.channel == 1).unwrap();
+        assert_eq!(channel1.interference_percent, 0);
+        assert_eq!(recommended, Some(1));
+
+        let summary = summarize_interference(&active, 20, &nearby, None, &own, true);
+        assert_eq!(summary.same_channel_count, 1);
+        assert_eq!(summary.adjacent_channel_count, 1);
+        assert_eq!(summary.overlapping_count, 2);
+        assert_eq!(summary.strongest_interferer_dbm, Some(-70));
+        assert!(summary.interference_percent.unwrap() > 0);
+        assert!(summary.quality == "unknown");
+    }
+
+    #[test]
+    fn quality_and_issue_rules_cover_signal_busy_noise_and_power_save() {
+        assert_eq!(quality(Some(-55), Some(10.0), Some(-95), Some(0)), "good");
+        assert_eq!(quality(Some(-75), Some(10.0), Some(-95), Some(0)), "fair");
+        assert_eq!(quality(Some(-85), Some(10.0), Some(-95), Some(0)), "poor");
+        assert_eq!(quality(Some(-55), Some(75.0), None, None), "poor");
+        assert_eq!(quality(Some(-55), None, Some(-80), None), "fair");
+        let summary = InterferenceSummary {
+            channel: 6,
+            frequency_mhz: 2437,
+            band: "2.4 GHz".to_owned(),
+            width_mhz: 20,
+            same_channel_count: 2,
+            adjacent_channel_count: 1,
+            overlapping_count: 3,
+            strongest_interferer_dbm: Some(-60),
+            noise_dbm: Some(-90),
+            busy_percent: Some(50.0),
+            rx_percent: Some(20.0),
+            tx_percent: Some(30.0),
+            interference_percent: Some(45),
+            quality: "fair".to_owned(),
+            recommended_channel: Some(1),
+            scan_available: true,
+        };
+        let uplink = WifiLink {
+            tx_retries: Some(30),
+            tx_packets: Some(100),
+            tx_failed: Some(2),
+            ..WifiLink::default()
+        };
+        let radio = RadioInfo {
+            interface: "wlan0".to_owned(),
+            power_save: Some(true),
+            ..RadioInfo::default()
+        };
+        let issues = build_issues(Some(&uplink), &[], &[radio], &[], &[], Some(&summary), true);
+        let codes: Vec<&str> = issues.iter().map(|issue| issue.code.as_str()).collect();
+        assert!(codes.contains(&"channel_busy"));
+        assert!(codes.contains(&"channel_interference"));
+        assert!(codes.contains(&"co_channel"));
+        assert!(codes.contains(&"channel_recommendation"));
+        assert!(codes.contains(&"tx_retries"));
+        assert!(codes.contains(&"tx_failed"));
+        assert!(codes.contains(&"power_save"));
+    }
+
+    #[test]
+    fn traffic_rates_are_deltas_between_polls() {
+        let previous = Mutex::new(HashMap::new());
+        let counters = TrafficCounters {
+            rx_bytes: 1000,
+            tx_bytes: 500,
+            rx_packets: 10,
+            tx_packets: 5,
+            ..TrafficCounters::default()
+        };
+        let first = apply_traffic_rates(&previous, vec![("wlan0".to_owned(), counters.clone())]);
+        assert_eq!(first[0].rx_bytes_per_sec, None);
+        {
+            let mut guard = previous.lock().unwrap();
+            let (_, state) = guard.get_mut("wlan0").unwrap();
+            *state = counters;
+            let (sampled_at, _) = guard.get_mut("wlan0").unwrap();
+            *sampled_at = Instant::now() - Duration::from_secs(2);
+        }
+        let next = TrafficCounters {
+            rx_bytes: 3000,
+            tx_bytes: 1500,
+            rx_packets: 30,
+            tx_packets: 15,
+            ..TrafficCounters::default()
+        };
+        let second = apply_traffic_rates(&previous, vec![("wlan0".to_owned(), next)]);
+        assert!(second[0].rx_bytes_per_sec.unwrap() > 900.0);
+        assert!(second[0].tx_bytes_per_sec.unwrap() > 400.0);
+        assert!(second[0].sample_seconds.is_some());
     }
 }

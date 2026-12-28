@@ -764,6 +764,7 @@ input:focus, select:focus, button:focus-visible {
 }
 .badge.on { color: var(--good); border-color: rgba(53, 208, 127, 0.5); }
 .badge.warn { color: var(--warn); border-color: rgba(255, 176, 32, 0.5); }
+.badge.bad { color: var(--bad); border-color: rgba(255, 77, 94, 0.5); }
 
 .interfaces { display: grid; gap: 6px; }
 .iface {
@@ -881,6 +882,102 @@ input:focus, select:focus, button:focus-visible {
   .net-profiles { grid-area: profiles; }
   .net-join { grid-area: join; }
 }
+
+.wifi-diag-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px 18px;
+  align-items: start;
+}
+.wifi-block { display: grid; gap: 6px; align-content: start; min-width: 0; }
+.wifi-block > .sub-head:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+@container (min-width: 620px) {
+  .wifi-diag-body {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    grid-template-areas:
+      "link inter"
+      "spectrum spectrum"
+      "traffic radios"
+      "stations stations"
+      "nearby nearby"
+      "issues issues";
+  }
+  .wifi-overview { grid-area: link; }
+  .wifi-interference { grid-area: inter; }
+  .wifi-spectrum-block { grid-area: spectrum; }
+  .wifi-traffic { grid-area: traffic; }
+  .wifi-radios { grid-area: radios; }
+  .wifi-stations { grid-area: stations; }
+  .wifi-nearby { grid-area: nearby; }
+  .wifi-issues { grid-area: issues; }
+}
+.wifi-spectrum {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+  min-height: 122px;
+  overflow-x: auto;
+  padding: 2px 1px 4px;
+}
+.wifi-spectrum > p { flex: 1; margin: 0; font-size: 12px; }
+.wifi-chan {
+  flex: 0 0 24px;
+  display: grid;
+  grid-template-rows: auto 84px auto;
+  gap: 3px;
+  justify-items: center;
+  padding: 3px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+.wifi-chan.own { border-color: rgba(53, 208, 127, 0.7); }
+.wifi-chan.recommended { border-style: dashed; border-color: rgba(63, 182, 255, 0.75); }
+.wifi-chan-label { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wifi-chan.own .wifi-chan-label { color: var(--good); }
+.wifi-chan.recommended .wifi-chan-label { color: var(--accent); }
+.wifi-chan-bars {
+  position: relative;
+  width: 100%;
+  height: 84px;
+  border-radius: 3px;
+  background: #0a1016;
+  overflow: hidden;
+}
+.wifi-chan-level,
+.wifi-chan-interference { position: absolute; left: 0; right: 0; bottom: 0; }
+.wifi-chan-level { background: rgba(63, 182, 255, 0.4); }
+.wifi-chan-interference { background: rgba(255, 176, 32, 0.65); }
+.wifi-chan.own .wifi-chan-level { background: rgba(53, 208, 127, 0.45); }
+.wifi-chan-count { font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.wifi-rows { display: grid; gap: 5px; }
+.wifi-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  padding: 5px 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-2);
+  font-size: 11px;
+  min-width: 0;
+}
+.wifi-row b { overflow-wrap: anywhere; }
+.wifi-row .meta {
+  color: var(--muted);
+  font-family: ui-monospace, monospace;
+  font-size: 10px;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.wifi-row .meta.good-text { color: var(--good); }
+.wifi-row .meta.warn-text { color: var(--warn); }
+.wifi-row .meta.bad-text { color: var(--bad); }
+.wifi-row.own { border-color: rgba(53, 208, 127, 0.45); }
+.wifi-row.adjacent { border-color: rgba(255, 176, 32, 0.35); }
+.wifi-nearby .wifi-rows { max-height: 260px; overflow: auto; align-content: start; }
+.wifi-issues .diag-findings { max-height: 200px; }
 
 .gauge-rows {
   display: grid;

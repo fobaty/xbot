@@ -20,6 +20,7 @@ const KEYBOARD_STEER_LIMIT = 0.6;
 // the radio link, not just one frame, is gone.
 const RADIO_STALE_MS = 3000;
 const CLIENT_LINK_POLL_MS = 5000;
+const WIFI_DIAG_POLL_MS = 5000;
 const COLLAPSED_CARDS_KEY = "xbot.mission.collapsedCards";
 const CAMERA_AUTO_ACTIVATE_KEY = "xbot.mission.cameraAutoActivate";
 // Legacy browser-local keys; migrated to the mission computer once and removed.
@@ -273,6 +274,24 @@ const ui = {
   apClientsCount: el("ap-clients-count"),
   profiles: el("profiles"),
   profilesStatus: el("profiles-status"),
+  wifiDiagBadge: el("wifi-diag-badge"),
+  wifiDiagRescan: el("wifi-diag-rescan"),
+  wifiDiagRefresh: el("wifi-diag-refresh"),
+  wifiDiagSummary: el("wifi-diag-summary"),
+  wifiDiagError: el("wifi-diag-error"),
+  wifiDiagLinkStatus: el("wifi-diag-link-status"),
+  wifiDiagLink: el("wifi-diag-link"),
+  wifiDiagInterference: el("wifi-diag-interference"),
+  wifiDiagSpectrumStatus: el("wifi-diag-spectrum-status"),
+  wifiDiagSpectrum: el("wifi-diag-spectrum"),
+  wifiDiagTrafficStatus: el("wifi-diag-traffic-status"),
+  wifiDiagTraffic: el("wifi-diag-traffic"),
+  wifiDiagRadios: el("wifi-diag-radios"),
+  wifiDiagStationsCount: el("wifi-diag-stations-count"),
+  wifiDiagStations: el("wifi-diag-stations"),
+  wifiDiagNearbyCount: el("wifi-diag-nearby-count"),
+  wifiDiagNearby: el("wifi-diag-nearby"),
+  wifiDiagIssues: el("wifi-diag-issues"),
   benchState: el("bench-state"),
   benchSummary: el("bench-summary"),
   benchMotorStatus: el("bench-motor-status"),
@@ -540,6 +559,9 @@ let pollTimer = null;
 let tickTimer = null;
 let clockTimer = null;
 let networkTimer = null;
+let wifiDiagTimer = null;
+let wifiDiagInFlight = false;
+let wifiDiagRescanning = false;
 let rpiTimer = null;
 let rpiInFlight = false;
 let rpiShutdownBusy = false;
@@ -786,6 +808,10 @@ function enterApp() {
   networkTimer = setInterval(() => {
     if (document.visibilityState === "visible" && settingsVisible()) refreshInterfaces();
   }, 20000);
+  clearInterval(wifiDiagTimer);
+  wifiDiagTimer = setInterval(() => {
+    if (document.visibilityState === "visible" && settingsVisible()) refreshWifiDiagnostics();
+  }, WIFI_DIAG_POLL_MS);
   clearInterval(rpiTimer);
   rpiTimer = setInterval(() => {
     if (document.visibilityState === "visible" && settingsVisible()) refreshRpi();
@@ -841,6 +867,7 @@ function showView(view) {
     resetStick();
     layoutSettingsCards();
     refreshInterfaces();
+    refreshWifiDiagnostics();
     refreshSwd();
     rpiShutdownRequested = false;
     rpiShutdownRefused = false;
@@ -872,6 +899,8 @@ function showLogin(message) {
   clearInterval(pollTimer);
   clearInterval(tickTimer);
   clearInterval(networkTimer);
+  clearInterval(wifiDiagTimer);
+  wifiDiagTimer = null;
   clearInterval(rpiTimer);
   rpiTimer = null;
   clearInterval(gaugeTimer);
@@ -7584,6 +7613,8 @@ function bindEvents() {
   });
   ui.netScan.addEventListener("click", scanNetworks);
   ui.netConnect.addEventListener("click", connectNetwork);
+  ui.wifiDiagRefresh.addEventListener("click", refreshWifiDiagnostics);
+  ui.wifiDiagRescan.addEventListener("click", rescanWifiDiagnostics);
   ui.swdRefresh.addEventListener("click", refreshSwd);
   ui.rpiShutdown.addEventListener("click", shutdownRpi);
   ui.benchMotorHold.addEventListener("pointerdown", startBenchMotorHold);
@@ -10481,30 +10512,607 @@ function signalClass(signal) {
   return signal >= 35 ? "warn-text" : "bad-text";
 }
 
+function renderNetworkOptions(networks) {
+  ui.netList.replaceChildren();
+  const placeholder = document.createElement("option");
+  placeholder.value = "";
+  placeholder.textContent = networks.length ? "Select a network" : "No networks found";
+  ui.netList.append(placeholder);
+  for (const network of networks) {
+    const option = document.createElement("option");
+    option.value = network.ssid;
+    const channel = network.channel != null ? ` · ch ${network.channel}` : "";
+    option.textContent =
+      `${network.ssid} · ${network.signal}% · ${network.security || "open"}${channel}`;
+    ui.netList.append(option);
+  }
+}
+
 async function scanNetworks() {
   ui.netScan.disabled = true;
   ui.netStatus.textContent = "scanning…";
   try {
     const networks = await api("/api/network/scan", { method: "POST" });
-    ui.netList.replaceChildren();
-    const placeholder = document.createElement("option");
-    placeholder.value = "";
-    placeholder.textContent = networks.length ? "Select a network" : "No networks found";
-    ui.netList.append(placeholder);
-    for (const network of networks) {
-      const option = document.createElement("option");
-      option.value = network.ssid;
-      const channel = network.channel != null ? ` · ch ${network.channel}` : "";
-      option.textContent =
-        `${network.ssid} · ${network.signal}% · ${network.security || "open"}${channel}`;
-      ui.netList.append(option);
-    }
+    renderNetworkOptions(networks);
     ui.netStatus.textContent = `${networks.length} network(s)`;
   } catch (error) {
     if (error.message !== "unauthorized") ui.netStatus.textContent = error.message;
   } finally {
     ui.netScan.disabled = false;
   }
+}
+
+// --------------------------------------------------- Wi-Fi channel diagnostics
+
+function diagValue(value, unit = "", digits = 0) {
+  if (value == null || !Number.isFinite(Number(value))) return "—";
+  return `${Number(value).toFixed(digits)}${unit}`;
+}
+
+function diagBytes(bytes) {
+  if (bytes == null || !Number.isFinite(Number(bytes))) return "—";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let value = Number(bytes);
+  let unit = 0;
+  while (value >= 1024 && unit < units.length - 1) {
+    value /= 1024;
+    unit += 1;
+  }
+  return `${unit === 0 || value >= 100 ? value.toFixed(0) : value.toFixed(1)} ${units[unit]}`;
+}
+
+function diagRate(bytesPerSecond) {
+  if (bytesPerSecond == null || !Number.isFinite(Number(bytesPerSecond))) return "—";
+  return `${diagBytes(Number(bytesPerSecond))}/s`;
+}
+
+function diagPps(packetsPerSecond) {
+  if (packetsPerSecond == null || !Number.isFinite(Number(packetsPerSecond))) return "—";
+  const value = Number(packetsPerSecond);
+  return `${value >= 100 ? value.toFixed(0) : value.toFixed(1)} pps`;
+}
+
+function diagMbps(value) {
+  return diagValue(value, " Mb/s", 1);
+}
+
+function diagDbm(value) {
+  return value == null ? "—" : `${value} dBm`;
+}
+
+function diagPercent(value) {
+  return value == null ? "—" : `${Math.round(Number(value))}%`;
+}
+
+function diagMhz(value) {
+  return value == null ? "—" : `${value} MHz`;
+}
+
+function diagChannel(channel, band, width) {
+  if (channel == null) return "—";
+  const parts = [`ch ${channel}`];
+  if (band) parts.push(band);
+  if (width != null) parts.push(`${width} MHz`);
+  return parts.join(" · ");
+}
+
+function diagRow(container, label, value, className) {
+  const row = document.createElement("div");
+  row.className = "mb-row";
+  const key = document.createElement("span");
+  key.textContent = label;
+  const val = document.createElement("b");
+  val.textContent = value == null || value === "" ? "—" : String(value);
+  if (className) val.className = className;
+  row.append(key, val);
+  container.append(row);
+}
+
+function diagEmpty(container, text) {
+  const empty = document.createElement("p");
+  empty.className = "muted small";
+  empty.textContent = text;
+  container.append(empty);
+}
+
+function diagQualityClass(quality) {
+  if (quality === "good") return "good-text";
+  if (quality === "fair") return "warn-text";
+  if (quality === "poor") return "bad-text";
+  return "muted";
+}
+
+function diagBadgeClass(quality) {
+  if (quality === "good") return "badge on";
+  if (quality === "fair") return "badge warn";
+  if (quality === "poor") return "badge bad";
+  return "badge";
+}
+
+async function refreshWifiDiagnostics() {
+  if (!loggedIn || wifiDiagInFlight) return;
+  wifiDiagInFlight = true;
+  try {
+    const data = await api("/api/network/diagnostics");
+    renderWifiDiagnostics(data);
+    ui.wifiDiagError.textContent = data.error || "";
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.wifiDiagBadge.textContent = "error";
+      ui.wifiDiagBadge.className = "badge bad";
+      ui.wifiDiagError.textContent = error.message;
+    }
+  } finally {
+    wifiDiagInFlight = false;
+  }
+}
+
+async function rescanWifiDiagnostics() {
+  if (wifiDiagRescanning) return;
+  wifiDiagRescanning = true;
+  ui.wifiDiagRescan.disabled = true;
+  ui.wifiDiagSummary.textContent = "active scan running…";
+  try {
+    const networks = await api("/api/network/scan", { method: "POST" });
+    renderNetworkOptions(networks);
+    ui.netStatus.textContent = `${networks.length} network(s)`;
+    await refreshInterfaces();
+    await refreshWifiDiagnostics();
+  } catch (error) {
+    if (error.message !== "unauthorized") ui.wifiDiagError.textContent = error.message;
+  } finally {
+    wifiDiagRescanning = false;
+    ui.wifiDiagRescan.disabled = false;
+  }
+}
+
+function renderWifiDiagnostics(data) {
+  const summary = data.interference || null;
+  const link = data.uplink || null;
+  const radios = data.radios || [];
+  const stations = data.stations || [];
+  const nearby = data.nearby || [];
+  const spectrum = data.spectrum || [];
+  const traffic = data.traffic || [];
+  const issues = data.issues || [];
+  const quality = summary ? summary.quality : data.available ? "unknown" : "offline";
+  const qualityLabel =
+    quality === "unknown" ? "no link" : quality === "offline" ? "offline" : quality;
+  ui.wifiDiagBadge.textContent = qualityLabel;
+  ui.wifiDiagBadge.className = diagBadgeClass(quality);
+
+  const summaryParts = [];
+  if (summary) {
+    summaryParts.push(
+      `channel ${summary.channel} · ${summary.band} · ${summary.widthMhz} MHz`,
+    );
+    summaryParts.push(`quality ${summary.quality}`);
+    if (summary.busyPercent != null) summaryParts.push(`busy ${diagPercent(summary.busyPercent)}`);
+    if (summary.overlappingCount) {
+      summaryParts.push(`${summary.overlappingCount} overlapping AP(s)`);
+    }
+    if (summary.recommendedChannel != null) {
+      summaryParts.push(`quietest estimate ch ${summary.recommendedChannel}`);
+    }
+  } else if (data.available) {
+    summaryParts.push("no active Wi-Fi channel reported");
+  } else {
+    summaryParts.push(data.error || "no Wi-Fi diagnostics available");
+  }
+  ui.wifiDiagSummary.textContent = summaryParts.join(" · ");
+
+  renderWifiLink(data, link, radios);
+  renderWifiInterference(summary, radios, data.survey || []);
+  renderWifiSpectrum(spectrum, nearby, summary);
+  renderWifiTraffic(traffic);
+  renderWifiRadios(radios);
+  renderWifiStations(stations);
+  renderWifiNearby(nearby);
+  renderWifiIssues(issues);
+}
+
+function renderWifiLink(data, link, radios) {
+  ui.wifiDiagLink.replaceChildren();
+  const activeRadio =
+    radios.find((radio) => radio.mode === "access-point") || radios[0] || null;
+  if (link) {
+    ui.wifiDiagLinkStatus.textContent = "uplink";
+    diagRow(ui.wifiDiagLink, "role", `station uplink${link.interface ? ` (${link.interface})` : ""}`);
+    diagRow(ui.wifiDiagLink, "ssid", link.ssid || "(hidden)");
+    diagRow(ui.wifiDiagLink, "bssid", link.bssid || "—");
+    diagRow(
+      ui.wifiDiagLink,
+      "channel",
+      diagChannel(link.channel, link.band, link.widthMhz),
+    );
+    diagRow(
+      ui.wifiDiagLink,
+      "frequency",
+      link.centerFrequencyMhz != null && link.widthMhz > 20
+        ? `${diagMhz(link.frequencyMhz)} (center ${diagMhz(link.centerFrequencyMhz)})`
+        : diagMhz(link.frequencyMhz),
+    );
+    const signalText =
+      link.rssiDbm != null
+        ? `${link.rssiDbm} dBm${link.signalPercent != null ? ` (${link.signalPercent}%)` : ""}`
+        : "—";
+    diagRow(ui.wifiDiagLink, "signal", signalText, diagQualityClass(data.interference?.quality));
+    diagRow(
+      ui.wifiDiagLink,
+      "noise / SNR",
+      link.noiseDbm != null
+        ? `${link.noiseDbm} dBm${link.rssiDbm != null ? ` / ${link.rssiDbm - link.noiseDbm} dB` : ""}`
+        : "—",
+    );
+    const rxDetail = link.rxBitrateDetail ? ` · ${link.rxBitrateDetail}` : "";
+    const txDetail = link.txBitrateDetail ? ` · ${link.txBitrateDetail}` : "";
+    diagRow(ui.wifiDiagLink, "rx rate", `${diagMbps(link.rxBitrateMbps)}${rxDetail}`);
+    diagRow(ui.wifiDiagLink, "tx rate", `${diagMbps(link.txBitrateMbps)}${txDetail}`);
+    diagRow(ui.wifiDiagLink, "expected throughput", diagMbps(link.expectedThroughputMbps));
+    diagRow(
+      ui.wifiDiagLink,
+      "connected",
+      link.connectedSeconds != null ? formatDuration(link.connectedSeconds) : "—",
+    );
+    diagRow(
+      ui.wifiDiagLink,
+      "inactive",
+      link.inactiveMs != null ? `${diagValue(link.inactiveMs / 1000, " s", 1)}` : "—",
+    );
+    const retryText =
+      link.txRetries != null
+        ? `${link.txRetries}${link.txPackets ? ` (${diagValue((link.txRetries / link.txPackets) * 100, "%", 1)})` : ""}`
+        : "—";
+    diagRow(ui.wifiDiagLink, "tx retries", retryText);
+    const failedText =
+      link.txFailed != null
+        ? `${link.txFailed}${link.txPackets ? ` (${diagValue((link.txFailed / link.txPackets) * 100, "%", 2)})` : ""}`
+        : "—";
+    diagRow(ui.wifiDiagLink, "tx failed", failedText);
+    diagRow(
+      ui.wifiDiagLink,
+      "link traffic",
+      `RX ${diagBytes(link.rxBytes)} · TX ${diagBytes(link.txBytes)}`,
+    );
+    diagRow(
+      ui.wifiDiagLink,
+      "link packets",
+      `RX ${diagValue(link.rxPackets)} · TX ${diagValue(link.txPackets)}`,
+    );
+  } else if (activeRadio) {
+    ui.wifiDiagLinkStatus.textContent =
+      activeRadio.mode === "access-point" ? "access point" : activeRadio.mode || "radio";
+    diagRow(
+      ui.wifiDiagLink,
+      "role",
+      `${activeRadio.mode === "access-point" ? "access point" : activeRadio.mode} (${activeRadio.interface})`,
+    );
+    diagRow(ui.wifiDiagLink, "ssid", activeRadio.ssid || "(hidden)");
+    diagRow(ui.wifiDiagLink, "bssid", activeRadio.mac || "—");
+    diagRow(
+      ui.wifiDiagLink,
+      "channel",
+      diagChannel(activeRadio.channel, activeRadio.band, activeRadio.widthMhz),
+    );
+    diagRow(
+      ui.wifiDiagLink,
+      "frequency",
+      activeRadio.centerFrequencyMhz != null && activeRadio.widthMhz > 20
+        ? `${diagMhz(activeRadio.frequencyMhz)} (center ${diagMhz(activeRadio.centerFrequencyMhz)})`
+        : diagMhz(activeRadio.frequencyMhz),
+    );
+    diagRow(ui.wifiDiagLink, "tx power", diagDbm(activeRadio.txPowerDbm));
+    diagRow(
+      ui.wifiDiagLink,
+      "power save",
+      activeRadio.powerSave == null ? "—" : activeRadio.powerSave ? "on" : "off",
+    );
+    diagRow(ui.wifiDiagLink, "clients", diagValue(data.stations?.filter((s) => s.role === "client").length));
+  } else {
+    ui.wifiDiagLinkStatus.textContent = "no link";
+    diagEmpty(ui.wifiDiagLink, "no station uplink or access point radio reported");
+  }
+}
+
+function renderWifiInterference(summary, radios, survey) {
+  ui.wifiDiagInterference.replaceChildren();
+  if (!summary) {
+    diagEmpty(
+      ui.wifiDiagInterference,
+      survey.length
+        ? "channel survey available, but no active channel to score"
+        : "no active channel or channel survey available",
+    );
+    return;
+  }
+  diagRow(ui.wifiDiagInterference, "channel", diagChannel(summary.channel, summary.band, summary.widthMhz));
+  diagRow(
+    ui.wifiDiagInterference,
+    "quality",
+    summary.quality,
+    diagQualityClass(summary.quality),
+  );
+  diagRow(
+    ui.wifiDiagInterference,
+    "overlapping APs",
+    `${summary.overlappingCount} (${summary.sameChannelCount} same ch, ${summary.adjacentChannelCount} adjacent)`,
+  );
+  diagRow(ui.wifiDiagInterference, "strongest interferer", diagDbm(summary.strongestInterfererDbm));
+  diagRow(ui.wifiDiagInterference, "noise floor", diagDbm(summary.noiseDbm));
+  diagRow(ui.wifiDiagInterference, "interference estimate", diagPercent(summary.interferencePercent));
+  diagRow(
+    ui.wifiDiagInterference,
+    "channel busy",
+    summary.busyPercent == null
+      ? "—"
+      : `${diagPercent(summary.busyPercent)}${summary.rxPercent != null || summary.txPercent != null ? ` (rx ${diagPercent(summary.rxPercent)}, tx ${diagPercent(summary.txPercent)})` : ""}`,
+  );
+  diagRow(
+    ui.wifiDiagInterference,
+    "quietest estimate",
+    summary.recommendedChannel == null
+      ? summary.scanAvailable
+        ? "—"
+        : "scan needed"
+      : `ch ${summary.recommendedChannel}${summary.recommendedChannel === summary.channel ? " (current)" : ""}`,
+  );
+  diagRow(
+    ui.wifiDiagInterference,
+    "scan cache",
+    summary.scanAvailable ? "available" : "empty",
+    summary.scanAvailable ? "" : "warn-text",
+  );
+  const powerSave = radios.filter((radio) => radio.powerSave === true).map((radio) => radio.interface);
+  if (powerSave.length) {
+    diagRow(ui.wifiDiagInterference, "power save on", powerSave.join(", "), "warn-text");
+  }
+}
+
+function renderWifiSpectrum(spectrum, nearby, summary) {
+  ui.wifiDiagSpectrum.replaceChildren();
+  ui.wifiDiagSpectrumStatus.textContent = spectrum.length
+    ? `${spectrum.length} channel(s) · ${nearby.length} AP(s)`
+    : nearby.length
+      ? `${nearby.length} AP(s)`
+      : "scan cache empty";
+  if (!spectrum.length) {
+    diagEmpty(ui.wifiDiagSpectrum, "No channel spectrum yet; run Scan or wait for Wi-Fi association.");
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const entry of spectrum) {
+    const column = document.createElement("div");
+    column.className = "wifi-chan";
+    if (entry.own) column.classList.add("own");
+    if (entry.recommended) column.classList.add("recommended");
+    const label = document.createElement("span");
+    label.className = "wifi-chan-label";
+    label.textContent = String(entry.channel);
+    const bars = document.createElement("div");
+    bars.className = "wifi-chan-bars";
+    bars.title =
+      `ch ${entry.channel} (${entry.frequencyMhz} MHz) · ` +
+      `${entry.aps} AP(s), ${entry.interferers} interferer(s) · ` +
+      `level ${entry.levelPercent}%, interference ${entry.interferencePercent}%` +
+      (entry.strongestDbm != null ? `, strongest ${entry.strongestDbm} dBm` : "") +
+      (entry.busyPercent != null ? `, busy ${Math.round(entry.busyPercent)}%` : "");
+    const level = document.createElement("div");
+    level.className = "wifi-chan-level";
+    level.style.height = `${Math.max(0, Math.min(100, Number(entry.levelPercent) || 0))}%`;
+    const interference = document.createElement("div");
+    interference.className = "wifi-chan-interference";
+    interference.style.height = `${Math.max(0, Math.min(100, Number(entry.interferencePercent) || 0))}%`;
+    bars.append(level, interference);
+    const count = document.createElement("span");
+    count.className = "wifi-chan-count";
+    count.textContent = entry.aps ? String(entry.aps) : "·";
+    column.append(label, bars, count);
+    fragment.append(column);
+  }
+  ui.wifiDiagSpectrum.append(fragment);
+}
+
+function renderWifiTraffic(traffic) {
+  ui.wifiDiagTraffic.replaceChildren();
+  if (!traffic.length) {
+    ui.wifiDiagTrafficStatus.textContent = "no counters";
+    diagEmpty(ui.wifiDiagTraffic, "no Linux interface counters reported");
+    return;
+  }
+  ui.wifiDiagTrafficStatus.textContent = traffic.some((entry) => entry.rxBytesPerSec != null)
+    ? "delta since previous poll"
+    : "collecting rate sample…";
+  const fragment = document.createDocumentFragment();
+  for (const entry of traffic) {
+    const row = document.createElement("div");
+    row.className = "wifi-row";
+    const name = document.createElement("b");
+    name.textContent = entry.interface;
+    const now = document.createElement("span");
+    now.className = "meta";
+    now.textContent =
+      `↓ ${diagRate(entry.rxBytesPerSec)} (${diagPps(entry.rxPacketsPerSec)}) · ` +
+      `↑ ${diagRate(entry.txBytesPerSec)} (${diagPps(entry.txPacketsPerSec)})`;
+    const totals = document.createElement("span");
+    totals.className = "meta";
+    totals.textContent =
+      `total RX ${diagBytes(entry.rxBytes)} / TX ${diagBytes(entry.txBytes)} · ` +
+      `pkts RX ${diagValue(entry.rxPackets)} / TX ${diagValue(entry.txPackets)}`;
+    const errors = document.createElement("span");
+    errors.className = "meta";
+    errors.textContent =
+      `errors RX ${diagValue(entry.rxErrors)} / TX ${diagValue(entry.txErrors)} · ` +
+      `dropped RX ${diagValue(entry.rxDropped)} / TX ${diagValue(entry.txDropped)}`;
+    if ((entry.rxErrors || 0) + (entry.txErrors || 0) > 0) errors.classList.add("bad-text");
+    row.append(name, now, totals, errors);
+    fragment.append(row);
+  }
+  ui.wifiDiagTraffic.append(fragment);
+}
+
+function renderWifiRadios(radios) {
+  ui.wifiDiagRadios.replaceChildren();
+  if (!radios.length) {
+    diagEmpty(ui.wifiDiagRadios, "no Wi-Fi radios reported by iw");
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const radio of radios) {
+    const row = document.createElement("div");
+    row.className = "wifi-row";
+    const name = document.createElement("b");
+    name.textContent = `${radio.interface} · ${radio.mode}`;
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = [
+      radio.ssid ? `ssid ${radio.ssid}` : "",
+      radio.mac || "",
+      diagChannel(radio.channel, radio.band, radio.widthMhz),
+      radio.txPowerDbm != null ? `tx ${diagDbm(radio.txPowerDbm)}` : "",
+      radio.powerSave == null ? "" : `power save ${radio.powerSave ? "on" : "off"}`,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    row.append(name, meta);
+    fragment.append(row);
+  }
+  ui.wifiDiagRadios.append(fragment);
+}
+
+function renderWifiStations(stations) {
+  ui.wifiDiagStations.replaceChildren();
+  const clients = stations.filter((station) => station.role === "client");
+  ui.wifiDiagStationsCount.textContent = stations.length
+    ? `${stations.length} total${clients.length ? ` · ${clients.length} AP client(s)` : ""}`
+    : "none";
+  if (!stations.length) {
+    diagEmpty(ui.wifiDiagStations, "no station dump entries reported");
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const station of stations) {
+    const row = document.createElement("div");
+    row.className = "wifi-row";
+    const name = document.createElement("b");
+    name.textContent = `${station.mac} · ${station.role}`;
+    const signal = document.createElement("span");
+    signal.className =
+      "meta " +
+      (station.signalDbm == null
+        ? ""
+        : station.signalDbm <= -80
+          ? "bad-text"
+          : station.signalDbm <= -70
+            ? "warn-text"
+            : "good-text");
+    signal.textContent =
+      station.signalDbm == null
+        ? "signal —"
+        : `signal ${station.signalDbm} dBm (${station.signalPercent ?? "—"}%)` +
+          (station.signalAvgDbm != null ? ` · avg ${station.signalAvgDbm} dBm` : "");
+    const rates = document.createElement("span");
+    rates.className = "meta";
+    rates.textContent =
+      `rx ${diagMbps(station.rxBitrateMbps)} · tx ${diagMbps(station.txBitrateMbps)}` +
+      (station.expectedThroughputMbps != null
+        ? ` · est ${diagMbps(station.expectedThroughputMbps)}`
+        : "");
+    const counters = document.createElement("span");
+    counters.className = "meta";
+    counters.textContent =
+      `RX ${diagBytes(station.rxBytes)} / TX ${diagBytes(station.txBytes)} · ` +
+      `retries ${diagValue(station.txRetries)} · failed ${diagValue(station.txFailed)}` +
+      ` · inactive ${station.inactiveMs != null ? `${diagValue(station.inactiveMs / 1000, " s", 1)}` : "—"}` +
+      (station.connectedSeconds != null
+        ? ` · connected ${formatDuration(station.connectedSeconds)}`
+        : "");
+    row.append(name, signal, rates, counters);
+    fragment.append(row);
+  }
+  ui.wifiDiagStations.append(fragment);
+}
+
+function renderWifiNearby(nearby) {
+  ui.wifiDiagNearby.replaceChildren();
+  ui.wifiDiagNearbyCount.textContent = nearby.length ? `${nearby.length} seen` : "none";
+  if (!nearby.length) {
+    diagEmpty(
+      ui.wifiDiagNearby,
+      "no nearby access points in the cached scan; run Scan to populate it",
+    );
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const network of nearby) {
+    const row = document.createElement("div");
+    row.className = "wifi-row";
+    if (network.associated) row.classList.add("own");
+    if (network.adjacentChannel) row.classList.add("adjacent");
+    const name = document.createElement("b");
+    name.textContent = network.ssid || "(hidden)";
+    const signal = document.createElement("span");
+    signal.className =
+      "meta " +
+      (network.rssiDbm <= -80 ? "bad-text" : network.rssiDbm <= -70 ? "warn-text" : "");
+    signal.textContent = `${network.rssiDbm} dBm (${network.signalPercent}%)`;
+    const channel = document.createElement("span");
+    channel.className = "meta";
+    const width =
+      network.widthMhz && network.widthMhz > 20 ? ` · ${network.widthMhz} MHz` : "";
+    channel.textContent =
+      `${diagChannel(network.channel, network.band, null)}${width} · ${network.security || "open"}`;
+    const flags = [];
+    if (network.associated) flags.push("own / associated");
+    if (network.sameChannel) flags.push("same channel");
+    else if (network.adjacentChannel) flags.push(`adjacent ${diagPercent(network.overlapPercent)}`);
+    const meta = document.createElement("span");
+    meta.className = "meta";
+    meta.textContent = [network.bssid, ...flags].filter(Boolean).join(" · ");
+    row.append(name, signal, channel, meta);
+    fragment.append(row);
+  }
+  ui.wifiDiagNearby.append(fragment);
+}
+
+function renderWifiIssues(issues) {
+  ui.wifiDiagIssues.replaceChildren();
+  if (!issues.length) {
+    const li = document.createElement("li");
+    li.className = "diag-finding";
+    const summary = document.createElement("p");
+    summary.className = "diag-finding-summary";
+    summary.textContent = "no diagnostics reported";
+    li.append(summary);
+    ui.wifiDiagIssues.append(li);
+    return;
+  }
+  const fragment = document.createDocumentFragment();
+  for (const issue of issues) {
+    const li = document.createElement("li");
+    li.className =
+      "diag-finding" +
+      (issue.severity === "bad" ? " critical" : issue.severity === "warn" ? " warn" : "");
+    const head = document.createElement("div");
+    head.className = "diag-finding-head";
+    const code = document.createElement("b");
+    code.textContent = issue.code;
+    const severity = document.createElement("span");
+    severity.className =
+      "small " +
+      (issue.severity === "bad"
+        ? "bad-text"
+        : issue.severity === "warn"
+          ? "warn-text"
+          : "muted");
+    severity.textContent = issue.severity;
+    head.append(code, severity);
+    const summary = document.createElement("p");
+    summary.className = "diag-finding-summary";
+    summary.textContent = issue.message;
+    li.append(head, summary);
+    fragment.append(li);
+  }
+  ui.wifiDiagIssues.append(fragment);
 }
 
 async function connectNetwork() {
