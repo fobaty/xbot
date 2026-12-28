@@ -8,8 +8,9 @@
 //!
 //! Navigation is not an authority. It is refused unless the page engaged a goal
 //! and mission arm is active, and every hold is written as zero. A browser tick
-//! stall keeps the goal engaged at the degraded speed fraction. The Pico still
-//! arbitrates each setpoint and the RC stick still wins.
+//! stall keeps the goal engaged with fresh follower setpoints at full speed;
+//! the navigator itself is still producing them, so only the manual hold is
+//! slowed. The Pico still arbitrates each setpoint and the RC stick still wins.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,8 +30,8 @@ use crate::control::{setpoint_from_wheels, WheelScale};
 use crate::mapview::MapView;
 use crate::state::{
     ControlError, MissionState, NavigationReport, LIDAR_SCAN_STALE_MS, MISSION_CONTROL_PERIOD_MS,
-    NAV_ARRIVAL_M, NAV_CLEARANCE_M, NAV_DRIVE_MPS, NAV_LOOKAHEAD_M, NAV_MATCH_RMS_M, NAV_TURN_MPS,
-    WHEELBASE_M,
+    NAV_ARRIVAL_M, NAV_CLEARANCE_M, NAV_DRIVE_MPS, NAV_LOOKAHEAD_M, NAV_MATCH_RMS_M,
+    NAV_MIN_DRIVE_MPS, NAV_TURN_MPS, WHEELBASE_M,
 };
 
 /// Turns a refused navigation setpoint into an operator-visible hold reason.
@@ -297,6 +298,7 @@ fn build(map: OccupancyMap, session: u64) -> Result<Navigator, String> {
         follow: FollowConfig {
             lookahead_m: NAV_LOOKAHEAD_M,
             drive_mps: NAV_DRIVE_MPS,
+            min_drive_mps: NAV_MIN_DRIVE_MPS,
             turn_mps: NAV_TURN_MPS,
             arrival_m: NAV_ARRIVAL_M,
         },

@@ -38,17 +38,19 @@ up the new gate. The image verified on 2026-12-22 for the previous 5.0° point w
 `firmware/pico2w/fw/target/thumbv8m.main-none-eabihf/release/xbot-fw`,
 sha256 `f32f51260b17f26f1555df5576ccc9fdfdbb76bb5e551e9c205436d14f41854e`,
 flashed over SWD with write and verify success. Later firmware commits
-changed the image and auto-home was reworked on 2026-12-24. The current flashed image, rebuilt after `[tof] enabled = true` and the
-arm-gate raise, has sha256
-`a32e9a455e39ccec4678e8633fec3b0d7080b6b7b57410c4b97ab1d531aabeaa`, was
-flashed and verified over SWD on 2026-12-26, and includes the earlier
-forward-pull fix, the forward ToF movement gate and the equilibrium-hold
-sections below. The earlier low-correction 3.0° guard
-described in the older capture history below no longer applies; the current
-auto-home rule is the 4 s window with 4.0° spread and 10 rpm mean-speed gates
-plus the retry budget, and it is gated on two consecutive quiet equilibrium-hold
-windows inside the 2 rpm deadband so standstill creep cannot starve the hold.
-The mission service live on the robot is version `0.1.76` (confirmed by
+changed the image and auto-home was reworked on 2026-12-24. The current flashed
+image has sha256
+`92c6bba2f0c909791c91ad275414d8a2ebcfba622dec6eb2af9780db83abb1dd`, was
+flashed and verified over SWD on 2026-12-27, and includes the forward-pull fix,
+the forward ToF movement gate, the equilibrium-hold sections below and the
+2 s auto-home window with repeated standstill refinement that replaces the
+previous `a32e9a45…` image (flashed 2026-12-26). The earlier low-correction
+3.0° guard described in the older capture history below no longer applies. The
+2 s window captures after one quiet hold window (0.8 s centred wait, 100-sample
+minimum, quiet hold inside the 2 rpm deadband) and refines the RAM trim after
+motion or a 0.10° hold offset with a 4 s cooldown; it awaits powered
+auto-home verification.
+The mission service live on the robot is version `0.1.78` (confirmed by
 `/api/state` after the 2026-12-27 deploy) with
 `limits.driveSpeedLimitRpm = 60.0`, `limits.commandTimeoutMs = 250`,
 `tuning.tofGateEnabled = true`,
@@ -68,11 +70,11 @@ approved yet.
 
 | State | Owner and storage | Survives | Notes |
 |---|---|---|---|
-| Gains, limits, `arm_tilt_limit_deg = 10.0`, `[tof] enabled = true`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; the current 2026-12-26 image (`a32e9a45…`) bakes `arm_tilt_limit_deg = 10.0` and the enabled forward ToF gate. |
-| Per-session home trim | Pico RAM only; auto-home applies at most once per accepted ARM after a centred-stick hold (up to three attempts per continuous hold, budget reset on stick deflection) | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline until the next ARM captures the current stance (verified captures: `−0.75°`, `−0.20°`, `+0.29°`). This adapts to floor slope and stance, which a fixed trim cannot. |
-| Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 1.5 s speed window, 2 rpm deadband, `0.02°/rpm-s`, at most `0.4°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends or a capture changes the home trim | Paused (offset held) during commands/captures/stale feedback; reported in MOTION offset 42 and `/api/state` telemetry. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean; the 2026-12-26 window/gain change is pending powered verification. |
+| Gains, limits, `arm_tilt_limit_deg = 10.0`, `[tof] enabled = true`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; the current 2026-12-27 image (`92c6bba2…`) bakes `arm_tilt_limit_deg = 10.0`, the enabled forward ToF gate and the reworked auto-home. |
+| Per-session home trim | Pico RAM only; the flashed 2026-12-27 image captures after a centred-stick hold and refines again after motion stops or a 0.10° hold offset, with a 4 s cooldown (up to three attempts per continuous hold, budget reset on stick deflection) | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline until the next capture records the current stance (verified captures: `−0.75°`, `−0.20°`, `+0.29°`). This adapts to floor slope and stance, which a fixed trim cannot. |
+| Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 1.5 s speed window, 2 rpm deadband, `0.02°/rpm-s`, at most `0.4°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends or a capture changes the home trim | Paused (offset held) during commands/captures/stale feedback; reported in MOTION offset 42 and `/api/state` telemetry. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean; the 2026-12-27 image carrying the same window/gain is pending powered verification. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
-| Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.77`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `server.version = 0.1.77`, `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250`, `tofGateEnabled = true`, `degradedSpeedFraction = 0.25` and `diagnostics.runtime` were confirmed from `/api/state` after the 2026-12-27 deploy. |
+| Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.78`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `server.version = 0.1.78`, `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250`, `tofGateEnabled = true`, `degradedSpeedFraction = 0.25` and `navigation ready` for `map-1798410050427.map` were confirmed from `/api/state` and journal after the 2026-12-27 deploy to `172.20.10.2`. |
 | Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
 | Runtime `TUNE` | Pico RAM only | Not persistent by design | Live `/api/state` confirmed `bench.tune = null`; no experiment depends on it. |
 
@@ -799,3 +801,45 @@ from the ARM snapshot before the first tick. Cross-built and deployed to
 `23c6cdb7ea73f18d6ff717dde682e97e60c301e50d1023bf2185e416713c7d96`,
 service active, link open, `IDLE`, no authority, `server.version = 0.1.77`).
 No Pico or STM32 change and no `robot.toml` change.
+
+### Navigation stall and repeatable auto-home (2026-12-27)
+
+The navigation trace `motion-1798410908052.jsonl` showed the robot move only at
+the start at `~0.38` throttle, then stall after repeated browser tick gaps
+entered degraded mode. The 25% scale dropped the navigation throttle to
+`~0.096`, and the pure-pursuit follower's 0.25 heading and 0.2 approach floors
+still allowed a crawl. When the robot stopped, the P-only outer speed loop could
+not break static floor friction and restart at the lowered lean reference;
+recovered throttle `~0.38` merely rocked the wheels in place for ~150 s.
+Mapping history also showed `0.35/0.30` stalling where `0.70/0.45` drove.
+
+This tree addresses both causes without changing the Pico balance gains:
+
+- Navigation now cruises at `drive_mps = 0.36` (~0.70 throttle, the validated
+  mapping drive cap) with a `min_drive_mps = 0.30` floor below the follower's
+  heading/approach slowdown; `turn_mps = 0.25` doubles the weak in-place turn.
+- Mission `0.1.78` keeps autonomous navigation at full follower speed during a
+  browser tick stall because the navigation pump still produces fresh
+  setpoints; only a stale held manual command is scaled by
+  `[mission] degraded_speed_fraction`. The degraded log event names the
+  navigation exemption, and the state tests assert full speed for navigation on
+  a tick gap.
+- Auto-home shortens the centred wait to 0.8 s and the capture window to 2 s
+  (100-sample minimum), captures after one quiet hold window, and schedules a
+  fresh capture after commanded motion stops or the hold offset reaches 0.10°,
+  with a 4 s cooldown after an applied capture so capture noise cannot thrash
+  the trim. The pure `AutoHomeGate` owns the per-session retry budget, pending
+  capture and stale-baseline rules so motion, aborts, rejections and hold folds
+  are unit-tested in `xbot-core`. The hold still pauses during commands and
+  captures; a successful capture resets it to zero.
+
+Host workspace fmt/check/test/clippy, the firmware core tests, the `thumbv8m.main-none-eabihf`
+release build and clippy were run before deployment. Mission `0.1.78` was
+cross-built and deployed to `pi@172.20.10.2`; `/api/state` confirmed
+`server.version = 0.1.78`, navigation ready and no degraded/engaged route. The
+Pico image (`92c6bba2…`) was flashed over SWD on 2026-12-27 with write and
+verify success; after reset `/api/state` showed Pico telemetry fresh (age 7 ms),
+`IDLE`, no authority, `home.trimDeg = home.baselineTrimDeg = 0.81`,
+`imuCalibration.profileSaved = true` and `profileRestored = true`. The
+navigation changes and reworked auto-home are **not yet powered-verified**;
+that run still requires operator approval and wheels-lifted/bench precautions.

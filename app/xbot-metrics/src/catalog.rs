@@ -923,9 +923,9 @@ fn actions() -> Vec<CatalogEntry> {
         ),
         (
             "action.auto_home",
-            "capture a centred equilibrium pitch trim in RAM after ARM",
-            "settled zero-command hold in an armed session",
-            "at most one trim applied per armed session",
+            "capture and refine a centred equilibrium pitch trim in RAM during ARM",
+            "settled zero-command hold in an armed session or after motion stops",
+            "bounded trim refinements at standstill and on a 0.10° hold offset",
             "MOTION hold offset and pitch telemetry; console log",
             Reaction::BoundedAdaptation,
         ),

@@ -17,10 +17,11 @@ imu_period_ms = 10.0
 angle_period_ms = 10.0
 # Browser ticks over 2.4 GHz Wi-Fi show 100-400 ms gaps. After the first tick,
 # a gap beyond this window puts the mission service into semi-managed degraded
-# mode: it keeps mission authority, holds the last command at the reduced
-# speed fraction and leaves the Pico ToF forward gate active until ticks
-# resume. Ticks resuming exit degraded mode immediately. 250 ms absorbs the
-# common spikes before any degradation starts.
+# mode: it keeps mission authority, holds the last manual command at the
+# reduced speed fraction and leaves the Pico ToF forward gate active until
+# ticks resume. An engaged navigation route keeps its fresh autonomous
+# follower speeds. Ticks resuming exit degraded mode immediately. 250 ms
+# absorbs the common spikes before any degradation starts.
 command_timeout_ms = 250.0
 # Office 2.4 GHz Wi-Fi shows 200-400 ms browser RTT spikes, and 300 ms expired
 # the web lease mid-hold while the service, UART and Pico stayed healthy. This
@@ -50,11 +51,13 @@ deadband_fraction = 0.05
 control_period_ms = 50.0
 # Speed fraction held while the browser tick link is degraded (a tick gap
 # beyond [time] command_timeout_ms after the first accepted tick). The mission
-# service keeps the arm heartbeat and the last accepted manual or navigation
-# command alive at this fraction instead of zeroing or releasing authority, so
-# the robot slows and stays controllable while the Pico ToF gate blocks forward
-# motion into an obstacle. Ticks resuming exit degraded mode immediately and
-# ramp the scale back to full; explicit STOP/DISARM, sleep, stale telemetry,
+# service keeps the arm heartbeat and the last accepted manual command alive at
+# this fraction instead of zeroing or releasing authority, so the robot slows
+# and stays controllable while the Pico ToF gate blocks forward motion into an
+# obstacle. An engaged navigation route is autonomous and keeps its fresh
+# follower setpoints at full speed because the task, not the stalled page,
+# refreshes them. Ticks resuming exit degraded mode immediately and ramp the
+# manual scale back to full; explicit STOP/DISARM, sleep, stale telemetry,
 # startup ARM expiry and link loss still release authority.
 degraded_speed_fraction = 0.25
 # Telemetry older than this is shown as stale in the web dashboard.
@@ -389,13 +392,20 @@ speech_volume = 100
 speech_rate_wpm = 150
 
 [navigation]
-# Pure-pursuit speed and lookahead. Unmeasured as of this writing: the bench
-# drives with the wheels lifted first, and every value here stays inside the
-# balance controller's own limits. drive_mps is the cruise of a straight leg,
-# turn_mps the wheel speed of an in-place turn, arrival_m the radius at which a
-# waypoint counts as reached.
-drive_mps = 0.20
-turn_mps = 0.12
+# Pure-pursuit speed and lookahead. drive_mps is the cruise of a straight leg,
+# min_drive_mps the floor the heading/approach slowdown may not cross, turn_mps
+# the wheel speed of an in-place turn and arrival_m the radius at which a
+# waypoint counts as reached. The old 0.20 m/s cruise was only 0.39 throttle
+# (~2.3 deg maximum lean), at the floor static-friction breakaway: a stop after
+# degraded mode left the chassis rocking in place. 0.36 m/s is about 0.70
+# throttle (~4.2 deg lean), matching the validated mapping drive cap; the
+# 0.30 m/s floor keeps every driving tick at ~0.58 throttle instead of the
+# follower's old 0.02-0.39 crawl. turn_mps 0.25 m/s is ~28 rpm differential,
+# roughly double the old weak in-place turn and still below the mapping steer
+# cap.
+drive_mps = 0.36
+min_drive_mps = 0.30
+turn_mps = 0.25
 lookahead_m = 0.35
 arrival_m = 0.08
 # Keep the path this far from any occupied cell. The planner subtracts half a

@@ -231,8 +231,9 @@ struct ControlState {
     lease_until: Option<Instant>,
     /// True while the browser tick link is degraded: after the first accepted
     /// tick, no tick has arrived for longer than `[time] command_timeout_ms`.
-    /// The arm heartbeat stays alive and the last accepted command is held at
-    /// the reduced speed fraction until ticks resume.
+    /// The arm heartbeat stays alive and the last accepted manual command is
+    /// held at the reduced speed fraction until ticks resume; navigation keeps
+    /// fresh autonomous setpoints at full speed.
     link_degraded: bool,
     degraded_since: Option<Instant>,
     degraded_cause: Option<String>,
@@ -280,7 +281,7 @@ struct ControlState {
 /// The page authorizes navigation instead of driving manually; the navigation
 /// task then owns the axes until the operator stops it, disarms, another
 /// authority takes over, or telemetry/link is lost. A browser tick stall keeps
-/// the goal engaged at the degraded speed fraction. There is no second control
+/// the goal engaged with fresh follower setpoints. There is no second control
 /// path: the task writes through the same [`MissionState::tick_navigation`]
 /// gate the manual stick uses.
 #[derive(Clone, Debug, Default)]
@@ -1158,11 +1159,18 @@ impl Inner {
         self.control.link_degraded = true;
         self.control.degraded_since = Some(now);
         self.control.degraded_cause = Some("browser-to-Pi tick stalled".to_owned());
+        // Navigation is autonomous and keeps refreshing its follower output,
+        // so slowing it would create a stall rather than hold a stale stick.
+        let held = if self.nav.authorized {
+            "navigation keeps fresh setpoints at full speed".to_owned()
+        } else {
+            format!("holding last command at {percent}% speed")
+        };
         self.record_event(
             now,
             "warn",
             format!(
-                "web link degraded{context}: no tick for {gap} ms (command timeout {timeout_ms} ms); holding last command at {percent}% speed, arm authority kept, waiting for reconnect"
+                "web link degraded{context}: no tick for {gap} ms (command timeout {timeout_ms} ms); {held}, arm authority kept, waiting for reconnect"
             ),
         );
     }
@@ -1235,12 +1243,12 @@ impl Inner {
         self.control.steer = steer;
     }
 
-    /// Navigation already shapes its follower output; degraded mode applies
-    /// only the reduced speed scale so the task keeps steering while slower.
+    /// Navigation already shapes its follower output and refreshes it from the
+    /// autonomous task, so degraded link scaling never shrinks it. A stalled
+    /// browser cannot turn a live navigation command into a crawl.
     fn refresh_navigation_output(&mut self) {
-        let scale = self.control.degraded_scale;
-        self.control.throttle = self.control.command_throttle * scale;
-        self.control.steer = self.control.command_steer * scale;
+        self.control.throttle = self.control.command_throttle;
+        self.control.steer = self.control.command_steer;
     }
 
     fn arm(&mut self, now: Instant) -> Result<(), ControlError> {
@@ -1621,7 +1629,7 @@ impl Inner {
     /// It writes through the same state as the manual stick, so the Pico sees
     /// one authority. The page keeps the arm heartbeat and degraded detection
     /// alive; after the first tick a stale page enters degraded mode instead of
-    /// releasing, and the task keeps steering at the reduced speed fraction.
+    /// releasing, and the task keeps steering with fresh follower setpoints.
     fn tick_navigation(
         &mut self,
         now: Instant,
@@ -4157,8 +4165,9 @@ pub struct ControlInfo {
     pub tick_gap_max_ms: u64,
     pub tick_age_ms: Option<u64>,
     /// True while the browser tick gap passed the command timeout after the
-    /// first accepted tick. Mission authority and arm heartbeat stay alive at
-    /// the reduced speed fraction until ticks resume.
+    /// first accepted tick. Mission authority and arm heartbeat stay alive;
+    /// a held manual command is scaled to the reduced speed fraction while
+    /// navigation keeps fresh autonomous setpoints at full speed.
     pub link_degraded: bool,
     /// Time spent in degraded mode in milliseconds; zero when healthy.
     pub link_degraded_ms: u64,
@@ -5023,8 +5032,9 @@ mod tests {
         );
 
         // A browser tick gap keeps both authority and the navigation goal:
-        // the task continues steering at the reduced speed fraction until the
-        // page returns or an explicit stop or Pico release ends the session.
+        // the autonomous task continues steering with fresh follower setpoints
+        // until the page returns or an explicit stop or Pico release ends the
+        // session.
         inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
         inner.arm(now).unwrap();
         inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
@@ -5041,14 +5051,8 @@ mod tests {
         assert_eq!(inner.tick_navigation(late, 0.2, -0.1), Ok(()));
         let (throttle, steer, arm, _) = inner.next_frame(late);
         assert!(arm);
-        assert!(
-            (throttle - 0.2 * MISSION_DEGRADED_SPEED_FRACTION).abs() < 1e-5,
-            "{throttle}"
-        );
-        assert!(
-            (steer + 0.1 * MISSION_DEGRADED_SPEED_FRACTION).abs() < 1e-5,
-            "{steer}"
-        );
+        assert!((throttle - 0.2).abs() < 1e-5, "{throttle}");
+        assert!((steer + 0.1).abs() < 1e-5, "{steer}");
 
         // Pico authority loss drops the degraded hold and the goal at once.
         let dropped = late + Duration::from_millis(50);

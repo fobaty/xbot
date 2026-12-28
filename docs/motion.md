@@ -151,21 +151,24 @@ do not turn the P-only loop into an integrator or erase a real slope.
   the control-path change carries the jitter statement required by
   `architecture.md`.
 
-### 4.4 Implemented subset (2026-12-24, updated 2026-12-26)
+### 4.4 Implemented subset (2026-12-24, updated 2026-12-27)
 
 Commit `0cdf19d` adds a reworked auto-home and a bounded zero-command
-equilibrium hold:
+equilibrium hold; the 2026-12-27 revision makes both faster and repeatable:
 
 - **Auto-home.** After `arm_settle_ms`, auto-home waits for arbitrated throttle
-  and steer to stay within 0.05 of centre for 1.5 s, and for the equilibrium
-  hold to close two consecutive windows inside its 2 rpm deadband, then
-  averages every fresh raw pitch sample over a continuous 4 s window. The
-  window is rejected with fewer than 200 samples, pitch standard deviation above
-  4.0°, or mean wheel speed magnitude above 10 rpm; a stick deflection aborts a
-  running capture. Up to three attempts are allowed per continuous centred hold
-  and the budget resets on stick deflection, while at most one trim is applied
-  per armed session. Requests are issued only in `BALANCE`. A successful trim
-  change resets the equilibrium hold offset.
+  and steer to stay within 0.05 of centre for 0.8 s, and for the equilibrium
+  hold to close a quiet window inside its 2 rpm deadband, then averages every
+  fresh raw pitch sample over a continuous 2 s window. The window is rejected
+  with fewer than 100 samples, pitch standard deviation above 4.0°, or mean
+  wheel speed magnitude above 10 rpm; a stick deflection aborts a running
+  capture. Up to three attempts are allowed per continuous centred hold and the
+  budget resets on stick deflection. The RAM trim is refined at session entry,
+  after any commanded motion stops, and whenever the hold offset reaches
+  0.10°, so every settled standstill can fold the current equilibrium into the
+  home trim instead of stopping after one capture per arm. Requests are issued
+  only in `BALANCE`. A successful trim change resets the equilibrium hold
+  offset.
 - **Equilibrium hold.** In `BALANCE` after settling, with centred arbitrated
   sticks (both axes within 0.05), no active capture and fresh mainboard
   feedback, `EquilibriumHold` accumulates measured forward wheel speed over a
@@ -178,10 +181,9 @@ equilibrium hold:
   remains zero. A command, capture or stale feedback pauses the window but
   keeps the current offset; leaving `BALANCE` or changing the home trim resets
   it. Reaching the bound logs a Pico warning once until the offset moves away.
-  Auto-home waits for two consecutive hold windows inside the 2 rpm deadband
-  before it starts its capture, so the hold removes a standstill creep before
-  the permanent capture window can reject it; the active offset is reported in
-  MOTION offset 42.
+  Auto-home waits for a quiet hold window inside the 2 rpm deadband before it
+  starts its capture, so the hold removes standstill creep before the capture
+  window can reject it; the active offset is reported in MOTION offset 42.
 
 Two 2026-12-24 50 Hz recordings verified the subset: auto-home applied trim
 changes on new floor spots, a 24 s centred stand held `-0.7 rpm` mean, and a
@@ -221,9 +223,10 @@ setpoint and navigation takeover reset both axes to zero immediately. ARM,
 mapping start/stop and stale or non-finite input also reset the ramp, and a
 wall-clock gap is capped at 0.2 s so a stalled tick loop cannot turn into a
 step. A browser tick stall past `[time] command_timeout_ms` enters degraded mode
-instead of resetting the ramp: the last command is held at
+instead of resetting the ramp: the last manual command is held at
 `[mission] degraded_speed_fraction`, the scale slews with the manual drive rate
-cap, and speed ramps back to full when ticks resume. Unit tests cover the
+cap, and speed ramps back to full when ticks resume; an engaged navigation
+route keeps its fresh autonomous follower setpoints at full speed. Unit tests cover the
 profile caps, throttle release/reduction/reversal, steering slew
 responsiveness, degraded hold and recovery, and the safety resets; a
 wheels-lifted check and a powered 50 Hz recording remain required.

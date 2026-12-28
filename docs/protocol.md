@@ -363,17 +363,19 @@ Pico reboots; the permanent value remains `[control] pitch_trim_deg` in
 `robot.toml`. Manual capture records the chassis attitude while disarmed. Auto
 capture runs while balancing: the firmware first waits for `arm_settle_ms`,
 then requires both arbitrated throttle and steer to stay within 0.05 of centre
-for 1.5 s. The equilibrium hold must also have closed two consecutive windows
-inside its 2 rpm deadband before the capture starts, so a residual trim creep
-cannot reject the capture and starve the hold that removes it. It averages every
-fresh attitude over a continuous 4 s window, so standstill sway cancels instead
-of sampling only moments when the wheel correction crosses zero. The window is
-rejected if it contains fewer than 200 samples, its pitch standard deviation
+for 0.8 s. The equilibrium hold must also have closed a quiet window inside its
+2 rpm deadband before the capture starts, so a residual trim creep cannot
+reject the capture and starve the hold that removes it. It averages every fresh
+attitude over a continuous 2 s window, so standstill sway cancels instead of
+sampling only moments when the wheel correction crosses zero. The window is
+rejected if it contains fewer than 100 samples, its pitch standard deviation
 exceeds 4.0°, or its mean wheel speed magnitude exceeds 10 rpm. A stick
-deflection during the window aborts it. Each continuous centred-stick hold
-allows up to three auto attempts, and a stick deflection resets that attempt
-budget so a later still stand can retry; at most one trim is applied per armed
-session. Heartbeat and repeated ARM frames never restart an applied capture.
+deflection during the window aborts it. Auto-home marks the trim for refinement
+at session start, after any commanded motion stops, and when the hold offset
+reaches 0.10°; each continuous centred-stick hold allows up to three attempts,
+and a stick deflection resets that attempt budget so a later still stand can
+retry. An applied capture starts a 4 s cooldown before a hold-fold recapture,
+and a commanded motion clears it. Heartbeat and repeated ARM frames never request or extend a capture.
 
 In `BALANCE` after settling, with centred sticks, no active capture and fresh
 mainboard feedback, the firmware also runs a zero-command equilibrium hold. It
@@ -785,7 +787,8 @@ Every balance session starts with both wheel commands held at zero for
 `[control] arm_settle_ms`: the mainboard enables its bridges only while both
 commanded speeds are below 50 units, so moving straight from `IDLE` to a live
 command would leave the motors disabled. After the settle, auto home waits for
-a centred-stick hold before requesting a capture for that armed session (see
+a centred-stick hold before requesting a capture, then refines the RAM trim
+again after commanded motion stops or the hold offset reaches 0.10° (see
 `HOME_CMD` above). Leaving `BALANCE` clears the controller state so a later
 session cannot inherit accumulated integral.
 
@@ -889,11 +892,13 @@ still holds the robot. Tilt cutoff overrides every source.
 Semi-managed degraded control is mission-side only and does not change the Pico
 wire byte: after the first accepted browser tick, a gap past
 `[time] command_timeout_ms` makes the service keep sending arm-flagged SETPOINT
-frames at the control period with the last accepted manual or navigation
-command scaled toward `[mission] degraded_speed_fraction`, while the Pico
-forward ToF gate stays active. The Pico therefore still sees a fresh authority
+frames at the control period with the last accepted manual command scaled
+toward `[mission] degraded_speed_fraction`, while the Pico
+forward ToF gate stays active. An engaged navigation route keeps its fresh
+autonomous follower setpoints at normal speed because the task, not the stalled
+page, refreshes them. The Pico therefore still sees a fresh authority
 heartbeat, and the page reports the degraded cause until ticks resume and ramp
-the scale back to full. The startup lease before the first accepted tick still
+the manual scale back to full. The startup lease before the first accepted tick still
 expires at the ARM acknowledgement deadline. Explicit `DISARM` and sleep
 release mission authority immediately, as do stale telemetry, link loss and
 Pico authority loss. Web `STOP` zeroes every setpoint, clears the navigation

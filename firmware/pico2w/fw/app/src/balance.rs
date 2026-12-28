@@ -6,8 +6,8 @@
 
 use embassy_time::{Duration, Ticker};
 use xbot_core::calibration::{
-    EquilibriumHold, HomeMode, HomePhase, HomeReject, HOME_AUTO_MAX_ATTEMPTS,
-    HOME_AUTO_SETTLE_MS, HOME_AUTO_ZERO_COMMAND, HOLD_TRIM_LIMIT_DEG,
+    AutoHomeGate, EquilibriumHold, HomeMode, HomePhase, HomeReject, HOME_AUTO_ZERO_COMMAND,
+    HOLD_TRIM_LIMIT_DEG,
 };
 use xbot_core::config::RobotConfig;
 use xbot_core::control::{
@@ -29,13 +29,11 @@ pub async fn balance_task(config: RobotConfig) -> ! {
     let mut controller = BALANCE_CONFIG.and_then(|gains| SpeedBalanceController::new(gains).ok());
     // Set on entry to BALANCE, cleared on exit; drives the zero-command settle.
     let mut session_started_ms: Option<u32> = None;
-    // Auto-home state for this armed session: bounded attempts, started only
-    // after the sticks stay centred long enough, and never re-armed after a
-    // capture has been applied.
-    let mut auto_home_attempts: u8 = 0;
-    let mut auto_home_pending = false;
-    let mut auto_home_applied = false;
-    let mut auto_home_zero_since_ms: Option<u32> = None;
+    // Auto-home state for this armed session: bounded attempts per centred
+    // hold, started after the sticks stay centred long enough. The gate marks
+    // the baseline stale at session entry, after commanded motion, and when
+    // the hold offset has moved far enough to fold into the session trim.
+    let mut auto_home = AutoHomeGate::new();
     // Ephemeral zero-command equilibrium trim offset, kept separate from the
     // home calibration and reset when the balance session ends.
     let mut hold = EquilibriumHold::new();
@@ -91,10 +89,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             if runtime.state == State::Balance {
                 if session_started_ms.is_none() {
                     session_started_ms = Some(now_ms());
-                    auto_home_attempts = 0;
-                    auto_home_pending = false;
-                    auto_home_applied = false;
-                    auto_home_zero_since_ms = None;
+                    auto_home.reset_session();
                     hold.reset();
                     hold_logged_deg = 0.0;
                     hold_bound_warned = false;
@@ -211,10 +206,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 // The gate is only meaningful while a setpoint can reach the
                 // controller; a disarmed robot must not show a stale block.
                 runtime.tof_blocked = false;
-                auto_home_attempts = 0;
-                auto_home_pending = false;
-                auto_home_applied = false;
-                auto_home_zero_since_ms = None;
+                auto_home.reset_session();
                 hold.reset();
                 hold_logged_deg = 0.0;
                 hold_bound_warned = false;
@@ -231,9 +223,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
 
             // Auto-home averages a still stand, so it must not begin while the
             // operator is commanding motion or during the arm settle. A stick
-            // deflection during a running capture aborts it and restarts the
-            // per-hold attempt budget, so a later centred hold can calibrate
-            // home even after earlier stick movements consumed attempts.
+            // deflection during a running capture aborts it, marks the home
+            // stale for the next standstill and restarts the per-hold attempt
+            // budget, so a later centred hold can calibrate home again.
             let now = now_ms();
             let settling_now = session_started_ms
                 .is_some_and(|started| now.wrapping_sub(started) < config.control.arm_settle_ms);
@@ -246,46 +238,32 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 && !zero_command
             {
                 runtime.home.abort(HomeReject::Unstable);
-                auto_home_pending = false;
+                auto_home.capture_aborted();
                 crate::xwarn!("home capture rejected: {}", HomeReject::Unstable.label());
             }
             let in_balance = runtime.state == State::Balance && session_started_ms.is_some();
-            if in_balance && !zero_command {
-                auto_home_attempts = 0;
+            if in_balance {
+                auto_home.note_command(!zero_command);
             }
-            if !in_balance
-                || settling_now
-                || !zero_command
-                || runtime.home.is_capturing()
-            {
-                auto_home_zero_since_ms = None;
-            } else {
-                if auto_home_zero_since_ms.is_none() {
-                    auto_home_zero_since_ms = Some(now);
-                }
-                let centred_long_enough = auto_home_zero_since_ms
-                    .is_some_and(|since| now.wrapping_sub(since) >= HOME_AUTO_SETTLE_MS);
-                // The 40 % standstill speed loop turns a residual trim error
-                // into a large creep, so capturing while it is still active
-                // rejects the window and starves the hold that would remove it.
-                // Wait for two consecutive quiet hold windows before capturing;
-                // auto-home then records a quiet stand and converts the
-                // ephemeral hold offset into the session home trim.
-                if !auto_home_applied
-                    && !auto_home_pending
-                    && auto_home_attempts < HOME_AUTO_MAX_ATTEMPTS
-                    && centred_long_enough
-                    && hold.is_quiet()
-                {
-                    auto_home_attempts += 1;
-                    auto_home_pending = true;
-                    auto_home_zero_since_ms = None;
-                    runtime.request_home(HomeRequest::Capture(HomeMode::Auto));
-                    crate::xinfo!(
-                        "home trim auto-capture requested after centred hold (attempt {})",
-                        auto_home_attempts
-                    );
-                }
+            // The 40 % standstill speed loop turns a residual trim error into a
+            // large creep, so capturing while it is still active rejects the
+            // window and starves the hold that would remove it. The gate waits
+            // for a quiet hold window before capturing; auto-home then records
+            // a quiet stand and converts the ephemeral hold offset into the
+            // session home trim.
+            if let Some(attempt) = auto_home.poll(
+                now,
+                in_balance,
+                settling_now,
+                zero_command,
+                runtime.home.is_capturing(),
+                hold.is_quiet(),
+            ) {
+                runtime.request_home(HomeRequest::Capture(HomeMode::Auto));
+                crate::xinfo!(
+                    "home trim auto-capture requested after centred hold (attempt {})",
+                    attempt
+                );
             }
             let trim_before_poll = runtime.home_trim_deg;
             runtime.poll_home(now, imu.is_some(), &config);
@@ -294,14 +272,13 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 hold_logged_deg = 0.0;
                 hold_bound_warned = false;
             }
-            if auto_home_pending && !runtime.home.is_capturing() {
+            if auto_home.is_pending() && !runtime.home.is_capturing() {
                 match runtime.home.phase() {
                     HomePhase::Applied if runtime.home.mode() == HomeMode::Auto => {
-                        auto_home_applied = true;
-                        auto_home_pending = false;
+                        auto_home.capture_finished(true, now);
                     }
                     HomePhase::Rejected => {
-                        auto_home_pending = false;
+                        auto_home.capture_finished(false, now);
                     }
                     _ => {}
                 }
@@ -321,6 +298,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 hold.pause();
             } else if let Some(frame) = runtime.last_feedback {
                 if let Some(offset) = hold.update(now, frame.forward_speed_rpm()) {
+                    auto_home.note_hold_offset(offset);
                     if offset.abs() < HOLD_TRIM_LIMIT_DEG - 0.1 {
                         hold_bound_warned = false;
                     }

@@ -61,8 +61,8 @@ rejects the old 31-byte one; `v0.1.8` clears that rejection once frames decode
 again instead of keeping the prompt on screen.
 
 `main` is ahead of that frozen pair. It adds the SWD and mainboard diagnostics in
-the mission service (source and deployed `0.1.74`, with semi-managed degraded
-web-link control and the forward ToF gate enabled), the forward ToF assist
+the mission service (source `0.1.78`, deployed `0.1.77`, with semi-managed
+degraded web-link control and the forward ToF gate enabled), the forward ToF assist
 described in section T, the motion indicator in section L, a bounded I2C access
 in the BNO055 task with boot-time bus recovery and a persistent 22-byte
 calibration profile restored across resets, retrying auto-home with a bounded
@@ -129,7 +129,7 @@ the only arming and motor authority.
 | M3 | Implement the mission transport in `xbot-mission`: COBS + CRC-16, UART, sequence/age/range validation, reconnect and systemd unit | implemented, bench soak pending | 30-minute soak has no CRC errors; unplug/replug recovers; stale frames are rejected |
 | M4 | Extend mission telemetry for the dashboard and navigation | implemented, hardware check pending | Pico sends continuous telemetry even without a fresh setpoint; fields and golden vectors are in `protocol.md` |
 | M5 | Network script/service: AP and STA concurrently, DHCP/DNS, NAT/firewall, fallback when either side fails | implemented, driver matrix pending | Test matrix passes: no network, known router, AP client, both, wrong password, router loss |
-| M6 | Web server in Rust with embedded assets, cookie authentication, polling telemetry and a deadman setpoint API | implemented, bench check in progress | After the first accepted tick, a browser tick stall enters degraded hold at reduced speed with arm authority retained and the Pico ToF gate active, then ramps back when ticks resume; stale telemetry, mission UART link loss, Pico authority loss, sleep and explicit STOP/DISARM release authority; endpoints are documented |
+| M6 | Web server in Rust with embedded assets, cookie authentication, polling telemetry and a deadman setpoint API | implemented, bench check in progress | After the first accepted tick, a browser tick stall enters degraded hold at reduced manual speed with arm authority retained and the Pico ToF gate active, while autonomous navigation keeps fresh follower speeds, then ramps back when ticks resume; stale telemetry, mission UART link loss, Pico authority loss, sleep and explicit STOP/DISARM release authority; endpoints are documented |
 | M7 | Responsive dashboard and control UI | implemented, device check pending | Works at phone and desktop widths; the horizon and compass share one row above the stick; touch targets, reconnect and release-on-blur are tested |
 | M8 | Service operations: logs, health, restart policy, bounded storage, firewall review | implemented, firewall review pending | Service survives reboot and crash; open ports and credentials are documented |
 | M9 | Radio setup in the app: channel roles and stick/switch calibration | planned | The Settings → Radio card gains a guided pass that walks each control, captures raw extremes, and proposes the `[radio]` block (`steer_channel`, `throttle_channel`, `arm_channel`, `center`, `half_span`, `arm_threshold`, `arm_stick_window`) with the same validation the codec applies; the operator copies it into `robot.toml` and rebuilds, because the map stays compile-time and is never rewritten at runtime. The page stays display-only: it never arms, disarms or commands a setpoint, and proposed values are shown, not applied |
@@ -139,8 +139,10 @@ explicit ARM click, but the Pico applies the same gains, home, fresh-sensor and
 tilt gate as the console and refuses while another authority is armed. The web
 tick path and the Pico authority window are independent deadmen. After the
 first accepted tick, a browser tick stall enters degraded mode: the mission
-service keeps arm authority and the last command at a reduced speed fraction
-while the Pico forward ToF gate stays active, then ramps back when ticks resume.
+service keeps arm authority and the last manual command at a reduced speed
+fraction while the Pico forward ToF gate stays active, then ramps back when
+ticks resume; autonomous navigation keeps its fresh follower setpoints at full
+speed.
 STOP/DISARM, sleep, stale telemetry, link loss, Pico authority loss and a
 startup deadline before the first tick still release authority. The web UI must
 not present STOP as an emergency stop; the pack disconnect remains the
@@ -490,7 +492,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D15 | Dock detection, contact and shutdown | Planned: lowest validated speed profile, explicit success condition, interaction with docking `SHUTDOWN` recorded in `safety.md`; station hardware still open |
 | D16 | Motor current/temperature telemetry for load protection | Open whether the STM32 reports it; until then use wheel speed, pitch, pack voltage and the BQ34Z100-G1 gauge (gauge remains monitor-only) |
 | D17 | Motion telemetry format | Decide between extending `DETAIL` and a separate frame; record in `protocol.md` before implementation |
-| D18 | Ownership of `HOLD` compensation vs post-ARM auto-home | Partially closed for the current subset: auto-home owns the stored RAM trim; the balance task owns the ephemeral zero-command offset, pausing it during command/capture and resetting it on `BALANCE` exit or trim change. Explicit `HOLD`/ramp timing stays open in P2 |
+| D18 | Ownership of `HOLD` compensation vs post-ARM auto-home | Partially closed for the current subset: auto-home owns the stored RAM trim and refines it at session start, after commanded motion and when the hold offset reaches 0.10°; the balance task owns the ephemeral zero-command offset, pausing it during command/capture and resetting it on `BALANCE` exit or trim change. Explicit `HOLD`/ramp timing stays open in P2 |
 
 ## Out of scope for now
 

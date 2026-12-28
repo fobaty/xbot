@@ -510,6 +510,7 @@ fn main() {
     // takes the speeds from here.
     for (constant, key) in [
         ("NAV_DRIVE_MPS", "drive_mps"),
+        ("NAV_MIN_DRIVE_MPS", "min_drive_mps"),
         ("NAV_TURN_MPS", "turn_mps"),
         ("NAV_LOOKAHEAD_M", "lookahead_m"),
         ("NAV_ARRIVAL_M", "arrival_m"),
@@ -523,6 +524,10 @@ fn main() {
         );
         output.push_str(&format!("pub const {constant}: f64 = {value}f64;\n"));
     }
+    assert!(
+        finite("navigation", "min_drive_mps") <= finite("navigation", "drive_mps"),
+        "robot.toml: [navigation] min_drive_mps must not exceed drive_mps"
+    );
 
     for (constant, key) in [
         ("MAPPING_DRIVE_MAX_THROTTLE", "max_throttle"),

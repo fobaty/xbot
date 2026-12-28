@@ -65,20 +65,23 @@ deviation of a RAM capture, and `Restore robot.toml trim` drops the capture in
 `REJECTED: equilibrium pitch is not recorded`.
 
 Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
-`BALANCE`, waits for centred sticks after `arm_settle_ms`, and averages every
-fresh attitude over a continuous 4 s window after the equilibrium hold has
-closed two consecutive windows inside its 2 rpm deadband; fewer than 200
-samples, a pitch standard deviation above 4.0°, or a mean wheel speed magnitude
-above 10 rpm is a rejection. A stick deflection aborts the window and resets
-the three-attempt budget for the next centred hold; each accepted arm applies
-at most one trim, so the effective trim updates while balancing without waiting
-on a heartbeat or a web click. The bounded zero-command hold offset (1.5 s speed
-window, 2 rpm deadband, 0.02°/rpm-s gain, at most 0.4° per window, ±3° maximum)
-trims residual standstill creep without changing the calibrated home. A command,
-capture or stale feedback pauses the window while keeping the offset; leaving
-`BALANCE` or changing the home trim resets it. Neither mode overrides the tilt
-limit, and an arm, disarm, tilt cutoff, E-stop or watchdog event cancels a
-capture in progress.
+`BALANCE`, waits for centred sticks after `arm_settle_ms` (0.8 s), and averages
+every fresh attitude over a continuous 2 s window after the equilibrium hold
+has closed a quiet window inside its 2 rpm deadband; fewer than 100 samples, a
+pitch standard deviation above 4.0°, or a mean wheel speed magnitude above
+10 rpm is a rejection. A stick deflection aborts the window and resets the
+three-attempt budget for the next centred hold. The effective trim refines
+after every armed-session start, after commanded motion stops, and when the
+hold offset accumulates at least 0.10° of residual creep, with a 4 s cooldown
+after an applied capture so capture noise cannot thrash the trim; captures
+update the RAM trim repeatedly while balancing without waiting on a heartbeat
+or a web click. The bounded zero-command hold offset (1.5 s speed window, 2 rpm deadband,
+0.02°/rpm-s gain, at most 0.4° per window, ±3° maximum) trims residual
+standstill creep between captures without changing the calibrated home directly.
+A command, capture or stale feedback pauses the window while keeping the offset;
+leaving `BALANCE` or changing the home trim resets it. Neither mode overrides
+the tilt limit, and an arm, disarm, tilt cutoff, E-stop or watchdog event
+cancels a capture in progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command
@@ -114,12 +117,15 @@ into positive feedback. Do those checks before the first armed run.
   lease no longer releases authority on a tick gap. A browser tick gap past
   `[time] command_timeout_ms` enters semi-managed degraded mode instead: the
   service keeps sending arm-flagged SETPOINT frames every control period,
-  holds the last accepted manual or navigation command at
+  holds the last accepted manual command at
   `[mission] degraded_speed_fraction` with the drive-rate slew, and leaves the
   Pico forward ToF gate active, while the page reports the degraded state, its
-  cause, tick gap, reduced speed and ToF gate status. A returning tick ends
-  degraded mode immediately and ramps speed back to full; the page does not
-  need to release its virtual stick and no centred-stick latch is used. Web
+  cause, tick gap, reduced speed and ToF gate status. An engaged navigation
+  route keeps its fresh autonomous follower setpoints at their normal speed
+  because the task, not the stalled page, refreshes them. A returning tick ends
+  degraded mode immediately and ramps a held manual command back to full; the
+  page does not need to release its virtual stick and no centred-stick latch is
+  used. Web
   `STOP` zeroes every setpoint, clears the navigation route and latches manual
   and navigation commands until the next explicit ARM click. It keeps the
   arm-flagged zero setpoint stream alive so the Pico holds `BALANCE` instead of

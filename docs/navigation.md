@@ -242,8 +242,12 @@ mean the follower gets no path; the supervisor turns that into zero motion.
 `Follower` turns a path and the current pose into wheel speeds. It projects the
 pose onto the path, steers at a point one lookahead ahead and uses the pure
 pursuit curvature `2 sin a / L`. It slows for a heading error and over the last
-lookahead to the goal, and reports `Arrived` inside the arrival radius with both
-wheel speeds at zero.
+lookahead to the goal but never below `[navigation] min_drive_mps`, keeping the
+requested speed above the floor static-friction breakaway instead of decaying
+into a crawl, and reports `Arrived` inside the arrival radius with both wheel
+speeds at zero. `[navigation] drive_mps` sets cruise and `turn_mps` the
+in-place turn authority; the old 0.20/0.12 values produced only ~0.39 throttle
+and ~14 rpm of steering, which stalled from rest after a slowdown.
 
 When the lookahead target is behind the robot, the follower rotates in place
 instead of driving a wide arc: a differential chassis can, and there is no
@@ -353,10 +357,12 @@ next ARM without requesting DISARM, so the Pico keeps balancing. Every hold is
 written as zero, so a lost scan, match or path cannot leave the last command on
 the wheels. After the
 first accepted tick, a browser tick stall does not release mission authority or
-clear the goal: the task keeps following the goal and its fresh follower
-setpoints are scaled at `[mission] degraded_speed_fraction` with the drive-rate
-slew while the Pico ToF gate stays active, then ramps back to full speed on the
-next accepted tick. Posting a goal does not arm
+clear the goal: the autonomous task keeps following the goal at its normal
+follower speeds because it is still producing fresh setpoints, while the Pico
+ToF gate stays active. Only a held manual stick is scaled at
+`[mission] degraded_speed_fraction` with the drive-rate slew, because a stalled
+page cannot refresh that command. Scaling navigation as well made frequent
+short browser gaps stall the robot mid-route. Posting a goal does not arm
 the robot; ARM remains a separate operator action, and the startup ARM deadline
 still bounds the time before the first tick.
 

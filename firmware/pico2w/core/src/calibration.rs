@@ -19,12 +19,13 @@ use crate::units::{checked, clamp};
 /// Averaging window for a manual capture, about a hundred samples at the IMU
 /// rate.
 pub const HOME_AVERAGE_MS: u32 = 1_000;
-/// Collection window for auto capture. Several standstill sway cycles at the
+/// Collection window for auto capture. Two standstill sway cycles at the
 /// chassis rate let the mean settle without holding the operator for the full
-/// timeout.
-pub const HOME_AUTO_WINDOW_MS: u32 = 4_000;
+/// timeout; the capture is repeated after movement and after a residual hold
+/// update, so a short trusted window is preferable to a long one.
+pub const HOME_AUTO_WINDOW_MS: u32 = 2_000;
 /// Continuous centred-stick time before an auto capture is requested.
-pub const HOME_AUTO_SETTLE_MS: u32 = 1_500;
+pub const HOME_AUTO_SETTLE_MS: u32 = 800;
 /// Normalised throttle or steer below which the sticks count as centred.
 pub const HOME_AUTO_ZERO_COMMAND: f32 = 0.05;
 /// At most this many auto captures are requested per continuous centred hold.
@@ -35,8 +36,18 @@ pub const HOME_TIMEOUT_MS: u32 = 10_000;
 /// Samples needed to close a manual capture before the mean is trusted.
 pub const HOME_MIN_SAMPLES: u32 = 10;
 /// Samples needed in an auto window, about half of the 100 Hz IMU rate over
-/// four seconds so a few dropped frames do not reject an otherwise full window.
-pub const HOME_AUTO_MIN_SAMPLES: u32 = 200;
+/// two seconds so a few dropped frames do not reject an otherwise full window.
+pub const HOME_AUTO_MIN_SAMPLES: u32 = 100;
+/// Hold-offset change that marks the equilibrium for another auto capture.
+///
+/// The ephemeral hold cancels standstill creep between captures. Folding it
+/// into the RAM home trim after it reaches this size keeps the motors from
+/// carrying a persistent correction, while the threshold stops capture noise
+/// from causing a trim rewrite on every quiet window.
+pub const HOME_AUTO_FOLD_MIN_DEG: f32 = 0.10;
+/// Minimum time after an applied capture before a hold fold may request
+/// another one, so capture noise around the threshold cannot thrash the trim.
+pub const HOME_AUTO_RECAPTURE_COOLDOWN_MS: u32 = 4_000;
 /// Maximum pitch spread over an auto window, in degrees.
 ///
 /// The assembled chassis sways by roughly +-2 deg at zero throttle, so the
@@ -481,12 +492,14 @@ impl EquilibriumHold {
             .is_some_and(|mean| mean.is_finite() && mean.abs() <= HOLD_SPEED_DEADBAND_RPM)
     }
 
-    /// True after consecutive windows stayed inside the hold deadband.
+    /// True after a complete window stayed inside the hold deadband.
     ///
     /// Auto-home uses this to wait until the ephemeral hold has removed
-    /// zero-command creep before capturing a permanent trim.
+    /// zero-command creep before capturing a permanent trim. One window is
+    /// enough once the hold has settled; the capture has its own average-speed
+    /// and spread gates.
     pub fn is_quiet(&self) -> bool {
-        self.quiet_windows >= 2
+        self.quiet_windows >= 1
     }
 
     /// Drops the learned offset and any partial window.
@@ -571,6 +584,147 @@ impl Default for EquilibriumHold {
     }
 }
 
+/// Standstill auto-home request scheduler.
+///
+/// Owning the per-session retry budget, pending flag and stale baseline keeps
+/// the repeated refinement policy out of the firmware loop and unit-testable.
+/// The gate never captures during motion: a commanded tick resets the budget
+/// and marks the trim stale, and a request waits for a centred hold, the
+/// equilibrium hold to settle, and the previous capture to finish.
+#[derive(Clone, Copy, Debug)]
+pub struct AutoHomeGate {
+    attempts: u8,
+    pending: bool,
+    dirty: bool,
+    zero_since_ms: Option<u32>,
+    last_applied_ms: Option<u32>,
+}
+
+impl AutoHomeGate {
+    pub const fn new() -> Self {
+        Self {
+            attempts: 0,
+            pending: false,
+            dirty: true,
+            zero_since_ms: None,
+            last_applied_ms: None,
+        }
+    }
+
+    pub const fn attempts(&self) -> u8 {
+        self.attempts
+    }
+
+    pub const fn is_pending(&self) -> bool {
+        self.pending
+    }
+
+    pub const fn is_dirty(&self) -> bool {
+        self.dirty
+    }
+
+    /// Starts a fresh armed session, or forgets the previous session when
+    /// `BALANCE` ends.
+    pub fn reset_session(&mut self) {
+        self.attempts = 0;
+        self.pending = false;
+        self.dirty = true;
+        self.zero_since_ms = None;
+        self.last_applied_ms = None;
+    }
+
+    /// A commanded tick invalidates the baseline and restores the retry budget
+    /// for the standstill after it. Holding a command does not add attempts.
+    pub fn note_command(&mut self, commanded: bool) {
+        if commanded {
+            self.attempts = 0;
+            self.dirty = true;
+            self.last_applied_ms = None;
+        }
+    }
+
+    /// Folds a persistent hold offset back into the home trim by requesting a
+    /// fresh capture once the offset reaches [`HOME_AUTO_FOLD_MIN_DEG`].
+    pub fn note_hold_offset(&mut self, offset_deg: f32) {
+        if offset_deg.is_finite() && offset_deg.abs() >= HOME_AUTO_FOLD_MIN_DEG {
+            self.dirty = true;
+        }
+    }
+
+    /// Tracks the end of a requested capture. An applied capture makes the
+    /// baseline clean, starts a fresh attempt budget and holds off a hold-fold
+    /// recapture for [`HOME_AUTO_RECAPTURE_COOLDOWN_MS`]; a rejection leaves
+    /// the baseline dirty for a bounded retry.
+    pub fn capture_finished(&mut self, applied: bool, now_ms: u32) {
+        if !self.pending {
+            return;
+        }
+        self.pending = false;
+        if applied {
+            self.dirty = false;
+            self.attempts = 0;
+            self.last_applied_ms = Some(now_ms);
+        }
+    }
+
+    /// Clears the pending flag when an operator command aborts a running
+    /// capture; the commanded tick has already marked the baseline dirty.
+    pub fn capture_aborted(&mut self) {
+        self.pending = false;
+    }
+
+    /// Returns the attempt number when a new auto capture should be requested.
+    ///
+    /// `in_balance`, `settling`, `zero_command`, `capturing` and `hold_quiet`
+    /// mirror the firmware safety gates. A dirty baseline requests only after
+    /// [`HOME_AUTO_SETTLE_MS`] of continuous centred sticks and a quiet hold
+    /// window, and at most [`HOME_AUTO_MAX_ATTEMPTS`] times per centred hold.
+    pub fn poll(
+        &mut self,
+        now_ms: u32,
+        in_balance: bool,
+        settling: bool,
+        zero_command: bool,
+        capturing: bool,
+        hold_quiet: bool,
+    ) -> Option<u8> {
+        if !in_balance || settling || !zero_command || capturing {
+            self.zero_since_ms = None;
+            return None;
+        }
+        let since = match self.zero_since_ms {
+            Some(since) => since,
+            None => {
+                self.zero_since_ms = Some(now_ms);
+                now_ms
+            }
+        };
+        let centred_long_enough = now_ms.wrapping_sub(since) >= HOME_AUTO_SETTLE_MS;
+        let cooldown_elapsed = self
+            .last_applied_ms
+            .is_none_or(|at| now_ms.wrapping_sub(at) >= HOME_AUTO_RECAPTURE_COOLDOWN_MS);
+        if !self.dirty
+            || self.pending
+            || self.attempts >= HOME_AUTO_MAX_ATTEMPTS
+            || !centred_long_enough
+            || !hold_quiet
+            || !cooldown_elapsed
+        {
+            return None;
+        }
+        self.attempts += 1;
+        self.pending = true;
+        self.zero_since_ms = None;
+        Some(self.attempts)
+    }
+}
+
+impl Default for AutoHomeGate {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -622,7 +776,7 @@ mod tests {
         // The chassis sways around its equilibrium. Every fresh attitude is
         // part of the mean; the asymmetric sway and speed cancel across cycles.
         let mut result = None;
-        for step in 1..=400 {
+        for step in 1..=200 {
             let high = step % 2 == 0;
             let sample = if high {
                 sample(3.5, 30.0, -6.0)
@@ -633,7 +787,7 @@ mod tests {
         }
         assert!((result.unwrap() - 2.0).abs() < 1e-6);
         assert_eq!(calibration.phase(), HomePhase::Applied);
-        assert_eq!(calibration.samples, 400);
+        assert_eq!(calibration.samples, 200);
     }
 
     #[test]
@@ -643,7 +797,7 @@ mod tests {
             .start(HomeMode::Auto, 0, steady(-5.0), 12.0)
             .unwrap();
         let mut result = None;
-        for step in 1..=400 {
+        for step in 1..=200 {
             let pitch = if step % 2 == 0 { -5.0 } else { 5.0 };
             result = calibration.poll(step * 10, Some(steady(pitch)), 12.0);
         }
@@ -659,7 +813,7 @@ mod tests {
             .start(HomeMode::Auto, 0, sample(2.0, 0.0, 12.0), 12.0)
             .unwrap();
         let mut result = None;
-        for step in 1..=400 {
+        for step in 1..=200 {
             result = calibration.poll(step * 10, Some(sample(2.0, 0.0, 12.0)), 12.0);
         }
         assert_eq!(result, None);
@@ -673,8 +827,8 @@ mod tests {
         calibration
             .start(HomeMode::Auto, 0, steady(1.0), 12.0)
             .unwrap();
-        for step in 1..=400 {
-            let sample = if step <= 100 { Some(steady(1.0)) } else { None };
+        for step in 1..=200 {
+            let sample = if step <= 50 { Some(steady(1.0)) } else { None };
             calibration.poll(step * 10, sample, 12.0);
         }
         assert_eq!(calibration.phase(), HomePhase::Rejected);
@@ -820,7 +974,7 @@ mod tests {
         assert_eq!(hold.offset_deg(), 0.0);
         assert!(hold.last_window_mean_rpm().unwrap().abs() < 0.05);
         assert!(hold.last_window_quiet());
-        assert!(!hold.is_quiet());
+        assert!(hold.is_quiet());
         let mut now = (HOLD_WINDOW_STEPS + 1) * HOLD_STEP_MS;
         close_hold_window(&mut hold, &mut now, 1.5);
         assert!(hold.last_window_quiet());
@@ -830,7 +984,7 @@ mod tests {
         assert!(!hold.is_quiet());
         close_hold_window(&mut hold, &mut now, 1.5);
         assert!(hold.last_window_quiet());
-        assert!(!hold.is_quiet());
+        assert!(hold.is_quiet());
         close_hold_window(&mut hold, &mut now, -1.5);
         assert!(hold.is_quiet());
 
@@ -838,6 +992,123 @@ mod tests {
         assert_eq!(hold.last_window_mean_rpm(), None);
         assert!(!hold.last_window_quiet());
         assert!(!hold.is_quiet());
+    }
+
+    #[test]
+    fn auto_home_waits_for_centred_settle_and_quiet_hold() {
+        let mut gate = AutoHomeGate::new();
+        assert!(gate.is_dirty());
+        assert_eq!(gate.poll(0, true, false, true, false, false), None);
+        assert_eq!(gate.poll(400, true, false, true, false, true), None);
+        assert_eq!(gate.poll(799, true, false, true, false, true), None);
+        assert!(!gate.is_pending());
+        assert_eq!(gate.poll(800, true, false, true, false, false), None);
+        assert_eq!(gate.poll(800, true, false, true, false, true), Some(1));
+        assert!(gate.is_pending());
+        assert_eq!(gate.attempts(), 1);
+        assert_eq!(gate.poll(1_600, true, false, true, false, true), None);
+        assert!(gate.is_pending());
+        gate.capture_finished(true, 800);
+        assert!(!gate.is_pending());
+        assert!(!gate.is_dirty());
+        assert_eq!(gate.attempts(), 0);
+    }
+
+    #[test]
+    fn auto_home_refines_again_after_motion_or_a_hold_fold() {
+        let mut gate = AutoHomeGate::new();
+        gate.poll(0, true, false, true, false, true);
+        assert_eq!(gate.poll(800, true, false, true, false, true), Some(1));
+        gate.capture_finished(true, 800);
+        gate.poll(1_600, true, false, true, false, true);
+        gate.poll(2_400, true, false, true, false, true);
+
+        // Small standstill noise below the fold threshold does not recapture.
+        gate.note_hold_offset(0.09);
+        assert_eq!(gate.poll(2_400, true, false, true, false, true), None);
+
+        // A persistent hold offset requests a fresh capture once the cooldown
+        // after the previous capture has elapsed.
+        gate.note_hold_offset(-0.10);
+        assert!(gate.is_dirty());
+        assert_eq!(gate.poll(4_000, true, false, true, false, true), None);
+        assert_eq!(gate.poll(4_799, true, false, true, false, true), None);
+        assert_eq!(gate.poll(4_800, true, false, true, false, true), Some(1));
+        gate.capture_finished(true, 4_800);
+        assert!(!gate.is_dirty());
+
+        // Any commanded motion marks the baseline stale and clears the
+        // cooldown; the capture waits for a fresh centred standstill.
+        gate.note_command(true);
+        assert!(gate.is_dirty());
+        assert_eq!(gate.poll(5_000, true, false, false, false, true), None);
+        assert_eq!(gate.poll(5_100, true, false, true, false, true), None);
+        assert_eq!(gate.poll(5_900, true, false, true, false, true), Some(1));
+    }
+
+    #[test]
+    fn auto_home_rejections_are_bounded_until_a_command_resets_the_budget() {
+        let mut gate = AutoHomeGate::new();
+        let mut now = 0;
+        assert_eq!(gate.poll(now, true, false, true, false, true), None);
+        now += HOME_AUTO_SETTLE_MS;
+        for attempt in 1..=HOME_AUTO_MAX_ATTEMPTS {
+            assert_eq!(
+                gate.poll(now, true, false, true, false, true),
+                Some(attempt)
+            );
+            gate.capture_finished(false, now);
+            assert!(!gate.is_pending());
+            assert!(gate.is_dirty());
+            // A rejected capture restarts the centred settle before retrying.
+            assert_eq!(gate.poll(now, true, false, true, false, true), None);
+            now += HOME_AUTO_SETTLE_MS;
+        }
+        assert_eq!(gate.poll(now, true, false, true, false, true), None);
+        assert_eq!(gate.attempts(), HOME_AUTO_MAX_ATTEMPTS);
+
+        gate.note_command(true);
+        assert_eq!(gate.attempts(), 0);
+        assert_eq!(gate.poll(now, true, false, false, false, true), None);
+        gate.note_command(false);
+        now += 100;
+        assert_eq!(gate.poll(now, true, false, true, false, true), None);
+        assert_eq!(
+            gate.poll(now + HOME_AUTO_SETTLE_MS, true, false, true, false, true),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn auto_home_ignores_a_capture_aborted_by_a_command() {
+        let mut gate = AutoHomeGate::new();
+        assert_eq!(gate.poll(0, true, false, true, false, true), None);
+        assert_eq!(gate.poll(800, true, false, true, false, true), Some(1));
+        gate.capture_aborted();
+        gate.note_command(true);
+        assert!(!gate.is_pending());
+        assert!(gate.is_dirty());
+        assert_eq!(gate.poll(1_000, true, false, false, false, true), None);
+        assert_eq!(gate.poll(1_100, true, false, true, false, true), None);
+        assert_eq!(gate.poll(1_900, true, false, true, false, true), Some(1));
+        gate.capture_finished(true, 1_900);
+        assert!(!gate.is_dirty());
+    }
+
+    #[test]
+    fn auto_home_cooldown_blocks_hold_fold_thrashing() {
+        let mut gate = AutoHomeGate::new();
+        assert_eq!(gate.poll(0, true, false, true, false, true), None);
+        assert_eq!(gate.poll(800, true, false, true, false, true), Some(1));
+        gate.capture_finished(true, 800);
+
+        // A noisy capture that leaves a 0.10 deg residual marks the baseline
+        // dirty, but the next capture waits out the cooldown and settle.
+        gate.note_hold_offset(0.10);
+        assert_eq!(gate.poll(2_000, true, false, true, false, true), None);
+        assert_eq!(gate.poll(4_799, true, false, true, false, true), None);
+        assert!(!gate.is_pending());
+        assert_eq!(gate.poll(4_800, true, false, true, false, true), Some(1));
     }
 
     #[test]

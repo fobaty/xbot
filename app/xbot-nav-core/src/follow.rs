@@ -23,6 +23,8 @@ pub struct FollowConfig {
     pub lookahead_m: f64,
     /// Forward speed and wheel authority while driving.
     pub drive_mps: f64,
+    /// Minimum forward wheel speed while driving, above static-friction breakaway.
+    pub min_drive_mps: f64,
     /// Wheel speed while turning in place.
     pub turn_mps: f64,
     /// Distance to the goal at which the follower reports arrival.
@@ -34,6 +36,7 @@ impl Default for FollowConfig {
         Self {
             lookahead_m: 0.4,
             drive_mps: 0.30,
+            min_drive_mps: 0.15,
             turn_mps: 0.15,
             arrival_m: 0.05,
         }
@@ -45,11 +48,12 @@ impl FollowConfig {
         let values = [
             self.lookahead_m,
             self.drive_mps,
+            self.min_drive_mps,
             self.turn_mps,
             self.arrival_m,
         ];
         let positive = values.iter().all(|value| value.is_finite() && *value > 0.0);
-        if !positive {
+        if !positive || self.min_drive_mps > self.drive_mps {
             return Err(FollowError::Config);
         }
         Ok(())
@@ -175,11 +179,14 @@ impl Follower {
         // Pure pursuit: curvature from the chord to the lookahead point.
         let chord = local.x_m.hypot(local.y_m).max(f64::MIN_POSITIVE);
         let curvature = 2.0 * alpha.sin() / chord;
-        // Slow down for a heading error and for the last lookahead to the goal,
-        // but never to a crawl the chassis cannot regulate.
+        // Slow down for a heading error and for the last lookahead to the goal.
+        // The floor stays above the floor static-friction breakaway; dropping
+        // to a crawl makes the P-only speed loop command too little lean to
+        // restart the wheels.
         let heading_scale = (1.0 - alpha.abs() / FRAC_PI_2).clamp(0.25, 1.0);
         let approach_scale = (remaining_m / self.config.lookahead_m).clamp(0.2, 1.0);
-        let speed = self.config.drive_mps * heading_scale * approach_scale;
+        let speed =
+            (self.config.drive_mps * heading_scale * approach_scale).max(self.config.min_drive_mps);
         let yaw_rate = speed * curvature;
 
         let half = self.wheelbase_m / 2.0;
@@ -426,6 +433,37 @@ mod tests {
     }
 
     #[test]
+    fn slowdown_never_drops_below_the_breakaway_floor() {
+        let map = room(60, 30);
+        let path = plan_path(
+            &map,
+            pose(0.5, 1.5, 0.0),
+            Point::new(5.5, 1.5),
+            PlanConfig::default(),
+        )
+        .expect("plan");
+        let config = FollowConfig {
+            lookahead_m: 0.35,
+            drive_mps: 0.36,
+            min_drive_mps: 0.30,
+            turn_mps: 0.25,
+            arrival_m: 0.08,
+        };
+        let follower = Follower::new(WHEELBASE_M, config).expect("follower");
+        // Inside the approach slowdown and with a heading error, the follower
+        // must still ask for the floor speed instead of a crawl.
+        let robot = pose(5.25, 1.5, 0.1);
+        let output = follower.command(&path, robot).expect("command");
+        assert_eq!(output.mode, FollowMode::Drive);
+        let average = (output.left_mps + output.right_mps) / 2.0;
+        assert!((average - config.min_drive_mps).abs() < 1e-12, "{output:?}");
+        assert!(
+            output.left_mps > 0.0 && output.right_mps > 0.0,
+            "{output:?}"
+        );
+    }
+
+    #[test]
     fn unusable_inputs_are_refused() {
         assert_eq!(
             Follower::new(0.0, FollowConfig::default()),
@@ -436,6 +474,17 @@ mod tests {
                 WHEELBASE_M,
                 FollowConfig {
                     lookahead_m: f64::NAN,
+                    ..FollowConfig::default()
+                }
+            ),
+            Err(FollowError::Config)
+        );
+        assert_eq!(
+            Follower::new(
+                WHEELBASE_M,
+                FollowConfig {
+                    drive_mps: 0.3,
+                    min_drive_mps: 0.31,
                     ..FollowConfig::default()
                 }
             ),

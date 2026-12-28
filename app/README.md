@@ -131,9 +131,10 @@ touches the mission link.
   response cannot expire the startup lease before the page starts ticking.
   After that first accepted tick, a tick gap past `[time] command_timeout_ms`
   enters degraded mode instead of releasing authority: the service keeps the
-  arm heartbeat and the last accepted command at
+  arm heartbeat and the last accepted manual command at
   `[mission] degraded_speed_fraction` while the Pico forward ToF gate stays
-  active, waits for ticks to resume, then ramps speed back to full. The page
+  active, waits for ticks to resume, then ramps speed back to full. An engaged
+  navigation route keeps its fresh follower setpoints at full speed. The page
   reports the degraded state, cause, tick gap and ToF gate status. A stalled
   HTTP tick is aborted early enough that the next one can retry. The Pico also
   expires mission authority on its own, and keeps balancing: losing authority
@@ -173,8 +174,8 @@ touches the mission link.
   RAM trim against the `robot.toml` baseline, auto-home state and the BNO055
   saved profile/live calibration. Compiled values and the saved profile survive
   reset, power loss and SWD reflash; auto-home trim (retried per continuous
-  centred hold, at most one trim per armed session) and runtime `TUNE` are RAM
-  only, and Pi settings and the ToF overlay live under `/var/lib/xbot`. The
+  centred hold and refined after motion or a 0.10° hold-offset build-up) and
+  runtime `TUNE` are RAM only, and Pi settings and the ToF overlay live under `/var/lib/xbot`. The
   bounded zero-command equilibrium hold offset is ephemeral in the Pico and is
   not included in `/api/state` yet.
 - The Drive **Camera & ToF** card lazily activates the MJPEG stream and manual
@@ -269,9 +270,9 @@ touches the mission link.
   the page's `nav` heartbeat keeps the arm session alive. A manual tick is
   refused while navigation owns the wheels, and **NAV STOP**, DISARM, STOP or
   startup ARM expiry releases them. After the first tick a browser tick stall
-  keeps the goal engaged at the degraded speed fraction until ticks resume.
-  Every hold is zero, and a missing map or an uncalibrated wheelbase leaves the
-  manual path untouched.
+  keeps the goal engaged with fresh follower setpoints at full speed until
+  ticks resume. Every hold is zero, and a missing map or an uncalibrated
+  wheelbase leaves the manual path untouched.
 - Every accepted frame and every service event is appended to a rotating JSONL
   archive under `[logging] directory` and mirrored to the **Live tail** in the
   **Mission log** panel; telemetry and detail rows can be hidden there. DETAIL

@@ -120,9 +120,10 @@ chips, ARM/DISARM with the link/arm status, attitude and heading gauges, the
 virtual stick, chassis telemetry and the live log.*
 
 The balance loop depends on neither external link: losing the radio zeroes its
-setpoints, and a browser tick stall after the first tick slows and holds the
-mission command at the degraded speed fraction while waiting for ticks to
-resume; neither cuts the motor command. An
+setpoints, and a browser tick stall after the first tick slows and holds a
+manual mission command at the degraded speed fraction while waiting for ticks
+to resume (fresh navigation setpoints keep their normal speed); neither cuts
+the motor command. An
 explicit `DISARM`/STOP is different: it asks the Pico to leave `BALANCE` for
 `IDLE` and de-energise the bridges. The robot arms from the console (a 10 Hz
 `ARM` heartbeat that also acts as the deadman), from the transmitter's arm
@@ -137,13 +138,14 @@ the Pico holds the indicator strip dark and refuses every arm request, while the
 Raspberry Pi, the Pico and the mission link stay awake so one click wakes the
 robot again. It does not cut power to the STM32; the mainboard stays powered
 with its bridge drivers disabled. On arming, auto-home records a RAM trim from a
-centred-stick 4 s window after `arm_settle_ms`, retrying after stick deflections
-(at most one trim per session); a bounded zero-command equilibrium hold offset
-then removes residual standstill creep without changing the captured home or
-the gains (see [`docs/motion.md`](docs/motion.md) §4.4 and
-[`docs/protocol.md`](docs/protocol.md)). Auto-home waits for the hold to settle
-inside its deadband before capturing, so slow standstill creep does not reject
-the trim window.
+centred-stick 2 s window after `arm_settle_ms`, retrying after stick
+deflections, and refines the trim again after commanded motion stops or the
+hold offset accumulates 0.10° of residual creep; a bounded zero-command
+equilibrium hold offset removes residual standstill creep between captures
+without changing the captured home or the gains (see
+[`docs/motion.md`](docs/motion.md) §4.4 and [`docs/protocol.md`](docs/protocol.md)).
+Auto-home waits for the hold to settle inside its deadband before capturing, so
+slow standstill creep does not reject the trim window.
 
 A forward ToF assist adds a third local input. While a fresh frame shows a masked
 zone at or below `[tof] stop_mm`, the Pico clamps the forward component of the
