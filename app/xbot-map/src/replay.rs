@@ -19,7 +19,8 @@ use std::collections::VecDeque;
 use xbot_nav_core::{
     attitude_at_before, pose_between, project_scan_timed, scan_period_s, yaw_rate_between,
     Attitude, AttitudePoint, GeometryError, GridSpec, HandheldTracker, KeyframeError, MapConfig,
-    MapError, MapTracker, OccupancyMap, Odometry, OdometrySample, Point, Pose, WheelGeometry,
+    MapError, MapTracker, OccupancyMap, Odometry, OdometrySample, Pose, ProjectedScan,
+    WheelGeometry,
 };
 use xbot_record::{OdomInfo, Record, ScanAttitudeSample, ScanInfo};
 
@@ -82,12 +83,23 @@ pub struct ReplayStats {
     pub odom_samples: u64,
     /// Wheel samples refused because the gap or the step was impossible.
     pub rejected_steps: u64,
+    /// Wheel-mode scan matches accepted against the growing map.
+    pub matched_scans: u64,
+    /// Wheel-mode scan matches rejected after warmup; those revolutions fell
+    /// back to the odometry prediction.
+    pub rejected_matches: u64,
     pub rays: u64,
     pub free_updates: u64,
     pub occupied_updates: u64,
     /// Beams whose endpoint fell outside the grid; the visible part of the
     /// path was still marked free.
     pub outside: u64,
+    /// Cells carrying at least one tilt-derived height observation.
+    pub height_cells: usize,
+    /// Number of 0.25 m height bands observed anywhere in the map.
+    pub height_layers: usize,
+    pub height_min_m: Option<f64>,
+    pub height_max_m: Option<f64>,
     /// Pose after the last integrated sample.
     pub pose: Pose,
 }
@@ -209,10 +221,16 @@ impl Replay {
                 skipped_scans: 0,
                 odom_samples: 0,
                 rejected_steps: 0,
+                matched_scans: 0,
+                rejected_matches: 0,
                 rays: 0,
                 free_updates: 0,
                 occupied_updates: 0,
                 outside: 0,
+                height_cells: 0,
+                height_layers: 0,
+                height_min_m: None,
+                height_max_m: None,
                 pose: config.start,
             },
         })
@@ -270,7 +288,7 @@ impl Replay {
                         });
                     }
                     ReplayMode::Handheld | ReplayMode::Stationary => {
-                        let points = stationary_points(
+                        let projected = stationary_points(
                             ranges_mm,
                             period_s,
                             self.mount_yaw_deg,
@@ -280,10 +298,10 @@ impl Replay {
                             &attitude_timeline,
                         );
                         if self.mode == ReplayMode::Handheld {
-                            self.push_handheld(&points)?;
+                            self.push_handheld(&projected)?;
                         } else {
                             let pose = self.pose;
-                            self.integrate(pose, &points)?;
+                            self.integrate(pose, &projected)?;
                         }
                     }
                 }
@@ -306,8 +324,11 @@ impl Replay {
         Ok(())
     }
 
-    fn integrate(&mut self, pose: Pose, points: &[Point]) -> Result<(), ReplayError> {
-        let report = self.map.integrate(pose, points).map_err(ReplayError::Map)?;
+    fn integrate(&mut self, pose: Pose, projected: &ProjectedScan) -> Result<(), ReplayError> {
+        let report = self
+            .map
+            .integrate_with_heights(pose, &projected.points, &projected.heights_m)
+            .map_err(ReplayError::Map)?;
         self.stats.scans += 1;
         self.stats.rays += report.rays as u64;
         self.stats.free_updates += report.free_updates as u64;
@@ -316,32 +337,37 @@ impl Replay {
         Ok(())
     }
 
-    fn push_handheld(&mut self, points: &[Point]) -> Result<(), ReplayError> {
+    fn push_handheld(&mut self, projected: &ProjectedScan) -> Result<(), ReplayError> {
         let tracker = self
             .tracker
             .as_mut()
             .expect("handheld replay has a tracker");
-        let Some(pose) = tracker.update(points).map_err(ReplayError::Keyframe)? else {
+        let Some(pose) = tracker
+            .update(&projected.points)
+            .map_err(ReplayError::Keyframe)?
+        else {
             self.stats.skipped_scans += 1;
             return Ok(());
         };
         self.pose = pose;
-        self.integrate(pose, points)?;
+        self.integrate(pose, projected)?;
         self.stats.pose = pose;
         Ok(())
     }
 
     fn resolve_wheel_scan(&mut self, scan: &PendingScan, pose: Pose) -> Result<(), ReplayError> {
-        let points = self.wheel_points(scan, pose);
+        let projected = self.wheel_points(scan, pose);
         match self.mode {
             ReplayMode::Wheel => {
                 let tracker = self
                     .map_tracker
                     .as_mut()
                     .expect("wheel replay has a map tracker");
-                let pose = tracker.track(&self.map, &points, pose);
+                let pose = tracker.track(&self.map, &projected.points, pose);
+                self.stats.matched_scans = tracker.matched_scans();
+                self.stats.rejected_matches = tracker.rejected_matches();
                 self.pose = pose;
-                self.integrate(pose, &points)?;
+                self.integrate(pose, &projected)?;
                 self.stats.pose = pose;
             }
             ReplayMode::WheelMatched => {
@@ -350,14 +376,14 @@ impl Replay {
                     .as_mut()
                     .expect("matched wheel replay has a tracker");
                 let Some(pose) = tracker
-                    .update_with_prior(&points, pose)
+                    .update_with_prior(&projected.points, pose)
                     .map_err(ReplayError::Keyframe)?
                 else {
                     self.stats.skipped_scans += 1;
                     return Ok(());
                 };
                 self.pose = pose;
-                self.integrate(pose, &points)?;
+                self.integrate(pose, &projected)?;
                 self.stats.pose = pose;
             }
             ReplayMode::Handheld | ReplayMode::Stationary => unreachable!("wheel scan mode"),
@@ -371,7 +397,7 @@ impl Replay {
     /// measurement time, matching `MissionState::project_wheel_scan_timed`.
     /// Recordings without a per-bin attitude timeline fall back to the single
     /// averaged attitude for every bin.
-    fn wheel_points(&self, scan: &PendingScan, end_pose: Pose) -> Vec<Point> {
+    fn wheel_points(&self, scan: &PendingScan, end_pose: Pose) -> ProjectedScan {
         let stamp_ms = scan.stamp_ms;
         let timeline_usable = self.motion_timeline_usable(stamp_ms);
         let fallback_rate = if timeline_usable {
@@ -413,7 +439,6 @@ impl Replay {
             &pose_at_before,
             &attitude_at_before,
         )
-        .points
     }
 
     /// True when the recent sample history can place the revolution ending at
@@ -572,6 +597,11 @@ impl Replay {
                 .unwrap_or(self.pose);
             self.resolve_wheel_scan(&scan, pose)?;
         }
+        let heights = self.map.height_stats();
+        self.stats.height_cells = heights.cells;
+        self.stats.height_layers = heights.used_layers();
+        self.stats.height_min_m = heights.min_m;
+        self.stats.height_max_m = heights.max_m;
         Ok((self.map, self.stats))
     }
 }
@@ -608,7 +638,7 @@ fn stationary_points(
     mount_z_m: f64,
     attitude: Option<Attitude>,
     attitude_timeline: &[AttitudePoint],
-) -> Vec<Point> {
+) -> ProjectedScan {
     let attitude_at = |seconds_before: f64| -> Option<Attitude> {
         attitude_at_before(attitude_timeline, seconds_before).or(attitude)
     };
@@ -621,7 +651,6 @@ fn stationary_points(
         &|_| Pose::ZERO,
         &attitude_at,
     )
-    .points
 }
 
 fn midpoint_ms(stamp_ms: u64, period_s: f64) -> u64 {
@@ -861,13 +890,17 @@ mod tests {
         for _ in 0..3 {
             replay.push(&scan).expect("scan");
         }
-        let (map, _) = replay.finish().expect("finish");
+        let (map, stats) = replay.finish().expect("finish");
         let occupied = map.occupied_points();
         // Bin 0 is measured at the stamp with 10 deg pitch and hits the floor;
         // bin 360 is 50 ms earlier when the chassis was level and survives.
         assert_eq!(occupied.len(), 1, "{occupied:?}");
         assert!(occupied[0].x_m < -2.9 && occupied[0].x_m > -3.1);
         assert!(occupied[0].y_m.abs() < 0.05);
+        assert_eq!(stats.height_cells, 1);
+        assert_eq!(stats.height_layers, 1);
+        assert!(stats.height_min_m.is_some_and(|z| (z - 0.375).abs() < 0.01));
+        assert!(stats.height_max_m.is_some_and(|z| (z - 0.375).abs() < 0.01));
     }
 
     #[test]
@@ -1106,6 +1139,11 @@ mod tests {
             stats.pose.distance_to(&truth) < 0.05,
             "pose {:?} truth {truth:?}",
             stats.pose
+        );
+        assert!(stats.matched_scans > 0, "no scan match was accepted");
+        assert!(
+            stats.matched_scans + stats.rejected_matches <= stats.scans,
+            "tracker counters exceed integrated scans"
         );
         assert!(
             stats.pose.distance_to(&truth) < stats.pose.distance_to(&odom_end),

@@ -140,12 +140,19 @@ The map file is versioned and checksummed: magic, format version, the six
 configuration values, resolution, origin, width, height, the cells and an
 FNV-1a trailer. Version 2 appends an optional odometry anchor flag and pose, the
 service odometry pose that was the map origin when a wheel mapping session
-started; version 3 adds the service session tag alongside the anchor pose.
-Version 1 and version 2 files still decode, with no anchor or with an untagged
-anchor respectively. `encode` and `decode` are the only file I/O in the crate
-and the caller owns the file. A truncated, foreign, unknown-version,
-wrong-length, non-finite anchor or corrupted map is an error, never a
-plausible-looking map.
+started; version 3 adds the service session tag alongside the anchor pose;
+version 4 appends one height-evidence record per cell: a `u16` bitmask of 0.25 m
+height bands starting at 0 m (heights at or above 4 m clamp into the top band)
+and the observed minimum and maximum in millimetres (`u16` each); this adds
+about 6 bytes per cell, so the default 480 × 480 grid is roughly 1.8 MB instead
+of 0.5 MB. Version 1–3 files still decode, with no anchor or
+with an untagged anchor as appropriate and with empty height evidence. Height
+evidence is recorded on endpoint hits from tilt-projected returns and cleared
+when a cell stops classifying as occupied; cells whose projection had no
+attitude or mount height simply carry no height layer. `encode` and `decode`
+are the only file I/O in the crate and the caller owns the file. A truncated,
+foreign, unknown-version, wrong-length, non-finite anchor, mismatched height
+slice or corrupted map is an error, never a plausible-looking map.
 
 Localisation uses the saved map as the reference. `MapLocalizer::new` rasterises
 the occupied cells on the map's own grid once, at startup, and `localize` aligns
@@ -481,7 +488,7 @@ projection falls back to yaw-only deskew by the midpoint gyro rate as for a
 legacy recording. Bench modes stay at one pose but still use the per-bin
 attitude timeline for tilt.
 
-#### Tilt compensation and 3D mapping
+#### Tilt compensation and height-layered mapping
 
 The Pico's BNO055 reports chassis pitch and roll at telemetry rate, and the
 `docs/tuning-log.md` record shows a gentle ~1.15 Hz standstill sway of several
@@ -519,9 +526,18 @@ Implemented per-scan tilt compensation:
   same time. It rotates `(r cosθ, r sinθ, mount_z_m)` by
   `Ry(pitch) · Rx(-roll)` using the firmware chassis signs: pitch positive
   nose-down, roll positive with the left side down (lean right is negative). It
-  keeps the horizontal `(x, y)` and drops any return at or below `0.03 m` above
-  the floor as a floor hit instead of painting a phantom wall. `project_scan`
-  remains the legacy single-rate, single-attitude helper.
+  keeps the horizontal `(x, y)` and `z` height of every surviving return and
+  drops any return at or below `0.03 m` above the floor as a floor hit instead
+  of painting a phantom wall. `project_scan` remains the legacy single-rate,
+  single-attitude helper. `ProjectedScan::heights_m` stays aligned with
+  `points`; returns projected without attitude or mount height carry `None`.
+- `OccupancyMap::integrate_with_heights` stores coarse height evidence per
+  occupied cell: a 16-bit mask of 0.25 m bands over 0–4 m plus the minimum and
+  maximum observed height in millimetres. It is a compact diagnostic layer for
+  checking tilted returns; the ordinary 2D occupancy cell remains the planner's
+  source of truth. `MapView` exposes the height layers for the dashboard
+  (`height_pixels` plus summary counts), and the live mapping card shows the
+  height-cell/layer/range readout with a **Height** overlay toggle.
 - Wheel mapping, navigation and `xbot-map` replay use the recorded attitude
   timeline, pose timeline and height identically, so the live preview matches
   the saved map. Bench mapping modes also apply per-bin tilt from the timeline
@@ -542,17 +558,19 @@ Limitations:
   better to the tilt-built map with compensation than without (median endpoint
   residual 0.023 m vs 0.031 m; 81% of scans improved), but at the common 2–3°
   tilt the paired difference was sub-centimetre because 5 cm cells and ~0.10 m
-  map drift dominated. Tilt projection improves scan-plane consistency; it does
-  not turn the saved map into a 3D map.
-- The saved format and planner are still a 2D floor grid. Height-aware or 3D
-  occupancy storage, memory-budget evidence for the Zero 2 W, and planner rules
-  for overhead or low-obstacle cells are not implemented. A height-aware map
-  needs a separate map format version and planner change, not an implicit change
-  to existing 2D maps.
-- Sign/axis handling is covered by synthetic tests (nose-down shifts forward
-  points down, roll shifts the low side down, floor hits are dropped, level or
-  missing attitude is unchanged); real bench validation with the assembled
-  tilted robot is still required.
+  map drift dominated. Tilt projection improves scan-plane consistency; the
+  height layers expose where returns were observed vertically but do not turn
+  the map into a detailed 3D reconstruction.
+- The saved format now carries coarse height evidence, but the planner and
+  navigation remain 2D: height masks are for inspection and offline checks, and
+  overhead clearance, low obstacles within a cell and multi-level occupancy are
+  not planned. A 2.5D planner would need explicit layer rules rather than
+  silently consuming this diagnostic mask.
+- Sign/axis handling and height propagation are covered by synthetic tests
+  (nose-down shifts forward points down, roll shifts the low side down, floor
+  hits are dropped, level or missing attitude is unchanged, height layers
+  accumulate, persist in format v4 and clear with free space); real bench
+  validation with the assembled tilted robot is still required.
 
 While a mapping session is active, the mission service also ramps manual stick
 commands through `robot.toml [mapping]`: `max_throttle`, `max_steer`,
@@ -607,6 +625,23 @@ or a body crossing a beam cannot paint a thick trail around a wall. A cell
 already classified occupied takes only a quarter of a free update, and a
 stationary noise gate on the handheld pose keeps a fixed rig from jittering the
 cells between revolutions.
+
+Wheel mode also exposes scan-matching health so a mapping pass can be checked
+while it runs. The snapshot `mapping.tracking` object carries cumulative
+`matched` and `rejected` counts, `consecutiveRejected`, `degraded` (true from
+five consecutive rejected matches), the last candidate's RMS, inliers and used
+points, the applied correction, `lastReason`, and `odomOffsetM` /
+`odomOffsetDeg` (the difference between the corrected pose and raw wheel
+odometry). The card shows a `TRACK ...` header badge, the values in the
+collapsed details and a status line. While a session is active, reaching the
+rejection threshold records one warning event and the next accepted match
+records one recovery event, so the mission log shows both the problem and its
+resolution without flooding. Bench modes publish `tracking = null`. The saved
+map reports `savedMatchedScans` and `savedRejectedMatches` from the final
+wheel replay; when at least ten matches were attempted and at least 30% were
+rejected, stopping the session also records a warning that the saved map may
+be misaligned. `xbot-map` prints the same matched/rejected counts after a wheel
+replay.
 
 The preview also highlights moving returns. Endpoint cells that have not yet
 been hit on `PERSISTENT_HITS` scans are clustered in 8-connected groups; a
@@ -802,7 +837,12 @@ a deliberate later change, not a tuning knob.
   correction gate, odometry steps accumulate from the last corrected pose, a
   weak or out-of-grid observation falls back to odometry, an unmapped grid holds
   the previous pose, and a straight drive with a 50% wheel over-report finishes
-  within 5 cm of truth with a single clean wall. The navigation task and live
+  within 5 cm of truth with a single clean wall. Tracker tests pin the per-call
+  diagnostics (warmup, accepted match RMS/inliers/correction, rejection reason,
+  non-finite odometry) and the live mapper tests cover cumulative matched and
+  rejected counters, consecutive-rejection degradation and recovery, the
+  odometry offset, one warning/recovery event edge, and replay counter
+  propagation. The navigation task and live
   wheel mapper share `MissionState::project_wheel_scan_timed`; regression tests
   pin per-bin pose-history projection, its scan-stamp prior, and the yaw-only
   midpoint-rate fallback without pose history so both stay aligned with replay.
@@ -815,9 +855,11 @@ a deliberate later change, not a tuning knob.
 - Tilt capture and projection are covered by tests for timestamp-weighted hold
   averaging over the actual revolution window, per-bin timeline hold lookup,
   stale/absent IMU fallback, and the saved `attitude`/`attitude_timeline`
-  fields; the sign and floor-rejection cases are covered by `project_scan` and
-  `project_scan_timed` tests. Real bench validation and height-aware 3D mapping
-  remain open.
+  fields; the sign, floor-rejection and per-return height cases are covered by
+  `project_scan` and `project_scan_timed` tests. Height-layer accumulation,
+  format v4 round-trip with v1–v3 legacy decoding, replay stats, map view
+  encoding and the live mapper report are also tested. Real bench validation
+  with the assembled tilted robot remains open.
 - `[recording] enabled = true` writes one file per service start: `meta` first,
   then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
   once per second and `event` on every operator-visible transition. A full queue

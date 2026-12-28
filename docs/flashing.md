@@ -288,8 +288,8 @@ covered by the ELF, so the last 4 KiB sector holding the BNO055 calibration
 profile is preserved across an SWD reflash. A whole-chip erase clears it and
 requires recalibration. After the reset, `/api/state` should still show
 `imuCalibration.profileSaved = true`, `home.baselineTrimDeg = 0.81` and
-`bench.tune = null`; the per-session home trim will be captured again at the
-next ARM.
+`bench.tune = null`; a RAM home trim is lost with the reset and the next armed
+session can refine a significant drift through the equilibrium hold.
 
 The `verify_image` line of the log is the verification; this path produces no
 read-back file. For a frozen release the ELF hash in

@@ -38,12 +38,15 @@ pub use grid::{GridError, GridSpec, MAX_GRID_CELLS};
 pub use handheld::HandheldTracker;
 pub use keyframe::{Keyframe, KeyframeError, KeyframePolicy};
 pub use localize::{LocalizeError, MapLocalizer, RelocalizeConfig};
-pub use map_tracker::MapTracker;
+pub use map_tracker::{MapTracker, TrackOutcome};
 pub use navigate::{
     AnchorSource, NavConfig, NavError, Navigator, OdometryObservation, RelocalizeJob,
     RelocalizeOutcome,
 };
-pub use occupancy::{CellState, IntegrateReport, MapConfig, MapCounts, MapError, OccupancyMap};
+pub use occupancy::{
+    CellHeight, CellState, HeightStats, IntegrateReport, MapConfig, MapCounts, MapError,
+    OccupancyMap, HEIGHT_LAYER_COUNT, HEIGHT_LAYER_METERS,
+};
 pub use odometry::{
     pose_between, yaw_rate_between, GeometryError, Odometry, OdometrySample, WheelGeometry,
 };

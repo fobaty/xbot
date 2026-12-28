@@ -137,11 +137,32 @@ fn run() -> Result<(), String> {
         stats.pose.y_m,
         stats.pose.yaw_rad.to_degrees()
     );
+    if stats.matched_scans > 0 || stats.rejected_matches > 0 {
+        println!(
+            "scan tracking: {} matched, {} rejected against mapped walls",
+            stats.matched_scans, stats.rejected_matches
+        );
+    }
     if stats.outside > 0 {
         println!(
             "{} beams ended outside the grid; widen --origin/--cells if the map is cut off",
             stats.outside
         );
+    }
+    if stats.height_cells > 0 {
+        let range = match (stats.height_min_m, stats.height_max_m) {
+            (Some(min_m), Some(max_m)) => format!(", range {min_m:.2}..{max_m:.2} m"),
+            _ => String::new(),
+        };
+        println!(
+            "height evidence: {} cells, {} of {} layers used{}",
+            stats.height_cells,
+            stats.height_layers,
+            xbot_nav_core::HEIGHT_LAYER_COUNT,
+            range
+        );
+    } else {
+        println!("height evidence: none (recording lacks attitude or LiDAR mount height)");
     }
     check_goal(&map, &options, stats.pose)?;
     std::io::stdout()

@@ -361,32 +361,32 @@ HOME payload:
 The trim is RAM only. A successful capture replaces the boot value until the
 Pico reboots; the permanent value remains `[control] pitch_trim_deg` in
 `robot.toml`. Manual capture records the chassis attitude while disarmed. Auto
-capture runs while balancing: the firmware first waits for `arm_settle_ms`,
-then requires both arbitrated throttle and steer to stay within 0.05 of centre
-for 0.8 s. The equilibrium hold must also have closed a quiet window inside its
-2 rpm deadband before the capture starts, so a residual trim creep cannot
-reject the capture and starve the hold that removes it. It averages every fresh
-attitude over a continuous 2 s window, so standstill sway cancels instead of
-sampling only moments when the wheel correction crosses zero. The window is
-rejected if it contains fewer than 100 samples, its pitch standard deviation
-exceeds 4.0°, or its mean wheel speed magnitude exceeds 10 rpm. A stick
-deflection during the window aborts it. Auto-home marks the trim for refinement
-at session start, after any commanded motion stops, and when the hold offset
-reaches 0.10°; each continuous centred-stick hold allows up to three attempts,
-and a stick deflection resets that attempt budget so a later still stand can
-retry. An applied capture starts a 4 s cooldown before a hold-fold recapture,
-and a commanded motion clears it. Heartbeat and repeated ARM frames never request or extend a capture.
+capture is an explicit `HOME_CMD` mode 1 request while balancing: it averages
+every fresh attitude over a continuous 2 s window, so standstill sway cancels
+instead of sampling only moments when the wheel correction crosses zero. The
+window is rejected if it contains fewer than 100 samples, its pitch standard
+deviation exceeds 4.0°, or its mean wheel speed magnitude exceeds 10 rpm. A
+stick deflection during the window aborts it. Routine auto-home refinement does
+not request another raw-pitch capture after ARM or commanded motion; it folds
+the equilibrium hold offset into the RAM trim as described below, and a fold is
+reported in HOME as phase `applied`, mode `auto`. Heartbeat and repeated ARM
+frames never request or extend a capture.
 
 In `BALANCE` after settling, with centred sticks, no active capture and fresh
-mainboard feedback, the firmware also runs a zero-command equilibrium hold. It
+mainboard feedback, the firmware runs a zero-command equilibrium hold. It
 averages measured wheel speed over a 1.5 s window and moves an ephemeral trim
-offset toward zero mean speed: the mean magnitude must exceed 2 rpm, each
+offset toward zero mean speed: the mean magnitude must exceed 0.5 rpm, each
 window applies at most 0.4° with a 0.02°/rpm-s gain, and the offset is bounded to
-±3° relative to the captured home trim. A command, capture or stale feedback pauses
+±3° relative to the current home trim. A command, capture or stale feedback pauses
 the window while keeping the current offset; leaving `BALANCE` or changing the
-home trim resets the offset. It never changes the stored or captured home trim;
-the active offset is reported in MOTION offset 42. This keeps the P-only speed loop
-from settling at a zero-throttle creep without reintroducing a speed integral.
+home trim resets the offset. When the accumulated offset reaches 0.20° and a
+completed window confirms mean speed inside the 0.5 rpm deadband, the offset is
+folded into the RAM home trim and the hold offset is cleared. The effective trim
+and controller angle are unchanged by the fold; the learned correction simply
+becomes the stored trim. The active offset is reported in MOTION offset 42. This
+keeps the P-only speed loop from settling at a zero-throttle creep without
+reintroducing a speed integral, and rewrites the trim only for a significant,
+speed-confirmed drift instead of noisy raw-pitch recaptures.
 
 HOME_BASE payload:
 
@@ -786,11 +786,11 @@ is not cancelled by an idle transmitter while the console holds authority.
 Every balance session starts with both wheel commands held at zero for
 `[control] arm_settle_ms`: the mainboard enables its bridges only while both
 commanded speeds are below 50 units, so moving straight from `IDLE` to a live
-command would leave the motors disabled. After the settle, auto home waits for
-a centred-stick hold before requesting a capture, then refines the RAM trim
-again after commanded motion stops or the hold offset reaches 0.10° (see
-`HOME_CMD` above). Leaving `BALANCE` clears the controller state so a later
-session cannot inherit accumulated integral.
+command would leave the motors disabled. The zero-command equilibrium hold then
+corrects residual standstill creep and folds a significant, quiet-confirmed
+offset into the RAM trim (see `HOME_CMD` above); auto-home does not run a raw
+pitch capture automatically. Leaving `BALANCE` clears the controller state so a
+later session cannot inherit accumulated integral.
 
 `MOTOR` is a bench-only open-loop test, not arming: it is refused unless the
 firmware is `IDLE`, operator consent is on, an IMU sample newer than

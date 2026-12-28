@@ -198,6 +198,7 @@ const ui = {
   navZoomOut: el("nav-zoom-out"),
   navZoomIn: el("nav-zoom-in"),
   mappingState: el("mapping-state"),
+  mappingTracking: el("mapping-tracking"),
   mappingMode: el("mapping-mode"),
   mappingModeSelect: el("mapping-mode-select"),
   mappingGridSelect: el("mapping-grid-select"),
@@ -210,9 +211,20 @@ const ui = {
   mappingFree: el("mapping-free"),
   mappingOutside: el("mapping-outside"),
   mappingRays: el("mapping-rays"),
+  mappingTrackMatched: el("mapping-track-matched"),
+  mappingTrackRejected: el("mapping-track-rejected"),
+  mappingTrackRms: el("mapping-track-rms"),
+  mappingTrackInliers: el("mapping-track-inliers"),
+  mappingTrackCorrection: el("mapping-track-correction"),
+  mappingTrackOffset: el("mapping-track-offset"),
+  mappingTrackStatus: el("mapping-track-status"),
   mappingCanvas: el("mapping-canvas"),
   mappingNote: el("mapping-note"),
   mappingToggle: el("mapping-toggle"),
+  mappingHeightToggle: el("mapping-height-toggle"),
+  mappingHeightCells: el("mapping-height-cells"),
+  mappingHeightLayers: el("mapping-height-layers"),
+  mappingHeightRange: el("mapping-height-range"),
   mappingFit: el("mapping-fit"),
   mappingZoomOut: el("mapping-zoom-out"),
   mappingZoomIn: el("mapping-zoom-in"),
@@ -510,6 +522,8 @@ let mappingConfigError = "";
 let mappingConfigDirty = false;
 let mappingMap = null;
 let mappingBitmap = null;
+let mappingHeightBitmap = null;
+let mappingHeightOverlay = false;
 let mappingMotionBitmap = null;
 let mappingMapRevision = -1;
 let mappingMapLoading = false;
@@ -2408,6 +2422,55 @@ async function ensureNavMap(nav) {
   }
 }
 
+function heightBandColor(band) {
+  const stops = [
+    [0, [50, 110, 255]],
+    [4, [40, 210, 200]],
+    [8, [80, 220, 90]],
+    [12, [245, 210, 45]],
+    [15, [245, 70, 50]],
+  ];
+  const clamped = clamp(band, 0, 15);
+  for (let i = 1; i < stops.length; i += 1) {
+    const [end, endColor] = stops[i];
+    if (clamped > end) continue;
+    const [start, startColor] = stops[i - 1];
+    const t = (clamped - start) / (end - start);
+    return startColor.map((value, channel) =>
+      Math.round(value + (endColor[channel] - value) * t),
+    );
+  }
+  return stops[stops.length - 1][1];
+}
+
+function drawHeightBitmap(view) {
+  if (typeof view.heightPixels !== "string" || view.heightPixels.length !== view.width * view.height) {
+    return null;
+  }
+  const canvas = document.createElement("canvas");
+  canvas.width = view.width;
+  canvas.height = view.height;
+  const ctx = canvas.getContext("2d");
+  const image = ctx.createImageData(view.width, view.height);
+  const hex = "0123456789abcdef";
+  for (let row = 0; row < view.height; row += 1) {
+    for (let column = 0; column < view.width; column += 1) {
+      const code = view.heightPixels[row * view.width + column];
+      if (code === ".") continue;
+      const band = hex.indexOf(code.toLowerCase());
+      if (band < 0) continue;
+      const color = heightBandColor(band);
+      const offset = ((view.height - 1 - row) * view.width + column) * 4;
+      image.data[offset] = color[0];
+      image.data[offset + 1] = color[1];
+      image.data[offset + 2] = color[2];
+      image.data[offset + 3] = 225;
+    }
+  }
+  ctx.putImageData(image, 0, 0);
+  return canvas;
+}
+
 function drawMapBitmap(view) {
   const canvas = document.createElement("canvas");
   canvas.width = view.width;
@@ -2753,6 +2816,7 @@ function renderMapping(mapping) {
   if (!mapping) {
     ui.mappingState.textContent = "--";
     ui.mappingState.className = "badge";
+    resetMappingTracking(null);
     ui.mappingNote.textContent = "No mapping block in this snapshot.";
     ui.mappingToggle.hidden = true;
     setMappingTools(false);
@@ -2764,6 +2828,7 @@ function renderMapping(mapping) {
   if (!mapping.enabled) {
     ui.mappingState.textContent = "OFF";
     ui.mappingState.className = "badge";
+    resetMappingTracking(null);
     ui.mappingToggle.hidden = true;
     setMappingTools(false);
     setMappingConfigControls(mapping);
@@ -2777,6 +2842,9 @@ function renderMapping(mapping) {
     ui.mappingFree.textContent = "0";
     ui.mappingOutside.textContent = "0";
     ui.mappingRays.textContent = "0";
+    ui.mappingHeightCells.textContent = "0";
+    ui.mappingHeightLayers.textContent = "0";
+    ui.mappingHeightRange.textContent = "--";
     ui.mappingNote.textContent =
       "Enable [mapping] in mission.toml to build and save maps from this card.";
     return;
@@ -2817,6 +2885,13 @@ function renderMapping(mapping) {
   ui.mappingFree.textContent = String(mapping.freeCells);
   ui.mappingOutside.textContent = String(mapping.outside);
   ui.mappingRays.textContent = String(mapping.rays);
+  ui.mappingHeightCells.textContent = String(mapping.heightCells || 0);
+  ui.mappingHeightLayers.textContent = String(mapping.heightLayers || 0);
+  ui.mappingHeightRange.textContent =
+    mapping.heightMinM == null || mapping.heightMaxM == null
+      ? "--"
+      : `${mapping.heightMinM.toFixed(2)}..${mapping.heightMaxM.toFixed(2)} m`;
+  resetMappingTracking(mapping);
 
   ui.mappingToggle.hidden = false;
   setMappingTools(Boolean(mappingMap && mappingBitmap));
@@ -2848,10 +2923,24 @@ function renderMapping(mapping) {
   const problem = mappingActionError || mapping.error || "";
   let saveText = problem ? `Mapping error: ${problem}` : "";
   if (!problem && mapping.savedPath) {
+    const trackingText =
+      mapping.mode === "wheel"
+        ? `, scan matching ${mapping.savedMatchedScans ?? 0} matched / ` +
+          `${mapping.savedRejectedMatches ?? 0} rejected`
+        : "";
+    const savedRange =
+      mapping.savedHeightMinM == null || mapping.savedHeightMaxM == null
+        ? ""
+        : `, range ${mapping.savedHeightMinM.toFixed(2)}..${mapping.savedHeightMaxM.toFixed(2)} m`;
+    const heightText =
+      (mapping.savedHeightCells || 0) > 0
+        ? `, ${mapping.savedHeightCells} height cells / ${mapping.savedHeightLayers} layers${savedRange}`
+        : ", no height evidence";
     saveText =
       `Saved ${mapping.savedPath}: ${mapping.savedScans} scans ` +
       `(${mapping.savedSkippedScans} skipped), ${mapping.savedOccupiedCells} occupied / ` +
-      `${mapping.savedFreeCells} free cells, ${mapping.savedOutside} outside.`;
+      `${mapping.savedFreeCells} free cells, ${mapping.savedOutside} outside` +
+      `${trackingText}${heightText}.`;
   }
   if (mapping.sessionPath) {
     saveText += `${saveText ? " " : ""}Session file ${mapping.sessionPath}.`;
@@ -2871,18 +2960,136 @@ function renderMapping(mapping) {
     moving > 0
       ? `${moving} moving target${moving === 1 ? "" : "s"} (${mapping.movingCells} cells): orange with direction arrow.`
       : "Orange cells and arrows mark returns detected as moving.";
+  const heightRange =
+    mapping.heightMinM == null || mapping.heightMaxM == null
+      ? ""
+      : `, ${mapping.heightMinM.toFixed(2)}..${mapping.heightMaxM.toFixed(2)} m`;
+  const heightNote =
+    (mapping.heightCells || 0) > 0
+      ? `Height: ${mapping.heightCells} cells across ${mapping.heightLayers} of 16 bands${heightRange}; press Height to colour them.`
+      : "Height: no tilt-derived observations yet (needs attitude and LiDAR mount height).";
   ui.mappingNote.textContent = mappingMapError
     ? `live map: ${mappingMapError}`
-    : `${origin} ${motionNote}`;
+    : `${origin} ${motionNote} ${heightNote}`;
   ensureMappingMap(mapping);
   drawMappingMap(mapping);
 }
 
+function resetMappingTracking(mapping) {
+  const tracking = mapping && mapping.mode === "wheel" ? mapping.tracking : null;
+  const badge = ui.mappingTracking;
+  if (!tracking) {
+    badge.textContent = "--";
+    badge.className = "badge";
+    badge.title =
+      mapping && mapping.enabled && mapping.mode === "wheel"
+        ? "Waiting for the first wheel mapping scan."
+        : "Wheel scan-matching tracking is not active in this mode.";
+    ui.mappingTrackMatched.textContent = "0";
+    ui.mappingTrackRejected.textContent = "0";
+    ui.mappingTrackRms.textContent = "--";
+    ui.mappingTrackInliers.textContent = "--";
+    ui.mappingTrackCorrection.textContent = "--";
+    ui.mappingTrackOffset.textContent = "--";
+    ui.mappingTrackStatus.textContent =
+      mapping && mapping.mode === "wheel"
+        ? "Wheel scan matching: waiting for scans."
+        : "Wheel scan matching applies only in wheel mode.";
+    return;
+  }
+
+  const matched = Number(tracking.matched) || 0;
+  const rejected = Number(tracking.rejected) || 0;
+  const attempts = matched + rejected;
+  const consecutive = Number(tracking.consecutiveRejected) || 0;
+  const reason = tracking.lastReason || "";
+  let label = "TRACK --";
+  let cls = "badge";
+  if (tracking.degraded) {
+    label = "TRACK WARN";
+    cls = "badge warn";
+  } else if (attempts === 0) {
+    label = "TRACK WARMUP";
+  } else if (tracking.lastAccepted) {
+    label = "TRACK OK";
+    cls = "badge on";
+  } else if (tracking.lastAttempted) {
+    label = "TRACK RETRY";
+    cls = "badge warn";
+  } else {
+    label = "TRACK WAIT";
+  }
+  badge.textContent = label;
+  badge.className = cls;
+  badge.title =
+    `${matched} matched, ${rejected} rejected` +
+    (reason ? `; last: ${reason}` : "");
+
+  ui.mappingTrackMatched.textContent = String(matched);
+  ui.mappingTrackRejected.textContent = String(rejected);
+  ui.mappingTrackRms.textContent =
+    tracking.lastRmsM == null ? "--" : `${tracking.lastRmsM.toFixed(3)} m`;
+  ui.mappingTrackInliers.textContent =
+    tracking.lastInliers == null
+      ? "--"
+      : `${tracking.lastInliers}/${tracking.lastUsed ?? "?"}`;
+  ui.mappingTrackCorrection.textContent =
+    tracking.lastCorrectionM == null
+      ? "--"
+      : `${(tracking.lastCorrectionM ?? 0).toFixed(2)} m @ ` +
+        `${(tracking.lastCorrectionDeg || 0).toFixed(1)}°`;
+  ui.mappingTrackOffset.textContent =
+    `${(tracking.odomOffsetM || 0).toFixed(2)} m @ ` +
+    `${(tracking.odomOffsetDeg || 0).toFixed(1)}°`;
+
+  let status = "";
+  if (attempts > 0) {
+    const percent = Math.round((matched / attempts) * 100);
+    status +=
+      `Wheel scan matching: ${matched} matched, ${rejected} rejected ` +
+      `(${percent}% accepted)`;
+  } else {
+    status += "Wheel scan matching: warming up on the first mapped walls";
+  }
+  if (tracking.lastAttempted && !tracking.lastAccepted && reason) {
+    status += `; last match rejected: ${reason}`;
+  } else if (reason) {
+    status += `; ${reason}`;
+  }
+  if (tracking.degraded) {
+    status +=
+      `; WARNING: ${consecutive} consecutive matches rejected, ` +
+      "pose is following wheel odometry";
+  }
+  if (tracking.lastRmsM != null) {
+    status += `; last RMS ${tracking.lastRmsM.toFixed(3)} m`;
+  }
+  if (tracking.lastAttempted) {
+    const correction = tracking.lastAccepted
+      ? `; corrected ${(tracking.lastCorrectionM ?? 0).toFixed(2)} m @ ` +
+        `${(tracking.lastCorrectionDeg || 0).toFixed(1)}°`
+      : "";
+    status +=
+      `; odometry offset ${(tracking.odomOffsetM || 0).toFixed(2)} m @ ` +
+      `${(tracking.odomOffsetDeg || 0).toFixed(1)}°${correction}`;
+  }
+  ui.mappingTrackStatus.textContent = status + ".";
+}
+
 function setMappingTools(visible) {
-  for (const button of [ui.mappingFit, ui.mappingZoomOut, ui.mappingZoomIn]) {
+  for (const button of [
+    ui.mappingHeightToggle,
+    ui.mappingFit,
+    ui.mappingZoomOut,
+    ui.mappingZoomIn,
+  ]) {
     button.hidden = !visible;
     button.disabled = !visible;
   }
+  ui.mappingHeightToggle.classList.toggle("primary", mappingHeightOverlay);
+  ui.mappingHeightToggle.title = mappingHeightOverlay
+    ? "Hide height overlay"
+    : "Colour occupied cells by observed height";
 }
 
 function mappingGridMetres(mapping) {
@@ -3094,6 +3301,7 @@ function zoomMappingCenter(factor) {
 function resetMappingPreview() {
   mappingMap = null;
   mappingBitmap = null;
+  mappingHeightBitmap = null;
   mappingMotionBitmap = null;
   mappingMapRevision = -1;
   mappingMapLoading = false;
@@ -3148,6 +3356,7 @@ async function ensureMappingMap(mapping) {
     const view = await api("/api/mapping/map");
     mappingMap = view;
     mappingBitmap = drawMapBitmap(view);
+    mappingHeightBitmap = drawHeightBitmap(view);
     mappingMotionBitmap = drawMotionBitmap(view);
     mappingMapRevision = mapping.viewRevision;
     mappingMapError = "";
@@ -3238,6 +3447,19 @@ function drawMappingMap(mapping) {
     bottomRight.x - topLeft.x,
     bottomRight.y - topLeft.y,
   );
+  if (mappingHeightOverlay && mappingHeightBitmap) {
+    ctx.drawImage(
+      mappingHeightBitmap,
+      0,
+      0,
+      mappingMap.width,
+      mappingMap.height,
+      topLeft.x,
+      topLeft.y,
+      bottomRight.x - topLeft.x,
+      bottomRight.y - topLeft.y,
+    );
+  }
   if (mappingMotionBitmap) {
     ctx.drawImage(
       mappingMotionBitmap,
@@ -6777,6 +6999,11 @@ function bindEvents() {
     mappingConfigError = "";
     mappingConfigDirty = true;
     if (snapshot && snapshot.mapping) setMappingConfigControls(snapshot.mapping);
+  });
+  ui.mappingHeightToggle.addEventListener("click", () => {
+    mappingHeightOverlay = !mappingHeightOverlay;
+    setMappingTools(Boolean(mappingMap && mappingBitmap));
+    if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
   });
   ui.mappingFit.addEventListener("click", () => {
     mappingViewport = null;

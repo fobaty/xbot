@@ -19,14 +19,17 @@ use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_map::{Replay, ReplayConfig, ReplayMode};
-use xbot_nav_core::{GridSpec, HandheldTracker, MapConfig, MapTracker, OccupancyMap, Point, Pose};
+use xbot_nav_core::{
+    GridSpec, HandheldTracker, MapConfig, MapTracker, OccupancyMap, Point, Pose, TrackOutcome,
+};
 use xbot_record::{Reader, Record};
 
 use crate::config::{MappingConfig, MappingMode};
 use crate::mapview::{LiveMapView, MotionArrow};
 use crate::runlog::{unix_ms, RunInfo, RunLog};
 use crate::state::{
-    MappingReport, MissionState, LIDAR_BINS, LIDAR_MIRROR, LIDAR_MOUNT_YAW_DEG, LIDAR_MOUNT_Z_M,
+    MappingReport, MappingTrackingReport, MissionState, LIDAR_BINS, LIDAR_MIRROR,
+    LIDAR_MOUNT_YAW_DEG, LIDAR_MOUNT_Z_M,
 };
 
 /// How often the bitmap is rebuilt while scans keep arriving. The page polls
@@ -65,6 +68,13 @@ const MOTION_MIN_SPAN_MS: u64 = 150;
 
 /// Speed above which a track is drawn as moving with a direction arrow.
 const MOTION_MIN_SPEED_MPS: f64 = 0.12;
+
+/// Consecutive rejected wheel scan matches that mark tracking as degraded.
+const TRACK_REJECT_WARN: u32 = 5;
+/// Minimum saved-map match attempts before a rejection ratio can warn.
+const TRACK_SAVE_MIN_ATTEMPTS: u64 = 10;
+/// Rejected share of saved-map matches that triggers a warning event.
+const TRACK_SAVE_REJECT_FRACTION_WARN: f64 = 0.30;
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum MappingStartError {
@@ -148,6 +158,12 @@ pub struct SavedMap {
     pub occupied_cells: usize,
     pub free_cells: usize,
     pub outside: u64,
+    pub matched_scans: u64,
+    pub rejected_matches: u64,
+    pub height_cells: usize,
+    pub height_layers: usize,
+    pub height_min_m: Option<f64>,
+    pub height_max_m: Option<f64>,
 }
 
 /// Holds the live session recording independently of the startup run log.
@@ -352,6 +368,10 @@ struct LiveMapper {
     motion_cells: Vec<(usize, usize)>,
     tracks: Vec<MotionTrack>,
     arrows: Vec<MotionArrow>,
+    last_track: Option<TrackOutcome>,
+    consecutive_rejected: u32,
+    odom_offset_m: f64,
+    odom_offset_deg: f64,
 }
 
 impl LiveMapper {
@@ -390,13 +410,17 @@ impl LiveMapper {
             motion_cells: Vec::new(),
             tracks: Vec::new(),
             arrows: Vec::new(),
+            last_track: None,
+            consecutive_rejected: 0,
+            odom_offset_m: 0.0,
+            odom_offset_deg: 0.0,
         })
     }
 
     /// Feeds one revolution and reports whether the map changed.
     #[cfg(test)]
     fn push(&mut self, points: &[Point], stamp_ms: u64) -> Result<bool, String> {
-        self.push_with_prior(points, stamp_ms, None)
+        self.push_with_prior(points, stamp_ms, None, None)
     }
 
     /// Feeds one revolution with the current service odometry pose when the
@@ -406,24 +430,55 @@ impl LiveMapper {
         points: &[Point],
         stamp_ms: u64,
         odometry: Option<Pose>,
+        heights_m: Option<&[Option<f64>]>,
     ) -> Result<bool, String> {
         match self.mode {
             MappingMode::Stationary => {
-                self.integrate(self.pose, points)?;
+                self.integrate(self.pose, points, heights_m)?;
                 self.detect_motion(self.pose, points, stamp_ms);
                 Ok(true)
             }
             MappingMode::Wheel => {
                 let odometry = odometry.filter(|pose| pose.is_finite());
-                let pose = match (odometry, self.map_tracker.as_mut()) {
+                let tracked = match (odometry, self.map_tracker.as_mut()) {
                     (Some(odometry), Some(tracker)) => {
                         let relative = self.odom_base.relative_to(odometry);
-                        tracker.track(&self.map, points, relative)
+                        let pose = tracker.track(&self.map, points, relative);
+                        Some((
+                            pose,
+                            tracker.last_outcome(),
+                            pose.distance_to(&relative),
+                            pose.turn_to(&relative).to_degrees(),
+                        ))
                     }
-                    _ => self.pose,
+                    _ => None,
                 };
-                self.pose = pose;
-                self.integrate(pose, points)?;
+                if let Some((pose, outcome, offset_m, offset_deg)) = tracked {
+                    self.pose = pose;
+                    self.last_track = outcome;
+                    self.odom_offset_m = offset_m;
+                    self.odom_offset_deg = offset_deg;
+                    if let Some(outcome) = outcome.filter(|outcome| outcome.attempted) {
+                        if outcome.accepted {
+                            self.consecutive_rejected = 0;
+                        } else {
+                            self.consecutive_rejected = self.consecutive_rejected.saturating_add(1);
+                        }
+                    }
+                } else {
+                    self.last_track = Some(TrackOutcome {
+                        attempted: false,
+                        accepted: false,
+                        rms_m: None,
+                        inliers: None,
+                        used: None,
+                        correction_m: 0.0,
+                        correction_rad: 0.0,
+                        reason: Some("waiting for calibrated odometry"),
+                    });
+                }
+                let pose = self.pose;
+                self.integrate(pose, points, heights_m)?;
                 self.detect_motion(pose, points, stamp_ms);
                 Ok(true)
             }
@@ -440,18 +495,24 @@ impl LiveMapper {
                     return Ok(false);
                 };
                 self.pose = pose;
-                self.integrate(pose, points)?;
+                self.integrate(pose, points, heights_m)?;
                 self.detect_motion(pose, points, stamp_ms);
                 Ok(true)
             }
         }
     }
 
-    fn integrate(&mut self, pose: Pose, points: &[Point]) -> Result<(), String> {
-        let report = self
-            .map
-            .integrate(pose, points)
-            .map_err(|error| format!("map: {error}"))?;
+    fn integrate(
+        &mut self,
+        pose: Pose,
+        points: &[Point],
+        heights_m: Option<&[Option<f64>]>,
+    ) -> Result<(), String> {
+        let report = match heights_m {
+            Some(heights) => self.map.integrate_with_heights(pose, points, heights),
+            None => self.map.integrate(pose, points),
+        }
+        .map_err(|error| format!("map: {error}"))?;
         self.scans += 1;
         self.rays += report.rays as u64;
         self.free_updates += report.free_updates as u64;
@@ -630,6 +691,7 @@ impl LiveMapper {
         free_cells: usize,
         view_revision: u64,
     ) -> MappingReport {
+        let heights = self.map.height_stats();
         MappingReport {
             pose: Some(self.pose),
             state,
@@ -645,7 +707,36 @@ impl LiveMapper {
             moving_tracks: self.arrows.len(),
             revision: self.revision,
             view_revision,
+            height_cells: heights.cells,
+            height_layers: heights.used_layers(),
+            height_min_m: heights.min_m,
+            height_max_m: heights.max_m,
+            tracking: self.tracking_report(),
         }
+    }
+
+    /// Wheel-mode scan matching diagnostics for the live card and event log.
+    fn tracking_report(&self) -> Option<MappingTrackingReport> {
+        let tracker = self.map_tracker.as_ref()?;
+        let outcome = self.last_track;
+        Some(MappingTrackingReport {
+            matched: tracker.matched_scans(),
+            rejected: tracker.rejected_matches(),
+            consecutive_rejected: self.consecutive_rejected,
+            degraded: self.consecutive_rejected >= TRACK_REJECT_WARN,
+            last_attempted: outcome.is_some_and(|outcome| outcome.attempted),
+            last_accepted: outcome.is_some_and(|outcome| outcome.accepted),
+            last_rms_m: outcome.and_then(|outcome| outcome.rms_m),
+            last_inliers: outcome.and_then(|outcome| outcome.inliers),
+            last_used: outcome.and_then(|outcome| outcome.used),
+            last_correction_m: outcome.map(|outcome| outcome.correction_m),
+            last_correction_deg: outcome.map(|outcome| outcome.correction_rad.to_degrees()),
+            last_reason: outcome
+                .and_then(|outcome| outcome.reason)
+                .map(str::to_owned),
+            odom_offset_m: self.odom_offset_m,
+            odom_offset_deg: self.odom_offset_deg,
+        })
     }
 }
 
@@ -679,6 +770,58 @@ struct ActiveMapping {
     occupied_cells: usize,
     free_cells: usize,
     view_revision: u64,
+    tracking_watch: TrackingWatch,
+}
+
+/// Emits one event when live wheel tracking degrades and one on recovery.
+#[derive(Default)]
+struct TrackingWatch {
+    degraded: bool,
+}
+
+impl TrackingWatch {
+    fn observe(
+        &mut self,
+        tracking: Option<&MappingTrackingReport>,
+    ) -> Option<(&'static str, String)> {
+        let tracking = tracking?;
+        if tracking.degraded && !self.degraded {
+            self.degraded = true;
+            let reason = tracking
+                .last_reason
+                .as_deref()
+                .unwrap_or("scan match was not trusted");
+            return Some((
+                "warn",
+                format!(
+                    "mapping tracker rejected {} consecutive scans (last: {reason}); pose is following wheel odometry",
+                    tracking.consecutive_rejected
+                ),
+            ));
+        }
+        if self.degraded
+            && tracking.last_accepted
+            && tracking.matched > 0
+            && tracking.consecutive_rejected == 0
+        {
+            self.degraded = false;
+            let detail = match (
+                tracking.last_rms_m,
+                tracking.last_inliers,
+                tracking.last_used,
+            ) {
+                (Some(rms), Some(inliers), Some(used)) => {
+                    format!(" (RMS {rms:.3} m, {inliers}/{used} inliers)")
+                }
+                _ => String::new(),
+            };
+            return Some((
+                "info",
+                format!("mapping tracker recovered{detail}: map match accepted again"),
+            ));
+        }
+        None
+    }
 }
 
 impl ActiveMapping {
@@ -783,6 +926,12 @@ fn save_mapping_file(
         occupied_cells: counts.occupied,
         free_cells: counts.free,
         outside: stats.outside,
+        matched_scans: stats.matched_scans,
+        rejected_matches: stats.rejected_matches,
+        height_cells: stats.height_cells,
+        height_layers: stats.height_layers,
+        height_min_m: stats.height_min_m,
+        height_max_m: stats.height_max_m,
     })
 }
 
@@ -892,6 +1041,7 @@ async fn start_mapping_session(
         occupied_cells: 0,
         free_cells: 0,
         view_revision: 0,
+        tracking_watch: TrackingWatch::default(),
     })
 }
 
@@ -960,16 +1110,35 @@ async fn stop_mapping_session(
         Ok(result) => result,
         Err(error) => Err(format!("map replay task failed: {error}")),
     };
+    let mut save_warning = None;
     match &result {
-        Ok(saved) => log::info!(
-            "mapping session saved {}: {} scans ({} skipped), {} occupied / {} free cells",
-            saved.path,
-            saved.scans,
-            saved.skipped_scans,
-            saved.occupied_cells,
-            saved.free_cells
-        ),
+        Ok(saved) => {
+            log::info!(
+                "mapping session saved {}: {} scans ({} skipped), {} occupied / {} free cells, {} matched / {} rejected matches",
+                saved.path,
+                saved.scans,
+                saved.skipped_scans,
+                saved.occupied_cells,
+                saved.free_cells,
+                saved.matched_scans,
+                saved.rejected_matches
+            );
+            let attempts = saved.matched_scans + saved.rejected_matches;
+            if attempts >= TRACK_SAVE_MIN_ATTEMPTS
+                && saved.rejected_matches as f64 / attempts as f64
+                    >= TRACK_SAVE_REJECT_FRACTION_WARN
+            {
+                save_warning = Some(format!(
+                    "saved map tracking rejected {} of {} scan matches; check map alignment and wheel calibration",
+                    saved.rejected_matches, attempts
+                ));
+            }
+        }
         Err(message) => log::error!("mapping session save failed: {message}"),
+    }
+    if let Some(text) = save_warning {
+        log::warn!("{text}");
+        state.record_event("warn", text).await;
     }
     let report = current.final_report(match &result {
         Ok(_) => "saved map".to_owned(),
@@ -980,7 +1149,12 @@ async fn stop_mapping_session(
     (outcome, current)
 }
 
-async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping, label: &str) {
+async fn process_mapping_scan(
+    state: &MissionState,
+    current: &mut ActiveMapping,
+    label: &str,
+    session_active: bool,
+) {
     let Some((scan, attitude, attitude_timeline)) = state.latest_scan_timed().await else {
         return;
     };
@@ -989,12 +1163,12 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
     }
     let previous_stamp = current.last_stamp;
     current.last_stamp = Some(scan.stamp_ms);
-    let (points, odometry) = if current.mapper.mode == MappingMode::Wheel {
+    let (projected, odometry) = if current.mapper.mode == MappingMode::Wheel {
         // Wheel mapping replays with deskew enabled; the live preview applies
         // the same correction, recorded tilt and scan-stamp prior so the
         // operator sees the pose the saved map will use.
         state
-            .project_wheel_scan_timed(&scan, attitude, &attitude_timeline, previous_stamp)
+            .project_wheel_scan_timed_projected(&scan, attitude, &attitude_timeline, previous_stamp)
             .await
     } else {
         // Bench modes stay at one pose, but bins still have measurement times,
@@ -1004,7 +1178,7 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
         let attitude_at = |seconds_before: f64| {
             xbot_nav_core::attitude_at_before(&attitude_timeline, seconds_before).or(attitude)
         };
-        let points = xbot_nav_core::project_scan_timed(
+        let projected = xbot_nav_core::project_scan_timed(
             &scan.ranges_mm,
             period_s,
             LIDAR_MOUNT_YAW_DEG,
@@ -1012,15 +1186,16 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
             LIDAR_MOUNT_Z_M,
             &|_| xbot_nav_core::Pose::ZERO,
             &attitude_at,
-        )
-        .points;
+        );
         let odometry = state.localization_prior_at(scan.stamp_ms).await;
-        (points, odometry)
+        (projected, odometry)
     };
-    let label = match current
-        .mapper
-        .push_with_prior(&points, scan.stamp_ms, odometry)
-    {
+    let label = match current.mapper.push_with_prior(
+        &projected.points,
+        scan.stamp_ms,
+        odometry,
+        Some(&projected.heights_m),
+    ) {
         Ok(changed) => {
             current.last_error = None;
             if changed {
@@ -1048,14 +1223,26 @@ async fn process_mapping_scan(state: &MissionState, current: &mut ActiveMapping,
             text
         }
     };
-    state
-        .update_mapping(current.mapper.report(
-            label,
-            current.occupied_cells,
-            current.free_cells,
-            current.view_revision,
-        ))
-        .await;
+    let report = current.mapper.report(
+        label,
+        current.occupied_cells,
+        current.free_cells,
+        current.view_revision,
+    );
+    let event = if session_active {
+        current.tracking_watch.observe(report.tracking.as_ref())
+    } else {
+        None
+    };
+    state.update_mapping(report).await;
+    if let Some((level, text)) = event {
+        if level == "warn" {
+            log::warn!("{text}");
+        } else {
+            log::info!("{text}");
+        }
+        state.record_event(level, text).await;
+    }
 }
 
 /// Runs until shutdown. While idle it keeps a live preview of the newest
@@ -1118,12 +1305,12 @@ pub async fn run(
                 }
                 _ = state.scan_ready() => {
                     if let Some(current) = active.as_mut() {
-                        process_mapping_scan(&state, current, "mapping").await;
+                        process_mapping_scan(&state, current, "mapping", true).await;
                     }
                 }
                 _ = ticker.tick() => {
                     if let Some(current) = active.as_mut() {
-                        process_mapping_scan(&state, current, "mapping").await;
+                        process_mapping_scan(&state, current, "mapping", true).await;
                     }
                 }
             }
@@ -1208,7 +1395,7 @@ async fn process_idle_preview(
         }
     }
     if let Some(current) = preview.as_mut() {
-        process_mapping_scan(state, current, "live preview").await;
+        process_mapping_scan(state, current, "live preview", false).await;
     }
 }
 
@@ -1226,6 +1413,7 @@ async fn start_idle_preview(
         occupied_cells: 0,
         free_cells: 0,
         view_revision: 0,
+        tracking_watch: TrackingWatch::default(),
     })
 }
 
@@ -1293,6 +1481,31 @@ mod tests {
             mapper.map.state(Point::new(3.0, 0.0)),
             Some(xbot_nav_core::CellState::Occupied)
         );
+    }
+
+    #[test]
+    fn height_aware_scans_populate_report_and_map_evidence() {
+        let mut mapper =
+            LiveMapper::new(&mapping_config(MappingMode::Stationary), BINS).expect("mapper");
+        let points = room_points(Pose::ZERO);
+        let heights: Vec<Option<f64>> = points
+            .iter()
+            .map(|point| Some(0.375 + 0.1 * (point.y_m.atan2(point.x_m).sin())))
+            .collect();
+        for index in 1..=3u64 {
+            mapper
+                .push_with_prior(&points, index * 100, None, Some(&heights))
+                .expect("height scan");
+        }
+        let report = mapper.report("mapping".to_owned(), 0, 0, 0);
+        assert!(report.height_cells > 0);
+        assert!(report.height_layers >= 1);
+        let min_m = report.height_min_m.expect("min height");
+        let max_m = report.height_max_m.expect("max height");
+        assert!(min_m >= 0.0 && max_m > min_m);
+        let stats = mapper.map.height_stats();
+        assert_eq!(stats.cells, report.height_cells);
+        assert_eq!(stats.used_layers(), report.height_layers);
     }
 
     #[test]
@@ -1506,7 +1719,7 @@ mod tests {
         };
         mapper.odom_base = base;
         assert!(mapper
-            .push_with_prior(&room_points(Pose::ZERO), 100, Some(base))
+            .push_with_prior(&room_points(Pose::ZERO), 100, Some(base), None)
             .expect("first"));
         assert_eq!(mapper.pose, Pose::ZERO);
 
@@ -1516,7 +1729,7 @@ mod tests {
             yaw_rad: 0.05,
         };
         assert!(mapper
-            .push_with_prior(&room_points(truth), 200, Some(composed(base, truth)),)
+            .push_with_prior(&room_points(truth), 200, Some(composed(base, truth)), None)
             .expect("second"));
         assert_eq!(mapper.scans, 2);
         assert!(mapper.pose.distance_to(&truth) < 0.02, "{:?}", mapper.pose);
@@ -1525,6 +1738,12 @@ mod tests {
             "{:?}",
             mapper.pose
         );
+        let report = mapper.report("mapping".to_owned(), 0, 0, 0);
+        let tracking = report.tracking.expect("wheel tracking report");
+        assert_eq!(tracking.matched, 0);
+        assert_eq!(tracking.rejected, 0);
+        assert!(!tracking.last_attempted);
+        assert_eq!(tracking.last_reason.as_deref(), Some("warming up"));
     }
 
     #[test]
@@ -1551,7 +1770,7 @@ mod tests {
             };
             let points = room_points(truth);
             assert!(mapper
-                .push_with_prior(&points, stamp, Some(odom))
+                .push_with_prior(&points, stamp, Some(odom), None)
                 .expect("scan"));
         }
         let truth = Pose {
@@ -1568,6 +1787,96 @@ mod tests {
             mapper.map.state(Point::new(3.0, 0.0)),
             Some(xbot_nav_core::CellState::Occupied)
         );
+        let tracking = mapper
+            .report("mapping".to_owned(), 0, 0, 0)
+            .tracking
+            .expect("wheel tracking report");
+        assert!(tracking.matched > 0, "no accepted map match was reported");
+        assert_eq!(tracking.consecutive_rejected, 0);
+        assert!(!tracking.degraded);
+        assert!(tracking.last_accepted);
+        assert!(tracking.last_rms_m.expect("rms") <= 0.10);
+        assert!(tracking.last_inliers.expect("inliers") >= 60);
+        assert!(tracking.last_correction_m.is_some());
+        assert!(tracking.odom_offset_m > 0.1, "{tracking:?}");
+    }
+
+    #[test]
+    fn wheel_mode_reports_consecutive_rejections_until_a_match_recovers() {
+        let mut mapper =
+            LiveMapper::new(&mapping_config(MappingMode::Wheel), BINS).expect("mapper");
+        let scan = room_points(Pose::ZERO);
+        for index in 0..5u64 {
+            mapper
+                .push_with_prior(&scan, index * 100, Some(Pose::ZERO), None)
+                .expect("warmup scan");
+        }
+        let outside: Vec<Point> = (0..200).map(|_| Point::new(50.0, 50.0)).collect();
+        for index in 5..10u64 {
+            mapper
+                .push_with_prior(&outside, index * 100, Some(Pose::ZERO), None)
+                .expect("unmatched scan");
+        }
+        let tracking = mapper
+            .report("mapping".to_owned(), 0, 0, 0)
+            .tracking
+            .expect("wheel tracking report");
+        assert_eq!(tracking.matched, 0);
+        assert_eq!(tracking.rejected, 5);
+        assert_eq!(tracking.consecutive_rejected, 5);
+        assert!(tracking.degraded);
+        assert!(tracking.last_attempted);
+        assert!(!tracking.last_accepted);
+        assert_eq!(
+            tracking.last_reason.as_deref(),
+            Some("too few usable points near mapped walls")
+        );
+
+        mapper
+            .push_with_prior(&scan, 1000, Some(Pose::ZERO), None)
+            .expect("recovered scan");
+        let tracking = mapper
+            .report("mapping".to_owned(), 0, 0, 0)
+            .tracking
+            .expect("wheel tracking report");
+        assert_eq!(tracking.matched, 1);
+        assert_eq!(tracking.consecutive_rejected, 0);
+        assert!(!tracking.degraded);
+        assert!(tracking.last_accepted);
+    }
+
+    #[test]
+    fn tracking_watch_reports_degradation_and_recovery_once() {
+        let mut watch = TrackingWatch::default();
+        assert!(watch.observe(None).is_none());
+        let mut tracking = MappingTrackingReport {
+            matched: 4,
+            rejected: 5,
+            consecutive_rejected: 5,
+            degraded: true,
+            last_attempted: true,
+            last_accepted: false,
+            last_reason: Some("match RMS is too high".to_owned()),
+            ..MappingTrackingReport::default()
+        };
+        let (level, text) = watch.observe(Some(&tracking)).expect("degrade event");
+        assert_eq!(level, "warn");
+        assert!(text.contains("5 consecutive"));
+        assert!(text.contains("match RMS is too high"));
+        assert!(watch.observe(Some(&tracking)).is_none());
+
+        tracking.matched = 5;
+        tracking.consecutive_rejected = 0;
+        tracking.degraded = false;
+        tracking.last_accepted = true;
+        tracking.last_rms_m = Some(0.041);
+        tracking.last_inliers = Some(140);
+        tracking.last_used = Some(180);
+        let (level, text) = watch.observe(Some(&tracking)).expect("recovery event");
+        assert_eq!(level, "info");
+        assert!(text.contains("RMS 0.041 m"));
+        assert!(text.contains("140/180"));
+        assert!(watch.observe(Some(&tracking)).is_none());
     }
 
     fn temp_dir(name: &str) -> PathBuf {
@@ -1886,6 +2195,8 @@ mod tests {
         assert_eq!(snapshot.mapping.state, "saved map");
         assert_eq!(snapshot.mapping.saved_scans, 2);
         assert_eq!(snapshot.mapping.saved_skipped_scans, 0);
+        assert_eq!(snapshot.mapping.saved_matched_scans, 0);
+        assert_eq!(snapshot.mapping.saved_rejected_matches, 0);
         assert!(snapshot.mapping.saved_path.is_some());
 
         shutdown.notify_waiters();

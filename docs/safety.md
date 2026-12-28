@@ -64,24 +64,21 @@ deviation of a RAM capture, and `Restore robot.toml trim` drops the capture in
 `IDLE` without a reboot. Without either source the console answers
 `REJECTED: equilibrium pitch is not recorded`.
 
-Manual capture requires `IDLE` and no bench motor demand. Auto capture requires
-`BALANCE`, waits for centred sticks after `arm_settle_ms` (0.8 s), and averages
-every fresh attitude over a continuous 2 s window after the equilibrium hold
-has closed a quiet window inside its 2 rpm deadband; fewer than 100 samples, a
-pitch standard deviation above 4.0°, or a mean wheel speed magnitude above
-10 rpm is a rejection. A stick deflection aborts the window and resets the
-three-attempt budget for the next centred hold. The effective trim refines
-after every armed-session start, after commanded motion stops, and when the
-hold offset accumulates at least 0.10° of residual creep, with a 4 s cooldown
-after an applied capture so capture noise cannot thrash the trim; captures
-update the RAM trim repeatedly while balancing without waiting on a heartbeat
-or a web click. The bounded zero-command hold offset (1.5 s speed window, 2 rpm deadband,
-0.02°/rpm-s gain, at most 0.4° per window, ±3° maximum) trims residual
-standstill creep between captures without changing the calibrated home directly.
-A command, capture or stale feedback pauses the window while keeping the offset;
-leaving `BALANCE` or changing the home trim resets it. Neither mode overrides
-the tilt limit, and an arm, disarm, tilt cutoff, E-stop or watchdog event
-cancels a capture in progress.
+Manual capture requires `IDLE` and no bench motor demand. An explicitly
+requested auto capture requires `BALANCE` and averages every fresh attitude
+over a continuous 2 s window; fewer than 100 samples, a pitch standard deviation
+above 4.0°, or a mean wheel speed magnitude above 10 rpm is a rejection, and a
+stick deflection aborts the window. Routine auto-home refinement does not run a
+raw-pitch recapture after ARM or motion. Instead, the bounded zero-command hold
+offset (1.5 s speed window, 0.5 rpm deadband, 0.02°/rpm-s gain, at most 0.4° per
+window, ±3° maximum) trims residual standstill creep while balancing, and when
+it accumulates at least 0.20° and a completed window confirms mean speed inside
+the deadband, the offset is folded neutrally into the RAM home trim and cleared.
+The effective trim does not jump and controller angles are unchanged. A
+command, capture or stale feedback pauses the window while keeping the offset;
+leaving `BALANCE` or changing the home trim resets it. Neither capture mode
+overrides the tilt limit, and an arm, disarm, tilt cutoff, E-stop or watchdog
+event cancels a capture in progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command
@@ -263,8 +260,8 @@ indicator code timings are patterns, not limits, so they stay fixed in
   authority are equivalent paths: both need `[control]` gains, a home pitch
   (compiled or captured) and fresh sensors, and the page also needs the explicit
   ARM click. A captured home is RAM only and is lost on reboot, but the
-  compiled `robot.toml` baseline returns and auto-home captures the current
-  stance again after the next ARM. Every run
+  compiled `robot.toml` baseline returns and the equilibrium hold re-learns a
+  significant quiet-confirmed drift during the armed session. Every run
   starts with `[control] speed_limit` well below full authority. Each session
   begins with `[control] arm_settle_ms` of zero wheel command, because the
   mainboard enables its bridges only while both commands are below 50 units.

@@ -23,7 +23,7 @@ use xbot_core::control::{
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
 use xbot_core::tof::{ObstacleGate, Zone, ZONES_8X8};
-use xbot_core::units::{home_relative_pitch, radians_to_degrees, setpoint_axis};
+use xbot_core::units::{checked, home_relative_pitch, radians_to_degrees, setpoint_axis};
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::console::LedOverride;
 use xbot_fw_codec::imu::{Calibration, ImuSample, OperationMode};
@@ -561,6 +561,30 @@ impl RuntimeState {
         if trim.is_some_and(|value| value.is_finite()) {
             self.home_trim_deg = trim;
         }
+    }
+
+    /// Folds a confirmed equilibrium-hold offset into the effective home trim.
+    ///
+    /// The offset is already subtracted from the controller angle, so moving
+    /// it into the stored trim and clearing the hold leaves the effective trim
+    /// unchanged. The learned correction then survives the rest of the armed
+    /// session and is reported as an auto-home refinement. Refuses an
+    /// out-of-range result without touching either value.
+    pub fn fold_home_trim(&mut self, offset_deg: f32, tilt_limit_deg: f32) -> Option<f32> {
+        let trim = self.home_trim_deg?;
+        let offset = checked(offset_deg).ok()?;
+        let limit = checked(tilt_limit_deg).ok()?;
+        if limit <= 0.0 {
+            return None;
+        }
+        let folded = checked(trim + offset).ok()?;
+        if folded.abs() >= limit {
+            return None;
+        }
+        self.home_trim_deg = Some(folded);
+        self.home.record_hold_fold();
+        crate::xinfo!("home trim refined from equilibrium hold: {} deg", folded);
+        Some(folded)
     }
 
     /// Stores the latest BNO055 calibration status for the arm gate, console

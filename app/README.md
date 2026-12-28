@@ -173,11 +173,11 @@ touches the mission link.
   guards from `/api/state` `tuning`, the active runtime `TUNE` override, active
   RAM trim against the `robot.toml` baseline, auto-home state and the BNO055
   saved profile/live calibration. Compiled values and the saved profile survive
-  reset, power loss and SWD reflash; auto-home trim (retried per continuous
-  centred hold and refined after motion or a 0.10° hold-offset build-up) and
-  runtime `TUNE` are RAM only, and Pi settings and the ToF overlay live under `/var/lib/xbot`. The
-  bounded zero-command equilibrium hold offset is ephemeral in the Pico and is
-  not included in `/api/state` yet.
+  reset, power loss and SWD reflash; the RAM home trim (refined when a
+  quiet-confirmed zero-command hold offset reaches 0.20°) and runtime `TUNE`
+  are RAM only, and Pi settings and the ToF overlay live under
+  `/var/lib/xbot`. The bounded zero-command equilibrium hold offset is
+  ephemeral in the Pico and is not included in `/api/state` yet.
 - The Drive **Camera & ToF** card lazily activates the MJPEG stream and manual
   snapshot, with an optional browser-local auto-activate checkbox that starts
   the stream while the card is expanded on the Drive view and stops it when the
@@ -224,9 +224,9 @@ touches the mission link.
   coverage, frames per second) and the live bench map (mode, pose, scans,
   occupied and free cells) in two groups; the remaining counters
   (revolutions, CRC errors, skipped bytes, implausible frames, port opens, map
-  skipped/outside/rays), mapping mode/grid settings, session notes and
-  saved-map status live in the collapsed **LiDAR counters & mapping details**
-  panel. The map fills the card width with its height capped to fit the
+  skipped/outside/rays, height cells/layers/range), mapping mode/grid settings,
+  session notes and saved-map status live in the collapsed **LiDAR counters &
+  mapping details** panel. The map fills the card width with its height capped to fit the
   viewport and keeps Fit/zoom controls over its bottom-right corner;
   `NO DEVICE` means the adapter is absent and the service is retrying, and
   `STALE` means no revolution arrived within
@@ -246,11 +246,21 @@ touches the mission link.
   the choice in `/var/lib/xbot/ui-settings.json`. In the default `wheel` mode
   the odometry-predicted pose is corrected against the growing occupancy map
   after warmup, so long drives do not double walls; the live preview and the
-  saved replay run the same tracker. The live preview runs while
+  saved replay run the same tracker. Wheel-mode tracking health is visible
+  while mapping: a header badge (`TRACK WARMUP/OK/RETRY/WARN`), matched and
+  rejected counters, last match RMS/inliers/correction, odometry offset and a
+  status line, with a warning event after five consecutive rejected matches
+  and a recovery event on the next accepted match; the saved map status and
+  log include the final replay's matched/rejected counts and warn when a
+  session rejects at least 30% of ten or more matches. The live preview runs while
   idle and after a session is stopped, uses the same production thresholds as
   the saved map, so one noisy return cannot paint a thick trail around a static
   wall and an occupied cell takes only a quarter of a free update. The card's
   map view auto-fits the known cells and supports Fit, zoom and drag/wheel pan.
+  The **Height** button toggles a colour overlay of occupied cells by their
+  coarse observed height band (0.25 m bands over 0–4 m); notes and saved status
+  also show height cells, band count and observed range. Missing attitude or
+  mount height leaves cells uncoloured instead of inventing a height.
   Authenticated `POST /api/mapping/start`, `/api/mapping/stop` and
   `/api/mapping/config` drive the controls. While a session is active, manual
   stick commands are capped and ramped by `robot.toml [mapping]`; zero and
@@ -371,8 +381,12 @@ count and convergence flag, so the caller decides whether to trust it.
 `OccupancyMap` accumulates hits and passes in log odds on a fixed grid: the
 endpoint cell is occupied evidence, the cells crossed before it are free
 evidence, and the clamp keeps a stray return or a moved chair from becoming
-permanent. The map encodes to a versioned, checksummed byte format that the
-caller writes; a damaged map decodes to an error, never to a map.
+permanent. Tilt-projected endpoints with a known height also record a coarse
+per-cell height bitmask (0.25 m bands over 0–4 m) and min/max millimetres,
+cleared when free passes remove the cell. The map encodes to a versioned,
+checksummed byte format (v4 adds these height records, v1–v3 maps decode with
+empty height evidence) that the caller writes; a damaged map decodes to an
+error, never to a map. The planner still uses only the 2D occupancy grid.
 `MapLocalizer` rasterises a saved map once and aligns each live scan to it from
 the odometry prior. `plan_path` runs A* over the map's free cells, refuses
 unknown cells unless the caller allows them, and shortens the cell chain by line
@@ -418,7 +432,10 @@ cargo run -p xbot-map --release -- run.jsonl room.map \
     --origin -12 -12 --cells 480 480 --resolution 0.05 --start 0 0 0
 ```
 
-The default wheel replay uses per-scan yaw deskew from the recorded gyro rate.
+The default wheel replay uses per-scan yaw deskew from the recorded gyro rate,
+carries tilt-derived heights into the map, and reports how many scan matches the
+growing map accepted or rejected plus the height cells, bands used and observed
+range (or that the recording had no height evidence).
 `--matched` corrects the wheel+gyro odometry with scan matching against the
 last keyframe inside the prior gate, falling back to odometry on a weak match.
 `--handheld` and `--stationary` are bench modes for a rig without calibrated

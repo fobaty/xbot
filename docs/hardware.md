@@ -337,19 +337,17 @@ magnetometer level is displayed but ignored by the `IMUPLUS` arm gate.
 
 The same card carries `Manual home calibration`: `Calibrate manual home`
 records the held stance in `IDLE` with the motors off, and
-`Restore robot.toml trim` returns to the compiled baseline. Automatic auto
-home starts after `arm_settle_ms` once the sticks stay centred for 0.8 s and
-averages a continuous 2 s still window; a window with fewer than 100 samples, a
-pitch standard deviation above 4.0°, or a mean wheel speed magnitude above
-10 rpm is rejected, leaving the last trim in place. A stick deflection resets
-the three-attempt hold budget per continuous held stand. The RAM trim refines
-again after commanded motion stops and whenever the hold offset reaches 0.10°,
-with a 4 s cooldown after an applied capture.
-A separate bounded zero-command hold offset (1.5 s speed window, 2 rpm deadband,
-0.02°/rpm-s gain, at most 0.4°/window, ±3° bound) removes residual standstill
-creep without changing the captured home; it pauses on commands/captures and
-resets when `BALANCE` ends or the home trim changes. Auto-home waits for a quiet
-hold window before capturing.
+`Restore robot.toml trim` returns to the compiled baseline. An explicit auto
+capture (`HOME_CMD` mode 1) runs in `BALANCE` and averages a continuous 2 s
+still window; a window with fewer than 100 samples, a pitch standard deviation
+above 4.0°, or a mean wheel speed magnitude above 10 rpm is rejected, leaving
+the last trim in place, and a stick deflection aborts it. Routine refinement
+does not recapture raw pitch: a bounded zero-command hold offset (1.5 s speed
+window, 0.5 rpm deadband, 0.02°/rpm-s gain, at most 0.4°/window, ±3° bound)
+removes residual standstill creep, pauses on commands/captures, and resets when
+`BALANCE` ends or the home trim changes. Once the offset reaches 0.20° and a
+quiet window confirms mean speed inside the deadband, it is folded neutrally
+into the RAM home trim and cleared.
 
 The module's chip frame is a quarter turn away from the chassis frame, so the
 chip reports chassis pitch as Euler roll. The BNO055 also reports Euler roll

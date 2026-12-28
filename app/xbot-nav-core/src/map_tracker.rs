@@ -17,7 +17,7 @@
 use crate::geometry::{Point, Pose};
 use crate::localize::MapLocalizer;
 use crate::occupancy::OccupancyMap;
-use crate::scan_match::{MatchConfig, MatchResult};
+use crate::scan_match::{MatchConfig, MatchError, MatchResult};
 
 /// Scans accumulated before the first map match. Three hits are needed for a
 /// cell to reach the occupied threshold, so a field built from fewer scans is
@@ -77,6 +77,28 @@ pub struct MapTracker {
     localizer_scans: u64,
     matched: u64,
     rejected: u64,
+    last: Option<TrackOutcome>,
+}
+
+/// Diagnostics from the latest [`MapTracker::track`] call.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrackOutcome {
+    /// A scan-to-map match was attempted against mapped walls.
+    pub attempted: bool,
+    /// The attempted match passed every trust gate and moved the pose.
+    pub accepted: bool,
+    /// Matcher residual at the candidate pose, when the matcher returned.
+    pub rms_m: Option<f64>,
+    /// Inlier points at the candidate pose.
+    pub inliers: Option<usize>,
+    /// Finite points handed to the matcher.
+    pub used: Option<usize>,
+    /// Applied correction from the odometry-predicted pose, in metres.
+    pub correction_m: f64,
+    /// Applied heading correction from the odometry prediction, in radians.
+    pub correction_rad: f64,
+    /// Why this call did not use a matched pose; `None` when accepted.
+    pub reason: Option<&'static str>,
 }
 
 impl MapTracker {
@@ -89,6 +111,7 @@ impl MapTracker {
             localizer_scans: 0,
             matched: 0,
             rejected: 0,
+            last: None,
         }
     }
 
@@ -108,6 +131,11 @@ impl MapTracker {
         self.rejected
     }
 
+    /// Diagnostics from the latest call, or `None` before the first scan.
+    pub fn last_outcome(&self) -> Option<TrackOutcome> {
+        self.last
+    }
+
     /// Returns the pose to integrate this revolution at.
     ///
     /// `points` are robot-frame points at the scan stamp and `odom_pose` is
@@ -117,6 +145,16 @@ impl MapTracker {
     pub fn track(&mut self, map: &OccupancyMap, points: &[Point], odom_pose: Pose) -> Pose {
         if !odom_pose.is_finite() {
             self.scans = self.scans.saturating_add(1);
+            self.last = Some(TrackOutcome {
+                attempted: false,
+                accepted: false,
+                rms_m: None,
+                inliers: None,
+                used: None,
+                correction_m: 0.0,
+                correction_rad: 0.0,
+                reason: Some("odometry pose is not finite"),
+            });
             return self.pose;
         }
         let prior = match self.last_odom {
@@ -132,7 +170,21 @@ impl MapTracker {
         };
 
         let mut pose = prior;
-        if self.scans >= WARMUP_SCANS && !points.is_empty() {
+        let mut outcome = TrackOutcome {
+            attempted: false,
+            accepted: false,
+            rms_m: None,
+            inliers: None,
+            used: None,
+            correction_m: 0.0,
+            correction_rad: 0.0,
+            reason: None,
+        };
+        if self.scans < WARMUP_SCANS {
+            outcome.reason = Some("warming up");
+        } else if points.is_empty() {
+            outcome.reason = Some("scan has no finite points");
+        } else {
             let refresh = self.localizer.is_none()
                 || self.scans.saturating_sub(self.localizer_scans) >= REBUILD_SCANS;
             if refresh {
@@ -140,20 +192,43 @@ impl MapTracker {
                 self.localizer_scans = self.scans;
             }
             if let Some(localizer) = self.localizer.as_ref() {
+                outcome.attempted = true;
                 match localizer.localize(points, prior, &MATCH_CONFIG) {
-                    Ok(result) if trusted(&result, &prior) => {
-                        pose = result.pose;
-                        self.matched += 1;
+                    Ok(result) => {
+                        outcome.rms_m = Some(result.rms_m);
+                        outcome.inliers = Some(result.inliers);
+                        outcome.used = Some(result.used);
+                        if let Some(reason) = rejection_reason(&result, &prior) {
+                            outcome.reason = Some(reason);
+                            self.rejected += 1;
+                        } else {
+                            pose = result.pose;
+                            outcome.accepted = true;
+                            outcome.correction_m = pose.distance_to(&prior);
+                            outcome.correction_rad = pose.turn_to(&prior);
+                            self.matched += 1;
+                        }
                     }
-                    Ok(_) | Err(_) => {
+                    Err(error) => {
+                        outcome.reason = Some(match error {
+                            MatchError::Config => "invalid matcher configuration",
+                            MatchError::Prior => "prior pose is not finite",
+                            MatchError::TooFewInliers { .. } => {
+                                "too few usable points near mapped walls"
+                            }
+                            MatchError::Singular => "match normal equations are singular",
+                        });
                         self.rejected += 1;
                     }
                 }
+            } else {
+                outcome.reason = Some("no mapped walls yet");
             }
         }
         self.pose = pose;
         self.last_odom = Some(odom_pose);
         self.scans = self.scans.saturating_add(1);
+        self.last = Some(outcome);
         pose
     }
 }
@@ -164,16 +239,28 @@ impl Default for MapTracker {
     }
 }
 
-fn trusted(result: &MatchResult, prior: &Pose) -> bool {
-    result.converged
-        && result.pose.is_finite()
-        && result.rms_m.is_finite()
-        && result.rms_m <= MAX_RMS_M
-        && result.inliers >= MIN_INLIERS
-        && result.used > 0
-        && (result.inliers as f64) >= result.used as f64 * MIN_INLIER_FRACTION
-        && result.pose.distance_to(prior) <= MAX_CORRECTION_M
-        && result.pose.turn_to(prior).abs() <= MAX_CORRECTION_RAD
+fn rejection_reason(result: &MatchResult, prior: &Pose) -> Option<&'static str> {
+    if !result.converged {
+        Some("match did not converge")
+    } else if !result.pose.is_finite() {
+        Some("match pose is not finite")
+    } else if !result.rms_m.is_finite() {
+        Some("match RMS is not finite")
+    } else if result.rms_m > MAX_RMS_M {
+        Some("match RMS is too high")
+    } else if result.inliers < MIN_INLIERS {
+        Some("too few match inliers")
+    } else if result.used == 0 {
+        Some("no usable scan points")
+    } else if (result.inliers as f64) < result.used as f64 * MIN_INLIER_FRACTION {
+        Some("match inlier fraction is too low")
+    } else if result.pose.distance_to(prior) > MAX_CORRECTION_M {
+        Some("correction exceeds the distance gate")
+    } else if result.pose.turn_to(prior).abs() > MAX_CORRECTION_RAD {
+        Some("correction exceeds the turn gate")
+    } else {
+        None
+    }
 }
 
 #[cfg(test)]
@@ -211,6 +298,10 @@ mod tests {
         seed(&mut tracker, &mut map, &scan);
         assert_eq!(tracker.matched_scans(), 0);
         assert_eq!(tracker.rejected_matches(), 0);
+        let warmup = tracker.last_outcome().expect("warmup outcome");
+        assert!(!warmup.attempted);
+        assert!(!warmup.accepted);
+        assert_eq!(warmup.reason, Some("warming up"));
 
         // The robot is still at the origin but odometry has drifted by almost
         // the full correction gate. The mapped walls must pull it back.
@@ -227,6 +318,15 @@ mod tests {
         );
         assert_eq!(tracker.matched_scans(), 1);
         assert_eq!(tracker.pose(), pose);
+        let accepted = tracker.last_outcome().expect("accepted outcome");
+        assert!(accepted.attempted);
+        assert!(accepted.accepted);
+        assert!(accepted.reason.is_none());
+        assert!(accepted.rms_m.expect("rms") <= MAX_RMS_M);
+        assert!(accepted.inliers.expect("inliers") >= MIN_INLIERS);
+        assert!(accepted.used.expect("used") >= accepted.inliers.expect("inliers"));
+        assert!((accepted.correction_m - drifted.distance_to(&Pose::ZERO)).abs() < 0.03);
+        assert!(accepted.correction_rad.abs() > 0.05);
     }
 
     #[test]
@@ -274,6 +374,15 @@ mod tests {
         assert_eq!(pose, prior);
         assert_eq!(tracker.matched_scans(), 0);
         assert_eq!(tracker.rejected_matches(), 1);
+        let rejected = tracker.last_outcome().expect("rejected outcome");
+        assert!(rejected.attempted);
+        assert!(!rejected.accepted);
+        assert_eq!(
+            rejected.reason,
+            Some("too few usable points near mapped walls")
+        );
+        assert_eq!(rejected.correction_m, 0.0);
+        assert!(rejected.rms_m.is_none());
     }
 
     #[test]
@@ -288,7 +397,26 @@ mod tests {
         let start = tracker.pose();
         let held = tracker.track(&map, &scan, Pose::ZERO);
         assert_eq!(held, start);
+        let empty = tracker.last_outcome().expect("empty map outcome");
+        assert!(!empty.attempted);
+        assert_eq!(empty.reason, Some("no mapped walls yet"));
         let held = tracker.track(&map, &[], Pose::ZERO);
         assert_eq!(held, start);
+        let no_points = tracker.last_outcome().expect("no points outcome");
+        assert!(!no_points.attempted);
+        assert_eq!(no_points.reason, Some("scan has no finite points"));
+        let held = tracker.track(
+            &map,
+            &scan,
+            Pose {
+                x_m: f64::NAN,
+                y_m: 0.0,
+                yaw_rad: 0.0,
+            },
+        );
+        assert_eq!(held, start);
+        let non_finite = tracker.last_outcome().expect("non-finite outcome");
+        assert!(!non_finite.attempted);
+        assert_eq!(non_finite.reason, Some("odometry pose is not finite"));
     }
 }

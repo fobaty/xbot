@@ -61,12 +61,13 @@ rejects the old 31-byte one; `v0.1.8` clears that rejection once frames decode
 again instead of keeping the prompt on screen.
 
 `main` is ahead of that frozen pair. It adds the SWD and mainboard diagnostics in
-the mission service (source `0.1.78`, deployed `0.1.77`, with semi-managed
-degraded web-link control and the forward ToF gate enabled), the forward ToF assist
+the mission service (source and deployed `0.1.79`, with semi-managed degraded
+web-link control and the forward ToF gate enabled), the forward ToF assist
 described in section T, the motion indicator in section L, a bounded I2C access
 in the BNO055 task with boot-time bus recovery and a persistent 22-byte
-calibration profile restored across resets, retrying auto-home with a bounded
-zero-command equilibrium hold (`motion.md` §4.4), the read-only BQ34Z100-G1 pack
+calibration profile restored across resets, quiet-confirmed hold-fold auto-home
+refinement with a bounded zero-command equilibrium hold (`motion.md` §4.4), the
+read-only BQ34Z100-G1 pack
 gauge in section B, the unified mission journal with gauge history, the
 capture-only audio and noise log in [`voice.md`](voice.md), HTTPS with a local
 CA, and the Rust FOC port beside the C tree. None of that is in a frozen release
@@ -492,7 +493,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D15 | Dock detection, contact and shutdown | Planned: lowest validated speed profile, explicit success condition, interaction with docking `SHUTDOWN` recorded in `safety.md`; station hardware still open |
 | D16 | Motor current/temperature telemetry for load protection | Open whether the STM32 reports it; until then use wheel speed, pitch, pack voltage and the BQ34Z100-G1 gauge (gauge remains monitor-only) |
 | D17 | Motion telemetry format | Decide between extending `DETAIL` and a separate frame; record in `protocol.md` before implementation |
-| D18 | Ownership of `HOLD` compensation vs post-ARM auto-home | Partially closed for the current subset: auto-home owns the stored RAM trim and refines it at session start, after commanded motion and when the hold offset reaches 0.10°; the balance task owns the ephemeral zero-command offset, pausing it during command/capture and resetting it on `BALANCE` exit or trim change. Explicit `HOLD`/ramp timing stays open in P2 |
+| D18 | Ownership of `HOLD` compensation vs home trim refinement | Partially closed for the current subset: the balance task owns the ephemeral zero-command offset, pauses it during command/capture, folds a ≥0.20° quiet-confirmed offset neutrally into the stored RAM trim, and resets it on `BALANCE` exit or external trim change; explicit `HOME_CMD` auto capture remains a separate request. Explicit `HOLD`/ramp timing stays open in P2 |
 
 ## Out of scope for now
 

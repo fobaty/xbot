@@ -57,6 +57,10 @@ impl Attitude {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ProjectedScan {
     pub points: Vec<Point>,
+    /// Tilt-derived height above the floor plane for each point, aligned with
+    /// `points`. `None` when tilt compensation was unavailable for that
+    /// return, such as legacy recordings without `mount_z_m`.
+    pub heights_m: Vec<Option<f64>>,
     /// Beams dropped because the tilted scan plane hit the floor.
     pub floor_hits: usize,
 }
@@ -200,6 +204,7 @@ pub fn project_scan_timed(
     let end_pose = pose_at_before(0.0);
     let end_valid = end_pose.is_finite();
     let mut points = Vec::with_capacity(bins);
+    let mut heights_m = Vec::with_capacity(bins);
     let mut floor_hits = 0usize;
     for (index, range_mm) in ranges_mm.iter().enumerate() {
         if *range_mm == 0 {
@@ -223,6 +228,7 @@ pub fn project_scan_timed(
         let range_m = f64::from(*range_mm) / 1000.0;
         let (sensor_sin, sensor_cos) = angle.sin_cos();
         let (mut x_m, mut y_m) = (range_m * sensor_cos, range_m * sensor_sin);
+        let mut height_m = None;
         if tilt_enabled {
             if let Some(attitude) =
                 attitude_at_before(seconds_before).filter(|attitude| attitude.is_finite())
@@ -245,6 +251,7 @@ pub fn project_scan_timed(
                 }
                 x_m = x2;
                 y_m = y1;
+                height_m = Some(z2);
             }
         }
         let mut point = Point::new(x_m, y_m);
@@ -261,8 +268,13 @@ pub fn project_scan_timed(
             }
         }
         points.push(point);
+        heights_m.push(height_m);
     }
-    ProjectedScan { points, floor_hits }
+    ProjectedScan {
+        points,
+        heights_m,
+        floor_hits,
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -340,6 +352,7 @@ fn convert_ranges(
         None => (0.0, 1.0, 0.0, 1.0),
     };
     let mut points = Vec::with_capacity(bins);
+    let mut heights_m = Vec::with_capacity(bins);
     let mut floor_hits = 0usize;
     for (index, range_mm) in ranges_mm.iter().enumerate() {
         if *range_mm == 0 {
@@ -371,11 +384,17 @@ fn convert_ranges(
                 continue;
             }
             points.push(Point::new(x2, y1));
+            heights_m.push(Some(z2));
         } else {
             points.push(Point::new(range_m * angle_cos, range_m * angle_sin));
+            heights_m.push(None);
         }
     }
-    ProjectedScan { points, floor_hits }
+    ProjectedScan {
+        points,
+        heights_m,
+        floor_hits,
+    }
 }
 
 #[cfg(test)]
@@ -508,11 +527,14 @@ mod tests {
         let base = points_from_ranges(&ranges);
         let level = project_scan(&ranges, 0.0, 0.0, 0.0, true, 0.375, Some(Attitude::LEVEL));
         assert_eq!(level.floor_hits, 0);
-        for (a, b) in base.iter().zip(&level.points) {
+        assert_eq!(level.heights_m.len(), level.points.len());
+        for ((a, b), height) in base.iter().zip(&level.points).zip(&level.heights_m) {
             assert!(a.distance_to(*b) < 1e-12);
+            assert_eq!(*height, Some(0.375));
         }
         let missing = project_scan(&ranges, 0.0, 0.0, 0.0, true, 0.375, None);
         assert_eq!(missing.points, base);
+        assert_eq!(missing.heights_m, vec![None; base.len()]);
         let invalid = project_scan(
             &ranges,
             0.0,
@@ -526,6 +548,7 @@ mod tests {
             }),
         );
         assert_eq!(invalid.points, base);
+        assert_eq!(invalid.heights_m, vec![None; base.len()]);
         let no_height = project_scan(
             &ranges,
             0.0,
@@ -539,6 +562,7 @@ mod tests {
             }),
         );
         assert_eq!(no_height.points, base);
+        assert_eq!(no_height.heights_m, vec![None; base.len()]);
     }
 
     #[test]
@@ -568,6 +592,7 @@ mod tests {
         assert!(expected_z > FLOOR_HIT_CLEARANCE_M);
         assert!((rear.x_m - expected_x).abs() < 1e-9);
         assert!(rear.y_m.abs() < 1e-12);
+        assert!(projected.heights_m[0].is_some_and(|z| (z - expected_z).abs() < 1e-9));
     }
 
     #[test]
@@ -592,6 +617,7 @@ mod tests {
         let expected_z = -pitch.sin() + 0.375 * pitch.cos();
         assert!(expected_z > FLOOR_HIT_CLEARANCE_M);
         assert!((point.x_m - expected_x).abs() < 1e-9);
+        assert!(projected.heights_m[0].is_some_and(|z| (z - expected_z).abs() < 1e-9));
     }
 
     #[test]
@@ -616,6 +642,9 @@ mod tests {
         assert_eq!(left_down.floor_hits, 1);
         assert_eq!(left_down.points.len(), 1);
         assert!(left_down.points[0].y_m < 0.0);
+        assert!(left_down.heights_m[0].is_some());
+        let expected_z = 5.0 * roll.sin() + 0.375 * roll.cos();
+        assert!(left_down.heights_m[0].is_some_and(|z| (z - expected_z).abs() < 1e-9));
         // A lean to the right is negative chassis roll: the right beam drops.
         let right_down = project_scan(
             &ranges,
@@ -632,6 +661,8 @@ mod tests {
         assert_eq!(right_down.floor_hits, 1);
         assert_eq!(right_down.points.len(), 1);
         assert!(right_down.points[0].y_m > 0.0);
+        assert!(right_down.heights_m[0].is_some());
+        assert!(right_down.heights_m[0].is_some_and(|z| (z - expected_z).abs() < 1e-9));
     }
 
     #[test]
@@ -767,6 +798,7 @@ mod tests {
         assert_eq!(timed.points.len(), 1);
         assert!((timed.points[0].x_m + 3.0).abs() < 1e-9);
         assert!(timed.points[0].y_m.abs() < 1e-9);
+        assert_eq!(timed.heights_m, vec![Some(0.375)]);
     }
 
     #[test]

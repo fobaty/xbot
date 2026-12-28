@@ -6,8 +6,8 @@
 
 use embassy_time::{Duration, Ticker};
 use xbot_core::calibration::{
-    AutoHomeGate, EquilibriumHold, HomeMode, HomePhase, HomeReject, HOME_AUTO_ZERO_COMMAND,
-    HOLD_TRIM_LIMIT_DEG,
+    EquilibriumHold, HomeMode, HomeReject, HOLD_TRIM_LIMIT_DEG, HOME_AUTO_FOLD_MIN_DEG,
+    HOME_AUTO_ZERO_COMMAND,
 };
 use xbot_core::config::RobotConfig;
 use xbot_core::control::{
@@ -19,7 +19,7 @@ use xbot_core::units::{degrees_to_radians, radians_to_degrees};
 use xbot_fw_codec::mainboard::{command_from_wheels, Command};
 
 use crate::config::BALANCE_CONFIG;
-use crate::shared::{now_ms, HomeRequest, RuntimeState, COMMANDS, RUNTIME};
+use crate::shared::{now_ms, RuntimeState, COMMANDS, RUNTIME};
 use crate::xwarn;
 
 #[embassy_executor::task]
@@ -29,13 +29,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
     let mut controller = BALANCE_CONFIG.and_then(|gains| SpeedBalanceController::new(gains).ok());
     // Set on entry to BALANCE, cleared on exit; drives the zero-command settle.
     let mut session_started_ms: Option<u32> = None;
-    // Auto-home state for this armed session: bounded attempts per centred
-    // hold, started after the sticks stay centred long enough. The gate marks
-    // the baseline stale at session entry, after commanded motion, and when
-    // the hold offset has moved far enough to fold into the session trim.
-    let mut auto_home = AutoHomeGate::new();
-    // Ephemeral zero-command equilibrium trim offset, kept separate from the
-    // home calibration and reset when the balance session ends.
+    // Ephemeral zero-command equilibrium trim offset. Once it grows enough to
+    // be worth keeping, a quiet hold window folds it into the RAM home trim so
+    // the effective trim is unchanged; it is reset when the session ends.
     let mut hold = EquilibriumHold::new();
     let mut hold_logged_deg: f32 = 0.0;
     let mut hold_bound_warned = false;
@@ -89,7 +85,6 @@ pub async fn balance_task(config: RobotConfig) -> ! {
             if runtime.state == State::Balance {
                 if session_started_ms.is_none() {
                     session_started_ms = Some(now_ms());
-                    auto_home.reset_session();
                     hold.reset();
                     hold_logged_deg = 0.0;
                     hold_bound_warned = false;
@@ -206,7 +201,6 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 // The gate is only meaningful while a setpoint can reach the
                 // controller; a disarmed robot must not show a stale block.
                 runtime.tof_blocked = false;
-                auto_home.reset_session();
                 hold.reset();
                 hold_logged_deg = 0.0;
                 hold_bound_warned = false;
@@ -221,11 +215,8 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 command = Command::disabled();
             }
 
-            // Auto-home averages a still stand, so it must not begin while the
-            // operator is commanding motion or during the arm settle. A stick
-            // deflection during a running capture aborts it, marks the home
-            // stale for the next standstill and restarts the per-hold attempt
-            // budget, so a later centred hold can calibrate home again.
+            // A stick deflection during an explicitly requested auto capture
+            // aborts it, so motion is never averaged into the stored trim.
             let now = now_ms();
             let settling_now = session_started_ms
                 .is_some_and(|started| now.wrapping_sub(started) < config.control.arm_settle_ms);
@@ -233,37 +224,10 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
             let zero_command = command_throttle.abs() <= HOME_AUTO_ZERO_COMMAND
                 && command_steer.abs() <= HOME_AUTO_ZERO_COMMAND;
-            if runtime.home.is_capturing()
-                && runtime.home.mode() == HomeMode::Auto
-                && !zero_command
+            if runtime.home.is_capturing() && runtime.home.mode() == HomeMode::Auto && !zero_command
             {
                 runtime.home.abort(HomeReject::Unstable);
-                auto_home.capture_aborted();
                 crate::xwarn!("home capture rejected: {}", HomeReject::Unstable.label());
-            }
-            let in_balance = runtime.state == State::Balance && session_started_ms.is_some();
-            if in_balance {
-                auto_home.note_command(!zero_command);
-            }
-            // The 40 % standstill speed loop turns a residual trim error into a
-            // large creep, so capturing while it is still active rejects the
-            // window and starves the hold that would remove it. The gate waits
-            // for a quiet hold window before capturing; auto-home then records
-            // a quiet stand and converts the ephemeral hold offset into the
-            // session home trim.
-            if let Some(attempt) = auto_home.poll(
-                now,
-                in_balance,
-                settling_now,
-                zero_command,
-                runtime.home.is_capturing(),
-                hold.is_quiet(),
-            ) {
-                runtime.request_home(HomeRequest::Capture(HomeMode::Auto));
-                crate::xinfo!(
-                    "home trim auto-capture requested after centred hold (attempt {})",
-                    attempt
-                );
             }
             let trim_before_poll = runtime.home_trim_deg;
             runtime.poll_home(now, imu.is_some(), &config);
@@ -271,17 +235,6 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 hold.reset();
                 hold_logged_deg = 0.0;
                 hold_bound_warned = false;
-            }
-            if auto_home.is_pending() && !runtime.home.is_capturing() {
-                match runtime.home.phase() {
-                    HomePhase::Applied if runtime.home.mode() == HomeMode::Auto => {
-                        auto_home.capture_finished(true, now);
-                    }
-                    HomePhase::Rejected => {
-                        auto_home.capture_finished(false, now);
-                    }
-                    _ => {}
-                }
             }
             // Zero-command equilibrium hold: average wheel speed over a still
             // window and nudge an ephemeral trim offset until the P-only speed
@@ -298,7 +251,6 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 hold.pause();
             } else if let Some(frame) = runtime.last_feedback {
                 if let Some(offset) = hold.update(now, frame.forward_speed_rpm()) {
-                    auto_home.note_hold_offset(offset);
                     if offset.abs() < HOLD_TRIM_LIMIT_DEG - 0.1 {
                         hold_bound_warned = false;
                     }
@@ -308,6 +260,24 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                     } else if (offset - hold_logged_deg).abs() >= 0.1 {
                         hold_logged_deg = offset;
                         crate::xinfo!("equilibrium hold trim: {} deg", offset);
+                    }
+                }
+                // Only fold a meaningful drift that a full quiet window has
+                // confirmed. Moving the offset into trim keeps the effective
+                // trim and controller target unchanged while making the learned
+                // correction persistent for the rest of the armed session.
+                if let Some(offset) = hold.fold_ready(HOME_AUTO_FOLD_MIN_DEG) {
+                    if runtime
+                        .fold_home_trim(offset, config.limits.tilt_limit_deg)
+                        .is_some()
+                    {
+                        hold.reset();
+                        hold_logged_deg = 0.0;
+                        hold_bound_warned = false;
+                    } else {
+                        // Retry only after another complete window instead of
+                        // re-attempting on every balance tick.
+                        hold.pause();
                     }
                 }
             }

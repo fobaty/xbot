@@ -18,6 +18,7 @@ use xbot_core::state::State;
 use xbot_lidar::{ParserStats, Scan, ScanStats};
 use xbot_nav_core::{
     attitude_at_before, project_scan_timed, scan_period_s, Attitude, AttitudePoint, Point, Pose,
+    ProjectedScan,
 };
 use xbot_record::{Record, ScanAttitude, ScanAttitudeSample};
 
@@ -352,6 +353,35 @@ pub struct MappingReport {
     pub revision: u64,
     /// Revision covered by the published map view.
     pub view_revision: u64,
+    /// Cells with tilt-derived height evidence and the number of height bands
+    /// they cover.
+    pub height_cells: usize,
+    pub height_layers: usize,
+    pub height_min_m: Option<f64>,
+    pub height_max_m: Option<f64>,
+    /// Wheel-mode scan-to-map tracker diagnostics; `None` in bench modes.
+    pub tracking: Option<MappingTrackingReport>,
+}
+
+/// Scan-to-map tracking diagnostics for wheel-mode mapping.
+#[derive(Clone, Debug, Default)]
+pub struct MappingTrackingReport {
+    pub matched: u64,
+    pub rejected: u64,
+    pub consecutive_rejected: u32,
+    /// True after enough consecutive rejected matches to warn the operator.
+    pub degraded: bool,
+    pub last_attempted: bool,
+    pub last_accepted: bool,
+    pub last_rms_m: Option<f64>,
+    pub last_inliers: Option<usize>,
+    pub last_used: Option<usize>,
+    pub last_correction_m: Option<f64>,
+    pub last_correction_deg: Option<f64>,
+    pub last_reason: Option<String>,
+    /// Distance and heading between the corrected pose and raw odometry.
+    pub odom_offset_m: f64,
+    pub odom_offset_deg: f64,
 }
 
 /// Lifecycle of a runtime mapping session, separate from the live preview.
@@ -366,6 +396,12 @@ pub struct MappingSessionStatus {
     pub saved_occupied_cells: usize,
     pub saved_free_cells: usize,
     pub saved_outside: u64,
+    pub saved_matched_scans: u64,
+    pub saved_rejected_matches: u64,
+    pub saved_height_cells: usize,
+    pub saved_height_layers: usize,
+    pub saved_height_min_m: Option<f64>,
+    pub saved_height_max_m: Option<f64>,
     pub error: Option<String>,
 }
 
@@ -2638,6 +2674,12 @@ impl Inner {
                 saved_occupied_cells: self.mapping_session.saved_occupied_cells,
                 saved_free_cells: self.mapping_session.saved_free_cells,
                 saved_outside: self.mapping_session.saved_outside,
+                saved_matched_scans: self.mapping_session.saved_matched_scans,
+                saved_rejected_matches: self.mapping_session.saved_rejected_matches,
+                saved_height_cells: self.mapping_session.saved_height_cells,
+                saved_height_layers: self.mapping_session.saved_height_layers,
+                saved_height_min_m: self.mapping_session.saved_height_min_m,
+                saved_height_max_m: self.mapping_session.saved_height_max_m,
                 error: self.mapping_session.error.clone(),
                 x_m: self.mapping.pose.map(|pose| pose.x_m),
                 y_m: self.mapping.pose.map(|pose| pose.y_m),
@@ -2654,6 +2696,30 @@ impl Inner {
                 moving_tracks: self.mapping.moving_tracks,
                 revision: self.mapping.revision,
                 view_revision: self.mapping.view_revision,
+                height_cells: self.mapping.height_cells,
+                height_layers: self.mapping.height_layers,
+                height_min_m: self.mapping.height_min_m,
+                height_max_m: self.mapping.height_max_m,
+                tracking: self
+                    .mapping
+                    .tracking
+                    .as_ref()
+                    .map(|tracking| MappingTrackingInfo {
+                        matched: tracking.matched,
+                        rejected: tracking.rejected,
+                        consecutive_rejected: tracking.consecutive_rejected,
+                        degraded: tracking.degraded,
+                        last_attempted: tracking.last_attempted,
+                        last_accepted: tracking.last_accepted,
+                        last_rms_m: tracking.last_rms_m,
+                        last_inliers: tracking.last_inliers,
+                        last_used: tracking.last_used,
+                        last_correction_m: tracking.last_correction_m,
+                        last_correction_deg: tracking.last_correction_deg,
+                        last_reason: tracking.last_reason.clone(),
+                        odom_offset_m: tracking.odom_offset_m,
+                        odom_offset_deg: tracking.odom_offset_deg,
+                    }),
             },
             recording: self.runs.info(),
             motion_recording: self.motion_log.info(),
@@ -3248,6 +3314,14 @@ impl MissionState {
         self.inner.write().await.mapping = report;
     }
 
+    /// Records one service event from a background task such as live mapping.
+    pub async fn record_event(&self, level: &'static str, text: impl Into<String>) {
+        self.inner
+            .write()
+            .await
+            .record_event(Instant::now(), level, text);
+    }
+
     /// Serialises start/stop against the mapper task.
     pub async fn start_mapping(&self) -> Result<(), MappingStartError> {
         self.mapping_control.start().await
@@ -3311,6 +3385,12 @@ impl MissionState {
                 session.saved_occupied_cells = saved.occupied_cells;
                 session.saved_free_cells = saved.free_cells;
                 session.saved_outside = saved.outside;
+                session.saved_matched_scans = saved.matched_scans;
+                session.saved_rejected_matches = saved.rejected_matches;
+                session.saved_height_cells = saved.height_cells;
+                session.saved_height_layers = saved.height_layers;
+                session.saved_height_min_m = saved.height_min_m;
+                session.saved_height_max_m = saved.height_max_m;
                 session.error = None;
             }
             Err(message) => {
@@ -3320,6 +3400,12 @@ impl MissionState {
                 session.saved_occupied_cells = 0;
                 session.saved_free_cells = 0;
                 session.saved_outside = 0;
+                session.saved_matched_scans = 0;
+                session.saved_rejected_matches = 0;
+                session.saved_height_cells = 0;
+                session.saved_height_layers = 0;
+                session.saved_height_min_m = None;
+                session.saved_height_max_m = None;
                 session.error = Some(message);
             }
         }
@@ -3432,6 +3518,26 @@ impl MissionState {
         attitude_timeline: &[AttitudePoint],
         previous_stamp_ms: Option<u64>,
     ) -> (Vec<Point>, Option<Pose>) {
+        let (projected, prior) = self
+            .project_wheel_scan_timed_projected(
+                scan,
+                attitude,
+                attitude_timeline,
+                previous_stamp_ms,
+            )
+            .await;
+        (projected.points, prior)
+    }
+
+    /// Same as [`Self::project_wheel_scan_timed`] but keeps per-return
+    /// tilt-derived heights for height-aware mapping.
+    pub async fn project_wheel_scan_timed_projected(
+        &self,
+        scan: &Scan,
+        attitude: Option<Attitude>,
+        attitude_timeline: &[AttitudePoint],
+        previous_stamp_ms: Option<u64>,
+    ) -> (ProjectedScan, Option<Pose>) {
         let period_s = scan_period_s(previous_stamp_ms, scan.stamp_ms);
         let inner = self.inner.read().await;
         let prior = inner
@@ -3489,7 +3595,7 @@ impl MissionState {
         let attitude_at = |seconds_before: f64| {
             attitude_at_before(attitude_timeline, seconds_before).or(attitude)
         };
-        let points = project_scan_timed(
+        let projected = project_scan_timed(
             &scan.ranges_mm,
             period_s,
             LIDAR_MOUNT_YAW_DEG,
@@ -3497,9 +3603,8 @@ impl MissionState {
             LIDAR_MOUNT_Z_M,
             &pose_at,
             &attitude_at,
-        )
-        .points;
-        (points, prior)
+        );
+        (projected, prior)
     }
 
     /// Calibrated odometry pose placed at a scan timestamp. A scan that
@@ -4291,6 +4396,12 @@ pub struct MappingInfo {
     pub saved_occupied_cells: usize,
     pub saved_free_cells: usize,
     pub saved_outside: u64,
+    pub saved_matched_scans: u64,
+    pub saved_rejected_matches: u64,
+    pub saved_height_cells: usize,
+    pub saved_height_layers: usize,
+    pub saved_height_min_m: Option<f64>,
+    pub saved_height_max_m: Option<f64>,
     pub error: Option<String>,
     pub x_m: Option<f64>,
     pub y_m: Option<f64>,
@@ -4307,6 +4418,32 @@ pub struct MappingInfo {
     pub moving_tracks: usize,
     pub revision: u64,
     pub view_revision: u64,
+    pub height_cells: usize,
+    pub height_layers: usize,
+    pub height_min_m: Option<f64>,
+    pub height_max_m: Option<f64>,
+    /// Wheel-mode scan-to-map tracker diagnostics; `None` in bench modes.
+    pub tracking: Option<MappingTrackingInfo>,
+}
+
+/// JSON shape of [`MappingTrackingReport`] for the live map card.
+#[derive(Clone, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MappingTrackingInfo {
+    pub matched: u64,
+    pub rejected: u64,
+    pub consecutive_rejected: u32,
+    pub degraded: bool,
+    pub last_attempted: bool,
+    pub last_accepted: bool,
+    pub last_rms_m: Option<f64>,
+    pub last_inliers: Option<usize>,
+    pub last_used: Option<usize>,
+    pub last_correction_m: Option<f64>,
+    pub last_correction_deg: Option<f64>,
+    pub last_reason: Option<String>,
+    pub odom_offset_m: f64,
+    pub odom_offset_deg: f64,
 }
 
 /// Bench motor and tune status shown by the settings card. The demand is

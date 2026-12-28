@@ -22,12 +22,25 @@ const MAGIC: [u8; 8] = *b"XBOTMAP\0";
 /// odometry anchor: the service odometry pose that was the map origin when the
 /// map was recorded. Version 3 adds the service session that produced the
 /// anchor, so a restarted service can tell a live anchor from a stale one.
-/// Legacy v1 and v2 files still decode.
-const FORMAT_VERSION: u16 = 3;
+/// Version 4 appends coarse per-cell height evidence derived from tilted
+/// returns: a layer bitmask plus the observed minimum and maximum in
+/// millimetres. Legacy v1-v3 files still decode with empty height evidence.
+const FORMAT_VERSION: u16 = 4;
 const LEGACY_VERSION: u16 = 1;
 const LEGACY_V2_VERSION: u16 = 2;
+const LEGACY_V3_VERSION: u16 = 3;
 const CONFIG_FIELDS: usize = 6;
 const TRAILER_LEN: usize = 8;
+
+/// Vertical resolution of the diagnostic height layers, in metres. The LiDAR
+/// mount is at 0.375 m and chassis tilt moves a return by a metre or less on a
+/// room wall, so 0.25 m bands keep the map compact while showing which heights
+/// each cell was observed at.
+pub const HEIGHT_LAYER_METERS: f64 = 0.25;
+/// Number of height bands in a `u16` bitmask. Heights at or above 4 m clamp
+/// into the top band; the exact minimum and maximum remain in millimetres.
+pub const HEIGHT_LAYER_COUNT: usize = 16;
+const HEIGHT_FIELDS_LEN: usize = 6;
 
 const CONFIG_AT: usize = 10;
 const RESOLUTION_AT: usize = CONFIG_AT + 4 * CONFIG_FIELDS;
@@ -126,6 +139,8 @@ pub enum MapError {
     Length,
     /// The stored odometry anchor flag or pose is unusable.
     Anchor,
+    /// The per-return height slice does not match the point slice.
+    Heights,
     /// The bytes were altered after they were written.
     Checksum,
 }
@@ -141,6 +156,7 @@ impl core::fmt::Display for MapError {
             MapError::Version(version) => write!(formatter, "unsupported map version {version}"),
             MapError::Length => formatter.write_str("map length does not match its header"),
             MapError::Anchor => formatter.write_str("map odometry anchor is not usable"),
+            MapError::Heights => formatter.write_str("height count does not match point count"),
             MapError::Checksum => formatter.write_str("map checksum does not match"),
         }
     }
@@ -199,6 +215,53 @@ pub struct MapCounts {
     pub occupied: usize,
 }
 
+/// Coarse height evidence for one cell. `layers` is a bitmask of
+/// [`HEIGHT_LAYER_COUNT`] bands, bit `i` covering
+/// `[i * HEIGHT_LAYER_METERS, (i + 1) * HEIGHT_LAYER_METERS)`. `min_mm` and
+/// `max_mm` record the observed range in millimetres; both are zero when
+/// `layers` is zero.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CellHeight {
+    pub layers: u16,
+    pub min_mm: u16,
+    pub max_mm: u16,
+}
+
+impl CellHeight {
+    pub fn has_evidence(&self) -> bool {
+        self.layers != 0
+    }
+
+    pub fn min_m(&self) -> Option<f64> {
+        self.has_evidence().then(|| f64::from(self.min_mm) / 1000.0)
+    }
+
+    pub fn max_m(&self) -> Option<f64> {
+        self.has_evidence().then(|| f64::from(self.max_mm) / 1000.0)
+    }
+
+    pub fn layer_count(&self) -> u32 {
+        self.layers.count_ones()
+    }
+}
+
+/// Summary of the map's height evidence for reports and replay checks.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct HeightStats {
+    /// Cells with at least one tilted endpoint observation.
+    pub cells: usize,
+    /// Cells observing each height layer.
+    pub layers: [usize; HEIGHT_LAYER_COUNT],
+    pub min_m: Option<f64>,
+    pub max_m: Option<f64>,
+}
+
+impl HeightStats {
+    pub fn used_layers(&self) -> usize {
+        self.layers.iter().filter(|&&count| count > 0).count()
+    }
+}
+
 /// A fixed-size occupancy grid over the floor frame.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OccupancyMap {
@@ -208,6 +271,8 @@ pub struct OccupancyMap {
     cells: Vec<i16>,
     min_scaled: i32,
     max_scaled: i32,
+    /// Row-major coarse height evidence, aligned with `cells`.
+    heights: Vec<CellHeight>,
     /// Service odometry pose at map origin, when the map was recorded from
     /// wheel odometry. `None` means the map frame has no stored odometry link
     /// (legacy v1 files and bench modes).
@@ -224,6 +289,7 @@ impl OccupancyMap {
             spec,
             config,
             cells: vec![0; spec.width() * spec.height()],
+            heights: vec![CellHeight::default(); spec.width() * spec.height()],
             min_scaled: (config.min_log_odds * LOG_ODDS_SCALE).round() as i32,
             max_scaled: (config.max_log_odds * LOG_ODDS_SCALE).round() as i32,
             anchor: None,
@@ -294,6 +360,38 @@ impl OccupancyMap {
         Some(self.classify(odds))
     }
 
+    /// Coarse height evidence for the cell containing `point`, or `None`
+    /// outside the grid. A cell with `layers == 0` has no tilted evidence.
+    pub fn height_at(&self, point: Point) -> Option<CellHeight> {
+        let index = self.spec.index(point)?;
+        Some(self.heights[index])
+    }
+
+    /// Summary of all cells with height evidence.
+    pub fn height_stats(&self) -> HeightStats {
+        let mut stats = HeightStats::default();
+        let mut min_mm = u16::MAX;
+        let mut max_mm = 0u16;
+        for cell in &self.heights {
+            if !cell.has_evidence() {
+                continue;
+            }
+            stats.cells += 1;
+            for (layer, count) in stats.layers.iter_mut().enumerate() {
+                if cell.layers & (1u16 << layer) != 0 {
+                    *count += 1;
+                }
+            }
+            min_mm = min_mm.min(cell.min_mm);
+            max_mm = max_mm.max(cell.max_mm);
+        }
+        if stats.cells > 0 {
+            stats.min_m = Some(f64::from(min_mm) / 1000.0);
+            stats.max_m = Some(f64::from(max_mm) / 1000.0);
+        }
+        stats
+    }
+
     /// Centres of the cells classified occupied, for building a map distance
     /// field. A map knows the cell, not where inside it the wall was, so the
     /// point is up to half a cell from the surface that produced it.
@@ -334,6 +432,32 @@ impl OccupancyMap {
     /// A non-finite pose is an error; a non-finite point is counted and
     /// dropped, because one broken beam must not lose a whole revolution.
     pub fn integrate(&mut self, pose: Pose, points: &[Point]) -> Result<IntegrateReport, MapError> {
+        self.integrate_internal(pose, points, None)
+    }
+
+    /// Folds one robot-frame scan with optional per-return heights above the
+    /// floor plane. `heights_m[i]` is aligned with `points[i]`; `None` leaves
+    /// that return's 2D evidence unchanged and records no height. Endpoint
+    /// heights mark the cell's height layer bitmask and observed range; height
+    /// evidence is cleared when a cell stops classifying as occupied.
+    pub fn integrate_with_heights(
+        &mut self,
+        pose: Pose,
+        points: &[Point],
+        heights_m: &[Option<f64>],
+    ) -> Result<IntegrateReport, MapError> {
+        if heights_m.len() != points.len() {
+            return Err(MapError::Heights);
+        }
+        self.integrate_internal(pose, points, Some(heights_m))
+    }
+
+    fn integrate_internal(
+        &mut self,
+        pose: Pose,
+        points: &[Point],
+        heights_m: Option<&[Option<f64>]>,
+    ) -> Result<IntegrateReport, MapError> {
         if !pose.is_finite() {
             return Err(MapError::Pose);
         }
@@ -343,7 +467,7 @@ impl OccupancyMap {
         }
 
         let mut report = IntegrateReport::default();
-        for point in points {
+        for (index, point) in points.iter().enumerate() {
             if !point.is_finite() {
                 report.skipped += 1;
                 continue;
@@ -353,14 +477,20 @@ impl OccupancyMap {
                 report.skipped += 1;
                 continue;
             }
-            report.merge(self.integrate_ray(origin, endpoint));
+            let height_m = heights_m.and_then(|values| values[index]);
+            report.merge(self.integrate_ray(origin, endpoint, height_m));
         }
         Ok(report)
     }
 
     /// Marks the endpoint cell occupied and the cells strictly between the
     /// sensor and the endpoint free, stopping when the ray leaves the grid.
-    fn integrate_ray(&mut self, origin: Point, endpoint: Point) -> IntegrateReport {
+    fn integrate_ray(
+        &mut self,
+        origin: Point,
+        endpoint: Point,
+        height_m: Option<f64>,
+    ) -> IntegrateReport {
         let spec = self.spec;
         let mut report = IntegrateReport {
             rays: 1,
@@ -376,6 +506,7 @@ impl OccupancyMap {
         let start_cell = walk.next().expect("the walk yields its start cell");
         if start_cell == end {
             self.bump(end, self.config.occupied_log_odds);
+            self.record_height(end, height_m);
             report.occupied_updates = 1;
             return report;
         }
@@ -387,10 +518,12 @@ impl OccupancyMap {
             }
             if cell == end {
                 self.bump(cell, self.config.occupied_log_odds);
+                self.record_height(cell, height_m);
                 report.occupied_updates = 1;
                 return report;
             }
             self.bump(cell, self.config.free_log_odds);
+            self.clear_height_if_not_occupied(cell);
             report.free_updates += 1;
         }
 
@@ -400,8 +533,39 @@ impl OccupancyMap {
         report
     }
 
+    fn cell_index(&self, cell: (isize, isize)) -> usize {
+        cell.1 as usize * self.spec.width() + cell.0 as usize
+    }
+
+    fn record_height(&mut self, cell: (isize, isize), height_m: Option<f64>) {
+        let Some(height_m) = height_m.filter(|height| height.is_finite() && *height >= 0.0) else {
+            return;
+        };
+        let index = self.cell_index(cell);
+        let layer = ((height_m / HEIGHT_LAYER_METERS).floor() as isize)
+            .clamp(0, HEIGHT_LAYER_COUNT as isize - 1) as usize;
+        let mm = (height_m * 1000.0).round().clamp(0.0, f64::from(u16::MAX)) as u16;
+        let cell_height = &mut self.heights[index];
+        if !cell_height.has_evidence() {
+            cell_height.min_mm = mm;
+            cell_height.max_mm = mm;
+        } else {
+            cell_height.min_mm = cell_height.min_mm.min(mm);
+            cell_height.max_mm = cell_height.max_mm.max(mm);
+        }
+        cell_height.layers |= 1u16 << layer;
+    }
+
+    fn clear_height_if_not_occupied(&mut self, cell: (isize, isize)) {
+        let index = self.cell_index(cell);
+        let odds = f32::from(self.cells[index]) / LOG_ODDS_SCALE;
+        if self.classify(odds) != CellState::Occupied {
+            self.heights[index] = CellHeight::default();
+        }
+    }
+
     fn bump(&mut self, cell: (isize, isize), delta: f32) {
-        let index = cell.1 as usize * self.spec.width() + cell.0 as usize;
+        let index = self.cell_index(cell);
         let current = i32::from(self.cells[index]);
         let effective = if delta < 0.0
             && f32::from(self.cells[index]) / LOG_ODDS_SCALE >= self.config.occupied_threshold
@@ -431,10 +595,18 @@ impl OccupancyMap {
     /// values, `f64` resolution, two `f64` origin coordinates, `u32` width,
     /// `u32` height, then for version 2 an odometry anchor flag byte and three
     /// `f64` pose values, then for version 3 the `u64` session tag, then
-    /// `width * height` `i16` cells, then an FNV-1a `u64` checksum of
-    /// everything before it. Version 1 stops after height.
+    /// `width * height` `i16` cells, then for version 4 `width * height`
+    /// height entries of `u16` layer mask, `u16` minimum millimetres and
+    /// `u16` maximum millimetres, then an FNV-1a `u64` checksum of everything
+    /// before it. Version 1 stops after height; versions 2 and 3 stop after
+    /// cells.
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(HEADER_V3_LEN + self.cells.len() * 2 + TRAILER_LEN);
+        let mut bytes = Vec::with_capacity(
+            HEADER_V3_LEN
+                + self.cells.len() * 2
+                + self.heights.len() * HEIGHT_FIELDS_LEN
+                + TRAILER_LEN,
+        );
         bytes.extend_from_slice(&MAGIC);
         bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         for value in [
@@ -469,13 +641,20 @@ impl OccupancyMap {
         for cell in &self.cells {
             bytes.extend_from_slice(&cell.to_le_bytes());
         }
+        for cell_height in &self.heights {
+            bytes.extend_from_slice(&cell_height.layers.to_le_bytes());
+            bytes.extend_from_slice(&cell_height.min_mm.to_le_bytes());
+            bytes.extend_from_slice(&cell_height.max_mm.to_le_bytes());
+        }
         let sum = checksum(&bytes);
         bytes.extend_from_slice(&sum.to_le_bytes());
         bytes
     }
 
     /// Parses bytes written by [`OccupancyMap::encode`]. Version 1 files decode
-    /// with no anchor; a version 2 or 3 anchor must carry a finite pose.
+    /// with no anchor; a version 2, 3 or 4 anchor must carry a finite pose.
+    /// Legacy files without height evidence decode with every cell height
+    /// empty.
     ///
     /// Truncation, a foreign file, an unknown version, a length that disagrees
     /// with the header and a checksum mismatch are all errors: a damaged map
@@ -488,7 +667,11 @@ impl OccupancyMap {
             return Err(MapError::Magic);
         }
         let version = u16::from_le_bytes(bytes[8..10].try_into().expect("two bytes"));
-        if version != FORMAT_VERSION && version != LEGACY_V2_VERSION && version != LEGACY_VERSION {
+        if version != FORMAT_VERSION
+            && version != LEGACY_V3_VERSION
+            && version != LEGACY_V2_VERSION
+            && version != LEGACY_VERSION
+        {
             return Err(MapError::Version(version));
         }
         let header_len = match version {
@@ -545,7 +728,12 @@ impl OccupancyMap {
 
         let spec = GridSpec::new(Point::new(origin_x, origin_y), resolution, width, height)?;
         let cells = spec.width() * spec.height();
-        let expected = header_len + cells * 2 + TRAILER_LEN;
+        let height_bytes = if version == FORMAT_VERSION {
+            cells * HEIGHT_FIELDS_LEN
+        } else {
+            0
+        };
+        let expected = header_len + cells * 2 + height_bytes + TRAILER_LEN;
         if bytes.len() != expected {
             return Err(MapError::Length);
         }
@@ -573,7 +761,7 @@ impl OccupancyMap {
                     if !pose.is_finite() {
                         return Err(MapError::Anchor);
                     }
-                    if version == FORMAT_VERSION {
+                    if version >= LEGACY_V3_VERSION {
                         let session = u64::from_le_bytes(
                             body[ANCHOR_SESSION_AT..ANCHOR_SESSION_AT + 8]
                                 .try_into()
@@ -587,14 +775,31 @@ impl OccupancyMap {
             }
         };
 
-        let stored: Vec<i16> = body[header_len..]
+        let cells_end = header_len + cells * 2;
+        let stored: Vec<i16> = body[header_len..cells_end]
             .as_chunks::<2>()
             .0
             .iter()
             .map(|chunk| i16::from_le_bytes(*chunk))
             .collect();
+        let heights = if version == FORMAT_VERSION {
+            let height_end = cells_end + height_bytes;
+            body[cells_end..height_end]
+                .as_chunks::<HEIGHT_FIELDS_LEN>()
+                .0
+                .iter()
+                .map(|chunk| CellHeight {
+                    layers: u16::from_le_bytes(chunk[0..2].try_into().expect("two bytes")),
+                    min_mm: u16::from_le_bytes(chunk[2..4].try_into().expect("two bytes")),
+                    max_mm: u16::from_le_bytes(chunk[4..6].try_into().expect("two bytes")),
+                })
+                .collect()
+        } else {
+            vec![CellHeight::default(); cells]
+        };
         let mut map = Self::new(spec, config)?;
         map.cells = stored;
+        map.heights = heights;
         map.anchor = anchor;
         map.anchor_session = anchor_session;
         Ok(map)
@@ -631,6 +836,9 @@ impl OccupancyMap {
         };
         let index = y * self.spec.width() + x;
         self.cells[index] = (odds * LOG_ODDS_SCALE).round() as i16;
+        if !matches!(state, CellState::Occupied) {
+            self.heights[index] = CellHeight::default();
+        }
     }
 }
 
@@ -692,6 +900,73 @@ mod tests {
         assert_eq!(map.state(Point::new(1.02, 0.02)), Some(CellState::Occupied));
         // Three metres out is behind the return and stays unobserved.
         assert_eq!(map.state(Point::new(3.0, 0.02)), Some(CellState::Unknown));
+    }
+
+    #[test]
+    fn tilted_heights_accumulate_per_cell_and_clear_with_free_space() {
+        let config = MapConfig {
+            free_log_odds: -1.0,
+            ..test_config()
+        };
+        let mut map = OccupancyMap::new(spec(), config).expect("map");
+        let points = [Point::new(1.0, 0.0)];
+        let cell = Point::new(1.02, 0.02);
+
+        map.integrate_with_heights(Pose::ZERO, &points, &[Some(0.30)])
+            .expect("first height");
+        let first = map.height_at(cell).expect("inside grid");
+        assert_eq!(first.layers, 1 << 1);
+        assert_eq!(first.min_mm, 300);
+        assert_eq!(first.max_mm, 300);
+
+        map.integrate_with_heights(Pose::ZERO, &points, &[Some(0.80)])
+            .expect("second height");
+        let second = map.height_at(cell).expect("inside grid");
+        assert_eq!(second.layers, (1 << 1) | (1 << 3));
+        assert_eq!(second.min_mm, 300);
+        assert_eq!(second.max_mm, 800);
+        assert_eq!(second.layer_count(), 2);
+        assert_eq!(second.min_m(), Some(0.30));
+        assert_eq!(second.max_m(), Some(0.80));
+
+        let stats = map.height_stats();
+        assert_eq!(stats.cells, 1);
+        assert_eq!(stats.used_layers(), 2);
+        assert_eq!(stats.min_m, Some(0.30));
+        assert_eq!(stats.max_m, Some(0.80));
+
+        let decoded = OccupancyMap::decode(&map.encode()).expect("decode heights");
+        assert_eq!(decoded, map);
+        assert_eq!(decoded.height_at(cell), Some(second));
+
+        // Missing heights keep the 2D evidence but never invent a layer.
+        map.integrate_with_heights(Pose::ZERO, &[Point::new(2.0, 0.0)], &[None])
+            .expect("unknown height");
+        let unknown = map.height_at(Point::new(2.02, 0.02)).expect("inside grid");
+        assert!(!unknown.has_evidence());
+
+        // Free passes eventually clear the cell, and its stale height range
+        // must not outlive it.
+        for _ in 0..4 {
+            map.integrate(Pose::ZERO, &[Point::new(1.5, 0.0)])
+                .expect("free pass");
+        }
+        assert_eq!(map.state(cell), Some(CellState::Free));
+        assert!(!map.height_at(cell).expect("inside grid").has_evidence());
+        assert_eq!(map.height_stats().cells, 0);
+    }
+
+    #[test]
+    fn height_slice_length_must_match_points() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        assert_eq!(
+            map.integrate_with_heights(
+                Pose::ZERO,
+                &[Point::new(1.0, 0.0)],
+                &[Some(0.3), Some(0.4)],
+            ),
+            Err(MapError::Heights)
+        );
     }
 
     #[test]
@@ -962,6 +1237,58 @@ mod tests {
     }
 
     #[test]
+    fn a_version_three_map_decodes_without_height_evidence() {
+        let anchor = Pose {
+            x_m: 0.4,
+            y_m: -0.3,
+            yaw_rad: 0.2,
+        };
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        map.set_anchor_with_session(anchor, Some(77))
+            .expect("anchor");
+        map.integrate_with_heights(Pose::ZERO, &[Point::new(1.0, 0.0)], &[Some(0.45)])
+            .expect("integrate");
+        let mut body = Vec::new();
+        body.extend_from_slice(&MAGIC);
+        body.extend_from_slice(&LEGACY_V3_VERSION.to_le_bytes());
+        for value in [
+            map.config.occupied_log_odds,
+            map.config.free_log_odds,
+            map.config.min_log_odds,
+            map.config.max_log_odds,
+            map.config.occupied_threshold,
+            map.config.free_threshold,
+        ] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        body.extend_from_slice(&map.spec.resolution_m().to_le_bytes());
+        body.extend_from_slice(&map.spec.origin().x_m.to_le_bytes());
+        body.extend_from_slice(&map.spec.origin().y_m.to_le_bytes());
+        body.extend_from_slice(&(map.spec.width() as u32).to_le_bytes());
+        body.extend_from_slice(&(map.spec.height() as u32).to_le_bytes());
+        body.push(1);
+        body.extend_from_slice(&anchor.x_m.to_le_bytes());
+        body.extend_from_slice(&anchor.y_m.to_le_bytes());
+        body.extend_from_slice(&anchor.yaw_rad.to_le_bytes());
+        body.extend_from_slice(&77u64.to_le_bytes());
+        for cell in &map.cells {
+            body.extend_from_slice(&cell.to_le_bytes());
+        }
+        let sum = checksum(&body);
+        body.extend_from_slice(&sum.to_le_bytes());
+
+        let decoded = OccupancyMap::decode(&body).expect("decode v3");
+        assert_eq!(decoded.anchor(), Some(anchor));
+        assert_eq!(decoded.anchor_session(), Some(77));
+        assert_eq!(decoded.cells, map.cells);
+        assert_eq!(decoded.height_stats().cells, 0);
+        assert_eq!(
+            decoded.heights,
+            vec![CellHeight::default(); decoded.cells.len()]
+        );
+    }
+
+    #[test]
     fn a_version_one_map_still_decodes_without_an_anchor() {
         let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
         map.integrate(Pose::ZERO, &[Point::new(1.0, 0.0)])
@@ -1008,8 +1335,8 @@ mod tests {
         assert_eq!(OccupancyMap::decode(&foreign), Err(MapError::Magic));
 
         let mut future = bytes.clone();
-        future[8] = 4;
-        assert_eq!(OccupancyMap::decode(&future), Err(MapError::Version(4)));
+        future[8] = 5;
+        assert_eq!(OccupancyMap::decode(&future), Err(MapError::Version(5)));
 
         // A v3 anchor with an invalid flag or non-finite pose is refused.
         let mut map = OccupancyMap::new(spec(), MapConfig::default()).expect("map");

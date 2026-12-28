@@ -8,7 +8,7 @@
 //! disagree with the numbers beside it.
 
 use serde::Serialize;
-use xbot_nav_core::{CellState, OccupancyMap, Point};
+use xbot_nav_core::{CellState, OccupancyMap, Point, HEIGHT_LAYER_METERS};
 
 /// Longest side of the live preview, in pixels. The default 24 m grid at 5 cm
 /// cells is 480 x 480 and stays 1:1.
@@ -30,6 +30,14 @@ pub struct MapView {
     /// Row-major, one character per pixel, first row is the lowest y. `0` is
     /// unknown, `1` free, `2` occupied.
     pub pixels: String,
+    /// Row-major height visualization aligned with `pixels`: `.` means no
+    /// tilt-derived height, otherwise a lowercase hex digit `0`..`f` selecting
+    /// the 0.25 m band of the highest observed return in the pixel.
+    pub height_pixels: String,
+    pub height_cells: usize,
+    pub height_layers: usize,
+    pub height_min_m: Option<f64>,
+    pub height_max_m: Option<f64>,
 }
 
 impl MapView {
@@ -55,11 +63,13 @@ impl MapView {
         let resolution = spec.resolution_m();
         let origin = spec.origin();
         let mut pixels = String::with_capacity(width * height);
+        let mut height_pixels = String::with_capacity(width * height);
 
         for row in 0..height {
             for column in 0..width {
                 let mut state = CellState::Unknown;
-                'cells: for dy in 0..scale {
+                let mut max_height_mm: Option<u16> = None;
+                for dy in 0..scale {
                     let y = row * scale + dy;
                     if y >= spec.height() {
                         break;
@@ -76,10 +86,19 @@ impl MapView {
                         match map.state(centre) {
                             Some(CellState::Occupied) => {
                                 state = CellState::Occupied;
-                                break 'cells;
+                                if let Some(height) =
+                                    map.height_at(centre).filter(|h| h.has_evidence())
+                                {
+                                    max_height_mm =
+                                        Some(max_height_mm.map_or(height.max_mm, |current| {
+                                            current.max(height.max_mm)
+                                        }));
+                                }
                             }
-                            Some(CellState::Free) => state = CellState::Free,
-                            Some(CellState::Unknown) | None => {}
+                            Some(CellState::Free) if state != CellState::Occupied => {
+                                state = CellState::Free;
+                            }
+                            Some(CellState::Free) | Some(CellState::Unknown) | None => {}
                         }
                     }
                 }
@@ -88,8 +107,18 @@ impl MapView {
                     CellState::Free => '1',
                     CellState::Occupied => '2',
                 });
+                height_pixels.push(match max_height_mm {
+                    Some(mm) => {
+                        let band =
+                            ((f64::from(mm) / 1000.0) / HEIGHT_LAYER_METERS).floor() as usize;
+                        let band = band.min(15);
+                        b"0123456789abcdef"[band] as char
+                    }
+                    None => '.',
+                });
             }
         }
+        let heights = map.height_stats();
 
         Self {
             resolution_m: resolution,
@@ -99,6 +128,11 @@ impl MapView {
             height,
             scale,
             pixels,
+            height_pixels,
+            height_cells: heights.cells,
+            height_layers: heights.used_layers(),
+            height_min_m: heights.min_m,
+            height_max_m: heights.max_m,
         }
     }
 }
@@ -176,6 +210,31 @@ mod tests {
             .chars()
             .nth(row * view.width + column)
             .expect("pixel")
+    }
+
+    #[test]
+    fn height_evidence_reaches_the_pixel_payload_and_stats() {
+        let mut occupancy = map(10, 10, 0.1);
+        let point = Point::new(0.95, 0.05);
+        let heights = [Some(0.55)];
+        for _ in 0..3 {
+            occupancy
+                .integrate_with_heights(Pose::ZERO, &[point], &heights)
+                .expect("height hit");
+        }
+        let view = MapView::build(&occupancy);
+        let index = 9;
+        assert_eq!(view.height_pixels.as_bytes()[index], b'2');
+        assert_eq!(view.height_cells, 1);
+        assert_eq!(view.height_layers, 1);
+        assert!(view.height_min_m.is_some_and(|z| (z - 0.55).abs() < 1e-9));
+        assert!(view.height_max_m.is_some_and(|z| (z - 0.55).abs() < 1e-9));
+
+        let mut legacy = map(10, 10, 0.1);
+        hit(&mut legacy, 0.95, 0.05);
+        let legacy_view = MapView::build(&legacy);
+        assert!(legacy_view.height_pixels.bytes().all(|byte| byte == b'.'));
+        assert_eq!(legacy_view.height_cells, 0);
     }
 
     #[test]
