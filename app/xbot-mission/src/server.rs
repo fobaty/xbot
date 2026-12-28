@@ -308,11 +308,13 @@ mod tests {
                 height: 1,
                 scale: 1,
                 pixels: "12".to_owned(),
-                height_pixels: "..".to_owned(),
                 height_cells: 0,
                 height_layers: 0,
                 height_min_m: None,
                 height_max_m: None,
+                voxel_resolution_m: xbot_nav_core::VOXEL_RESOLUTION_M,
+                voxel_total: 0,
+                voxels: Vec::new(),
             })
             .await;
         let response = nav_map(State(state), session()).await;

@@ -221,7 +221,7 @@ const ui = {
   mappingCanvas: el("mapping-canvas"),
   mappingNote: el("mapping-note"),
   mappingToggle: el("mapping-toggle"),
-  mappingHeightToggle: el("mapping-height-toggle"),
+  mapping3dToggle: el("mapping-3d-toggle"),
   mappingHeightCells: el("mapping-height-cells"),
   mappingHeightLayers: el("mapping-height-layers"),
   mappingHeightRange: el("mapping-height-range"),
@@ -522,9 +522,10 @@ let mappingConfigError = "";
 let mappingConfigDirty = false;
 let mappingMap = null;
 let mappingBitmap = null;
-let mappingHeightBitmap = null;
-let mappingHeightOverlay = false;
 let mappingMotionBitmap = null;
+let mapping3dEnabled = false;
+let mapping3dCamera = null;
+let mapping3dData = null;
 let mappingMapRevision = -1;
 let mappingMapLoading = false;
 let mappingMapRetryAt = 0;
@@ -2443,34 +2444,6 @@ function heightBandColor(band) {
   return stops[stops.length - 1][1];
 }
 
-function drawHeightBitmap(view) {
-  if (typeof view.heightPixels !== "string" || view.heightPixels.length !== view.width * view.height) {
-    return null;
-  }
-  const canvas = document.createElement("canvas");
-  canvas.width = view.width;
-  canvas.height = view.height;
-  const ctx = canvas.getContext("2d");
-  const image = ctx.createImageData(view.width, view.height);
-  const hex = "0123456789abcdef";
-  for (let row = 0; row < view.height; row += 1) {
-    for (let column = 0; column < view.width; column += 1) {
-      const code = view.heightPixels[row * view.width + column];
-      if (code === ".") continue;
-      const band = hex.indexOf(code.toLowerCase());
-      if (band < 0) continue;
-      const color = heightBandColor(band);
-      const offset = ((view.height - 1 - row) * view.width + column) * 4;
-      image.data[offset] = color[0];
-      image.data[offset + 1] = color[1];
-      image.data[offset + 2] = color[2];
-      image.data[offset + 3] = 225;
-    }
-  }
-  ctx.putImageData(image, 0, 0);
-  return canvas;
-}
-
 function drawMapBitmap(view) {
   const canvas = document.createElement("canvas");
   canvas.width = view.width;
@@ -2964,9 +2937,24 @@ function renderMapping(mapping) {
     mapping.heightMinM == null || mapping.heightMaxM == null
       ? ""
       : `, ${mapping.heightMinM.toFixed(2)}..${mapping.heightMaxM.toFixed(2)} m`;
-  const heightNote =
-    (mapping.heightCells || 0) > 0
-      ? `Height: ${mapping.heightCells} cells across ${mapping.heightLayers} of 16 bands${heightRange}; press Height to colour them.`
+  const voxelTotal =
+    mappingMap && Number.isFinite(mappingMap.voxelTotal) ? mappingMap.voxelTotal : 0;
+  const voxelShown =
+    mappingMap && Array.isArray(mappingMap.voxels) ? mappingMap.voxels.length : 0;
+  const voxelResCm =
+    mappingMap && Number.isFinite(mappingMap.voxelResolutionM)
+      ? Math.round(mappingMap.voxelResolutionM * 100)
+      : 2;
+  const voxelCapNote =
+    voxelShown < voxelTotal
+      ? ` (showing the ${voxelShown} strongest in the live preview)`
+      : "";
+  const heightNote = mapping3dEnabled
+    ? voxelTotal > 0
+      ? `3D: ${voxelTotal} repeated voxels at ${voxelResCm} cm${voxelCapNote} coloured blue (low) to red (high)${heightRange}; drag to orbit, shift-drag to pan, wheel to zoom, Fit or double-click resets.`
+      : "3D: no repeated voxels yet; the floor map and pose are shown until returns repeat at the same 3D cell."
+    : (mapping.heightCells || 0) > 0
+      ? `Height: ${mapping.heightCells} cells across ${mapping.heightLayers} of 16 bands${heightRange}; press 3D to inspect the voxels.`
       : "Height: no tilt-derived observations yet (needs attitude and LiDAR mount height).";
   ui.mappingNote.textContent = mappingMapError
     ? `live map: ${mappingMapError}`
@@ -3078,7 +3066,7 @@ function resetMappingTracking(mapping) {
 
 function setMappingTools(visible) {
   for (const button of [
-    ui.mappingHeightToggle,
+    ui.mapping3dToggle,
     ui.mappingFit,
     ui.mappingZoomOut,
     ui.mappingZoomIn,
@@ -3086,10 +3074,11 @@ function setMappingTools(visible) {
     button.hidden = !visible;
     button.disabled = !visible;
   }
-  ui.mappingHeightToggle.classList.toggle("primary", mappingHeightOverlay);
-  ui.mappingHeightToggle.title = mappingHeightOverlay
-    ? "Hide height overlay"
-    : "Colour occupied cells by observed height";
+  ui.mapping3dToggle.classList.toggle("primary", mapping3dEnabled);
+  ui.mapping3dToggle.title = mapping3dEnabled
+    ? "Back to the 2D map"
+    : "Interactive 3D view with height-coloured voxels";
+  ui.mappingCanvas.classList.toggle("mode-3d", mapping3dEnabled);
 }
 
 function mappingGridMetres(mapping) {
@@ -3292,8 +3281,177 @@ function zoomMappingAt(factor, clientX, clientY) {
   if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
 }
 
+const MAPPING_3D_FOV_DEG = 45;
+const MAPPING_3D_MIN_DISTANCE = 0.5;
+const MAPPING_3D_MAX_DISTANCE = 300;
+const MAPPING_3D_TILE_CAP = 30000;
+
+function mapping3dDataFor(view) {
+  if (mapping3dData && mapping3dData.view === view) return mapping3dData;
+  const pixelMetres = mappingPixelMetres(view);
+  const bounds = mappingKnownBounds(view);
+  const tiles = [];
+  if (
+    typeof view.pixels === "string" &&
+    view.pixels.length === view.width * view.height
+  ) {
+    for (let row = 0; row < view.height; row += 1) {
+      const base = row * view.width;
+      for (let column = 0; column < view.width; column += 1) {
+        if (view.pixels.charCodeAt(base + column) !== 50) continue;
+        tiles.push([
+          view.originXM + (column + 0.5) * pixelMetres,
+          view.originYM + (row + 0.5) * pixelMetres,
+        ]);
+      }
+    }
+  }
+  let drawnTiles = tiles;
+  if (tiles.length > MAPPING_3D_TILE_CAP) {
+    const stride = Math.ceil(tiles.length / MAPPING_3D_TILE_CAP);
+    drawnTiles = tiles.filter((_, index) => index % stride === 0);
+  }
+  const motionTiles = [];
+  if (
+    typeof view.motion === "string" &&
+    view.motion.length === view.width * view.height
+  ) {
+    for (let row = 0; row < view.height; row += 1) {
+      const base = row * view.width;
+      for (let column = 0; column < view.width; column += 1) {
+        if (view.motion[base + column] !== "1") continue;
+        motionTiles.push([
+          view.originXM + (column + 0.5) * pixelMetres,
+          view.originYM + (row + 0.5) * pixelMetres,
+        ]);
+      }
+    }
+  }
+  const voxels = [];
+  let voxelMaxZ = 0;
+  const voxelList = Array.isArray(view.voxels) ? view.voxels : [];
+  const voxelResolutionM = Number.isFinite(view.voxelResolutionM)
+    ? view.voxelResolutionM
+    : 0.02;
+  for (const voxel of voxelList) {
+    const x = Number(voxel.xMm) / 1000;
+    const y = Number(voxel.yMm) / 1000;
+    const z = Number(voxel.zMm) / 1000;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(z)) continue;
+    const band = clamp(z / 0.25, 0, 15);
+    const color = heightBandColor(band);
+    voxels.push({
+      x,
+      y,
+      z,
+      color: `rgb(${color[0]}, ${color[1]}, ${color[2]})`,
+    });
+    if (z > voxelMaxZ) voxelMaxZ = z;
+  }
+  mapping3dData = {
+    view,
+    bounds,
+    pixelMetres,
+    tiles: drawnTiles,
+    tileTotal: tiles.length,
+    motionTiles,
+    voxels,
+    voxelMaxZ,
+    voxelResolutionM,
+  };
+  return mapping3dData;
+}
+
+function fitMapping3d(aspect, keepAngles = false) {
+  if (!mappingMap) return;
+  const data = mapping3dDataFor(mappingMap);
+  const bounds = data.bounds;
+  const widthM = Math.max(0.5, bounds.maxX - bounds.minX);
+  const heightM = Math.max(0.5, bounds.maxY - bounds.minY);
+  const maxZ = Math.max(0.5, data.voxelMaxZ);
+  const radius = 0.5 * Math.hypot(widthM, heightM, maxZ) * 1.08;
+  const vfov = (MAPPING_3D_FOV_DEG * Math.PI) / 180;
+  const hfov = 2 * Math.atan(Math.tan(vfov / 2) * Math.max(0.25, aspect || 1));
+  const halfFov = Math.min(vfov, hfov) / 2;
+  const distance = clamp(
+    radius / Math.max(0.1, Math.sin(halfFov)),
+    MAPPING_3D_MIN_DISTANCE,
+    MAPPING_3D_MAX_DISTANCE,
+  );
+  const prior = mapping3dCamera;
+  mapping3dCamera = {
+    targetX: (bounds.minX + bounds.maxX) / 2,
+    targetY: (bounds.minY + bounds.maxY) / 2,
+    targetZ: clamp(maxZ * 0.35, 0.15, 1.5),
+    yaw: keepAngles && prior ? prior.yaw : -Math.PI / 2 + 0.45,
+    pitch: keepAngles && prior ? prior.pitch : 0.72,
+    distance,
+    manual: false,
+  };
+}
+
+function mapping3dProjector(camera, width, height) {
+  const focal =
+    height / 2 / Math.tan((MAPPING_3D_FOV_DEG * Math.PI) / 360);
+  const cp = Math.cos(camera.pitch);
+  const sp = Math.sin(camera.pitch);
+  const cy = Math.cos(camera.yaw);
+  const sy = Math.sin(camera.yaw);
+  // Unit forward vector from the orbiting camera toward its target.
+  const fx = -cp * cy;
+  const fy = -cp * sy;
+  const fz = -sp;
+  let rx = fy;
+  let ry = -fx;
+  const rlen = Math.hypot(rx, ry);
+  if (rlen > 1e-9) {
+    rx /= rlen;
+    ry /= rlen;
+  }
+  const ux = ry * fz;
+  const uy = -rx * fz;
+  const uz = rx * fy - ry * fx;
+  const camX = camera.targetX + camera.distance * cp * cy;
+  const camY = camera.targetY + camera.distance * cp * sy;
+  const camZ = camera.targetZ + camera.distance * sp;
+  const project = (x, y, z) => {
+    const dx = x - camX;
+    const dy = y - camY;
+    const dz = z - camZ;
+    const depth = dx * fx + dy * fy + dz * fz;
+    if (depth <= 0.05) return null;
+    return {
+      x: width / 2 + ((dx * rx + dy * ry) * focal) / depth,
+      y: height / 2 - ((dx * ux + dy * uy + dz * uz) * focal) / depth,
+      depth,
+    };
+  };
+  return { project, focal };
+}
+
+function zoomMapping3d(factor) {
+  if (!mappingMap) return;
+  if (!mapping3dCamera) fitMapping3d(mappingCanvasAspect());
+  if (!mapping3dCamera) return;
+  mapping3dCamera = {
+    ...mapping3dCamera,
+    distance: clamp(
+      mapping3dCamera.distance * factor,
+      MAPPING_3D_MIN_DISTANCE,
+      MAPPING_3D_MAX_DISTANCE,
+    ),
+    manual: true,
+  };
+  if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
+}
+
 function zoomMappingCenter(factor) {
-  if (!mappingMap || !mappingViewport) return;
+  if (!mappingMap) return;
+  if (mapping3dEnabled) {
+    zoomMapping3d(factor);
+    return;
+  }
+  if (!mappingViewport) return;
   const rect = ui.mappingCanvas.getBoundingClientRect();
   zoomMappingAt(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
 }
@@ -3301,8 +3459,9 @@ function zoomMappingCenter(factor) {
 function resetMappingPreview() {
   mappingMap = null;
   mappingBitmap = null;
-  mappingHeightBitmap = null;
   mappingMotionBitmap = null;
+  mapping3dCamera = null;
+  mapping3dData = null;
   mappingMapRevision = -1;
   mappingMapLoading = false;
   mappingMapRetryAt = 0;
@@ -3356,8 +3515,8 @@ async function ensureMappingMap(mapping) {
     const view = await api("/api/mapping/map");
     mappingMap = view;
     mappingBitmap = drawMapBitmap(view);
-    mappingHeightBitmap = drawHeightBitmap(view);
     mappingMotionBitmap = drawMotionBitmap(view);
+    mapping3dData = null;
     mappingMapRevision = mapping.viewRevision;
     mappingMapError = "";
     if (!mappingViewport || !mappingViewport.manual) fitMappingView();
@@ -3392,12 +3551,200 @@ function drawMotionBitmap(view) {
   return canvas;
 }
 
+function drawMapping3d(frame, mapping) {
+  const { ctx, width, height } = frame;
+  const data = mapping3dDataFor(mappingMap);
+  if (!mapping3dCamera || !mapping3dCamera.manual) {
+    fitMapping3d(width / height);
+  }
+  if (!mapping3dCamera) return;
+  const { project, focal } = mapping3dProjector(mapping3dCamera, width, height);
+  const { minX, maxX, minY, maxY } = data.bounds;
+
+  const floor = [
+    project(minX, minY, 0),
+    project(maxX, minY, 0),
+    project(maxX, maxY, 0),
+    project(minX, maxY, 0),
+  ];
+  if (floor.every(Boolean)) {
+    ctx.beginPath();
+    ctx.moveTo(floor[0].x, floor[0].y);
+    for (let i = 1; i < floor.length; i += 1) ctx.lineTo(floor[i].x, floor[i].y);
+    ctx.closePath();
+    ctx.fillStyle = "rgba(18, 28, 38, 0.88)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(86, 116, 145, 0.58)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  const span = Math.max(maxX - minX, maxY - minY);
+  const step = span > 60 ? 10 : span > 25 ? 5 : span > 10 ? 2 : 1;
+  ctx.strokeStyle = "rgba(88, 116, 143, 0.24)";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const firstX = Math.ceil(minX / step) * step;
+  const firstY = Math.ceil(minY / step) * step;
+  const countX = Math.floor((maxX - firstX) / step) + 1;
+  const countY = Math.floor((maxY - firstY) / step) + 1;
+  if (countX > 0 && countX < 1000) {
+    for (let i = 0; i < countX; i += 1) {
+      const x = firstX + i * step;
+      const a = project(x, minY, 0);
+      const b = project(x, maxY, 0);
+      if (!a || !b) continue;
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+    }
+  }
+  if (countY > 0 && countY < 1000) {
+    for (let i = 0; i < countY; i += 1) {
+      const y = firstY + i * step;
+      const a = project(minX, y, 0);
+      const b = project(maxX, y, 0);
+      if (!a || !b) continue;
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+    }
+  }
+  ctx.stroke();
+
+  if (data.tiles.length > 0) {
+    const half = data.pixelMetres * 0.52;
+    const z = 0.004;
+    ctx.beginPath();
+    for (const tile of data.tiles) {
+      const a = project(tile[0] - half, tile[1] - half, z);
+      const b = project(tile[0] + half, tile[1] - half, z);
+      const c = project(tile[0] + half, tile[1] + half, z);
+      const d = project(tile[0] - half, tile[1] + half, z);
+      if (!a || !b || !c || !d) continue;
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.lineTo(c.x, c.y);
+      ctx.lineTo(d.x, d.y);
+      ctx.closePath();
+    }
+    ctx.fillStyle = "rgba(198, 216, 234, 0.82)";
+    ctx.fill();
+  }
+
+  if (data.motionTiles.length > 0) {
+    const half = data.pixelMetres * 0.55;
+    const z = 0.012;
+    ctx.beginPath();
+    for (const tile of data.motionTiles) {
+      const a = project(tile[0] - half, tile[1] - half, z);
+      const b = project(tile[0] + half, tile[1] - half, z);
+      const c = project(tile[0] + half, tile[1] + half, z);
+      const d = project(tile[0] - half, tile[1] + half, z);
+      if (!a || !b || !c || !d) continue;
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.lineTo(c.x, c.y);
+      ctx.lineTo(d.x, d.y);
+      ctx.closePath();
+    }
+    ctx.fillStyle = "rgba(255, 159, 28, 0.9)";
+    ctx.fill();
+  }
+
+  if (data.voxels.length > 0) {
+    const items = [];
+    for (const voxel of data.voxels) {
+      const p = project(voxel.x, voxel.y, voxel.z);
+      if (!p) continue;
+      if (p.x < -20 || p.y < -20 || p.x > width + 20 || p.y > height + 20) continue;
+      const size = clamp(
+        (data.voxelResolutionM * 1.35 * focal) / p.depth,
+        1.4,
+        14,
+      );
+      items.push({ x: p.x, y: p.y, depth: p.depth, size, color: voxel.color });
+    }
+    items.sort((a, b) => b.depth - a.depth);
+    for (const item of items) {
+      ctx.fillStyle = item.color;
+      ctx.fillRect(
+        item.x - item.size / 2,
+        item.y - item.size / 2,
+        item.size,
+        item.size,
+      );
+    }
+  }
+
+  for (const arrow of mappingMap.arrows || []) {
+    const speed = Math.hypot(arrow.vxMps || 0, arrow.vyMps || 0);
+    if (!(speed > 1e-3)) continue;
+    const length = Math.min(1.5, 0.3 + speed * 0.35);
+    const base = project(arrow.xM, arrow.yM, 0.04);
+    const tip = project(
+      arrow.xM + (arrow.vxMps / speed) * length,
+      arrow.yM + (arrow.vyMps / speed) * length,
+      0.04,
+    );
+    if (!base || !tip) continue;
+    const angle = Math.atan2(tip.y - base.y, tip.x - base.x);
+    ctx.strokeStyle = "#ff9f1c";
+    ctx.fillStyle = "#ff9f1c";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(base.x, base.y);
+    ctx.lineTo(tip.x, tip.y);
+    ctx.stroke();
+    const head = Math.min(10, Math.hypot(tip.x - base.x, tip.y - base.y) * 0.45);
+    for (const offset of [-0.45, 0.45]) {
+      ctx.beginPath();
+      ctx.moveTo(tip.x, tip.y);
+      ctx.lineTo(
+        tip.x - Math.cos(angle + offset) * head,
+        tip.y - Math.sin(angle + offset) * head,
+      );
+      ctx.stroke();
+    }
+    ctx.beginPath();
+    ctx.arc(base.x, base.y, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  if (mapping.xM != null) {
+    const base = project(mapping.xM, mapping.yM, 0.05);
+    if (base) {
+      const yaw = ((mapping.yawDeg || 0) * Math.PI) / 180;
+      const tip = project(
+        mapping.xM + Math.cos(yaw) * 0.22,
+        mapping.yM + Math.sin(yaw) * 0.22,
+        0.05,
+      );
+      ctx.fillStyle = "#3fb6ff";
+      ctx.beginPath();
+      ctx.arc(base.x, base.y, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      if (tip) {
+        ctx.strokeStyle = "#3fb6ff";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(base.x, base.y);
+        ctx.lineTo(tip.x, tip.y);
+        ctx.stroke();
+      }
+    }
+  }
+}
+
 function drawMappingMap(mapping) {
   const frame = canvasFrame(ui.mappingCanvas);
   if (!frame) return;
   const { ctx, width, height } = frame;
   ctx.clearRect(0, 0, width, height);
-  if (!mappingMap || !mappingBitmap || !mapping || !mapping.enabled) return;
+  if (!mappingMap || !mapping || !mapping.enabled) return;
+  if (mapping3dEnabled) {
+    drawMapping3d(frame, mapping);
+    return;
+  }
+  if (!mappingBitmap) return;
   const aspect = width / height;
   if (
     mappingViewport &&
@@ -3447,19 +3794,6 @@ function drawMappingMap(mapping) {
     bottomRight.x - topLeft.x,
     bottomRight.y - topLeft.y,
   );
-  if (mappingHeightOverlay && mappingHeightBitmap) {
-    ctx.drawImage(
-      mappingHeightBitmap,
-      0,
-      0,
-      mappingMap.width,
-      mappingMap.height,
-      topLeft.x,
-      topLeft.y,
-      bottomRight.x - topLeft.x,
-      bottomRight.y - topLeft.y,
-    );
-  }
   if (mappingMotionBitmap) {
     ctx.drawImage(
       mappingMotionBitmap,
@@ -7000,29 +7334,48 @@ function bindEvents() {
     mappingConfigDirty = true;
     if (snapshot && snapshot.mapping) setMappingConfigControls(snapshot.mapping);
   });
-  ui.mappingHeightToggle.addEventListener("click", () => {
-    mappingHeightOverlay = !mappingHeightOverlay;
-    setMappingTools(Boolean(mappingMap && mappingBitmap));
-    if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
+  ui.mapping3dToggle.addEventListener("click", () => {
+    mapping3dEnabled = !mapping3dEnabled;
+    mappingDrag = null;
+    ui.mappingCanvas.classList.remove("dragging");
+    setMappingTools(Boolean(mappingMap));
+    if (snapshot && snapshot.mapping) renderMapping(snapshot.mapping);
   });
   ui.mappingFit.addEventListener("click", () => {
     mappingViewport = null;
-    if (snapshot && snapshot.mapping) {
-      fitMappingView();
-      drawMappingMap(snapshot.mapping);
-    }
+    mapping3dCamera = null;
+    if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
   });
   ui.mappingZoomIn.addEventListener("click", () => zoomMappingCenter(0.8));
   ui.mappingZoomOut.addEventListener("click", () => zoomMappingCenter(1.25));
   const mappingCanvas = ui.mappingCanvas;
   mappingCanvas.addEventListener("contextmenu", (event) => event.preventDefault());
   mappingCanvas.addEventListener("pointerdown", (event) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
-    if (!mappingMap || !mappingViewport) return;
+    if (!mappingMap) return;
+    if (event.pointerType === "mouse" && ![0, 1, 2].includes(event.button)) return;
+    if (mapping3dEnabled) {
+      if (!mapping3dCamera) fitMapping3d(mappingCanvasAspect());
+      if (!mapping3dCamera) return;
+      event.preventDefault();
+      mappingCanvas.setPointerCapture(event.pointerId);
+      const pan = event.shiftKey || event.button === 1 || event.button === 2;
+      mappingDrag = {
+        pointer: event.pointerId,
+        mode: pan ? "pan" : "orbit",
+        x: event.clientX,
+        y: event.clientY,
+        camera: { ...mapping3dCamera },
+      };
+      mappingCanvas.classList.add("dragging");
+      return;
+    }
+    if (!mappingViewport) fitMappingView();
+    if (!mappingViewport) return;
     event.preventDefault();
     mappingCanvas.setPointerCapture(event.pointerId);
     mappingDrag = {
       pointer: event.pointerId,
+      mode: "pan2d",
       x: event.clientX,
       y: event.clientY,
       centerX: mappingViewport.centerX,
@@ -7037,12 +7390,45 @@ function bindEvents() {
     if (!(rect.width > 0) || !(rect.height > 0)) return;
     const dx = event.clientX - mappingDrag.x;
     const dy = event.clientY - mappingDrag.y;
-    mappingViewport = {
-      ...mappingViewport,
-      centerX: mappingDrag.centerX - (dx / rect.width) * mappingViewport.spanX,
-      centerY: mappingDrag.centerY + (dy / rect.height) * mappingViewport.spanY,
-      manual: true,
-    };
+    if (mappingDrag.mode === "orbit") {
+      const cam = mappingDrag.camera;
+      mapping3dCamera = {
+        ...mapping3dCamera,
+        yaw: cam.yaw - dx * 0.008,
+        pitch: clamp(cam.pitch + dy * 0.006, 0.12, 1.5),
+        manual: true,
+      };
+    } else if (mappingDrag.mode === "pan") {
+      if (!mapping3dCamera) return;
+      const cam = mappingDrag.camera;
+      const focal =
+        rect.height / 2 / Math.tan((MAPPING_3D_FOV_DEG * Math.PI) / 360);
+      const worldPerPixel = mapping3dCamera.distance / focal;
+      const rightX = -Math.sin(cam.yaw);
+      const rightY = Math.cos(cam.yaw);
+      const groundX = -Math.cos(cam.yaw);
+      const groundY = -Math.sin(cam.yaw);
+      mapping3dCamera = {
+        ...mapping3dCamera,
+        targetX:
+          cam.targetX -
+          rightX * dx * worldPerPixel +
+          groundX * dy * worldPerPixel,
+        targetY:
+          cam.targetY -
+          rightY * dx * worldPerPixel +
+          groundY * dy * worldPerPixel,
+        manual: true,
+      };
+    } else {
+      if (!mappingViewport) return;
+      mappingViewport = {
+        ...mappingViewport,
+        centerX: mappingDrag.centerX - (dx / rect.width) * mappingViewport.spanX,
+        centerY: mappingDrag.centerY + (dy / rect.height) * mappingViewport.spanY,
+        manual: true,
+      };
+    }
     if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
   });
   const releaseMappingDrag = (event) => {
@@ -7056,10 +7442,22 @@ function bindEvents() {
     mappingDrag = null;
     mappingCanvas.classList.remove("dragging");
   });
+  mappingCanvas.addEventListener("dblclick", () => {
+    if (!mappingMap || !mapping3dEnabled) return;
+    mapping3dCamera = null;
+    if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
+  });
   mappingCanvas.addEventListener(
     "wheel",
     (event) => {
-      if (!mappingMap || !mappingViewport) return;
+      if (!mappingMap) return;
+      if (mapping3dEnabled) {
+        event.preventDefault();
+        const factor = Math.exp(event.deltaY * 0.0015);
+        zoomMapping3d(factor);
+        return;
+      }
+      if (!mappingViewport) return;
       event.preventDefault();
       const factor = Math.exp(event.deltaY * 0.0015);
       zoomMappingAt(factor, event.clientX, event.clientY);

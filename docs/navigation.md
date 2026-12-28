@@ -76,14 +76,23 @@ point-to-nearest-reference residual:
 - A probe is the scan point transformed by the current pose. The residual is
   its distance to the nearest reference point; the gradient is the unit vector
   from that point to the probe.
-- Points farther than `max_residual_m` are ignored as clutter. Points between
-  `huber_m` and the cut-off are down-weighted linearly, so a moved chair or a
-  person crossing the beam cannot drag the pose.
+- Points between `huber_m` and `max_residual_m` are down-weighted linearly so
+  a moved chair or a person crossing the beam cannot drag the pose. Points
+  farther than `max_residual_m` (and probes outside the field) are outliers:
+  they contribute a constant capped Huber cost to the objective, so a line
+  search still sees the benefit of pulling them back inside the gate, but they
+  contribute no gradient or normal-equation terms.
 - One 3×3 damped normal-equation solve per iteration, each step clamped to
-  `max_step_m` and `max_turn_rad`. Convergence is a step below
+  `max_step_m` and `max_turn_rad`. The proposed step is backtracked, halving it
+  up to eight times, until the robust cost decreases and the candidate still
+  has at least `min_inliers` points; if no smaller step lowers the cost the
+  pose is accepted as converged instead of oscillating across map-cell
+  assignment boundaries. Convergence is otherwise a step below
   `translation_tolerance_m` and `rotation_tolerance_rad`.
 - Fewer than `min_inliers` points inside the field, a non-finite prior or a
-  singular system is an error, never a silent identity match.
+  singular system is an error, never a silent identity match. The line search
+  removed all rejected replay matches on the latest 915-scan recording (910
+  matched, 0 rejected).
 
 Defaults in `MatchConfig::default()` are 5 cm cells, a 0.05 m Huber boundary,
 a 0.3 m cut-off and at most 30 iterations. They are algorithm defaults, not
@@ -141,23 +150,49 @@ configuration values, resolution, origin, width, height, the cells and an
 FNV-1a trailer. Version 2 appends an optional odometry anchor flag and pose, the
 service odometry pose that was the map origin when a wheel mapping session
 started; version 3 adds the service session tag alongside the anchor pose;
-version 4 appends one height-evidence record per cell: a `u16` bitmask of 0.25 m
-height bands starting at 0 m (heights at or above 4 m clamp into the top band)
-and the observed minimum and maximum in millimetres (`u16` each); this adds
-about 6 bytes per cell, so the default 480 × 480 grid is roughly 1.8 MB instead
-of 0.5 MB. Version 1–3 files still decode, with no anchor or
-with an untagged anchor as appropriate and with empty height evidence. Height
-evidence is recorded on endpoint hits from tilt-projected returns and cleared
-when a cell stops classifying as occupied; cells whose projection had no
+version 4 appends one dense height-evidence record per cell (`u16` layer mask,
+`u16` minimum millimetres, `u16` maximum millimetres). Version 5 replaces that
+dense array with three sparse sections, each prefixed by a `u32` entry count:
+
+- Height entries (`10` bytes): `u32` cell index, `u16` layer mask of 0.25 m
+  bands from 0 m (heights at or above 4 m clamp into the top band), `u16`
+  minimum millimetres and `u16` maximum millimetres. Only cells with height
+  evidence are stored.
+- Sub-cell surface entries (`8` bytes): `u32` cell index for an occupied cell,
+  `u8` fractional `x`, `u8` fractional `y` (the centroid of the cell's endpoint
+  hits quantised to 1/256 cell with the centre at `127.5`) and `u16` hit
+  count. Surfaces clear when the cell stops classifying occupied, so only
+  occupied cells keep one.
+  `occupied_points()` uses the centroid when present and falls back to the cell
+  centre for legacy maps and synthetic cells.
+- 3D voxel entries (`14` bytes): `i32` x, y and z in millimetres plus `u16`
+  hit count, on a 2 cm grid. Voxels are recorded for tilt-projected returns
+  inside the grid and only voxels with at least three hits (`VOXEL_MIN_HITS`)
+  above a currently occupied 2D cell are counted, kept in the encoded map and
+  exposed in views.
+
+All v5 sections are canonical and deterministic: height and surface entries are
+sorted by strictly increasing cell index, voxels by sorted `(x, y, z)` keys,
+and the trailer checksum covers the body. `encode` and `decode` validate section
+counts and lengths, canonical ordering and evidence ranges. The base grid for
+the default 960 × 960 map at 2.5 cm is about 1.8 MB, and the sparse sections
+add roughly the observed evidence (a 915-scan recording was about 2.1 MB with
+2,808 occupied cells and 16,991 repeated voxels). Version 1–4 files still
+decode with no anchor or an untagged anchor as appropriate, v4's dense height
+evidence, and empty surfaces/voxels where those versions lack them.
+Height evidence is recorded on endpoint hits from tilt-projected returns and
+cleared when a cell stops classifying occupied; cells whose projection had no
 attitude or mount height simply carry no height layer. `encode` and `decode`
 are the only file I/O in the crate and the caller owns the file. A truncated,
 foreign, unknown-version, wrong-length, non-finite anchor, mismatched height
-slice or corrupted map is an error, never a plausible-looking map.
+slice, malformed or non-canonical section or corrupted map is an error, never a
+plausible-looking map.
 
 Localisation uses the saved map as the reference. `MapLocalizer::new` rasterises
-the occupied cells on the map's own grid once, at startup, and `localize` aligns
-each live revolution to that field from the odometry prior with the same matcher
-as §3. A map with no occupied cells is refused instead of being matched against
+the occupied cells on the map's own grid once, at startup, using each cell's
+recorded sub-cell surface centroid when present (legacy maps fall back to the
+cell centre), and `localize` aligns each live revolution to that field from the
+odometry prior with the same matcher as §3. A map with no occupied cells is refused instead of being matched against
 an empty field. `Navigator::observe_odometry` converts raw service odometry to
 the map frame through the anchor: `anchor.relative_to(odometry)` is
 `anchor⁻¹ ∘ odometry`, the motion since the mapping session origin. A wheel
@@ -202,8 +237,9 @@ implied anchor within `relocalize_confirm_distance_m` (0.20 m) and
 `relocalize_confirm_turn_rad` (10°); a failed or inconsistent sweep resets the
 streak. A foreign scan still yields no pose instead of a confident wrong one.
 
-A map cell stands for its centre, so the reference cloud is quantised to half a
-cell and the localisation accuracy is bounded by the map resolution. On the
+A map cell's reference point is its recorded sub-cell surface centroid when
+present and its centre otherwise, so v5 maps keep surface detail below the cell
+grid while legacy and synthetic maps still quantise to half a cell. On the
 synthetic room at 5 cm the test holds a scan taken 0.8 m and 0.2 rad away from
 the mapping pose within 1 cm and 0.5°. The synthetic suite also covers an
 anchorless map with a far-away prior, a stored anchor conversion, an effective
@@ -375,7 +411,7 @@ still bounds the time before the first tick.
 
 The Navigation card is a full-width map workspace: `GET /api/nav/map` returns a
 native-resolution bitmap (`MapView::build_full`, one pixel per saved map cell,
-so 5 cm cells keep every LiDAR return) fetched once per map. The canvas
+so the default 2.5 cm cells keep every LiDAR return) fetched once per map. The canvas
 auto-fits the known cells and supports Fit, zoom in/out, wheel zoom and drag
 pan; zooming or panning only changes the viewport, never the map data. A click
 without a drag posts the nearest cell centre in the planner's own map frame and
@@ -427,8 +463,9 @@ enabled = true`, adds a **Start building map / Stop & save map** control to
 the header of the combined 360° LiDAR & Live map card next to the LiDAR and
 mapping status badges so it stays reachable without scrolling. It defaults to
 `mode = "wheel"` on a
-24 m × 24 m grid (`origin_m = [-12.0, -12.0]`, `cells = [480, 480]`, 5 cm
-cells, about 0.5 MB). Start opens a fresh `mapping-<ms>.jsonl` in
+24 m × 24 m grid (`origin_m = [-12.0, -12.0]`, `cells = [960, 960]`, 2.5 cm
+cells, about 1.8 MB before sparse evidence; the idle 12 m preset is 480 × 480).
+Start opens a fresh `mapping-<ms>.jsonl` in
 `[mapping] directory` independently of `[recording]`, clears the preview and
 records scans, raw odometry and health while the task folds the newest
 revolution into the fixed-size map and publishes it on `GET /api/mapping/map`
@@ -531,13 +568,17 @@ Implemented per-scan tilt compensation:
   of painting a phantom wall. `project_scan` remains the legacy single-rate,
   single-attitude helper. `ProjectedScan::heights_m` stays aligned with
   `points`; returns projected without attitude or mount height carry `None`.
-- `OccupancyMap::integrate_with_heights` stores coarse height evidence per
-  occupied cell: a 16-bit mask of 0.25 m bands over 0–4 m plus the minimum and
-  maximum observed height in millimetres. It is a compact diagnostic layer for
-  checking tilted returns; the ordinary 2D occupancy cell remains the planner's
-  source of truth. `MapView` exposes the height layers for the dashboard
-  (`height_pixels` plus summary counts), and the live mapping card shows the
-  height-cell/layer/range readout with a **Height** overlay toggle.
+- `OccupancyMap::integrate_with_heights` stores sparse height evidence per cell
+  with a 16-bit mask of 0.25 m bands over 0–4 m plus the minimum and maximum
+  observed height in millimetres, a sub-cell endpoint centroid for occupied
+  cells, and 3D voxels on a 2 cm grid. Voxels become visible in views only
+  after at least three repeated hits and only above a currently occupied 2D
+  cell; surfaces clear when a cell stops being occupied. The ordinary 2D
+  occupancy cell remains the planner's source of truth. `MapView` exposes the
+  voxels (`voxel_resolution_m`, `voxel_total`, capped `voxels`) plus the
+  height summary counts for the dashboard, and the live mapping card shows
+  the height-cell/layer/range readout with a **3D** toggle that draws the
+  floor tiles and height-coloured voxels in an orbitable perspective view.
 - Wheel mapping, navigation and `xbot-map` replay use the recorded attitude
   timeline, pose timeline and height identically, so the live preview matches
   the saved map. Bench mapping modes also apply per-bin tilt from the timeline
@@ -557,20 +598,26 @@ Limitations:
 - Evaluation on the recorded run: high-tilt scans (`|pitch|` 4–8°) aligned
   better to the tilt-built map with compensation than without (median endpoint
   residual 0.023 m vs 0.031 m; 81% of scans improved), but at the common 2–3°
-  tilt the paired difference was sub-centimetre because 5 cm cells and ~0.10 m
+  tilt the paired difference was sub-centimetre because cell resolution and
   map drift dominated. Tilt projection improves scan-plane consistency; the
-  height layers expose where returns were observed vertically but do not turn
-  the map into a detailed 3D reconstruction.
-- The saved format now carries coarse height evidence, but the planner and
-  navigation remain 2D: height masks are for inspection and offline checks, and
-  overhead clearance, low obstacles within a cell and multi-level occupancy are
-  not planned. A 2.5D planner would need explicit layer rules rather than
-  silently consuming this diagnostic mask.
+  sparse height evidence and repeated 2 cm voxels expose where returns were
+  observed vertically and give an interactive 3D inspection view, but they are
+  still a sparse evidence cloud rather than a closed surface mesh.
+- The mapping default was raised from 5 cm to 2.5 cm cells (24 m grid is
+  960 × 960, about 1.8 MB before sparse evidence) so walls retain more detail
+  at the cost of a larger map and slightly more CPU per cell. The 3D view is
+  capped per refresh (4,000 preview voxels, 20,000 saved-map voxels) and keeps
+  the full total in `voxelTotal`.
+- The saved format now carries sparse height, surface and voxel evidence, but
+  the planner and navigation remain 2D: height masks and voxels are for
+  inspection and offline checks, and overhead clearance, low obstacles within a
+  cell and multi-level occupancy are not planned. A 2.5D planner would need
+  explicit layer rules rather than silently consuming this diagnostic evidence.
 - Sign/axis handling and height propagation are covered by synthetic tests
   (nose-down shifts forward points down, roll shifts the low side down, floor
   hits are dropped, level or missing attitude is unchanged, height layers
-  accumulate, persist in format v4 and clear with free space); real bench
-  validation with the assembled tilted robot is still required.
+  accumulate, persist in format v5 sparse sections and clear with free space);
+  real bench validation with the assembled tilted robot is still required.
 
 While a mapping session is active, the mission service also ramps manual stick
 commands through `robot.toml [mapping]`: `max_throttle`, `max_steer`,
@@ -594,8 +641,12 @@ and re-baselined, never spread over one interval.
 
 ```
 cargo run -p xbot-map --release -- run.jsonl room.map \
-    --origin -12 -12 --cells 480 480 --resolution 0.05 --start 0 0 0
+    --origin -12 -12 --cells 960 960 --resolution 0.025 --start 0 0 0
 ```
+
+The CLI defaults are an 800 × 800 grid at 2.5 cm with origin `(-10, -10)`;
+pass the mission grid explicitly for a map the robot will load. The reported
+cell counts also include the repeated 2 cm voxel total when 3D evidence exists.
 
 The default `ReplayMode::Wheel` matches the live wheel mapper: the interpolated
 wheel+gyro pose is the prediction and `MapTracker` corrects it against the
@@ -612,7 +663,8 @@ other.
 The same three policies are available live in `xbot-mission` behind
 `mission.toml [mapping]` for a session that cannot wait for a recording. The
 task integrates the newest revolution as it arrives, counts skipped scans and
-out-of-grid beams, and publishes a preview bitmap at most four times a second.
+out-of-grid beams, and publishes a preview bitmap plus its 3D voxel sample (up
+to 4,000 repeated voxels, most observed first) at most four times a second.
 The live preview also runs while idle and after a session is stopped, so moving
 returns stay visible without recording. Starting from the card records the walk
 in a dedicated `mapping-<ms>.jsonl` under `[mapping] directory`; stopping closes
@@ -654,11 +706,22 @@ of the static map; noise specks below the cluster size are ignored. The live
 map endpoint serves the moving mask (`motion`) and arrows beside the map
 bitmap, and the card's legend names them. The grid comes from `origin_m`,
 `cells` and `resolution_m` in that section and must contain the start pose;
-the card refreshes the bitmap at most once a second and only when
+the card refreshes the view at most twice a second and only when
 `view_revision` changed. The map view auto-fits the known cells by default and
 offers Fit, zoom in/out and drag/wheel pan; zooming or panning only changes the
-viewport, never the stored grid. The live map is a bench aid and is never
-loaded by `[navigation]`.
+viewport, never the stored grid.
+
+`MapView` also carries `voxelResolutionM`, `voxelTotal` and the capped sorted
+`voxels` list (`xMm`, `yMm`, `zMm`, `hits`), alongside the height-cell, layer
+and range summary; `MapView` no longer emits the old 2D `heightPixels` overlay.
+The card's **3D** button switches the live canvas to an interactive 3D view of
+the occupied floor cells as projected tiles plus the repeated 2 cm voxels
+coloured blue (low) to red (high), with the pose, motion cells and arrows in
+the same scene. Drag orbits yaw/pitch, shift-drag (or middle/right drag) pans
+in the ground plane, the wheel and −/+ buttons zoom, and Fit or double-click
+resets the camera. `LiveMapView` flattens the same map fields and adds
+`motion` and `arrows`. The live map is a bench aid and is never loaded by
+`[navigation]`.
 
 In the default wheel mode the tool refuses a run whose meta line has no
 complete wheel geometry, a scan whose bin count disagrees with the meta line,
@@ -816,9 +879,9 @@ a deliberate later change, not a tuning knob.
   stored anchor, a
   trusted local match learns an anchor from an anchorless map, and a scan from
   a foreign room is refused instead of producing a confident wrong pose.
-  The native navigation map view keeps one pixel per 5 cm cell past the old
-  preview cap, and the mission task reports a refused setpoint as a hold with
-  zero wheels.
+  The native navigation map view keeps one pixel per saved map cell (2.5 cm by
+  default) past the preview cap, and the mission task reports a refused
+  setpoint as a hold with zero wheels.
 - N3 evidence: a synthetic 6 m × 4 m room, 720 beams, 1 cm range noise. From a
   15 cm / 3.4° prior the tests require and get the pose within 2 cm and 1°; the
   result is typically sub-millimetre. The release example
@@ -856,10 +919,14 @@ a deliberate later change, not a tuning knob.
   averaging over the actual revolution window, per-bin timeline hold lookup,
   stale/absent IMU fallback, and the saved `attitude`/`attitude_timeline`
   fields; the sign, floor-rejection and per-return height cases are covered by
-  `project_scan` and `project_scan_timed` tests. Height-layer accumulation,
-  format v4 round-trip with v1–v3 legacy decoding, replay stats, map view
-  encoding and the live mapper report are also tested. Real bench validation
-  with the assembled tilted robot remains open.
+  `project_scan` and `project_scan_timed` tests. Sparse height, surface and
+  voxel accumulation, format v5 round-trip and canonical-section validation
+  with v1–v4 legacy decoding, the 3-hit voxel threshold and preview cap,
+  occupied-point sub-cell fallback, replay stats, map view voxel payload and
+  the live mapper report are also tested. The matcher's capped outlier cost and
+  eight-step backtracking line search are covered by workspace tests and the
+  recorded replay (910 matched, 0 rejected). Real bench validation with the
+  assembled tilted robot remains open.
 - `[recording] enabled = true` writes one file per service start: `meta` first,
   then one `scan` per revolution, one `odom` per DETAIL frame, `health` about
   once per second and `event` on every operator-visible transition. A full queue

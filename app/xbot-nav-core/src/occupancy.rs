@@ -14,6 +14,8 @@
 //! memory of `f32` on the Zero 2 W, and one hundredth is far below the noise of
 //! a single update.
 
+use std::collections::HashMap;
+
 use crate::geometry::{Point, Pose};
 use crate::grid::{GridError, GridSpec, SegmentWalk};
 
@@ -24,11 +26,14 @@ const MAGIC: [u8; 8] = *b"XBOTMAP\0";
 /// anchor, so a restarted service can tell a live anchor from a stale one.
 /// Version 4 appends coarse per-cell height evidence derived from tilted
 /// returns: a layer bitmask plus the observed minimum and maximum in
-/// millimetres. Legacy v1-v3 files still decode with empty height evidence.
-const FORMAT_VERSION: u16 = 4;
+/// millimetres. Version 5 replaces the dense height array with sparse height,
+/// sub-cell surface and 3D voxel evidence. Legacy v1-v4 files still decode
+/// with empty sub-cell and 3D evidence where those versions lack it.
+const FORMAT_VERSION: u16 = 5;
 const LEGACY_VERSION: u16 = 1;
 const LEGACY_V2_VERSION: u16 = 2;
 const LEGACY_V3_VERSION: u16 = 3;
+const LEGACY_V4_VERSION: u16 = 4;
 const CONFIG_FIELDS: usize = 6;
 const TRAILER_LEN: usize = 8;
 
@@ -41,6 +46,17 @@ pub const HEIGHT_LAYER_METERS: f64 = 0.25;
 /// into the top band; the exact minimum and maximum remain in millimetres.
 pub const HEIGHT_LAYER_COUNT: usize = 16;
 const HEIGHT_FIELDS_LEN: usize = 6;
+const SPARSE_HEIGHT_ENTRY_LEN: usize = 10;
+const SURFACE_ENTRY_LEN: usize = 8;
+const VOXEL_ENTRY_LEN: usize = 14;
+
+/// Edge length of a 3D evidence voxel in metres. Two centimetres keeps
+/// furniture and jamb detail visible without storing the empty volume.
+pub const VOXEL_RESOLUTION_M: f64 = 0.02;
+/// Minimum repeated observations before a 3D voxel is kept in the map and
+/// exposed in a view. A moving body or a stray return produces fewer hits.
+pub const VOXEL_MIN_HITS: u32 = 3;
+const VOXEL_MILLIMETRES: i32 = 20;
 
 const CONFIG_AT: usize = 10;
 const RESOLUTION_AT: usize = CONFIG_AT + 4 * CONFIG_FIELDS;
@@ -141,6 +157,8 @@ pub enum MapError {
     Anchor,
     /// The per-return height slice does not match the point slice.
     Heights,
+    /// A sparse evidence section is not canonical or lies outside the grid.
+    Section,
     /// The bytes were altered after they were written.
     Checksum,
 }
@@ -157,6 +175,7 @@ impl core::fmt::Display for MapError {
             MapError::Length => formatter.write_str("map length does not match its header"),
             MapError::Anchor => formatter.write_str("map odometry anchor is not usable"),
             MapError::Heights => formatter.write_str("height count does not match point count"),
+            MapError::Section => formatter.write_str("map evidence section is invalid"),
             MapError::Checksum => formatter.write_str("map checksum does not match"),
         }
     }
@@ -262,8 +281,35 @@ impl HeightStats {
     }
 }
 
+/// Sub-cell surface estimate for one occupied cell. `fx` and `fy` are
+/// quantised fractions of the cell in `0..=255`; the occupied point used by
+/// matching sits at `(fx + 0.5, fy + 0.5) / 256` inside the cell.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct SurfaceCell {
+    fx: u8,
+    fy: u8,
+    hits: u16,
+}
+
+/// A repeated 3D return kept in the map and rendered in the dashboard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MapPoint3 {
+    pub x_m: f64,
+    pub y_m: f64,
+    pub z_m: f64,
+    pub hits: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct VoxelAccum {
+    x_mm: i32,
+    y_mm: i32,
+    z_mm: i32,
+    hits: u16,
+}
+
 /// A fixed-size occupancy grid over the floor frame.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct OccupancyMap {
     spec: GridSpec,
     config: MapConfig,
@@ -273,12 +319,29 @@ pub struct OccupancyMap {
     max_scaled: i32,
     /// Row-major coarse height evidence, aligned with `cells`.
     heights: Vec<CellHeight>,
+    /// Sparse sub-cell endpoint centroid per cell with at least one hit.
+    surfaces: HashMap<usize, SurfaceCell>,
+    /// Sparse 3D endpoint voxels keyed by `(x, y, z)` cell at 2 cm.
+    voxels: HashMap<(i32, i32, i32), VoxelAccum>,
     /// Service odometry pose at map origin, when the map was recorded from
     /// wheel odometry. `None` means the map frame has no stored odometry link
     /// (legacy v1 files and bench modes).
     anchor: Option<Pose>,
     /// Service session that recorded `anchor`; `None` in legacy v2 maps.
     anchor_session: Option<u64>,
+}
+
+impl PartialEq for OccupancyMap {
+    fn eq(&self, other: &Self) -> bool {
+        self.spec == other.spec
+            && self.config == other.config
+            && self.cells == other.cells
+            && self.heights == other.heights
+            && self.surfaces == other.surfaces
+            && self.visible_voxels() == other.visible_voxels()
+            && self.anchor == other.anchor
+            && self.anchor_session == other.anchor_session
+    }
 }
 
 impl OccupancyMap {
@@ -290,6 +353,8 @@ impl OccupancyMap {
             config,
             cells: vec![0; spec.width() * spec.height()],
             heights: vec![CellHeight::default(); spec.width() * spec.height()],
+            surfaces: HashMap::new(),
+            voxels: HashMap::new(),
             min_scaled: (config.min_log_odds * LOG_ODDS_SCALE).round() as i32,
             max_scaled: (config.max_log_odds * LOG_ODDS_SCALE).round() as i32,
             anchor: None,
@@ -392,22 +457,104 @@ impl OccupancyMap {
         stats
     }
 
-    /// Centres of the cells classified occupied, for building a map distance
-    /// field. A map knows the cell, not where inside it the wall was, so the
-    /// point is up to half a cell from the surface that produced it.
+    /// Surface points of the cells classified occupied, for building a map
+    /// distance field. Cells with endpoint evidence use their sub-cell hit
+    /// centroid; legacy and synthetic cells without it fall back to the cell
+    /// centre.
     pub fn occupied_points(&self) -> Vec<Point> {
         let width = self.spec.width();
+        let resolution = self.spec.resolution_m();
+        let origin = self.spec.origin();
         let mut points = Vec::new();
         for (index, value) in self.cells.iter().enumerate() {
             let odds = f32::from(*value) / LOG_ODDS_SCALE;
             if odds < self.config.occupied_threshold {
                 continue;
             }
-            if let Some(centre) = self.spec.cell_centre(index % width, index / width) {
-                points.push(centre);
-            }
+            let cell_x = index % width;
+            let cell_y = index / width;
+            let Some(centre) = self.spec.cell_centre(cell_x, cell_y) else {
+                continue;
+            };
+            let point = match self.surfaces.get(&index) {
+                Some(surface) => {
+                    let fx = (f64::from(surface.fx) + 0.5) / 256.0;
+                    let fy = (f64::from(surface.fy) + 0.5) / 256.0;
+                    Point::new(
+                        origin.x_m + (cell_x as f64 + fx) * resolution,
+                        origin.y_m + (cell_y as f64 + fy) * resolution,
+                    )
+                }
+                None => centre,
+            };
+            points.push(point);
         }
         points
+    }
+
+    /// Repeated 3D returns above occupied 2D cells, capped at `limit` points.
+    /// Ordering is deterministic: most observed voxels come first when a cap
+    /// applies, then points are sorted spatially for stable view payloads.
+    pub fn voxel_points(&self, limit: usize) -> Vec<MapPoint3> {
+        let mut points: Vec<((i32, i32, i32), VoxelAccum)> = self
+            .voxels
+            .iter()
+            .filter(|(_, voxel)| self.voxel_is_visible(voxel))
+            .map(|(key, voxel)| (*key, *voxel))
+            .collect();
+        if points.len() > limit {
+            points.sort_by(|left, right| {
+                right
+                    .1
+                    .hits
+                    .cmp(&left.1.hits)
+                    .then_with(|| left.0.cmp(&right.0))
+            });
+            points.truncate(limit);
+        }
+        points.sort_by_key(|(key, _)| *key);
+        points
+            .into_iter()
+            .map(|(_, voxel)| MapPoint3 {
+                x_m: f64::from(voxel.x_mm) / 1000.0,
+                y_m: f64::from(voxel.y_mm) / 1000.0,
+                z_m: f64::from(voxel.z_mm) / 1000.0,
+                hits: u32::from(voxel.hits),
+            })
+            .collect()
+    }
+
+    /// Number of repeated 3D returns stored for occupied cells.
+    pub fn voxel_count(&self) -> usize {
+        self.voxels
+            .values()
+            .filter(|voxel| self.voxel_is_visible(voxel))
+            .count()
+    }
+
+    fn voxel_is_visible(&self, voxel: &VoxelAccum) -> bool {
+        if u32::from(voxel.hits) < VOXEL_MIN_HITS {
+            return false;
+        }
+        let point = Point::new(
+            f64::from(voxel.x_mm) / 1000.0,
+            f64::from(voxel.y_mm) / 1000.0,
+        );
+        let Some(index) = self.spec.index(point) else {
+            return false;
+        };
+        f32::from(self.cells[index]) / LOG_ODDS_SCALE >= self.config.occupied_threshold
+    }
+
+    fn visible_voxels(&self) -> Vec<((i32, i32, i32), VoxelAccum)> {
+        let mut visible: Vec<_> = self
+            .voxels
+            .iter()
+            .filter(|(_, voxel)| self.voxel_is_visible(voxel))
+            .map(|(key, voxel)| (*key, *voxel))
+            .collect();
+        visible.sort_by_key(|(key, _)| *key);
+        visible
     }
 
     /// Counts at the configured thresholds.
@@ -478,6 +625,13 @@ impl OccupancyMap {
                 continue;
             }
             let height_m = heights_m.and_then(|values| values[index]);
+            if self.spec.index(endpoint).is_some() {
+                if let Some(height_m) =
+                    height_m.filter(|height| height.is_finite() && *height >= 0.0)
+                {
+                    self.record_voxel(endpoint, height_m);
+                }
+            }
             report.merge(self.integrate_ray(origin, endpoint, height_m));
         }
         Ok(report)
@@ -506,6 +660,7 @@ impl OccupancyMap {
         let start_cell = walk.next().expect("the walk yields its start cell");
         if start_cell == end {
             self.bump(end, self.config.occupied_log_odds);
+            self.record_surface(end, endpoint);
             self.record_height(end, height_m);
             report.occupied_updates = 1;
             return report;
@@ -518,12 +673,14 @@ impl OccupancyMap {
             }
             if cell == end {
                 self.bump(cell, self.config.occupied_log_odds);
+                self.record_surface(cell, endpoint);
                 self.record_height(cell, height_m);
                 report.occupied_updates = 1;
                 return report;
             }
             self.bump(cell, self.config.free_log_odds);
             self.clear_height_if_not_occupied(cell);
+            self.clear_surface_if_not_occupied(cell);
             report.free_updates += 1;
         }
 
@@ -535,6 +692,90 @@ impl OccupancyMap {
 
     fn cell_index(&self, cell: (isize, isize)) -> usize {
         cell.1 as usize * self.spec.width() + cell.0 as usize
+    }
+
+    fn record_surface(&mut self, cell: (isize, isize), endpoint: Point) {
+        let resolution = self.spec.resolution_m();
+        let origin = self.spec.origin();
+        let local_x = (endpoint.x_m - origin.x_m) / resolution - cell.0 as f64;
+        let local_y = (endpoint.y_m - origin.y_m) / resolution - cell.1 as f64;
+        let qx = (local_x * 256.0).floor().clamp(0.0, 255.0) as u8;
+        let qy = (local_y * 256.0).floor().clamp(0.0, 255.0) as u8;
+        let index = self.cell_index(cell);
+        let odds = f32::from(self.cells[index]) / LOG_ODDS_SCALE;
+        if self.classify(odds) != CellState::Occupied {
+            // Partial evidence on an unknown cell is not a stable surface; it
+            // is recorded once the cell commits as occupied.
+            self.surfaces.remove(&index);
+            return;
+        }
+        let entry = self.surfaces.entry(index).or_insert(SurfaceCell {
+            fx: qx,
+            fy: qy,
+            hits: 0,
+        });
+        let weight = f64::from(entry.hits);
+        if entry.hits > 0 {
+            entry.fx = ((f64::from(entry.fx) * weight + f64::from(qx)) / (weight + 1.0))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+            entry.fy = ((f64::from(entry.fy) * weight + f64::from(qy)) / (weight + 1.0))
+                .round()
+                .clamp(0.0, 255.0) as u8;
+        }
+        entry.hits = entry.hits.saturating_add(1);
+    }
+
+    fn clear_surface_if_not_occupied(&mut self, cell: (isize, isize)) {
+        let index = self.cell_index(cell);
+        let odds = f32::from(self.cells[index]) / LOG_ODDS_SCALE;
+        if self.classify(odds) != CellState::Occupied {
+            self.surfaces.remove(&index);
+        }
+    }
+
+    fn record_voxel(&mut self, endpoint: Point, height_m: f64) {
+        let x_mm = (endpoint.x_m * 1000.0).round();
+        let y_mm = (endpoint.y_m * 1000.0).round();
+        let z_mm = (height_m * 1000.0).round();
+        if !(x_mm.is_finite() && y_mm.is_finite() && z_mm.is_finite()) {
+            return;
+        }
+        let (x_mm, y_mm, z_mm) = (
+            x_mm.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
+            y_mm.clamp(f64::from(i32::MIN), f64::from(i32::MAX)) as i32,
+            z_mm.clamp(0.0, f64::from(i32::MAX)) as i32,
+        );
+        let key = (
+            x_mm.div_euclid(VOXEL_MILLIMETRES),
+            y_mm.div_euclid(VOXEL_MILLIMETRES),
+            z_mm.div_euclid(VOXEL_MILLIMETRES),
+        );
+        let entry = self.voxels.entry(key).or_insert(VoxelAccum {
+            x_mm,
+            y_mm,
+            z_mm,
+            hits: 0,
+        });
+        let weight = f64::from(entry.hits);
+        if entry.hits > 0 {
+            let min_x = key.0 * VOXEL_MILLIMETRES;
+            let max_x = min_x + VOXEL_MILLIMETRES - 1;
+            let min_y = key.1 * VOXEL_MILLIMETRES;
+            let max_y = min_y + VOXEL_MILLIMETRES - 1;
+            let min_z = key.2 * VOXEL_MILLIMETRES;
+            let max_z = min_z + VOXEL_MILLIMETRES - 1;
+            entry.x_mm = ((f64::from(entry.x_mm) * weight + f64::from(x_mm)) / (weight + 1.0))
+                .round()
+                .clamp(f64::from(min_x), f64::from(max_x)) as i32;
+            entry.y_mm = ((f64::from(entry.y_mm) * weight + f64::from(y_mm)) / (weight + 1.0))
+                .round()
+                .clamp(f64::from(min_y), f64::from(max_y)) as i32;
+            entry.z_mm = ((f64::from(entry.z_mm) * weight + f64::from(z_mm)) / (weight + 1.0))
+                .round()
+                .clamp(f64::from(min_z), f64::from(max_z)) as i32;
+        }
+        entry.hits = entry.hits.saturating_add(1);
     }
 
     fn record_height(&mut self, cell: (isize, isize), height_m: Option<f64>) {
@@ -595,18 +836,36 @@ impl OccupancyMap {
     /// values, `f64` resolution, two `f64` origin coordinates, `u32` width,
     /// `u32` height, then for version 2 an odometry anchor flag byte and three
     /// `f64` pose values, then for version 3 the `u64` session tag, then
-    /// `width * height` `i16` cells, then for version 4 `width * height`
-    /// height entries of `u16` layer mask, `u16` minimum millimetres and
-    /// `u16` maximum millimetres, then an FNV-1a `u64` checksum of everything
-    /// before it. Version 1 stops after height; versions 2 and 3 stop after
-    /// cells.
+    /// `width * height` `i16` cells. Version 4 appends one dense height entry
+    /// (`u16` layer mask, `u16` minimum millimetres, `u16` maximum
+    /// millimetres) per cell. Version 5 replaces the dense height array with
+    /// three sparse sections, each prefixed by a `u32` entry count:
+    /// height entries (`u32` cell index, `u16` layers, `u16` minimum
+    /// millimetres, `u16` maximum millimetres), sub-cell surface entries
+    /// (`u32` cell index, `u8` `fx`, `u8` `fy`, `u16` hits for occupied
+    /// cells) and visible 3D voxels (`i32` `x_mm`, `i32` `y_mm`, `i32`
+    /// `z_mm`, `u16` hits). Entries in every section are strictly ordered so
+    /// one map has one byte representation. An FNV-1a `u64` checksum of
+    /// everything before it closes every version.
     pub fn encode(&self) -> Vec<u8> {
-        let mut bytes = Vec::with_capacity(
-            HEADER_V3_LEN
-                + self.cells.len() * 2
-                + self.heights.len() * HEIGHT_FIELDS_LEN
-                + TRAILER_LEN,
-        );
+        let heights: Vec<(usize, &CellHeight)> = self
+            .heights
+            .iter()
+            .enumerate()
+            .filter(|(_, cell)| cell.has_evidence())
+            .collect();
+        let mut surfaces: Vec<(usize, &SurfaceCell)> =
+            self.surfaces.iter().map(|(k, v)| (*k, v)).collect();
+        surfaces.sort_by_key(|(index, _)| *index);
+        let voxels = self.visible_voxels();
+        let capacity = HEADER_V3_LEN
+            + self.cells.len() * 2
+            + 3 * 4
+            + heights.len() * SPARSE_HEIGHT_ENTRY_LEN
+            + surfaces.len() * SURFACE_ENTRY_LEN
+            + voxels.len() * VOXEL_ENTRY_LEN
+            + TRAILER_LEN;
+        let mut bytes = Vec::with_capacity(capacity);
         bytes.extend_from_slice(&MAGIC);
         bytes.extend_from_slice(&FORMAT_VERSION.to_le_bytes());
         for value in [
@@ -641,24 +900,41 @@ impl OccupancyMap {
         for cell in &self.cells {
             bytes.extend_from_slice(&cell.to_le_bytes());
         }
-        for cell_height in &self.heights {
-            bytes.extend_from_slice(&cell_height.layers.to_le_bytes());
-            bytes.extend_from_slice(&cell_height.min_mm.to_le_bytes());
-            bytes.extend_from_slice(&cell_height.max_mm.to_le_bytes());
+        bytes.extend_from_slice(&(heights.len() as u32).to_le_bytes());
+        for (index, cell) in heights {
+            bytes.extend_from_slice(&(index as u32).to_le_bytes());
+            bytes.extend_from_slice(&cell.layers.to_le_bytes());
+            bytes.extend_from_slice(&cell.min_mm.to_le_bytes());
+            bytes.extend_from_slice(&cell.max_mm.to_le_bytes());
+        }
+        bytes.extend_from_slice(&(surfaces.len() as u32).to_le_bytes());
+        for (index, surface) in surfaces {
+            bytes.extend_from_slice(&(index as u32).to_le_bytes());
+            bytes.push(surface.fx);
+            bytes.push(surface.fy);
+            bytes.extend_from_slice(&surface.hits.to_le_bytes());
+        }
+        bytes.extend_from_slice(&(voxels.len() as u32).to_le_bytes());
+        for (_, voxel) in voxels {
+            bytes.extend_from_slice(&voxel.x_mm.to_le_bytes());
+            bytes.extend_from_slice(&voxel.y_mm.to_le_bytes());
+            bytes.extend_from_slice(&voxel.z_mm.to_le_bytes());
+            bytes.extend_from_slice(&voxel.hits.to_le_bytes());
         }
         let sum = checksum(&bytes);
         bytes.extend_from_slice(&sum.to_le_bytes());
         bytes
     }
 
-    /// Parses bytes written by [`OccupancyMap::encode`]. Version 1 files decode
-    /// with no anchor; a version 2, 3 or 4 anchor must carry a finite pose.
-    /// Legacy files without height evidence decode with every cell height
-    /// empty.
+    /// Parses bytes written by [`OccupancyMap::encode`]. Legacy v1-v4 files
+    /// still decode: v1 has no anchor, v2 adds an anchor, v3 adds its session
+    /// tag and v4 adds dense height evidence. Sub-cell surfaces and 3D voxels
+    /// are present only in v5.
     ///
     /// Truncation, a foreign file, an unknown version, a length that disagrees
-    /// with the header and a checksum mismatch are all errors: a damaged map
-    /// must not become a plausible-looking one.
+    /// with the header or section counts, a non-canonical evidence entry and a
+    /// checksum mismatch are all errors: a damaged map must not become a
+    /// plausible-looking one.
     pub fn decode(bytes: &[u8]) -> Result<Self, MapError> {
         if bytes.len() < HEADER_LEN + TRAILER_LEN {
             return Err(MapError::Length);
@@ -668,6 +944,7 @@ impl OccupancyMap {
         }
         let version = u16::from_le_bytes(bytes[8..10].try_into().expect("two bytes"));
         if version != FORMAT_VERSION
+            && version != LEGACY_V4_VERSION
             && version != LEGACY_V3_VERSION
             && version != LEGACY_V2_VERSION
             && version != LEGACY_VERSION
@@ -728,16 +1005,41 @@ impl OccupancyMap {
 
         let spec = GridSpec::new(Point::new(origin_x, origin_y), resolution, width, height)?;
         let cells = spec.width() * spec.height();
-        let height_bytes = if version == FORMAT_VERSION {
-            cells * HEIGHT_FIELDS_LEN
-        } else {
-            0
-        };
-        let expected = header_len + cells * 2 + height_bytes + TRAILER_LEN;
-        if bytes.len() != expected {
+        let cells_end = header_len + cells * 2;
+        if bytes.len() < cells_end + TRAILER_LEN {
             return Err(MapError::Length);
         }
-        let (body, trailer) = bytes.split_at(bytes.len() - TRAILER_LEN);
+        let body_len = match version {
+            FORMAT_VERSION => {
+                let mut cursor = cells_end;
+                let read_count = |cursor: &mut usize| -> Result<usize, MapError> {
+                    let end = cursor.checked_add(4).ok_or(MapError::Length)?;
+                    if end > bytes.len().saturating_sub(TRAILER_LEN) {
+                        return Err(MapError::Length);
+                    }
+                    let count =
+                        u32::from_le_bytes(bytes[*cursor..end].try_into().expect("four bytes"))
+                            as usize;
+                    *cursor = end;
+                    Ok(count)
+                };
+                for entry_len in [SPARSE_HEIGHT_ENTRY_LEN, SURFACE_ENTRY_LEN, VOXEL_ENTRY_LEN] {
+                    let count = read_count(&mut cursor)?;
+                    let section = count.checked_mul(entry_len).ok_or(MapError::Length)?;
+                    cursor = cursor.checked_add(section).ok_or(MapError::Length)?;
+                    if cursor > bytes.len().saturating_sub(TRAILER_LEN) {
+                        return Err(MapError::Length);
+                    }
+                }
+                cursor
+            }
+            LEGACY_V4_VERSION => cells_end + cells * HEIGHT_FIELDS_LEN,
+            _ => cells_end,
+        };
+        if body_len + TRAILER_LEN != bytes.len() {
+            return Err(MapError::Length);
+        }
+        let (body, trailer) = bytes.split_at(body_len);
         let sum = u64::from_le_bytes(trailer.try_into().expect("eight bytes"));
         if checksum(body) != sum {
             return Err(MapError::Checksum);
@@ -775,16 +1077,19 @@ impl OccupancyMap {
             }
         };
 
-        let cells_end = header_len + cells * 2;
         let stored: Vec<i16> = body[header_len..cells_end]
             .as_chunks::<2>()
             .0
             .iter()
             .map(|chunk| i16::from_le_bytes(*chunk))
             .collect();
-        let heights = if version == FORMAT_VERSION {
-            let height_end = cells_end + height_bytes;
-            body[cells_end..height_end]
+        let mut map = Self::new(spec, config)?;
+        map.cells = stored;
+        map.anchor = anchor;
+        map.anchor_session = anchor_session;
+        if version == LEGACY_V4_VERSION {
+            let height_end = cells_end + cells * HEIGHT_FIELDS_LEN;
+            map.heights = body[cells_end..height_end]
                 .as_chunks::<HEIGHT_FIELDS_LEN>()
                 .0
                 .iter()
@@ -793,15 +1098,103 @@ impl OccupancyMap {
                     min_mm: u16::from_le_bytes(chunk[2..4].try_into().expect("two bytes")),
                     max_mm: u16::from_le_bytes(chunk[4..6].try_into().expect("two bytes")),
                 })
-                .collect()
-        } else {
-            vec![CellHeight::default(); cells]
-        };
-        let mut map = Self::new(spec, config)?;
-        map.cells = stored;
-        map.heights = heights;
-        map.anchor = anchor;
-        map.anchor_session = anchor_session;
+                .collect();
+        } else if version == FORMAT_VERSION {
+            let mut cursor = cells_end;
+            // Height section.
+            let count = u32::from_le_bytes(body[cursor..cursor + 4].try_into().expect("four bytes"))
+                as usize;
+            cursor += 4;
+            let mut previous: Option<usize> = None;
+            for _ in 0..count {
+                let chunk = &body[cursor..cursor + SPARSE_HEIGHT_ENTRY_LEN];
+                cursor += SPARSE_HEIGHT_ENTRY_LEN;
+                let index =
+                    u32::from_le_bytes(chunk[0..4].try_into().expect("four bytes")) as usize;
+                let layers = u16::from_le_bytes(chunk[4..6].try_into().expect("two bytes"));
+                let min_mm = u16::from_le_bytes(chunk[6..8].try_into().expect("two bytes"));
+                let max_mm = u16::from_le_bytes(chunk[8..10].try_into().expect("two bytes"));
+                if index >= cells
+                    || previous.is_some_and(|prev| index <= prev)
+                    || layers == 0
+                    || min_mm > max_mm
+                {
+                    return Err(MapError::Section);
+                }
+                previous = Some(index);
+                map.heights[index] = CellHeight {
+                    layers,
+                    min_mm,
+                    max_mm,
+                };
+            }
+            // Surface section.
+            let count = u32::from_le_bytes(body[cursor..cursor + 4].try_into().expect("four bytes"))
+                as usize;
+            cursor += 4;
+            let mut previous: Option<usize> = None;
+            for _ in 0..count {
+                let chunk = &body[cursor..cursor + SURFACE_ENTRY_LEN];
+                cursor += SURFACE_ENTRY_LEN;
+                let index =
+                    u32::from_le_bytes(chunk[0..4].try_into().expect("four bytes")) as usize;
+                let fx = chunk[4];
+                let fy = chunk[5];
+                let hits = u16::from_le_bytes(chunk[6..8].try_into().expect("two bytes"));
+                let occupied = index < cells
+                    && f32::from(map.cells[index]) / LOG_ODDS_SCALE
+                        >= map.config.occupied_threshold;
+                if index >= cells
+                    || previous.is_some_and(|prev| index <= prev)
+                    || hits == 0
+                    || !occupied
+                {
+                    return Err(MapError::Section);
+                }
+                previous = Some(index);
+                map.surfaces.insert(index, SurfaceCell { fx, fy, hits });
+            }
+            // Voxel section.
+            let count = u32::from_le_bytes(body[cursor..cursor + 4].try_into().expect("four bytes"))
+                as usize;
+            cursor += 4;
+            let mut previous: Option<(i32, i32, i32)> = None;
+            for _ in 0..count {
+                let chunk = &body[cursor..cursor + VOXEL_ENTRY_LEN];
+                cursor += VOXEL_ENTRY_LEN;
+                let x_mm = i32::from_le_bytes(chunk[0..4].try_into().expect("four bytes"));
+                let y_mm = i32::from_le_bytes(chunk[4..8].try_into().expect("four bytes"));
+                let z_mm = i32::from_le_bytes(chunk[8..12].try_into().expect("four bytes"));
+                let hits = u16::from_le_bytes(chunk[12..14].try_into().expect("two bytes"));
+                let key = (
+                    x_mm.div_euclid(VOXEL_MILLIMETRES),
+                    y_mm.div_euclid(VOXEL_MILLIMETRES),
+                    z_mm.div_euclid(VOXEL_MILLIMETRES),
+                );
+                let point = Point::new(f64::from(x_mm) / 1000.0, f64::from(y_mm) / 1000.0);
+                let occupied = map.spec.index(point).is_some_and(|index| {
+                    f32::from(map.cells[index]) / LOG_ODDS_SCALE >= map.config.occupied_threshold
+                });
+                if z_mm < 0
+                    || u32::from(hits) < VOXEL_MIN_HITS
+                    || previous.is_some_and(|prev| key <= prev)
+                    || !occupied
+                {
+                    return Err(MapError::Section);
+                }
+                previous = Some(key);
+                map.voxels.insert(
+                    key,
+                    VoxelAccum {
+                        x_mm,
+                        y_mm,
+                        z_mm,
+                        hits,
+                    },
+                );
+            }
+            debug_assert_eq!(cursor, body.len());
+        }
         Ok(map)
     }
 }
@@ -838,6 +1231,7 @@ impl OccupancyMap {
         self.cells[index] = (odds * LOG_ODDS_SCALE).round() as i16;
         if !matches!(state, CellState::Occupied) {
             self.heights[index] = CellHeight::default();
+            self.surfaces.remove(&index);
         }
     }
 }
@@ -1303,6 +1697,130 @@ mod tests {
     }
 
     #[test]
+    fn sub_cell_surfaces_and_voxels_round_trip() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        let points = [Point::new(1.012, 0.018)];
+        for _ in 0..3 {
+            map.integrate_with_heights(Pose::ZERO, &points, &[Some(0.42)])
+                .expect("integrate");
+        }
+        // The endpoint sits off the cell centre, so the quantised sub-cell
+        // centroid must follow it instead of falling back to the centre.
+        let cell = Point::new(1.02, 0.02);
+        assert_eq!(map.state(cell), Some(CellState::Occupied));
+        let surface = map.surfaces.get(&map.spec.index(cell).unwrap()).copied();
+        let surface = surface.expect("occupied hit recorded a surface");
+        assert_eq!(surface.fx, 61);
+        assert_eq!(surface.fy, 92);
+        let point = map.occupied_points()[0];
+        assert!((point.x_m - 1.012).abs() < 0.001, "{point:?}");
+        assert!((point.y_m - 0.018).abs() < 0.001, "{point:?}");
+
+        assert_eq!(map.voxel_count(), 1);
+        let voxels = map.voxel_points(10);
+        assert_eq!(voxels.len(), 1);
+        assert!((voxels[0].x_m - 1.012).abs() < 0.002);
+        assert!((voxels[0].y_m - 0.018).abs() < 0.002);
+        assert!((voxels[0].z_m - 0.42).abs() < 0.002);
+        assert_eq!(voxels[0].hits, 3);
+
+        let bytes = map.encode();
+        let decoded = OccupancyMap::decode(&bytes).expect("decode v5");
+        assert_eq!(decoded, map);
+        assert_eq!(decoded.encode(), bytes);
+        assert_eq!(decoded.voxel_points(10), voxels);
+
+        // One or two observations stay hidden in the view and on disk.
+        let mut sparse = OccupancyMap::new(spec(), test_config()).expect("map");
+        for _ in 0..2 {
+            sparse
+                .integrate_with_heights(Pose::ZERO, &points, &[Some(0.42)])
+                .expect("integrate");
+        }
+        assert_eq!(sparse.voxel_count(), 0);
+        assert!(sparse.voxel_points(10).is_empty());
+        let bytes = sparse.encode();
+        let decoded = OccupancyMap::decode(&bytes).expect("decode sparse");
+        assert_eq!(decoded, sparse);
+    }
+
+    #[test]
+    fn a_version_four_map_still_decodes_height_evidence() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        map.integrate_with_heights(Pose::ZERO, &[Point::new(1.0, 0.0)], &[Some(0.45)])
+            .expect("integrate");
+        let mut body = Vec::new();
+        body.extend_from_slice(&MAGIC);
+        body.extend_from_slice(&LEGACY_V4_VERSION.to_le_bytes());
+        for value in [
+            map.config.occupied_log_odds,
+            map.config.free_log_odds,
+            map.config.min_log_odds,
+            map.config.max_log_odds,
+            map.config.occupied_threshold,
+            map.config.free_threshold,
+        ] {
+            body.extend_from_slice(&value.to_le_bytes());
+        }
+        body.extend_from_slice(&map.spec.resolution_m().to_le_bytes());
+        body.extend_from_slice(&map.spec.origin().x_m.to_le_bytes());
+        body.extend_from_slice(&map.spec.origin().y_m.to_le_bytes());
+        body.extend_from_slice(&(map.spec.width() as u32).to_le_bytes());
+        body.extend_from_slice(&(map.spec.height() as u32).to_le_bytes());
+        body.push(0);
+        body.extend_from_slice(&[0_u8; 32]);
+        for cell in &map.cells {
+            body.extend_from_slice(&cell.to_le_bytes());
+        }
+        for height in &map.heights {
+            body.extend_from_slice(&height.layers.to_le_bytes());
+            body.extend_from_slice(&height.min_mm.to_le_bytes());
+            body.extend_from_slice(&height.max_mm.to_le_bytes());
+        }
+        let sum = checksum(&body);
+        body.extend_from_slice(&sum.to_le_bytes());
+
+        let decoded = OccupancyMap::decode(&body).expect("decode v4");
+        assert_eq!(decoded.cells, map.cells);
+        assert_eq!(decoded.heights, map.heights);
+        assert!(decoded.surfaces.is_empty());
+        assert!(decoded.voxels.is_empty());
+    }
+
+    #[test]
+    fn non_canonical_v5_sections_are_refused() {
+        let mut map = OccupancyMap::new(spec(), test_config()).expect("map");
+        map.integrate_with_heights(Pose::ZERO, &[Point::new(1.0, 0.0)], &[Some(0.45)])
+            .expect("integrate");
+        let bytes = map.encode();
+        let section_at = HEADER_V3_LEN + map.cells.len() * 2;
+
+        // An out-of-range height cell index with a matching checksum.
+        let mut bad = bytes.clone();
+        bad[section_at + 4..section_at + 8].copy_from_slice(&u32::MAX.to_le_bytes());
+        let sum = checksum(&bad[..bad.len() - TRAILER_LEN]);
+        let len = bad.len();
+        bad[len - TRAILER_LEN..].copy_from_slice(&sum.to_le_bytes());
+        assert_eq!(OccupancyMap::decode(&bad), Err(MapError::Section));
+
+        // A surface entry whose cells are not occupied.
+        let mut bad = bytes.clone();
+        let surface_count_at = section_at + 4 + SPARSE_HEIGHT_ENTRY_LEN;
+        let surface_at = surface_count_at + 4;
+        bad[surface_at..surface_at + 4].copy_from_slice(&0u32.to_le_bytes());
+        let sum = checksum(&bad[..bad.len() - TRAILER_LEN]);
+        let len = bad.len();
+        bad[len - TRAILER_LEN..].copy_from_slice(&sum.to_le_bytes());
+        assert_eq!(OccupancyMap::decode(&bad), Err(MapError::Section));
+
+        // A truncated section is a length mismatch, not a partial map.
+        assert_eq!(
+            OccupancyMap::decode(&bytes[..bytes.len() - 1]),
+            Err(MapError::Length)
+        );
+    }
+
+    #[test]
     fn occupied_points_are_the_cells_above_the_threshold() {
         let room = Room::new(Point::new(-3.0, -2.0), Point::new(3.0, 2.0)).expect("room");
         let points = room.scan(Pose::ZERO, 720, 0.0, 1);
@@ -1335,8 +1853,8 @@ mod tests {
         assert_eq!(OccupancyMap::decode(&foreign), Err(MapError::Magic));
 
         let mut future = bytes.clone();
-        future[8] = 5;
-        assert_eq!(OccupancyMap::decode(&future), Err(MapError::Version(5)));
+        future[8] = 6;
+        assert_eq!(OccupancyMap::decode(&future), Err(MapError::Version(6)));
 
         // A v3 anchor with an invalid flag or non-finite pose is refused.
         let mut map = OccupancyMap::new(spec(), MapConfig::default()).expect("map");
@@ -1362,8 +1880,7 @@ mod tests {
         assert_eq!(OccupancyMap::decode(&bad), Err(MapError::Anchor));
 
         let mut flipped = bytes.clone();
-        let last = flipped.len() - TRAILER_LEN - 1;
-        flipped[last] ^= 0xFF;
+        flipped[HEADER_LEN] ^= 0xFF;
         assert_eq!(OccupancyMap::decode(&flipped), Err(MapError::Checksum));
     }
 }

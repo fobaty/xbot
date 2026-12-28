@@ -18,8 +18,8 @@ const USAGE: &str = "\
 usage: xbot-map <run.jsonl> <out.map> [options]
 
   --origin X Y       lower-left corner of the grid in metres (default -10 -10)
-  --cells W H        grid size in cells (default 400 400)
-  --resolution M     cell size in metres (default 0.05)
+  --cells W H        grid size in cells (default 800 800)
+  --resolution M     cell size in metres (default 0.025)
   --start X Y YAW    pose at the start of the run, yaw in degrees
   --matched          wheel + gyro odometry corrected by scan matching
   --handheld         match scans when wheel odometry is unavailable
@@ -164,6 +164,14 @@ fn run() -> Result<(), String> {
     } else {
         println!("height evidence: none (recording lacks attitude or LiDAR mount height)");
     }
+    let voxels = map.voxel_count();
+    if voxels > 0 {
+        println!(
+            "3D evidence: {} repeated voxels at {:.0} cm",
+            voxels,
+            xbot_nav_core::VOXEL_RESOLUTION_M * 100.0
+        );
+    }
     check_goal(&map, &options, stats.pose)?;
     std::io::stdout()
         .flush()
@@ -219,8 +227,8 @@ impl Options {
     fn parse(arguments: &[String]) -> Result<Option<Self>, String> {
         let mut positional = Vec::new();
         let mut origin = Point::new(-10.0, -10.0);
-        let mut cells = (400usize, 400usize);
-        let mut resolution = 0.05;
+        let mut cells = (800usize, 800usize);
+        let mut resolution = 0.025;
         let mut start = (0.0, 0.0, 0.0);
         let mut matched = false;
         let mut handheld = false;
@@ -365,9 +373,9 @@ mod tests {
         let options = Options::parse(&args(&["run.jsonl", "room.map"]))
             .expect("parse")
             .expect("not help");
-        assert_eq!(options.grid.width(), 400);
-        assert_eq!(options.grid.height(), 400);
-        assert_eq!(options.grid.resolution_m(), 0.05);
+        assert_eq!(options.grid.width(), 800);
+        assert_eq!(options.grid.height(), 800);
+        assert_eq!(options.grid.resolution_m(), 0.025);
         assert_eq!(options.grid.origin(), Point::new(-10.0, -10.0));
         assert_eq!(options.start, Pose::ZERO);
     }

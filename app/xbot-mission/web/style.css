@@ -660,6 +660,7 @@ input:focus, select:focus, button:focus-visible {
 }
 .lidar-map-card .nav-map-frame canvas { cursor: default; }
 #mapping-canvas { cursor: grab; touch-action: none; }
+#mapping-canvas.mode-3d { image-rendering: auto; }
 #mapping-canvas.dragging { cursor: grabbing; }
 .map-overlay-controls {
   position: absolute;

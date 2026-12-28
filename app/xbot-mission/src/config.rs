@@ -487,11 +487,11 @@ fn default_mapping_origin_m() -> [f64; 2] {
 }
 
 fn default_mapping_cells() -> [usize; 2] {
-    [480, 480]
+    [960, 960]
 }
 
 fn default_mapping_resolution_m() -> f64 {
-    0.05
+    0.025
 }
 
 fn default_mapping_directory() -> String {
@@ -1031,8 +1031,8 @@ name = "XBOT bench"
         assert!(!config.mapping.enabled);
         assert_eq!(config.mapping.mode, MappingMode::Wheel);
         assert_eq!(config.mapping.origin_m, [-12.0, -12.0]);
-        assert_eq!(config.mapping.cells, [480, 480]);
-        assert_eq!(config.mapping.resolution_m, 0.05);
+        assert_eq!(config.mapping.cells, [960, 960]);
+        assert_eq!(config.mapping.resolution_m, 0.025);
         assert_eq!(config.mapping.directory, "/var/lib/xbot/maps");
 
         let text = format!(
@@ -1079,10 +1079,10 @@ name = "XBOT bench"
         let base = MappingConfig::default();
         let twelve = base.with_grid_m(12.0).unwrap();
         assert_eq!(twelve.origin_m, [-6.0, -6.0]);
-        assert_eq!(twelve.cells, [240, 240]);
+        assert_eq!(twelve.cells, [480, 480]);
         let twenty_four = base.with_grid_m(24.0).unwrap();
         assert_eq!(twenty_four.origin_m, [-12.0, -12.0]);
-        assert_eq!(twenty_four.cells, [480, 480]);
+        assert_eq!(twenty_four.cells, [960, 960]);
         assert_eq!(twenty_four.directory, base.directory);
         assert!(base.with_grid_m(0.0).is_err());
         assert!(base.with_grid_m(f64::NAN).is_err());

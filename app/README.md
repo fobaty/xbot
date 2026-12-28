@@ -241,9 +241,10 @@ touches the mission link.
   default `mode = "wheel"` uses calibrated wheel+gyro odometry from the session
   start as the scan-matching prior with per-scan yaw deskew and wall
   protection; `handheld` and `stationary` remain bench modes for an uncalibrated
-  rig. The default grid is 480 × 480 cells at 5 cm (24 m × 24 m); the card
-  also switches mapping mode and the 12 m or 24 m grid while idle, and remembers
-  the choice in `/var/lib/xbot/ui-settings.json`. In the default `wheel` mode
+  rig. The default grid is 960 × 960 cells at 2.5 cm (24 m × 24 m, about 1.8 MB
+  before sparse evidence); the card also switches mapping mode and the 12 m or
+  24 m grid while idle (12 m is 480 × 480), and remembers the choice in
+  `/var/lib/xbot/ui-settings.json`. In the default `wheel` mode
   the odometry-predicted pose is corrected against the growing occupancy map
   after warmup, so long drives do not double walls; the live preview and the
   saved replay run the same tracker. Wheel-mode tracking health is visible
@@ -257,10 +258,16 @@ touches the mission link.
   the saved map, so one noisy return cannot paint a thick trail around a static
   wall and an occupied cell takes only a quarter of a free update. The card's
   map view auto-fits the known cells and supports Fit, zoom and drag/wheel pan.
-  The **Height** button toggles a colour overlay of occupied cells by their
-  coarse observed height band (0.25 m bands over 0–4 m); notes and saved status
-  also show height cells, band count and observed range. Missing attitude or
-  mount height leaves cells uncoloured instead of inventing a height.
+  The **3D** button replaces the old 2D height overlay with an interactive
+  perspective view: occupied floor cells are projected as tiles and repeated
+  2 cm voxels (at least three hits above an occupied cell) are drawn as
+  height-coloured points from blue (low) to red (high), with the pose and
+  moving-return arrows in the same scene. Drag orbits, shift-drag or middle/
+  right drag pans, the wheel and −/+ buttons zoom, and Fit or double-click
+  resets the camera. Notes and saved status also show height cells, band count
+  and observed range, and the 3D note reports the repeated-voxel total; missing
+  attitude or mount height leaves height evidence empty instead of inventing a
+  height.
   Authenticated `POST /api/mapping/start`, `/api/mapping/stop` and
   `/api/mapping/config` drive the controls. While a session is active, manual
   stick commands are capped and ramped by `robot.toml [mapping]`; zero and
@@ -374,19 +381,24 @@ gyro, so slip cannot rotate the pose and bias cannot stretch it.
 Scan matching aligns a new revolution against a keyframe: the reference endpoints
 become a nearest-point distance field (exact squared-distance transform), and a
 damped Gauss-Newton step on the point-to-reference residual corrects the
-odometry prior. `KeyframePolicy` advances the reference after 0.4 m or 10° by
-default. The matcher returns the pose together with its RMS residual, inlier
-count and convergence flag, so the caller decides whether to trust it.
+odometry prior, with an eight-step backtracking line search and a capped Huber
+cost for outliers/out-of-field probes. `KeyframePolicy` advances the reference
+after 0.4 m or 10° by default. The matcher returns the pose together with its
+RMS residual, inlier count and convergence flag, so the caller decides whether
+to trust it.
 
 `OccupancyMap` accumulates hits and passes in log odds on a fixed grid: the
 endpoint cell is occupied evidence, the cells crossed before it are free
 evidence, and the clamp keeps a stray return or a moved chair from becoming
-permanent. Tilt-projected endpoints with a known height also record a coarse
-per-cell height bitmask (0.25 m bands over 0–4 m) and min/max millimetres,
-cleared when free passes remove the cell. The map encodes to a versioned,
-checksummed byte format (v4 adds these height records, v1–v3 maps decode with
-empty height evidence) that the caller writes; a damaged map decodes to an
-error, never to a map. The planner still uses only the 2D occupancy grid.
+permanent. Tilt-projected endpoints with a known height also record sparse
+evidence: per-cell height layers (0.25 m bands over 0–4 m) with min/max
+millimetres, a sub-cell endpoint-surface centroid for occupied cells, and
+repeated 2 cm 3D voxels (at least three hits above an occupied cell), all
+cleared when free passes remove the occupied cell. The map encodes to a
+versioned, checksummed byte format (v5 uses sparse height, surface and voxel
+sections with sorted canonical entries; v1–v4 maps decode with their legacy
+data and empty missing evidence) that the caller writes; a damaged map decodes
+to an error, never to a map. The planner still uses only the 2D occupancy grid.
 `MapLocalizer` rasterises a saved map once and aligns each live scan to it from
 the odometry prior. `plan_path` runs A* over the map's free cells, refuses
 unknown cells unless the caller allows them, and shortens the cell chain by line
@@ -429,13 +441,16 @@ robot.
 
 ```
 cargo run -p xbot-map --release -- run.jsonl room.map \
-    --origin -12 -12 --cells 480 480 --resolution 0.05 --start 0 0 0
+    --origin -12 -12 --cells 960 960 --resolution 0.025 --start 0 0 0
 ```
 
-The default wheel replay uses per-scan yaw deskew from the recorded gyro rate,
-carries tilt-derived heights into the map, and reports how many scan matches the
-growing map accepted or rejected plus the height cells, bands used and observed
-range (or that the recording had no height evidence).
+The CLI defaults to an 800 × 800 grid at 2.5 cm with origin `(-10, -10)`; pass
+the mission grid explicitly for a map the robot will load. The default wheel
+replay uses per-scan yaw deskew from the recorded gyro rate, carries
+tilt-derived heights, surfaces and 2 cm voxels into the map, and reports how
+many scan matches the growing map accepted or rejected plus the height cells,
+bands used, observed range and repeated voxel total for the 3D view (or that
+the recording had no height evidence).
 `--matched` corrects the wheel+gyro odometry with scan matching against the
 last keyframe inside the prior gate, falling back to odometry on a weak match.
 `--handheld` and `--stationary` are bench modes for a rig without calibrated

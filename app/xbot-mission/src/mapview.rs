@@ -8,13 +8,32 @@
 //! disagree with the numbers beside it.
 
 use serde::Serialize;
-use xbot_nav_core::{CellState, OccupancyMap, Point, HEIGHT_LAYER_METERS};
+use xbot_nav_core::{CellState, OccupancyMap, Point, VOXEL_RESOLUTION_M};
 
-/// Longest side of the live preview, in pixels. The default 24 m grid at 5 cm
-/// cells is 480 x 480 and stays 1:1.
+/// Longest side of the live preview, in pixels. A 12 m grid at 2.5 cm cells is
+/// 480 x 480 and stays 1:1; the default 24 m grid is downsampled by two.
 const MAX_PIXELS: usize = 480;
 
-/// A saved map rendered at one character per pixel.
+/// Voxels carried by the live preview. The payload is refreshed repeatedly
+/// while mapping, so it keeps the strongest repeated returns and reports how
+/// many exist in total.
+const PREVIEW_VOXEL_LIMIT: usize = 4_000;
+
+/// Voxels carried by a saved map view. The page fetches it once per map.
+const FULL_VOXEL_LIMIT: usize = 20_000;
+
+/// One repeated 3D return for the interactive map view, in millimetres.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MapVoxel {
+    pub x_mm: i32,
+    pub y_mm: i32,
+    pub z_mm: i32,
+    pub hits: u32,
+}
+
+/// A saved map rendered at one character per pixel, with 3D evidence for the
+/// interactive view.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MapView {
@@ -30,45 +49,50 @@ pub struct MapView {
     /// Row-major, one character per pixel, first row is the lowest y. `0` is
     /// unknown, `1` free, `2` occupied.
     pub pixels: String,
-    /// Row-major height visualization aligned with `pixels`: `.` means no
-    /// tilt-derived height, otherwise a lowercase hex digit `0`..`f` selecting
-    /// the 0.25 m band of the highest observed return in the pixel.
-    pub height_pixels: String,
     pub height_cells: usize,
     pub height_layers: usize,
     pub height_min_m: Option<f64>,
     pub height_max_m: Option<f64>,
+    /// Side of one 3D evidence voxel, in metres.
+    pub voxel_resolution_m: f64,
+    /// Repeated voxels stored by the map before the payload cap.
+    pub voxel_total: usize,
+    /// Repeated voxels for the 3D view, sorted spatially; when capped, the
+    /// most observed voxels are kept.
+    pub voxels: Vec<MapVoxel>,
 }
 
 impl MapView {
     pub fn build(map: &OccupancyMap) -> Self {
         let spec = map.spec();
         let longest = spec.width().max(spec.height());
-        Self::scaled(map, longest.div_ceil(MAX_PIXELS).max(1))
+        Self::scaled(
+            map,
+            longest.div_ceil(MAX_PIXELS).max(1),
+            PREVIEW_VOXEL_LIMIT,
+        )
     }
 
     /// Native resolution, one pixel per occupancy cell. Used for saved
     /// navigation maps where a 1:1 view preserves every LiDAR return.
     pub fn build_full(map: &OccupancyMap) -> Self {
-        Self::scaled(map, 1)
+        Self::scaled(map, 1, FULL_VOXEL_LIMIT)
     }
 
     /// A pixel takes the strongest evidence under it: one occupied cell makes
     /// the whole pixel occupied, so a thin wall survives downsampling instead of
     /// averaging away into the floor.
-    fn scaled(map: &OccupancyMap, scale: usize) -> Self {
+    fn scaled(map: &OccupancyMap, scale: usize, voxel_limit: usize) -> Self {
         let spec = map.spec();
         let width = spec.width().div_ceil(scale);
         let height = spec.height().div_ceil(scale);
         let resolution = spec.resolution_m();
         let origin = spec.origin();
         let mut pixels = String::with_capacity(width * height);
-        let mut height_pixels = String::with_capacity(width * height);
 
         for row in 0..height {
             for column in 0..width {
                 let mut state = CellState::Unknown;
-                let mut max_height_mm: Option<u16> = None;
                 for dy in 0..scale {
                     let y = row * scale + dy;
                     if y >= spec.height() {
@@ -84,17 +108,7 @@ impl MapView {
                             origin.y_m + (y as f64 + 0.5) * resolution,
                         );
                         match map.state(centre) {
-                            Some(CellState::Occupied) => {
-                                state = CellState::Occupied;
-                                if let Some(height) =
-                                    map.height_at(centre).filter(|h| h.has_evidence())
-                                {
-                                    max_height_mm =
-                                        Some(max_height_mm.map_or(height.max_mm, |current| {
-                                            current.max(height.max_mm)
-                                        }));
-                                }
-                            }
+                            Some(CellState::Occupied) => state = CellState::Occupied,
                             Some(CellState::Free) if state != CellState::Occupied => {
                                 state = CellState::Free;
                             }
@@ -107,18 +121,20 @@ impl MapView {
                     CellState::Free => '1',
                     CellState::Occupied => '2',
                 });
-                height_pixels.push(match max_height_mm {
-                    Some(mm) => {
-                        let band =
-                            ((f64::from(mm) / 1000.0) / HEIGHT_LAYER_METERS).floor() as usize;
-                        let band = band.min(15);
-                        b"0123456789abcdef"[band] as char
-                    }
-                    None => '.',
-                });
             }
         }
         let heights = map.height_stats();
+        let voxel_total = map.voxel_count();
+        let voxels = map
+            .voxel_points(voxel_limit)
+            .into_iter()
+            .map(|point| MapVoxel {
+                x_mm: (point.x_m * 1000.0).round() as i32,
+                y_mm: (point.y_m * 1000.0).round() as i32,
+                z_mm: (point.z_m * 1000.0).round() as i32,
+                hits: point.hits,
+            })
+            .collect();
 
         Self {
             resolution_m: resolution,
@@ -128,11 +144,13 @@ impl MapView {
             height,
             scale,
             pixels,
-            height_pixels,
             height_cells: heights.cells,
             height_layers: heights.used_layers(),
             height_min_m: heights.min_m,
             height_max_m: heights.max_m,
+            voxel_resolution_m: VOXEL_RESOLUTION_M,
+            voxel_total,
+            voxels,
         }
     }
 }
@@ -213,7 +231,7 @@ mod tests {
     }
 
     #[test]
-    fn height_evidence_reaches_the_pixel_payload_and_stats() {
+    fn height_evidence_reaches_the_stats_and_voxel_payload() {
         let mut occupancy = map(10, 10, 0.1);
         let point = Point::new(0.95, 0.05);
         let heights = [Some(0.55)];
@@ -223,18 +241,49 @@ mod tests {
                 .expect("height hit");
         }
         let view = MapView::build(&occupancy);
-        let index = 9;
-        assert_eq!(view.height_pixels.as_bytes()[index], b'2');
         assert_eq!(view.height_cells, 1);
         assert_eq!(view.height_layers, 1);
         assert!(view.height_min_m.is_some_and(|z| (z - 0.55).abs() < 1e-9));
         assert!(view.height_max_m.is_some_and(|z| (z - 0.55).abs() < 1e-9));
+        assert_eq!(view.voxel_resolution_m, 0.02);
+        assert_eq!(view.voxel_total, 1);
+        assert_eq!(
+            view.voxels,
+            vec![MapVoxel {
+                x_mm: 950,
+                y_mm: 50,
+                z_mm: 550,
+                hits: 3,
+            }]
+        );
 
         let mut legacy = map(10, 10, 0.1);
         hit(&mut legacy, 0.95, 0.05);
         let legacy_view = MapView::build(&legacy);
-        assert!(legacy_view.height_pixels.bytes().all(|byte| byte == b'.'));
         assert_eq!(legacy_view.height_cells, 0);
+        assert!(legacy_view.voxels.is_empty());
+        assert_eq!(legacy_view.voxel_total, 0);
+    }
+
+    #[test]
+    fn a_capped_voxel_payload_keeps_the_most_observed_returns() {
+        let mut occupancy = map(10, 10, 0.1);
+        let point = Point::new(0.95, 0.05);
+        for _ in 0..3 {
+            occupancy
+                .integrate_with_heights(Pose::ZERO, &[point], &[Some(0.55)])
+                .expect("height hit");
+        }
+        for _ in 0..4 {
+            occupancy
+                .integrate_with_heights(Pose::ZERO, &[point], &[Some(0.75)])
+                .expect("height hit");
+        }
+        let view = MapView::scaled(&occupancy, 1, 1);
+        assert_eq!(view.voxel_total, 2);
+        assert_eq!(view.voxels.len(), 1);
+        assert_eq!(view.voxels[0].z_mm, 750);
+        assert_eq!(view.voxels[0].hits, 4);
     }
 
     #[test]
@@ -270,7 +319,7 @@ mod tests {
         let mut map = map(20, 20, 0.1);
         hit(&mut map, 1.95, 0.05);
 
-        let view = MapView::scaled(&map, 2);
+        let view = MapView::scaled(&map, 2, PREVIEW_VOXEL_LIMIT);
         assert_eq!((view.width, view.height), (10, 10));
         // Pixel 9 covers cells 18 and 19: one is crossed free, one is hit.
         assert_eq!(pixel(&view, 9, 0), '2');

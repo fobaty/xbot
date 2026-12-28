@@ -489,12 +489,14 @@ loads:
 ```sh
 sudo xbot-map /var/lib/xbot/runs/run-<created_ms>.jsonl \
     /var/lib/xbot/maps/room.map \
-    --origin -12 -12 --cells 480 480 --resolution 0.05 --start 0 0 0
+    --origin -12 -12 --cells 960 960 --resolution 0.025 --start 0 0 0
 ```
 
 The tool replays the recorded wheel positions and gyro rate with per-scan yaw
-deskew, integrates each revolution and prints the grid, the cell counts and
-the end pose. It refuses a run recorded before `[geometry]` carried the bench
+deskew, integrates each revolution and prints the grid, the cell counts, the
+repeated 2 cm voxel total when 3D evidence exists, and the end pose. The CLI
+defaults are an 800 × 800 grid at 2.5 cm with origin `(-10, -10)`; pass the
+mission grid explicitly for a map the robot will load. It refuses a run recorded before `[geometry]` carried the bench
 measurements, because a map drawn at an invented scale is worse than no map.
 Pass `--matched` to correct that wheel+gyro odometry with scan matching against
 the last keyframe; a weak or out-of-gate match falls back to the odometry pose.
@@ -512,9 +514,10 @@ writable absolute `directory` (default `/var/lib/xbot/maps`) and open the
 wheel+gyro odometry from the session start as the matching prior with per-scan
 yaw deskew, and fails to start if the build has no `[geometry]` calibration; on
 an uncalibrated bench rig set `mode = "handheld"` or `mode = "stationary"`.
-The default grid is 480 × 480 cells at 5 cm (`origin_m = [-12.0, -12.0]`,
-24 m × 24 m, about 0.5 MB) and must contain the start pose; the Live map card
-also switches mapping mode and the 12 m or 24 m grid while idle, remembered in
+The default grid is 960 × 960 cells at 2.5 cm (`origin_m = [-12.0, -12.0]`,
+24 m × 24 m, about 1.8 MB of cells plus sparse height/surface/voxel evidence)
+and must contain the start pose; the Live map card also switches mapping mode
+and the 12 m or 24 m grid while idle (12 m is 480 × 480), remembered in
 `/var/lib/xbot/ui-settings.json`. The live preview runs while idle and after a
 session is stopped, so moving returns stay visible without recording. **Start
 building map** opens a fresh `mapping-<ms>.jsonl` there, clears the preview and
@@ -527,7 +530,13 @@ classified occupied takes only a quarter of a free update, and `handheld`
 holds a stable keyframe and a sub-cell pose gate so a stationary rig does not
 drift. Moving returns are painted orange with an arrow for their direction;
 static walls stay white. The view auto-fits the known cells and has Fit,
-zoom −/+ and drag/wheel pan. While a session is active, manual stick commands
+zoom −/+ and drag/wheel pan. **3D** switches the same canvas to an interactive
+perspective map: occupied cells on the floor plus repeated 2 cm voxels (three
+or more hits above an occupied cell) coloured blue (low) to red (high), with
+the pose and motion arrows in the scene; drag orbits, shift-drag or middle/
+right drag pans, wheel and −/+ zoom, and Fit or double-click resets. The live
+payload carries up to 4,000 most-observed voxels and still reports the total;
+a saved map view carries up to 20,000. While a session is active, manual stick commands
 are capped and ramped by `robot.toml [mapping]` (`max_throttle`, `max_steer`,
 `max_rate_per_s`, `max_accel_per_s2`, `max_jerk_per_s3`); zero, reductions,
 STOP and arm loss stay immediate, and the profile must be bench-validated with

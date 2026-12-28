@@ -28,9 +28,11 @@ pub struct MatchConfig {
     /// is larger is down-weighted linearly, so a moved chair cannot drag the
     /// pose.
     pub huber_m: f64,
-    /// Points farther than this from the reference surface are ignored
-    /// outright: they may belong to a person, a door or a wall the reference
-    /// scan never saw.
+    /// Points farther than this from the reference surface are outliers: they
+    /// may belong to a person, a door or a wall the reference scan never saw.
+    /// They add a constant capped cost so the line search still sees the value
+    /// of pulling them inside the gate, but contribute no gradient or normal
+    /// equations.
     pub max_residual_m: f64,
     /// Fewer inlier points than this and the match is refused.
     pub min_inliers: usize,
@@ -151,10 +153,36 @@ pub fn match_scan(
             converged = true;
             break;
         }
-        pose.x_m += step[0];
-        pose.y_m += step[1];
-        pose.yaw_rad = wrap(pose.yaw_rad + step[2]);
+        let mut scale = 1.0;
+        let mut accepted = None;
+        for _ in 0..8 {
+            let candidate = Pose {
+                x_m: pose.x_m + scale * step[0],
+                y_m: pose.y_m + scale * step[1],
+                yaw_rad: wrap(pose.yaw_rad + scale * step[2]),
+            };
+            let next = evaluate(field, points, candidate, config);
+            if next.inliers >= config.min_inliers && next.cost < evaluation.cost {
+                accepted = Some((candidate, scale));
+                break;
+            }
+            scale *= 0.5;
+        }
+        let Some((candidate, scale)) = accepted else {
+            // No smaller step lowers the robust cost: the matcher is wrapped
+            // around assignment changes at map resolution.
+            converged = true;
+            break;
+        };
+        pose = candidate;
         iterations += 1;
+        if scale * step[0].abs() < config.translation_tolerance_m
+            && scale * step[1].abs() < config.translation_tolerance_m
+            && scale * step[2].abs() < config.rotation_tolerance_rad
+        {
+            converged = true;
+            break;
+        }
     }
 
     let evaluation = evaluate(field, points, pose, config);
@@ -178,7 +206,16 @@ struct Evaluation {
     hessian: [[f64; 3]; 3],
     gradient: [f64; 3],
     rms_m: f64,
+    cost: f64,
     inliers: usize,
+}
+
+fn robust_cost(residual: f64, config: &MatchConfig) -> f64 {
+    if residual <= config.huber_m {
+        0.5 * residual * residual
+    } else {
+        config.huber_m * (residual - 0.5 * config.huber_m)
+    }
 }
 
 /// Accumulates the normal equations at `pose`.
@@ -192,8 +229,10 @@ fn evaluate(
     let mut hessian = [[0.0; 3]; 3];
     let mut gradient = [0.0; 3];
     let mut squared = 0.0;
+    let mut cost = 0.0;
     let mut inliers = 0;
 
+    let capped_cost = robust_cost(config.max_residual_m, config);
     for point in points.iter().filter(|point| point.is_finite()) {
         // Point in the floor frame, and the same point rotated but not
         // translated, which is the derivative of the transform with respect to
@@ -201,10 +240,15 @@ fn evaluate(
         let rx = cos_yaw * point.x_m - sin_yaw * point.y_m;
         let ry = sin_yaw * point.x_m + cos_yaw * point.y_m;
         let Some(sample) = field.sample(Point::new(pose.x_m + rx, pose.y_m + ry)) else {
+            cost += capped_cost;
             continue;
         };
         let residual = sample.distance_m;
         if !residual.is_finite() || residual > config.max_residual_m {
+            // Give outliers a constant capped cost so a line search sees the
+            // benefit of pulling them inside the gate instead of treating
+            // them as free points.
+            cost += capped_cost;
             continue;
         }
         let weight = if residual <= config.huber_m {
@@ -212,6 +256,7 @@ fn evaluate(
         } else {
             config.huber_m / residual
         };
+        cost += robust_cost(residual, config);
         let jacobian = [
             sample.gradient.x_m,
             sample.gradient.y_m,
@@ -235,6 +280,7 @@ fn evaluate(
         } else {
             f64::INFINITY
         },
+        cost,
         inliers,
     }
 }
@@ -436,6 +482,39 @@ mod tests {
             match_scan(&field, &observation, prior, &MatchConfig::default()).expect("match");
 
         assert_close(&result, truth);
+    }
+
+    #[test]
+    fn capped_outlier_cost_keeps_out_of_field_points_from_moving_the_pose() {
+        let truth = Pose {
+            x_m: 0.4,
+            y_m: -0.2,
+            yaw_rad: 0.35,
+        };
+        let field = field_at(truth, 31);
+        let mut observation = room().scan(truth, BEAMS, NOISE_M, 31);
+        let prior = Pose {
+            x_m: truth.x_m + 0.10,
+            y_m: truth.y_m + 0.07,
+            yaw_rad: truth.yaw_rad - 0.05,
+        };
+        let config = MatchConfig::default();
+        let clean = match_scan(&field, &observation, prior, &config).expect("clean match");
+        let clean_eval = evaluate(&field, &observation, prior, &config);
+
+        observation.push(Point::new(30.0, 30.0));
+        let with_outlier =
+            match_scan(&field, &observation, prior, &config).expect("match with outlier");
+        let outlier_eval = evaluate(&field, &observation, prior, &config);
+
+        assert_close(&with_outlier, truth);
+        assert_eq!(with_outlier.inliers, clean.inliers);
+        assert_eq!(with_outlier.used, clean.used + 1);
+        assert!((with_outlier.rms_m - clean.rms_m).abs() < 1e-12);
+        assert_eq!(with_outlier.pose, clean.pose);
+        let capped = robust_cost(config.max_residual_m, &config);
+        assert!((outlier_eval.cost - clean_eval.cost - capped).abs() < 1e-12);
+        assert_eq!(outlier_eval.hessian, clean_eval.hessian);
     }
 
     #[test]

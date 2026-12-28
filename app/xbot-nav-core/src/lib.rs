@@ -44,8 +44,8 @@ pub use navigate::{
     RelocalizeOutcome,
 };
 pub use occupancy::{
-    CellHeight, CellState, HeightStats, IntegrateReport, MapConfig, MapCounts, MapError,
-    OccupancyMap, HEIGHT_LAYER_COUNT, HEIGHT_LAYER_METERS,
+    CellHeight, CellState, HeightStats, IntegrateReport, MapConfig, MapCounts, MapError, MapPoint3,
+    OccupancyMap, HEIGHT_LAYER_COUNT, HEIGHT_LAYER_METERS, VOXEL_MIN_HITS, VOXEL_RESOLUTION_M,
 };
 pub use odometry::{
     pose_between, yaw_rate_between, GeometryError, Odometry, OdometrySample, WheelGeometry,

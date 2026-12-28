@@ -161,8 +161,9 @@ map = "/var/lib/xbot/maps/room.map"
 # uncalibrated bench rig with only the LiDAR. Start opens a fresh
 # mapping-<ms>.jsonl here and records scans, raw odometry and health
 # independently of [recording]; Stop replays it with the selected mode into a
-# production-threshold map-<ms>.map in directory. The default 480x480 grid at
-# 5 cm cells is 24x24 m (about 0.5 MB) and must contain the start pose (0, 0).
+# production-threshold map-<ms>.map in directory. The default 960x960 grid at
+# 2.5 cm cells is 24x24 m (about 1.8 MB of cells plus sparse height, surface
+# and 2 cm voxel evidence) and must contain the start pose (0, 0).
 # The Live map card can switch mode and grid (12x12 m or 24x24 m) while idle;
 # that choice is remembered in ui-settings.json and overrides this section on
 # the next start. Manual stick commands are ramped while a session is active by
@@ -170,8 +171,8 @@ map = "/var/lib/xbot/maps/room.map"
 enabled = false
 mode = "wheel"
 origin_m = [-12.0, -12.0]
-cells = [480, 480]
-resolution_m = 0.05
+cells = [960, 960]
+resolution_m = 0.025
 # Absolute directory for mapping session JSONL files and saved .map files.
 directory = "/var/lib/xbot/maps"
 

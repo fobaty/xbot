@@ -6,10 +6,12 @@
 //! localiser is created; rasterising the whole map per scan is not something
 //! the Zero 2 W can afford.
 //!
-//! A map cell stands for its centre, not for the surface that hit it, so the
-//! reference cloud is quantised to half a cell. That bounds the localisation
-//! accuracy by the map resolution, and it is why the map resolution is a
-//! deliberate trade against memory rather than a free parameter.
+//! Occupied cells become reference points: v5 maps use the recorded sub-cell
+//! endpoint centroid, while legacy maps and synthetic cells fall back to the
+//! cell centre. The reference cloud is still quantised to the map grid when no
+//! surface is present, so map resolution remains a deliberate trade against
+//! memory; the field is built once and each match costs the same at any
+//! resolution.
 
 use core::f64::consts::{PI, TAU};
 use std::sync::Arc;
