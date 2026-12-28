@@ -121,7 +121,16 @@ pub struct WifiDiagnostics {
     pub spectrum: Vec<SpectrumChannel>,
     pub interference: Option<InterferenceSummary>,
     pub traffic: Vec<InterfaceTraffic>,
+    pub bluetooth: BluetoothStatus,
     pub issues: Vec<WifiIssue>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BluetoothStatus {
+    /// True when a Linux Bluetooth HCI device is exposed under sysfs.
+    pub available: bool,
+    pub detail: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -178,6 +187,12 @@ pub struct StationStats {
     /// `uplink` for the access point the Pi is joined to, `client` for an AP station.
     pub role: String,
     pub mac: String,
+    /// AP client IPv4 address resolved from the neighbour table or a DHCP lease.
+    pub ip: Option<String>,
+    /// AP client DHCP hostname when the client offered one in its lease.
+    pub hostname: Option<String>,
+    /// True when the MAC has the locally administered bit set (private/random).
+    pub locally_administered: bool,
     pub signal_dbm: Option<i16>,
     pub signal_avg_dbm: Option<i16>,
     pub signal_percent: Option<u8>,
@@ -228,6 +243,12 @@ pub struct NearbyNetwork {
     pub width_mhz: u32,
     pub center_frequency_mhz: Option<u32>,
     pub security: String,
+    /// PHY generation inferred from the scan IEs, when the scan reported them.
+    pub standard: Option<String>,
+    /// Age of the cached scan entry at collection time, when reported.
+    pub last_seen_ms: Option<u64>,
+    /// True when the BSSID has the locally administered bit set.
+    pub locally_administered: bool,
     pub associated: bool,
     pub same_channel: bool,
     pub adjacent_channel: bool,
@@ -336,6 +357,8 @@ impl Monitor {
             wlan_scan,
             uap_scan,
             traffic,
+            uptime_text,
+            bluetooth_present,
         ) = tokio::join!(
             iw_output(&["dev", "wlan0", "info"]),
             iw_output(&["dev", "uap0", "info"]),
@@ -349,7 +372,10 @@ impl Monitor {
             iw_output(&["dev", "wlan0", "scan", "dump"]),
             iw_output(&["dev", "uap0", "scan", "dump"]),
             collect_traffic(),
+            tokio::fs::read_to_string("/proc/uptime"),
+            bluetooth_present(),
         );
+        let uptime_seconds = uptime_text.ok().and_then(|text| parse_f64_first(&text));
 
         let wlan_iw = wlan_info.as_deref().map(parse_iw_info);
         let uap_iw = uap_info.as_deref().map(parse_iw_info);
@@ -408,6 +434,7 @@ impl Monitor {
         if let Some(text) = uap_stations.as_deref() {
             stations.extend(parse_station_stats(text, "uap0", "client"));
         }
+        enrich_station_identity(&mut stations).await;
         if let Some(link) = uplink.as_mut() {
             merge_uplink_station(link, &stations);
         }
@@ -420,17 +447,15 @@ impl Monitor {
             survey.extend(parse_survey_dump(text, "uap0"));
         }
 
-        let mut nearby = wlan_scan
-            .as_deref()
-            .map(parse_scan_dump)
-            .filter(|networks| !networks.is_empty())
-            .or_else(|| {
-                uap_scan
-                    .as_deref()
-                    .map(parse_scan_dump)
-                    .filter(|networks| !networks.is_empty())
-            })
-            .unwrap_or_default();
+        // Both interfaces see the same radio cache, but merging keeps entries
+        // that only one interface reported and preserves the associated flag.
+        let mut nearby = Vec::new();
+        if let Some(text) = wlan_scan.as_deref() {
+            nearby.extend(parse_scan_dump(text, uptime_seconds));
+        }
+        if let Some(text) = uap_scan.as_deref() {
+            nearby.extend(parse_scan_dump(text, uptime_seconds));
+        }
         if nearby.is_empty() {
             if let Some(text) = cached_nmcli_networks().await {
                 let parsed = parse_nmcli_wifi_list(&text);
@@ -513,6 +538,12 @@ impl Monitor {
         }
 
         let traffic = apply_traffic_rates(&self.previous, traffic);
+        let bluetooth = BluetoothStatus {
+            available: bluetooth_present,
+            detail: (!bluetooth_present).then(|| {
+                "no HCI adapter (Bluetooth is disabled for the primary UART or absent)".to_owned()
+            }),
+        };
         let issues = build_issues(
             uplink.as_ref(),
             &stations,
@@ -521,6 +552,7 @@ impl Monitor {
             &nearby,
             interference.as_ref(),
             scan_available,
+            bluetooth.available,
         );
         let available =
             !radios.is_empty() || !stations.is_empty() || !nearby.is_empty() || !traffic.is_empty();
@@ -540,6 +572,7 @@ impl Monitor {
             spectrum,
             interference,
             traffic,
+            bluetooth,
             issues,
         }
     }
@@ -1261,6 +1294,66 @@ struct DhcpLease {
     hostname: Option<String>,
 }
 
+/// Attach DHCP and neighbour identity to stations that are clients of our own
+/// access point. Neighbouring networks do not expose their client list to a
+/// scan, so identity enrichment only ever applies to local AP stations.
+async fn enrich_station_identity(stations: &mut [StationStats]) {
+    let mut interfaces: Vec<String> = stations
+        .iter()
+        .filter(|station| station.role == "client")
+        .map(|station| station.interface.clone())
+        .collect();
+    interfaces.sort();
+    interfaces.dedup();
+    for interface in interfaces {
+        let neighbors = command_output_bounded("ip", &["-4", "neigh", "show", "dev", &interface])
+            .await
+            .map(|text| parse_neighbor_ips(&text))
+            .unwrap_or_default();
+        let leases = dhcp_leases(&interface).await;
+        apply_station_identity(stations, &interface, &neighbors, &leases);
+    }
+}
+
+fn apply_station_identity(
+    stations: &mut [StationStats],
+    interface: &str,
+    neighbors: &HashMap<String, String>,
+    leases: &HashMap<String, DhcpLease>,
+) {
+    for station in stations
+        .iter_mut()
+        .filter(|station| station.role == "client" && station.interface == interface)
+    {
+        let lease = leases.get(&station.mac);
+        station.ip = neighbors.get(&station.mac).cloned().or_else(|| {
+            lease
+                .map(|lease| lease.ip.clone())
+                .filter(|ip| !ip.is_empty())
+        });
+        station.hostname = lease.and_then(|lease| lease.hostname.clone());
+    }
+}
+
+fn is_locally_administered_mac(mac: &str) -> bool {
+    mac.split(':')
+        .next()
+        .and_then(|octet| u8::from_str_radix(octet, 16).ok())
+        .is_some_and(|octet| octet & 0x02 != 0)
+}
+
+async fn bluetooth_present() -> bool {
+    let Ok(mut entries) = tokio::fs::read_dir("/sys/class/bluetooth").await else {
+        return false;
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        if entry.file_name().to_string_lossy().starts_with("hci") {
+            return true;
+        }
+    }
+    false
+}
+
 async fn ap_clients(interface: &str) -> Vec<ApClient> {
     let Some(dump) = command_output("iw", &["dev", interface, "station", "dump"]).await else {
         return Vec::new();
@@ -1407,6 +1500,11 @@ fn value_after_label<'a>(text: &'a str, label: &str) -> Option<&'a str> {
     Some(rest.trim())
 }
 
+fn starts_with_ascii_ignore_case(text: &str, prefix: &str) -> bool {
+    text.get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
 fn parse_bitrate(text: &str) -> (Option<f64>, Option<String>) {
     let trimmed = text.trim();
     let mut parts = trimmed.splitn(2, char::is_whitespace);
@@ -1485,10 +1583,12 @@ fn parse_station_stats(text: &str, interface: &str, role: &str) -> Vec<StationSt
         let line = line.trim();
         if let Some(rest) = line.strip_prefix("Station ") {
             if let Some(mac) = rest.split_whitespace().next() {
+                let mac = mac.to_ascii_lowercase();
                 stations.push(StationStats {
                     interface: interface.to_owned(),
                     role: role.to_owned(),
-                    mac: mac.to_ascii_lowercase(),
+                    locally_administered: is_locally_administered_mac(&mac),
+                    mac,
                     ..StationStats::default()
                 });
             }
@@ -1642,6 +1742,7 @@ struct ScanBlock {
     ssid: Option<String>,
     freq: Option<u32>,
     rssi: Option<i16>,
+    last_seen_ms: Option<u64>,
     ds_channel: Option<u16>,
     width_mhz: u32,
     secondary_offset: i8,
@@ -1651,6 +1752,10 @@ struct ScanBlock {
     wpa: bool,
     sae: bool,
     psk: bool,
+    ht: bool,
+    vht: bool,
+    he: bool,
+    eht: bool,
 }
 
 impl ScanBlock {
@@ -1696,7 +1801,19 @@ impl ScanBlock {
         } else {
             "Open"
         };
+        let standard = if self.eht {
+            "Wi-Fi 7 (802.11be)"
+        } else if self.he {
+            "Wi-Fi 6 (802.11ax)"
+        } else if self.vht {
+            "Wi-Fi 5 (802.11ac)"
+        } else if self.ht {
+            "Wi-Fi 4 (802.11n)"
+        } else {
+            "legacy (802.11a/b/g)"
+        };
         Some(NearbyNetwork {
+            locally_administered: is_locally_administered_mac(&self.bssid),
             bssid: self.bssid,
             ssid: self.ssid.unwrap_or_default(),
             rssi_dbm,
@@ -1707,9 +1824,27 @@ impl ScanBlock {
             width_mhz: width,
             center_frequency_mhz,
             security: security.to_owned(),
+            standard: Some(standard.to_owned()),
+            last_seen_ms: self.last_seen_ms,
             associated: self.associated,
             ..NearbyNetwork::default()
         })
+    }
+}
+
+fn parse_last_seen_ms(value: &str, uptime_seconds: Option<f64>) -> Option<u64> {
+    let value = value.trim();
+    let number = parse_leading_number(value)?;
+    if value.contains("[boottime]") {
+        let uptime = uptime_seconds?;
+        return Some(((uptime - number).max(0.0) * 1000.0).round() as u64);
+    }
+    if value.contains("ms") {
+        Some(number.max(0.0).round() as u64)
+    } else if value.contains('s') {
+        Some((number.max(0.0) * 1000.0).round() as u64)
+    } else {
+        None
     }
 }
 
@@ -1723,7 +1858,7 @@ fn is_mac_like(token: &str) -> bool {
             })
 }
 
-fn parse_scan_dump(text: &str) -> Vec<NearbyNetwork> {
+fn parse_scan_dump(text: &str, uptime_seconds: Option<f64>) -> Vec<NearbyNetwork> {
     let mut networks = Vec::new();
     let mut current: Option<ScanBlock> = None;
     for line in text.lines() {
@@ -1752,6 +1887,8 @@ fn parse_scan_dump(text: &str) -> Vec<NearbyNetwork> {
         } else if line.starts_with("signal:") {
             block.rssi = parse_f64_first(line.trim_start_matches("signal:"))
                 .map(|value| value.round() as i16);
+        } else if let Some(value) = line.strip_prefix("last seen:") {
+            block.last_seen_ms = parse_last_seen_ms(value, uptime_seconds);
         } else if line.starts_with("capability:") && line.contains("Privacy") {
             block.privacy = true;
         } else if let Some(value) = line.strip_prefix("SSID:") {
@@ -1766,6 +1903,22 @@ fn parse_scan_dump(text: &str) -> Vec<NearbyNetwork> {
             block.rsn = true;
         } else if line.starts_with("WPA:") {
             block.wpa = true;
+        } else if starts_with_ascii_ignore_case(line, "HT capabilities:")
+            || starts_with_ascii_ignore_case(line, "HT operation:")
+        {
+            block.ht = true;
+        } else if starts_with_ascii_ignore_case(line, "VHT capabilities:")
+            || starts_with_ascii_ignore_case(line, "VHT operation:")
+        {
+            block.vht = true;
+        } else if starts_with_ascii_ignore_case(line, "HE capabilities:")
+            || starts_with_ascii_ignore_case(line, "HE operation:")
+        {
+            block.he = true;
+        } else if starts_with_ascii_ignore_case(line, "EHT capabilities:")
+            || starts_with_ascii_ignore_case(line, "EHT operation:")
+        {
+            block.eht = true;
         } else if let Some(value) = value_after_label(line, "Authentication suites:") {
             let lower = value.to_ascii_lowercase();
             if lower.contains("sae") {
@@ -1847,6 +2000,7 @@ fn parse_nmcli_wifi_list(text: &str) -> Vec<NearbyNetwork> {
                 security = "Open".to_owned();
             }
             Some(NearbyNetwork {
+                locally_administered: is_locally_administered_mac(&bssid),
                 bssid,
                 ssid: fields[2].trim().to_owned(),
                 rssi_dbm,
@@ -1891,8 +2045,32 @@ fn sort_and_dedup_networks(networks: &mut Vec<NearbyNetwork>) {
             .cmp(&left.rssi_dbm)
             .then_with(|| left.bssid.cmp(&right.bssid))
     });
-    let mut seen = std::collections::HashSet::new();
-    networks.retain(|network| seen.insert(network.bssid.clone()));
+    let mut merged: Vec<NearbyNetwork> = Vec::with_capacity(networks.len());
+    for network in networks.drain(..) {
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|existing| existing.bssid == network.bssid)
+        {
+            // The sort keeps the strongest sample first; fold in flags and
+            // metadata that only the duplicate sample carried.
+            existing.associated |= network.associated;
+            if existing.ssid.is_empty() && !network.ssid.is_empty() {
+                existing.ssid = network.ssid;
+            }
+            if existing.standard.is_none() {
+                existing.standard = network.standard;
+            }
+            if existing.last_seen_ms.is_none() {
+                existing.last_seen_ms = network.last_seen_ms;
+            }
+            if existing.security == "Open" && network.security != "Open" {
+                existing.security = network.security;
+            }
+        } else {
+            merged.push(network);
+        }
+    }
+    *networks = merged;
 }
 
 struct ActiveChannel {
@@ -2338,6 +2516,7 @@ fn push_issue(issues: &mut Vec<WifiIssue>, code: &str, severity: &str, message: 
     });
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_issues(
     uplink: Option<&WifiLink>,
     stations: &[StationStats],
@@ -2346,6 +2525,7 @@ fn build_issues(
     nearby: &[NearbyNetwork],
     interference: Option<&InterferenceSummary>,
     scan_available: bool,
+    bluetooth_available: bool,
 ) -> Vec<WifiIssue> {
     let mut issues = Vec::new();
     if let Some(summary) = interference {
@@ -2564,6 +2744,14 @@ fn build_issues(
             "no_neighbors",
             "info",
             "no nearby access points reported in the cached scan".to_owned(),
+        );
+    }
+    if !bluetooth_available {
+        push_issue(
+            &mut issues,
+            "bluetooth_unavailable",
+            "info",
+            "Bluetooth radio is unavailable; 2.4 GHz Bluetooth devices cannot be listed".to_owned(),
         );
     }
     if issues.is_empty() {
@@ -3240,6 +3428,7 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
              \t\t SSID: \n\t\t DS Parameter set: channel 36\n\
              \t\t VHT Operation:\n\t\t\t * channel width: 1 (80 MHz)\n\
              \t\t\t * center freq segment 1: 42\n",
+            Some(12.5),
         );
         assert_eq!(networks.len(), 2);
         let first = &networks[0];
@@ -3251,6 +3440,10 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
         assert_eq!(first.width_mhz, 40);
         assert_eq!(first.center_frequency_mhz, Some(2447));
         assert_eq!(first.security, "WPA2/WPA3");
+        assert_eq!(first.standard.as_deref(), Some("Wi-Fi 4 (802.11n)"));
+        assert_eq!(first.last_seen_ms, Some(12500));
+        // 0xaa has bit 1 set, so this synthetic BSSID is locally administered.
+        assert!(first.locally_administered);
         let second = &networks[1];
         assert!(!second.associated);
         assert_eq!(second.ssid, "");
@@ -3259,6 +3452,65 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
         assert_eq!(second.width_mhz, 80);
         assert_eq!(second.center_frequency_mhz, Some(5210));
         assert_eq!(second.security, "Open");
+        assert_eq!(second.standard.as_deref(), Some("Wi-Fi 5 (802.11ac)"));
+        assert_eq!(second.last_seen_ms, None);
+        assert!(!second.locally_administered);
+    }
+
+    #[test]
+    fn local_mac_detection_and_last_seen_formats() {
+        assert!(is_locally_administered_mac("02:11:22:33:44:55"));
+        assert!(is_locally_administered_mac("DA:11:22:33:44:55"));
+        assert!(is_locally_administered_mac("aa:bb:cc:dd:ee:ff"));
+        assert!(!is_locally_administered_mac("a4:bb:cc:dd:ee:ff"));
+        assert!(!is_locally_administered_mac(""));
+        assert_eq!(parse_last_seen_ms("123 ms ago", None), Some(123));
+        assert_eq!(parse_last_seen_ms("2.5 s ago", None), Some(2500));
+        assert_eq!(
+            parse_last_seen_ms("10.000s [boottime]", Some(12.5)),
+            Some(2500)
+        );
+        assert_eq!(parse_last_seen_ms("10.000s [boottime]", None), None);
+    }
+
+    #[test]
+    fn station_identity_uses_neighbor_ip_and_dhcp_lease() {
+        let neighbors =
+            parse_neighbor_ips("192.168.11.20 dev uap0 lladdr AA:BB:CC:DD:EE:FF REACHABLE\n");
+        let leases = parse_dnsmasq_leases("1700000000 aa:bb:cc:dd:ee:ff 192.168.11.21 laptop *\n");
+        let mut stations = vec![
+            StationStats {
+                interface: "uap0".to_owned(),
+                role: "client".to_owned(),
+                mac: "aa:bb:cc:dd:ee:ff".to_owned(),
+                ..StationStats::default()
+            },
+            StationStats {
+                interface: "uap0".to_owned(),
+                role: "uplink".to_owned(),
+                mac: "11:22:33:44:55:66".to_owned(),
+                ..StationStats::default()
+            },
+        ];
+        apply_station_identity(&mut stations, "uap0", &neighbors, &leases);
+        assert_eq!(stations[0].ip.as_deref(), Some("192.168.11.20"));
+        assert_eq!(stations[0].hostname.as_deref(), Some("laptop"));
+        assert_eq!(stations[1].ip, None);
+        assert_eq!(stations[1].hostname, None);
+    }
+
+    #[test]
+    fn station_identity_falls_back_to_lease_ip_without_hostname() {
+        let leases = parse_dnsmasq_leases("1700000000 aa:bb:cc:dd:ee:ff 192.168.11.21 * *\n");
+        let mut stations = vec![StationStats {
+            interface: "uap0".to_owned(),
+            role: "client".to_owned(),
+            mac: "aa:bb:cc:dd:ee:ff".to_owned(),
+            ..StationStats::default()
+        }];
+        apply_station_identity(&mut stations, "uap0", &HashMap::new(), &leases);
+        assert_eq!(stations[0].ip.as_deref(), Some("192.168.11.21"));
+        assert_eq!(stations[0].hostname, None);
     }
 
     #[test]
@@ -3392,7 +3644,16 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
             power_save: Some(true),
             ..RadioInfo::default()
         };
-        let issues = build_issues(Some(&uplink), &[], &[radio], &[], &[], Some(&summary), true);
+        let issues = build_issues(
+            Some(&uplink),
+            &[],
+            &[radio],
+            &[],
+            &[],
+            Some(&summary),
+            true,
+            true,
+        );
         let codes: Vec<&str> = issues.iter().map(|issue| issue.code.as_str()).collect();
         assert!(codes.contains(&"channel_busy"));
         assert!(codes.contains(&"channel_interference"));
@@ -3401,6 +3662,14 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
         assert!(codes.contains(&"tx_retries"));
         assert!(codes.contains(&"tx_failed"));
         assert!(codes.contains(&"power_save"));
+        assert!(!codes.contains(&"bluetooth_unavailable"));
+    }
+
+    #[test]
+    fn missing_bluetooth_is_reported_as_an_info_finding() {
+        let issues = build_issues(None, &[], &[], &[], &[], None, true, false);
+        let codes: Vec<&str> = issues.iter().map(|issue| issue.code.as_str()).collect();
+        assert!(codes.contains(&"bluetooth_unavailable"));
     }
 
     #[test]

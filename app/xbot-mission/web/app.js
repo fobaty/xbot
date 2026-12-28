@@ -10596,6 +10596,15 @@ function diagChannel(channel, band, width) {
   return parts.join(" · ");
 }
 
+function diagLastSeen(ms) {
+  if (ms == null || !Number.isFinite(Number(ms))) return "";
+  const value = Math.max(0, Number(ms));
+  if (value < 1000) return `${Math.round(value)} ms ago`;
+  if (value < 60000) return `${(value / 1000).toFixed(1)} s ago`;
+  if (value < 3600000) return `${Math.floor(value / 60000)} min ago`;
+  return `${Math.floor(value / 3600000)} h ago`;
+}
+
 function diagRow(container, label, value, className) {
   const row = document.createElement("div");
   row.className = "mb-row";
@@ -10705,7 +10714,7 @@ function renderWifiDiagnostics(data) {
   renderWifiInterference(summary, radios, data.survey || []);
   renderWifiSpectrum(spectrum, nearby, summary);
   renderWifiTraffic(traffic);
-  renderWifiRadios(radios);
+  renderWifiRadios(radios, data.bluetooth || null);
   renderWifiStations(stations);
   renderWifiNearby(nearby);
   renderWifiIssues(issues);
@@ -10950,9 +10959,9 @@ function renderWifiTraffic(traffic) {
   ui.wifiDiagTraffic.append(fragment);
 }
 
-function renderWifiRadios(radios) {
+function renderWifiRadios(radios, bluetooth) {
   ui.wifiDiagRadios.replaceChildren();
-  if (!radios.length) {
+  if (!radios.length && !bluetooth) {
     diagEmpty(ui.wifiDiagRadios, "no Wi-Fi radios reported by iw");
     return;
   }
@@ -10968,11 +10977,28 @@ function renderWifiRadios(radios) {
       radio.ssid ? `ssid ${radio.ssid}` : "",
       radio.mac || "",
       diagChannel(radio.channel, radio.band, radio.widthMhz),
+      radio.centerFrequencyMhz != null && radio.widthMhz > 20
+        ? `center ${diagMhz(radio.centerFrequencyMhz)}`
+        : "",
       radio.txPowerDbm != null ? `tx ${diagDbm(radio.txPowerDbm)}` : "",
       radio.powerSave == null ? "" : `power save ${radio.powerSave ? "on" : "off"}`,
     ]
       .filter(Boolean)
       .join(" · ");
+    row.append(name, meta);
+    fragment.append(row);
+  }
+  if (bluetooth) {
+    const row = document.createElement("div");
+    row.className = "wifi-row";
+    if (!bluetooth.available) row.classList.add("adjacent");
+    const name = document.createElement("b");
+    name.textContent = "Bluetooth";
+    const meta = document.createElement("span");
+    meta.className = "meta" + (bluetooth.available ? "" : " warn-text");
+    meta.textContent = bluetooth.available
+      ? "HCI adapter present · not scanned by this Wi-Fi view"
+      : bluetooth.detail || "radio unavailable · Bluetooth devices cannot be listed";
     row.append(name, meta);
     fragment.append(row);
   }
@@ -10994,7 +11020,15 @@ function renderWifiStations(stations) {
     const row = document.createElement("div");
     row.className = "wifi-row";
     const name = document.createElement("b");
-    name.textContent = `${station.mac} · ${station.role}`;
+    name.textContent =
+      `${station.mac} · ${station.role}` +
+      (station.locallyAdministered ? " · local/random MAC" : "");
+    if (station.hostname || station.ip) {
+      const identity = document.createElement("span");
+      identity.className = "meta";
+      identity.textContent = [station.hostname, station.ip].filter(Boolean).join(" · ");
+      row.append(identity);
+    }
     const signal = document.createElement("span");
     signal.className =
       "meta " +
@@ -11026,7 +11060,8 @@ function renderWifiStations(stations) {
       (station.connectedSeconds != null
         ? ` · connected ${formatDuration(station.connectedSeconds)}`
         : "");
-    row.append(name, signal, rates, counters);
+    row.prepend(name);
+    row.append(signal, rates, counters);
     fragment.append(row);
   }
   ui.wifiDiagStations.append(fragment);
@@ -11034,7 +11069,12 @@ function renderWifiStations(stations) {
 
 function renderWifiNearby(nearby) {
   ui.wifiDiagNearby.replaceChildren();
-  ui.wifiDiagNearbyCount.textContent = nearby.length ? `${nearby.length} seen` : "none";
+  const overlapping = nearby.filter(
+    (network) => !network.associated && (network.sameChannel || network.adjacentChannel),
+  ).length;
+  ui.wifiDiagNearbyCount.textContent = nearby.length
+    ? `${nearby.length} seen${overlapping ? ` · ${overlapping} on/overlapping own channel` : ""}`
+    : "none";
   if (!nearby.length) {
     diagEmpty(
       ui.wifiDiagNearby,
@@ -11047,7 +11087,7 @@ function renderWifiNearby(nearby) {
     const row = document.createElement("div");
     row.className = "wifi-row";
     if (network.associated) row.classList.add("own");
-    if (network.adjacentChannel) row.classList.add("adjacent");
+    else if (network.adjacentChannel) row.classList.add("adjacent");
     const name = document.createElement("b");
     name.textContent = network.ssid || "(hidden)";
     const signal = document.createElement("span");
@@ -11059,12 +11099,27 @@ function renderWifiNearby(nearby) {
     channel.className = "meta";
     const width =
       network.widthMhz && network.widthMhz > 20 ? ` · ${network.widthMhz} MHz` : "";
+    const center =
+      network.centerFrequencyMhz != null &&
+      network.frequencyMhz != null &&
+      network.centerFrequencyMhz !== network.frequencyMhz
+        ? ` · center ${diagMhz(network.centerFrequencyMhz)}`
+        : "";
     channel.textContent =
-      `${diagChannel(network.channel, network.band, null)}${width} · ${network.security || "open"}`;
+      `${diagChannel(network.channel, network.band, null)}${width}${center}` +
+      ` · ${network.security || "open"}` +
+      (network.standard ? ` · ${network.standard}` : "");
     const flags = [];
     if (network.associated) flags.push("own / associated");
     if (network.sameChannel) flags.push("same channel");
-    else if (network.adjacentChannel) flags.push(`adjacent ${diagPercent(network.overlapPercent)}`);
+    else if (network.adjacentChannel) {
+      flags.push(`overlaps ${diagPercent(network.overlapPercent)} of own channel`);
+    } else if (network.channel != null && network.overlapPercent != null) {
+      flags.push("other channel");
+    }
+    if (network.locallyAdministered) flags.push("local/random MAC");
+    const seen = diagLastSeen(network.lastSeenMs);
+    if (seen) flags.push(`last seen ${seen}`);
     const meta = document.createElement("span");
     meta.className = "meta";
     meta.textContent = [network.bssid, ...flags].filter(Boolean).join(" · ");

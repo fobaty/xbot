@@ -329,19 +329,27 @@ touches the mission link.
   shows its address instead. It also lists the clients associated with the
   access point and the saved station profiles, with actions to switch or delete
   them, plus a join form for a new network.
-- The **Wi-Fi channel diagnostics** card below Network renders the active link
-  or access-point channel: channel width, frequency, signal, noise/SNR, bitrates,
-  expected throughput, connection uptime, retries/failures and the station
-  counter dump. It polls `/api/network/diagnostics` every 5 s while Settings is
-  visible and uses `iw dev ... info|link|station dump|survey dump|scan dump`
-  plus sysfs counters and cached `nmcli` results as read-only inputs. The
+- The **Wi-Fi channel diagnostics** card is a full-width Settings card and
+  renders the active link or access-point channel: channel width, frequency,
+  signal, noise/SNR, bitrates, expected throughput, connection uptime,
+  retries/failures and the station counter dump. It polls
+  `/api/network/diagnostics` every 5 s while Settings is visible and uses
+  `iw dev ... info|link|station dump|survey dump|scan dump` plus sysfs counters,
+  cached `nmcli` results and DHCP/neighbour tables as read-only inputs. The
   spectrum view shows overlapping access points per 20 MHz channel, own-channel
   and quietest-candidate markers, adjacent/co-channel interference, channel
-  busy/noise estimates and findings. Interface traffic shows lifetime counters
-  and per-poll RX/TX byte and packet rates. The card is display-only and never
-  arms or changes a setpoint; its **Scan** button reuses `/api/network/scan` and
-  can briefly interrupt the link, while the background poll only reads the
-  cached scan.
+  busy/noise estimates and findings. Every access point from the merged
+  `wlan0`/`uap0` scan cache is listed with BSSID, signal, channel width and
+  centre frequency, security, PHY generation, local/random MAC note and
+  last-seen age; stations associated to this robot's own access point also show
+  their IP and DHCP hostname. The Radios block reports Bluetooth adapter
+  availability, and findings explain when Bluetooth is disabled so its 2.4 GHz
+  devices cannot be enumerated. Interface traffic shows lifetime counters and
+  per-poll RX/TX byte and packet rates. The card is display-only and never arms
+  or changes a setpoint; its **Scan** button reuses `/api/network/scan` and can
+  briefly interrupt the link, while the background poll only reads the cached
+  scan. Clients of other access points, non-Wi-Fi 2.4 GHz energy and Bluetooth
+  devices are not visible to the single internal radio.
 - The **Motor (STM32)** card on the Settings page surfaces what the Pico
   receives in the 30-byte feedback frame: the decoded `status_code_mcb_t`
   fault (battery, over-temperature, either rotor feedback input, inactivity)

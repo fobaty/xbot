@@ -687,7 +687,7 @@
         </div>
       </section>
 
-      <section class="card settings-card wifi-card" data-collapse="wifi">
+      <section class="card settings-card wifi-card card-wide" data-collapse="wifi">
         <div class="card-head">
           <h2>Wi-Fi channel diagnostics</h2>
           <div class="diag-head">
@@ -704,11 +704,11 @@
               <h3>Active link</h3>
               <span id="wifi-diag-link-status" class="muted small">--</span>
             </div>
-            <div id="wifi-diag-link" class="mb-rows"></div>
+            <div id="wifi-diag-link" class="wifi-kv"></div>
           </div>
           <div class="wifi-block wifi-interference">
             <div class="sub-head"><h3>Interference &amp; quality</h3></div>
-            <div id="wifi-diag-interference" class="mb-rows"></div>
+            <div id="wifi-diag-interference" class="wifi-kv"></div>
           </div>
           <div class="wifi-block wifi-spectrum-block">
             <div class="sub-head">
@@ -732,7 +732,7 @@
             <div id="wifi-diag-traffic" class="wifi-rows"></div>
           </div>
           <div class="wifi-block wifi-radios">
-            <div class="sub-head"><h3>Radios</h3></div>
+            <div class="sub-head"><h3>Radios &amp; Bluetooth</h3></div>
             <div id="wifi-diag-radios" class="wifi-rows"></div>
           </div>
           <div class="wifi-block wifi-stations">
@@ -755,10 +755,17 @@
           </div>
         </div>
         <p class="muted small hint">
-          Read-only diagnostics collected with <code>iw</code> and Linux
-          interface counters. Polling never arms, changes a setpoint or touches
-          flight controls. <em>Scan</em> runs an active radio scan and can
-          briefly interrupt the link; passive refresh uses the cached scan.
+          Read-only diagnostics collected with <code>iw</code>, Linux interface
+          counters and DHCP/neighbour tables. Every access point returned by the
+          cached scan is listed with its BSSID, range, channel width, security,
+          PHY generation and last-seen age; client identity is available only
+          for stations associated with this robot's own access point. Clients of
+          neighbouring access points, non-Wi-Fi 2.4 GHz energy and Bluetooth
+          devices are not visible to the single internal radio, and Bluetooth is
+          unavailable when the image disables it for the Pico UART. Polling
+          never arms, changes a setpoint or touches flight controls.
+          <em>Scan</em> runs an active radio scan and can briefly interrupt the
+          link; passive refresh uses the cached scan.
         </p>
       </section>
 
