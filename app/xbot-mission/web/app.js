@@ -10853,7 +10853,9 @@ function renderWifiInterference(summary, radios, survey) {
     ui.wifiDiagInterference,
     "channel busy",
     summary.busyPercent == null
-      ? "—"
+      ? survey.length
+        ? "not reported by driver"
+        : "no survey data"
       : `${diagPercent(summary.busyPercent)}${summary.rxPercent != null || summary.txPercent != null ? ` (rx ${diagPercent(summary.rxPercent)}, tx ${diagPercent(summary.txPercent)})` : ""}`,
   );
   diagRow(
@@ -11008,8 +11010,15 @@ function renderWifiRadios(radios, bluetooth) {
 function renderWifiStations(stations) {
   ui.wifiDiagStations.replaceChildren();
   const clients = stations.filter((station) => station.role === "client");
+  const hasRates = stations.some(
+    (station) =>
+      station.rxBytesPerSec != null ||
+      station.txBytesPerSec != null ||
+      station.rxPacketsPerSec != null ||
+      station.txPacketsPerSec != null,
+  );
   ui.wifiDiagStationsCount.textContent = stations.length
-    ? `${stations.length} total${clients.length ? ` · ${clients.length} AP client(s)` : ""}`
+    ? `${stations.length} total${clients.length ? ` · ${clients.length} AP client(s)` : ""} · ${hasRates ? "rate delta since previous poll" : "collecting rate sample…"}`
     : "none";
   if (!stations.length) {
     diagEmpty(ui.wifiDiagStations, "no station dump entries reported");
@@ -11051,6 +11060,14 @@ function renderWifiStations(stations) {
       (station.expectedThroughputMbps != null
         ? ` · est ${diagMbps(station.expectedThroughputMbps)}`
         : "");
+    const live = document.createElement("span");
+    live.className = "meta";
+    live.textContent =
+      `now ↓ ${diagRate(station.rxBytesPerSec)} (${diagPps(station.rxPacketsPerSec)}) · ` +
+      `↑ ${diagRate(station.txBytesPerSec)} (${diagPps(station.txPacketsPerSec)})` +
+      (station.sampleSeconds != null
+        ? ` over ${diagValue(station.sampleSeconds, " s", 1)}`
+        : "");
     const counters = document.createElement("span");
     counters.className = "meta";
     counters.textContent =
@@ -11061,7 +11078,7 @@ function renderWifiStations(stations) {
         ? ` · connected ${formatDuration(station.connectedSeconds)}`
         : "");
     row.prepend(name);
-    row.append(signal, rates, counters);
+    row.append(signal, rates, live, counters);
     fragment.append(row);
   }
   ui.wifiDiagStations.append(fragment);

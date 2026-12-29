@@ -189,21 +189,26 @@ by the `wlan0` station uplink or the `uap0` access point. The mission service
 runs bounded `iw` queries and reads sysfs/netlink counters, keeping the
 previous sample in memory so RX/TX byte and packet rates are deltas between
 polls. It reports radios, link bitrates and counters, station dumps with
-IP/hostname identity for clients of our own access point, channel survey
-busy/noise data, nearby BSSs from the merged `wlan0`/`uap0` scan cache (BSSID,
-channel/width/centre, security, PHY generation, last-seen age, local/random MAC
-flag), a per-20-MHz-channel spectrum estimate, traffic deltas,
+IP/hostname identity and per-poll RX/TX byte and packet rate deltas for clients
+of our own access point and the uplink peer, channel survey busy/noise data,
+nearby BSSs from the merged `wlan0`/`uap0` scan cache (BSSID, channel/width/
+centre, security, PHY generation, last-seen age, local/random MAC flag), a
+per-20-MHz-channel spectrum estimate, interface traffic deltas,
 interference/quality estimates, Bluetooth adapter availability and findings.
-An empty scan cache is reported as a finding; only the explicit **Scan** action
-runs an active scan and it can briefly interrupt the link. The endpoint is
-read-only: it never arms, disarms, changes setpoints or touches the control
-path. The visibility limits are physical: a standard `iw` scan lists access
-points (BSSs), not clients of other access points; the single internal radio
-cannot monitor arbitrary 802.11 frames while serving the uplink or AP, and
-Bluetooth is disabled by `install.sh` (`dtoverlay=disable-bt`) to keep the
-primary UART on GPIO14/15. Non-Wi-Fi 2.4 GHz energy and Bluetooth devices
-therefore require additional hardware or a different UART/radio
-configuration and are not enumerated here.
+Station rate deltas keep the previous station dump counters in memory and drop
+entries for stations that disappeared, so a reconnecting client starts a fresh
+sample instead of reporting a counter reset as traffic. Channel busy utilization
+is shown when the driver survey exposes busy time; otherwise the UI states that
+the driver did not report it or that no survey data is available. An empty scan
+cache is reported as a finding; only the explicit **Scan** action runs an active
+scan and it can briefly interrupt the link. The endpoint is read-only: it never
+arms, disarms, changes setpoints or touches the control path. The visibility
+limits are physical: a standard `iw` scan lists access points (BSSs), not
+clients of other access points, and the single internal radio cannot monitor
+arbitrary 802.11 frames while serving the uplink or AP. Bluetooth is disabled
+by `install.sh` (`dtoverlay=disable-bt`) to keep the primary UART on GPIO14/15.
+Non-Wi-Fi 2.4 GHz energy and Bluetooth devices therefore require additional
+hardware or a different UART/radio configuration and are not enumerated here.
 
 ## Automatic recording and post-run analysis
 

@@ -342,14 +342,18 @@ touches the mission link.
   `wlan0`/`uap0` scan cache is listed with BSSID, signal, channel width and
   centre frequency, security, PHY generation, local/random MAC note and
   last-seen age; stations associated to this robot's own access point also show
-  their IP and DHCP hostname. The Radios block reports Bluetooth adapter
-  availability, and findings explain when Bluetooth is disabled so its 2.4 GHz
-  devices cannot be enumerated. Interface traffic shows lifetime counters and
-  per-poll RX/TX byte and packet rates. The card is display-only and never arms
-  or changes a setpoint; its **Scan** button reuses `/api/network/scan` and can
-  briefly interrupt the link, while the background poll only reads the cached
-  scan. Clients of other access points, non-Wi-Fi 2.4 GHz energy and Bluetooth
-  devices are not visible to the single internal radio.
+  their IP and DHCP hostname. Each station entry also shows per-poll RX/TX byte
+  and packet rates as deltas of its station dump counters. The Radios block
+  reports Bluetooth adapter availability, and findings explain when Bluetooth
+  is disabled so its 2.4 GHz devices cannot be enumerated. Interface traffic
+  shows lifetime counters and per-poll RX/TX byte and packet rates. Channel busy
+  utilization appears when the driver survey exposes busy time; otherwise the
+  row states that it is not reported or that no survey data is available. The
+  card is display-only and never arms or changes a setpoint; its **Scan** button
+  reuses `/api/network/scan` and can briefly interrupt the link, while the
+  background poll only reads the cached scan. Clients of other access points,
+  non-Wi-Fi 2.4 GHz energy and Bluetooth devices are not visible to the single
+  internal radio.
 - The **Motor (STM32)** card on the Settings page surfaces what the Pico
   receives in the 30-byte feedback frame: the decoded `status_code_mcb_t`
   fault (battery, over-temperature, either rotor feedback input, inactivity)

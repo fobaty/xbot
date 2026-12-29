@@ -205,6 +205,12 @@ pub struct StationStats {
     pub tx_bytes: Option<u64>,
     pub rx_packets: Option<u64>,
     pub tx_packets: Option<u64>,
+    /// Per-poll traffic deltas derived from the station dump counters.
+    pub rx_bytes_per_sec: Option<f64>,
+    pub tx_bytes_per_sec: Option<f64>,
+    pub rx_packets_per_sec: Option<f64>,
+    pub tx_packets_per_sec: Option<f64>,
+    pub sample_seconds: Option<f64>,
     pub tx_retries: Option<u64>,
     pub tx_failed: Option<u64>,
     pub rx_drop_misc: Option<u64>,
@@ -331,11 +337,20 @@ pub struct WifiIssue {
     pub message: String,
 }
 
-/// Holds the previous interface counters so throughput is a delta between
-/// polls instead of a lifetime average.
+#[derive(Clone, Copy, Default)]
+struct StationCounters {
+    rx_bytes: Option<u64>,
+    tx_bytes: Option<u64>,
+    rx_packets: Option<u64>,
+    tx_packets: Option<u64>,
+}
+
+/// Holds the previous interface and station counters so throughput is a delta
+/// between polls instead of a lifetime average.
 #[derive(Default)]
 pub struct Monitor {
     previous: Mutex<HashMap<String, (Instant, TrafficCounters)>>,
+    previous_stations: Mutex<HashMap<String, (Instant, StationCounters)>>,
 }
 
 impl Monitor {
@@ -435,6 +450,7 @@ impl Monitor {
             stations.extend(parse_station_stats(text, "uap0", "client"));
         }
         enrich_station_identity(&mut stations).await;
+        apply_station_rates(&self.previous_stations, &mut stations);
         if let Some(link) = uplink.as_mut() {
             merge_uplink_station(link, &stations);
         }
@@ -2851,6 +2867,54 @@ fn apply_traffic_rates(
     traffic
 }
 
+fn apply_station_rates(
+    previous: &Mutex<HashMap<String, (Instant, StationCounters)>>,
+    stations: &mut [StationStats],
+) {
+    let now = Instant::now();
+    let mut guard = previous
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut next = HashMap::with_capacity(stations.len());
+    for station in stations.iter_mut() {
+        let key = format!("{}|{}", station.interface, station.mac);
+        let counters = StationCounters {
+            rx_bytes: station.rx_bytes,
+            tx_bytes: station.tx_bytes,
+            rx_packets: station.rx_packets,
+            tx_packets: station.tx_packets,
+        };
+        if let Some((sampled_at, old)) = guard.get(&key) {
+            let seconds = now.saturating_duration_since(*sampled_at).as_secs_f64();
+            if seconds >= MIN_RATE_INTERVAL_S {
+                station.rx_bytes_per_sec = delta_rate(counters.rx_bytes, old.rx_bytes, seconds);
+                station.tx_bytes_per_sec = delta_rate(counters.tx_bytes, old.tx_bytes, seconds);
+                station.rx_packets_per_sec =
+                    delta_rate(counters.rx_packets, old.rx_packets, seconds);
+                station.tx_packets_per_sec =
+                    delta_rate(counters.tx_packets, old.tx_packets, seconds);
+                if station.rx_bytes_per_sec.is_some()
+                    || station.tx_bytes_per_sec.is_some()
+                    || station.rx_packets_per_sec.is_some()
+                    || station.tx_packets_per_sec.is_some()
+                {
+                    station.sample_seconds = Some(seconds);
+                }
+            }
+        }
+        next.insert(key, (now, counters));
+    }
+    *guard = next;
+}
+
+fn delta_rate(current: Option<u64>, previous: Option<u64>, seconds: f64) -> Option<f64> {
+    if seconds <= 0.0 {
+        return None;
+    }
+    let delta = current?.checked_sub(previous?)?;
+    Some(delta as f64 / seconds)
+}
+
 fn band_name(frequency_mhz: u32) -> Option<&'static str> {
     match frequency_mhz {
         2400..=2500 => Some("2.4 GHz"),
@@ -3702,5 +3766,65 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
         assert!(second[0].rx_bytes_per_sec.unwrap() > 900.0);
         assert!(second[0].tx_bytes_per_sec.unwrap() > 400.0);
         assert!(second[0].sample_seconds.is_some());
+    }
+
+    #[test]
+    fn station_rates_are_deltas_between_polls() {
+        let previous = Mutex::new(HashMap::new());
+        let station = |rx_bytes, tx_bytes, rx_packets, tx_packets| StationStats {
+            interface: "uap0".to_owned(),
+            role: "client".to_owned(),
+            mac: "aa:bb:cc:dd:ee:ff".to_owned(),
+            rx_bytes: Some(rx_bytes),
+            tx_bytes: Some(tx_bytes),
+            rx_packets: Some(rx_packets),
+            tx_packets: Some(tx_packets),
+            ..StationStats::default()
+        };
+        let mut first = vec![station(1000, 500, 10, 5)];
+        apply_station_rates(&previous, &mut first);
+        assert_eq!(first[0].rx_bytes_per_sec, None);
+        assert_eq!(first[0].sample_seconds, None);
+        {
+            let mut guard = previous.lock().unwrap();
+            let (sampled_at, _) = guard.get_mut("uap0|aa:bb:cc:dd:ee:ff").unwrap();
+            *sampled_at = Instant::now() - Duration::from_secs(2);
+        }
+        let mut second = vec![station(3000, 1500, 30, 15)];
+        apply_station_rates(&previous, &mut second);
+        assert!(second[0].rx_bytes_per_sec.unwrap() > 900.0);
+        assert!(second[0].tx_bytes_per_sec.unwrap() > 400.0);
+        assert!(second[0].rx_packets_per_sec.unwrap() > 9.0);
+        assert!(second[0].tx_packets_per_sec.unwrap() > 4.0);
+        assert!(second[0].sample_seconds.is_some());
+
+        let mut reset = vec![station(100, 50, 1, 1)];
+        apply_station_rates(&previous, &mut reset);
+        assert_eq!(reset[0].rx_bytes_per_sec, None);
+        assert_eq!(reset[0].tx_bytes_per_sec, None);
+        assert_eq!(reset[0].sample_seconds, None);
+        assert_eq!(previous.lock().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn station_rates_require_previous_sample_after_station_removal() {
+        let previous = Mutex::new(HashMap::new());
+        let mut first = vec![StationStats {
+            interface: "uap0".to_owned(),
+            mac: "aa:bb:cc:dd:ee:ff".to_owned(),
+            rx_bytes: Some(1000),
+            ..StationStats::default()
+        }];
+        apply_station_rates(&previous, &mut first);
+        apply_station_rates(&previous, &mut []);
+        assert!(previous.lock().unwrap().is_empty());
+        let mut returning = vec![StationStats {
+            interface: "uap0".to_owned(),
+            mac: "aa:bb:cc:dd:ee:ff".to_owned(),
+            rx_bytes: Some(5000),
+            ..StationStats::default()
+        }];
+        apply_station_rates(&previous, &mut returning);
+        assert_eq!(returning[0].rx_bytes_per_sec, None);
     }
 }

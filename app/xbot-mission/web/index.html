@@ -758,10 +758,12 @@
           Read-only diagnostics collected with <code>iw</code>, Linux interface
           counters and DHCP/neighbour tables. Every access point returned by the
           cached scan is listed with its BSSID, range, channel width, security,
-          PHY generation and last-seen age; client identity is available only
-          for stations associated with this robot's own access point. Clients of
-          neighbouring access points, non-Wi-Fi 2.4 GHz energy and Bluetooth
-          devices are not visible to the single internal radio, and Bluetooth is
+          PHY generation and last-seen age; station identity and per-poll RX/TX
+          byte and packet rates are available only for stations associated with
+          this robot's own access point or its uplink. Channel busy time comes
+          from the driver survey when exposed. Clients of neighbouring access
+          points, other frequencies and non-Wi-Fi 2.4 GHz energy are not visible
+          to the single internal radio without monitor mode, and Bluetooth is
           unavailable when the image disables it for the Pico UART. Polling
           never arms, changes a setpoint or touches flight controls.
           <em>Scan</em> runs an active radio scan and can briefly interrupt the
