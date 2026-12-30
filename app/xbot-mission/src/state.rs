@@ -21,6 +21,7 @@ use xbot_nav_core::{
     ProjectedScan,
 };
 use xbot_record::{Record, ScanAttitude, ScanAttitudeSample};
+use xbot_remote::{FeedMeta, FeedOdom, FeedScan, ObservationFeed, PROTOCOL_VERSION};
 
 use crate::mapper::{
     MappingCommand, MappingControl, MappingRecorder, MappingStartError, MappingStopError,
@@ -35,7 +36,9 @@ use crate::config::{
     AudioConfig, CameraConfig, GaugeConfig, LidarConfig, LoggingConfig, MappingConfig, MappingMode,
     MotionRecordingConfig, NavigationConfig, RecordingConfig, SwdConfig,
 };
-use crate::control::{apply_deadband, clamp_axis, forward_speed_mps, DriveSmoother};
+use crate::control::{
+    apply_deadband, clamp_axis, forward_speed_mps, setpoint_from_wheels, DriveSmoother, WheelScale,
+};
 use crate::diagnostics::{Diagnostics, DiagnosticsInfo, RuntimeCounters};
 use crate::gauge;
 use crate::motion_record::{LidarRef, MotionLog, MotionRunInfo, MotionStartError};
@@ -47,7 +50,7 @@ use crate::protocol::{
     TofGridReassembler, TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
 };
 use crate::record::{telemetry_decimation, Recorder, SampleFields};
-use crate::runlog::{RunInfo, RunLog};
+use crate::runlog::{odom_info, scan_info, RunInfo, RunLog};
 use crate::ui_settings;
 
 include!(concat!(env!("OUT_DIR"), "/mission_config.rs"));
@@ -135,6 +138,10 @@ pub enum ControlError {
     NavigationIdle,
     /// A navigation route was empty, too long or contained a non-finite point.
     NavigationGoal,
+    /// `[navigation] remote` is false, so no command-post setpoint is accepted.
+    RemoteOff,
+    /// The command post owns the wheels; a manual setpoint is refused.
+    RemoteActive,
     /// Sleep mode holds the Pico dark and disarmed; wake it first.
     Sleeping,
     /// Sleep was requested while the chassis still balances or holds authority.
@@ -160,6 +167,8 @@ impl ControlError {
             Self::NavigationOff => "navigation is disabled in [navigation]",
             Self::NavigationIdle => "no navigation goal is engaged",
             Self::NavigationGoal => "navigation route must be a non-empty list of finite points",
+            Self::RemoteOff => "remote command post is disabled in [navigation]",
+            Self::RemoteActive => "remote command post owns the wheels; release it first",
             Self::Sleeping => "robot is asleep; wake it before arming",
             Self::NotStill => "sleep requires a disarmed, still robot",
             Self::BenchNotIdle => "bench test requires IDLE with no arm authority",
@@ -301,6 +310,14 @@ struct NavState {
 /// trip needs while keeping the snapshot and planner work bounded.
 const MAX_NAV_ROUTE_WAYPOINTS: usize = 256;
 
+/// Command-post wheel proposals. The host owns the planner and the robot only
+/// executes; expiration is a hard zero so a vanished host cannot leave motion.
+#[derive(Clone, Debug, Default)]
+struct RemoteState {
+    active: bool,
+    last_setpoint_at: Option<Instant>,
+}
+
 /// What the navigation task last did, for the page.
 #[derive(Clone, Debug, Default)]
 pub struct NavigationReport {
@@ -399,6 +416,9 @@ pub struct MappingSessionStatus {
     pub saved_outside: u64,
     pub saved_matched_scans: u64,
     pub saved_rejected_matches: u64,
+    pub saved_keyframes: u64,
+    pub saved_loop_closures: u64,
+    pub saved_graph_correction_m: f64,
     pub saved_height_cells: usize,
     pub saved_height_layers: usize,
     pub saved_height_min_m: Option<f64>,
@@ -761,8 +781,10 @@ struct Inner {
     /// Reset by any stop, disarm, stale command or navigation takeover.
     drive_smoother: DriveSmoother,
     nav: NavState,
-    navigation: NavigationReport,
+    remote: RemoteState,
     navigation_enabled: bool,
+    remote_enabled: bool,
+    navigation: NavigationReport,
     navigation_map: String,
     mapping: MappingReport,
     mapping_session: MappingSessionStatus,
@@ -852,8 +874,12 @@ impl Inner {
             timing: HostTiming::default(),
             drive_smoother: DriveSmoother::default(),
             nav: NavState::default(),
+            remote: RemoteState::default(),
+            // `remote = true` hands planning to a command post: the in-process
+            // navigator must not run and compete for the same wheel authority.
+            navigation_enabled: navigation.enabled && !navigation.remote,
+            remote_enabled: navigation.remote,
             navigation: NavigationReport::default(),
-            navigation_enabled: navigation.enabled,
             navigation_map: navigation.map.clone(),
             mapping: MappingReport {
                 state: "idle".to_owned(),
@@ -1196,10 +1222,13 @@ impl Inner {
         self.control.link_degraded = true;
         self.control.degraded_since = Some(now);
         self.control.degraded_cause = Some("browser-to-Pi tick stalled".to_owned());
-        // Navigation is autonomous and keeps refreshing its follower output,
-        // so slowing it would create a stall rather than hold a stale stick.
+        // Navigation and the command post are autonomous and keep refreshing
+        // their setpoints, so slowing them would create a stall rather than
+        // hold a stale manual stick.
         let held = if self.nav.authorized {
             "navigation keeps fresh setpoints at full speed".to_owned()
+        } else if self.remote.active {
+            "remote command post keeps fresh setpoints at full speed".to_owned()
         } else {
             format!("holding last command at {percent}% speed")
         };
@@ -1594,6 +1623,32 @@ impl Inner {
     fn clear_navigation(&mut self) {
         self.nav.route.clear();
         self.nav.authorized = false;
+        self.remote = RemoteState::default();
+    }
+
+    fn stop_remote(&mut self, now: Instant, reason: &str) {
+        if self.remote.active || self.remote.last_setpoint_at.is_some() {
+            self.remote = RemoteState::default();
+            self.control.zero();
+            self.drive_smoother.reset();
+            self.record_event(now, "warn", reason);
+        }
+    }
+
+    fn expire_remote_if_stale(&mut self, now: Instant) {
+        if !self.remote.active {
+            return;
+        }
+        let timeout_ms = COMMAND_TIMEOUT_MS.round() as u64;
+        let stale = self.remote.last_setpoint_at.is_none_or(|last| {
+            now.saturating_duration_since(last) > Duration::from_millis(timeout_ms)
+        });
+        if stale {
+            self.stop_remote(
+                now,
+                "remote command timed out: command post silent, wheels zeroed; Pico keeps balancing",
+            );
+        }
     }
 
     fn engage_navigation(&mut self, now: Instant, goal: Point) -> Result<(), ControlError> {
@@ -1732,6 +1787,11 @@ impl Inner {
         }
         let throttle = clamp_axis(throttle).map_err(|_| ControlError::OutOfRange)?;
         let steer = clamp_axis(steer).map_err(|_| ControlError::OutOfRange)?;
+        let manual_zero = apply_deadband(throttle, MISSION_DEADBAND_FRACTION) == 0.0
+            && apply_deadband(steer, MISSION_DEADBAND_FRACTION) == 0.0;
+        if self.remote.active && !nav && !manual_zero {
+            return Err(ControlError::RemoteActive);
+        }
         // After the first tick the gap between accepted ticks is what the
         // degraded mode measures. The latency from ARM to the first tick is
         // the `/api/arm` response delay, not a heartbeat gap.
@@ -1759,7 +1819,7 @@ impl Inner {
             // The task owns the axes only while there is a goal to serve; a
             // heartbeat without one leaves the stick usable.
             self.nav.authorized = !self.nav.route.is_empty();
-        } else {
+        } else if !self.remote.active {
             let throttle = apply_deadband(throttle, MISSION_DEADBAND_FRACTION);
             let steer = apply_deadband(steer, MISSION_DEADBAND_FRACTION);
             self.control.command_throttle = throttle;
@@ -1767,6 +1827,54 @@ impl Inner {
             self.step_manual_command(now);
             self.control.last_setpoint_at = Some(now);
         }
+        // While the command post owns the wheels, a zero manual tick only
+        // refreshes the browser arm lease; it must not touch the remote axes
+        // or its freshness timestamp.
+        Ok(())
+    }
+
+    /// Command-post wheel speeds through the same arm, STOP and sleep gate as
+    /// the local navigation task.
+    fn tick_remote(
+        &mut self,
+        now: Instant,
+        left_mps: f64,
+        right_mps: f64,
+    ) -> Result<(), ControlError> {
+        if !self.remote_enabled {
+            return Err(ControlError::RemoteOff);
+        }
+        if !left_mps.is_finite() || !right_mps.is_finite() {
+            self.stop_remote(now, "remote setpoint refused: wheel speeds must be finite");
+            return Err(ControlError::OutOfRange);
+        }
+        if self.sleep_active(now) {
+            return Err(ControlError::Sleeping);
+        }
+        if self.stop_latched {
+            return Err(ControlError::Stopped);
+        }
+        if !self.control.arm_requested {
+            return Err(ControlError::LeaseExpired);
+        }
+        if self.control.last_tick_at.is_none() && self.lease_expired(now) {
+            self.expire_lease(now, " during remote control");
+            return Err(ControlError::LeaseExpired);
+        }
+        if self.nav.authorized {
+            self.stop_remote(now, "remote setpoint refused: navigation owns the wheels");
+            return Err(ControlError::NavigationActive);
+        }
+        let scale = WheelScale::from_robot();
+        let (throttle, steer) = setpoint_from_wheels(left_mps, right_mps, &scale);
+        self.remote.active = true;
+        self.remote.last_setpoint_at = Some(now);
+        self.drive_smoother.reset();
+        self.control.command_throttle = throttle;
+        self.control.command_steer = steer;
+        self.control.throttle = throttle;
+        self.control.steer = steer;
+        self.control.last_setpoint_at = Some(now);
         Ok(())
     }
 
@@ -1841,9 +1949,12 @@ impl Inner {
             self.drive_smoother.reset();
             return (0.0, 0.0, true, false);
         }
+        self.expire_remote_if_stale(now);
         if self.control.last_tick_at.is_some() {
             let context = if self.nav.authorized {
                 " during navigation"
+            } else if self.remote.active {
+                " during remote control"
             } else {
                 ""
             };
@@ -1852,7 +1963,7 @@ impl Inner {
             if self.control.link_degraded {
                 if self.nav.authorized {
                     self.refresh_navigation_output();
-                } else {
+                } else if !self.remote.active {
                     self.step_manual_command(now);
                 }
                 return (self.control.throttle, self.control.steer, true, false);
@@ -2677,6 +2788,9 @@ impl Inner {
                 saved_outside: self.mapping_session.saved_outside,
                 saved_matched_scans: self.mapping_session.saved_matched_scans,
                 saved_rejected_matches: self.mapping_session.saved_rejected_matches,
+                saved_keyframes: self.mapping_session.saved_keyframes,
+                saved_loop_closures: self.mapping_session.saved_loop_closures,
+                saved_graph_correction_m: self.mapping_session.saved_graph_correction_m,
                 saved_height_cells: self.mapping_session.saved_height_cells,
                 saved_height_layers: self.mapping_session.saved_height_layers,
                 saved_height_min_m: self.mapping_session.saved_height_min_m,
@@ -2952,7 +3066,7 @@ impl MissionState {
         let mapping_control = MappingControl::new(&mapping);
         let mapping_log = mapping_control.recorder();
         let mapping_base = mapping.clone();
-        let nav_control = NavControl::new(navigation.enabled);
+        let nav_control = NavControl::new(navigation.enabled && !navigation.remote);
         let audio = if audio.enabled {
             Audio::start(&audio)
         } else {
@@ -3188,6 +3302,100 @@ impl MissionState {
         result
     }
 
+    /// One wheel-speed proposal from the remote command post. Refused unless
+    /// `[navigation] remote` is enabled and the page holds an arm session.
+    pub async fn tick_remote(
+        &self,
+        now: Instant,
+        left_mps: f64,
+        right_mps: f64,
+    ) -> Result<(), ControlError> {
+        let (result, released) = {
+            let mut inner = self.inner.write().await;
+            let was_requested = inner.control.arm_requested;
+            let result = inner.tick_remote(now, left_mps, right_mps);
+            let released = was_requested && !inner.control.arm_requested;
+            (result, released)
+        };
+        if released {
+            self.stop_auto_motion(now).await;
+        }
+        result
+    }
+
+    /// Latest scan, odometry samples and geometry for a command post.
+    ///
+    /// Read-only and authenticated at the HTTP layer. The feed carries raw
+    /// inputs plus the integrated pose so mapping and planning never need a
+    /// second control path on the robot.
+    pub async fn remote_observation(
+        &self,
+        after_scan_ms: Option<u64>,
+        after_odom_ms: Option<u64>,
+    ) -> ObservationFeed {
+        let inner = self.inner.read().await;
+        let now = Instant::now();
+        let scan = inner
+            .lidar
+            .scan
+            .as_ref()
+            .filter(|scan| after_scan_ms.is_none_or(|after| scan.stamp_ms > after))
+            .map(|scan| {
+                let attitude = inner.lidar.scan_attitude.map(|attitude| ScanAttitude {
+                    pitch_rad: attitude.pitch_rad,
+                    roll_rad: attitude.roll_rad,
+                });
+                let attitude_timeline = inner
+                    .lidar
+                    .scan_attitude_timeline
+                    .iter()
+                    .filter(|point| point.attitude.is_finite())
+                    .map(|point| ScanAttitudeSample {
+                        offset_ms: point.offset_ms,
+                        pitch_rad: point.attitude.pitch_rad,
+                        roll_rad: point.attitude.roll_rad,
+                    })
+                    .collect();
+                FeedScan {
+                    stamp_ms: scan.stamp_ms,
+                    lidar_ms: scan.lidar_timestamp_ms,
+                    frames: scan.frames,
+                    points: scan.points,
+                    ranges_mm: scan.ranges_mm.clone(),
+                    intensities: scan.intensities.clone(),
+                    attitude,
+                    attitude_timeline,
+                }
+            });
+        let odom = inner
+            .odometry
+            .samples_after(after_odom_ms)
+            .into_iter()
+            .map(|sample| FeedOdom {
+                stamp_ms: sample.stamp_ms,
+                pos_l: sample.left_ticks,
+                pos_r: sample.right_ticks,
+                gyro_z_dps: sample.yaw_rate_rad_s.to_degrees() as f32,
+                x_m: sample.pose.x_m,
+                y_m: sample.pose.y_m,
+                yaw_rad: sample.pose.yaw_rad,
+            })
+            .collect();
+        ObservationFeed {
+            v: PROTOCOL_VERSION,
+            now_ms: self.uptime_ms(now),
+            session: self.odometry_session(),
+            calibrated: inner.odometry.calibrated(),
+            meta: FeedMeta {
+                source: format!("xbot-mission {}", env!("CARGO_PKG_VERSION")),
+                scan: scan_info(),
+                odom: odom_info(),
+            },
+            scan,
+            odom,
+        }
+    }
+
     pub async fn engage_navigation(&self, now: Instant, goal: Point) -> Result<(), ControlError> {
         self.inner.write().await.engage_navigation(now, goal)
     }
@@ -3392,6 +3600,9 @@ impl MissionState {
                 session.saved_outside = saved.outside;
                 session.saved_matched_scans = saved.matched_scans;
                 session.saved_rejected_matches = saved.rejected_matches;
+                session.saved_keyframes = saved.keyframes;
+                session.saved_loop_closures = saved.loop_closures;
+                session.saved_graph_correction_m = saved.graph_correction_m;
                 session.saved_height_cells = saved.height_cells;
                 session.saved_height_layers = saved.height_layers;
                 session.saved_height_min_m = saved.height_min_m;
@@ -3407,6 +3618,9 @@ impl MissionState {
                 session.saved_outside = 0;
                 session.saved_matched_scans = 0;
                 session.saved_rejected_matches = 0;
+                session.saved_keyframes = 0;
+                session.saved_loop_closures = 0;
+                session.saved_graph_correction_m = 0.0;
                 session.saved_height_cells = 0;
                 session.saved_height_layers = 0;
                 session.saved_height_min_m = None;
@@ -4403,6 +4617,9 @@ pub struct MappingInfo {
     pub saved_outside: u64,
     pub saved_matched_scans: u64,
     pub saved_rejected_matches: u64,
+    pub saved_keyframes: u64,
+    pub saved_loop_closures: u64,
+    pub saved_graph_correction_m: f64,
     pub saved_height_cells: usize,
     pub saved_height_layers: usize,
     pub saved_height_min_m: Option<f64>,
@@ -6731,5 +6948,180 @@ mod tests {
         inner.disengage_navigation(now);
         inner.tick(now, 0.5, 0.0, false).unwrap();
         assert_eq!(inner.next_frame(now).0, 0.0);
+    }
+
+    fn remote_inner(now: Instant) -> Inner {
+        let lidar = LidarStatus::new("/dev/xbot-lidar".to_owned(), true);
+        let mut inner = Inner::new(
+            "/dev/null".to_owned(),
+            lidar,
+            &NavigationConfig {
+                enabled: false,
+                remote: true,
+                ..NavigationConfig::default()
+            },
+            &MappingConfig::default(),
+            now,
+            Recorder::disabled(),
+            RunLog::disabled(),
+            MotionLog::new(MotionRecordingConfig::default()),
+            MappingRecorder::default(),
+            Camera::disabled(),
+        );
+        inner.link.open = true;
+        inner.update_telemetry(now, telemetry(2, AUTHORITY_CONSOLE, 0));
+        inner
+    }
+
+    #[test]
+    fn remote_setpoints_require_opt_in_arm_and_expire_to_zero() {
+        let now = Instant::now();
+        let mut disabled = inner_at(now);
+        assert_eq!(
+            disabled.tick_remote(now, 0.2, 0.2),
+            Err(ControlError::RemoteOff)
+        );
+
+        let mut inner = remote_inner(now);
+        assert_eq!(
+            inner.tick_remote(now, 0.2, 0.2),
+            Err(ControlError::LeaseExpired)
+        );
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick_remote(now, 0.3, 0.3).unwrap();
+        let (throttle, steer, arm, _) = inner.next_frame(now);
+        assert!(arm);
+        assert!(throttle > 0.0, "{throttle}");
+        assert!(steer.abs() < 1e-6, "{steer}");
+        let remote_throttle = inner.control.throttle;
+
+        // The browser deadman keeps supplying the arm heartbeat but cannot
+        // overwrite remote axes or its freshness timestamp with a zero tick.
+        assert_eq!(
+            inner.tick(now, 0.2, 0.0, false),
+            Err(ControlError::RemoteActive)
+        );
+        let heartbeat = now + Duration::from_millis(50);
+        inner.update_telemetry(heartbeat, telemetry(3, AUTHORITY_MISSION, 0));
+        inner.tick(heartbeat, 0.0, 0.0, false).unwrap();
+        assert_eq!(inner.control.throttle, remote_throttle);
+        assert_eq!(inner.remote.last_setpoint_at, Some(now));
+        assert_eq!(inner.control.last_tick_at, Some(heartbeat));
+
+        inner.tick_remote(heartbeat, 0.3, 0.3).unwrap();
+        let stale = heartbeat + Duration::from_millis(COMMAND_TIMEOUT_MS as u64 + 1);
+        inner.update_telemetry(stale, telemetry(3, AUTHORITY_MISSION, 0));
+        let (throttle, steer, arm, _) = inner.next_frame(stale);
+        assert_eq!((throttle, steer), (0.0, 0.0));
+        assert!(arm, "Pico keeps balancing after the command post stops");
+        assert!(inner.control.arm_requested);
+        assert!(!inner.remote.active);
+        assert_eq!(inner.control.command_throttle, 0.0);
+    }
+
+    #[test]
+    fn remote_setpoints_are_refused_while_sleeping_stopped_or_navigating() {
+        let now = Instant::now();
+        let mut sleeping = remote_inner(now);
+        sleeping.arm(now).unwrap();
+        sleeping.update_sleep(now, true);
+        assert_eq!(
+            sleeping.tick_remote(now, 0.2, 0.2),
+            Err(ControlError::Sleeping)
+        );
+
+        let mut inner = remote_inner(now);
+        inner.arm(now).unwrap();
+        inner.update_telemetry(now, telemetry(3, AUTHORITY_MISSION, 0));
+        assert_eq!(
+            inner.tick_remote(now, f64::NAN, 0.2),
+            Err(ControlError::OutOfRange)
+        );
+        inner.nav.authorized = true;
+        assert_eq!(
+            inner.tick_remote(now, 0.2, 0.2),
+            Err(ControlError::NavigationActive)
+        );
+        assert!(!inner.remote.active);
+        inner.nav.authorized = false;
+        inner.tick_remote(now, 0.2, 0.2).unwrap();
+        inner.stop(now);
+        assert_eq!(inner.tick_remote(now, 0.2, 0.2), Err(ControlError::Stopped));
+    }
+
+    #[tokio::test]
+    async fn remote_observation_honours_scan_and_odometry_cursors() {
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            navigation: NavigationConfig {
+                enabled: false,
+                remote: true,
+                ..NavigationConfig::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let start = state.started;
+        state
+            .update_detail(start + Duration::from_millis(1100), detail(None, 0))
+            .await;
+        let mut moved = detail(None, 0);
+        moved.pos_l = 12;
+        moved.pos_r = 12;
+        state
+            .update_detail(start + Duration::from_millis(1150), moved)
+            .await;
+        let scan = Scan {
+            ranges_mm: vec![0, 1000, 0, 2000],
+            intensities: vec![0; 4],
+            stamp_ms: 1200,
+            lidar_timestamp_ms: 7,
+            frames: 2,
+            points: 2,
+        };
+        state
+            .lidar_update(
+                start + Duration::from_millis(1200),
+                ParserStats::default(),
+                ScanStats::default(),
+                10,
+                Some(scan.clone()),
+                Some(Attitude {
+                    pitch_rad: 0.01,
+                    roll_rad: -0.02,
+                }),
+                Vec::new(),
+            )
+            .await;
+        let before = state.uptime_ms(Instant::now());
+        let feed = state.remote_observation(None, None).await;
+        assert_eq!(feed.check_version(), Ok(()));
+        assert!(feed.now_ms >= before, "{} < {before}", feed.now_ms);
+        assert_eq!(feed.session, state.odometry_session());
+        assert!(feed.calibrated);
+        assert_eq!(feed.scan.as_ref().unwrap().ranges_mm, scan.ranges_mm);
+        assert_eq!(feed.scan.as_ref().unwrap().lidar_ms, 7);
+        assert_eq!(
+            feed.scan.as_ref().unwrap().attitude.unwrap().pitch_rad,
+            0.01
+        );
+        assert_eq!(feed.odom.len(), 2);
+        assert_eq!(feed.odom[1].pos_l, 12);
+        assert!(feed.meta.odom.wheel_radius_m.is_some());
+
+        let filtered = state.remote_observation(Some(1200), Some(1100)).await;
+        assert!(filtered.scan.is_none());
+        assert_eq!(filtered.odom.len(), 1);
+        assert_eq!(filtered.odom[0].stamp_ms, 1150);
+        let empty = state.remote_observation(Some(1200), Some(1150)).await;
+        assert!(empty.scan.is_none());
+        assert!(empty.odom.is_empty());
     }
 }

@@ -229,7 +229,7 @@ impl RunLog {
     }
 }
 
-fn scan_info() -> ScanInfo {
+pub(crate) fn scan_info() -> ScanInfo {
     ScanInfo {
         bins: LIDAR_BINS,
         min_range_mm: LIDAR_MIN_RANGE_MM,
@@ -240,7 +240,7 @@ fn scan_info() -> ScanInfo {
     }
 }
 
-fn odom_info() -> OdomInfo {
+pub(crate) fn odom_info() -> OdomInfo {
     OdomInfo {
         wheel_radius_m: Some(f64::from(WHEEL_RADIUS_M)),
         wheelbase_m: WHEELBASE_M,

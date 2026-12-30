@@ -34,6 +34,7 @@ use crate::state::{ControlError, MissionState};
 use crate::swd;
 use crate::tls::TlsPaths;
 use crate::ui_settings::{TofOverlaySettings, UiSettingsError};
+use xbot_remote::SetpointRequest;
 
 const SESSION_COOKIE: &str = "xbot_session";
 
@@ -116,6 +117,8 @@ pub fn router(state: Arc<MissionState>) -> Router {
             get(nav_map).post(nav_select_map).delete(nav_delete_map),
         )
         .route("/api/nav/maps", get(nav_maps))
+        .route("/api/remote/observation", get(remote_observation))
+        .route("/api/remote/setpoint", post(remote_setpoint))
         .route("/api/mapping/map", get(mapping_map))
         .route("/api/mapping/start", post(mapping_start))
         .route("/api/mapping/stop", post(mapping_stop))
@@ -770,6 +773,7 @@ mod tests {
             },
             navigation: crate::config::NavigationConfig {
                 enabled: true,
+                remote: false,
                 map: active.display().to_string(),
             },
             mapping: MappingConfig {
@@ -2572,6 +2576,47 @@ async fn nav_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) ->
     Json(state.snapshot(Instant::now()).await).into_response()
 }
 
+#[derive(Deserialize)]
+struct RemoteObservationQuery {
+    #[serde(default)]
+    after_scan_ms: Option<u64>,
+    #[serde(default)]
+    after_odom_ms: Option<u64>,
+}
+
+async fn remote_observation(
+    State(state): State<Arc<MissionState>>,
+    Query(query): Query<RemoteObservationQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(
+        state
+            .remote_observation(query.after_scan_ms, query.after_odom_ms)
+            .await,
+    )
+    .into_response()
+}
+
+async fn remote_setpoint(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<SetpointRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    match state
+        .tick_remote(Instant::now(), request.left_mps, request.right_mps)
+        .await
+    {
+        Ok(()) => StatusCode::NO_CONTENT.into_response(),
+        Err(error) => api_error(status_for(error), error.message()),
+    }
+}
+
 /// The saved map at native resolution (one pixel per cell), fetched once by the
 /// Navigation card. A service that never loaded a map answers 404 instead of an
 /// empty grid, so the page can say why instead of drawing nothing.
@@ -2912,6 +2957,7 @@ fn status_for(error: ControlError) -> StatusCode {
         | ControlError::LeaseExpired
         | ControlError::NavigationActive
         | ControlError::NavigationIdle
+        | ControlError::RemoteActive
         | ControlError::Sleeping
         | ControlError::NotStill
         | ControlError::BenchNotIdle => StatusCode::CONFLICT,
@@ -2919,7 +2965,7 @@ fn status_for(error: ControlError) -> StatusCode {
         | ControlError::NavigationGoal
         | ControlError::BenchOutOfRange
         | ControlError::BenchInvalidGains => StatusCode::BAD_REQUEST,
-        ControlError::NavigationOff => StatusCode::NOT_IMPLEMENTED,
+        ControlError::NavigationOff | ControlError::RemoteOff => StatusCode::NOT_IMPLEMENTED,
     }
 }
 
@@ -3123,5 +3169,173 @@ mod rpi_tests {
         let headers = login(&state).await;
         let response = rpi_snapshot(State(state), headers).await;
         assert_eq!(response.status(), StatusCode::OK);
+    }
+}
+
+#[cfg(test)]
+mod remote_tests {
+    use super::*;
+    use crate::protocol::Telemetry;
+    use crate::state::ServiceOptions;
+
+    fn state_with_remote(remote: bool) -> Arc<MissionState> {
+        MissionState::new(ServiceOptions {
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            navigation: crate::config::NavigationConfig {
+                enabled: false,
+                remote,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        })
+    }
+
+    fn session() -> HeaderMap {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::COOKIE,
+            HeaderValue::from_static("xbot_session=test-token"),
+        );
+        headers
+    }
+
+    async fn login(state: &MissionState) -> HeaderMap {
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        session()
+    }
+
+    fn telemetry(state: u8, authority: u8) -> Telemetry {
+        Telemetry {
+            state,
+            pitch_deg: 0.0,
+            roll_deg: 0.0,
+            speed_r_rpm: 0,
+            speed_l_rpm: 0,
+            battery_v: 40.0,
+            faults: 0,
+            authority,
+            rejection: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn remote_endpoints_need_a_session() {
+        let state = state_with_remote(true);
+        let response = remote_observation(
+            State(state.clone()),
+            Query(RemoteObservationQuery {
+                after_scan_ms: None,
+                after_odom_ms: None,
+            }),
+            HeaderMap::new(),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = remote_setpoint(
+            State(state),
+            HeaderMap::new(),
+            Json(SetpointRequest {
+                left_mps: 0.1,
+                right_mps: 0.1,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn remote_setpoint_reports_disabled_and_unarmed_and_accepts_armed() {
+        let disabled = state_with_remote(false);
+        let headers = login(&disabled).await;
+        let response = remote_setpoint(
+            State(disabled),
+            headers,
+            Json(SetpointRequest {
+                left_mps: 0.1,
+                right_mps: 0.1,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NOT_IMPLEMENTED);
+
+        let state = state_with_remote(true);
+        let headers = login(&state).await;
+        let response = remote_setpoint(
+            State(state.clone()),
+            headers.clone(),
+            Json(SetpointRequest {
+                left_mps: 0.1,
+                right_mps: 0.1,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let now = Instant::now();
+        state.link_opened(now).await;
+        state.update_telemetry(now, telemetry(2, 0)).await;
+        state.arm(now).await.unwrap();
+        state
+            .update_telemetry(now, telemetry(3, crate::protocol::AUTHORITY_MISSION))
+            .await;
+        let response = remote_setpoint(
+            State(state.clone()),
+            headers.clone(),
+            Json(SetpointRequest {
+                left_mps: 0.2,
+                right_mps: 0.2,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::NO_CONTENT);
+        let response = remote_setpoint(
+            State(state),
+            headers,
+            Json(SetpointRequest {
+                left_mps: f64::NAN,
+                right_mps: 0.0,
+            }),
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    }
+
+    #[tokio::test]
+    async fn remote_observation_returns_a_versioned_feed() {
+        let state = state_with_remote(true);
+        let headers = login(&state).await;
+        let response = remote_observation(
+            State(state),
+            Query(RemoteObservationQuery {
+                after_scan_ms: Some(0),
+                after_odom_ms: Some(0),
+            }),
+            headers,
+        )
+        .await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let feed: xbot_remote::ObservationFeed = serde_json::from_slice(&body).unwrap();
+        assert_eq!(feed.v, xbot_remote::PROTOCOL_VERSION);
+        assert_eq!(feed.check_version(), Ok(()));
+        assert!(feed.scan.is_none());
+        assert!(feed.odom.is_empty());
+        assert_eq!(
+            feed.meta.source,
+            concat!("xbot-mission ", env!("CARGO_PKG_VERSION"))
+        );
     }
 }

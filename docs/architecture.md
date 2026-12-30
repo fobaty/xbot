@@ -60,11 +60,13 @@ setpoint, a limit or the arm decision.
 | `xbot-core` | `firmware/pico2w/core/` | `no_std`, `forbid(unsafe_code)`, I/O-free, host-tested; owns the ToF gate |
 | Pico firmware | `firmware/pico2w/fw/` | Embassy hardware tasks, separate target workspace, added at build step 4; `codec/` is host-tested |
 | `xbot-console` | `app/xbot-console/` | Host desktop console: USB link, telemetry, logs, recording |
-| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI over TLS with a local CA, UART transport, mission deadman, ToF grid reassembly, 50 Hz motion trace recorder, tuning snapshot, JSONL mission journal, read-only BQ34Z100-G1 gauge and history, LiDAR USB task, in-process navigation pump, lazy CSI camera, capture-only audio and noise log, SWD diagnostics |
+| `xbot-mission` | `app/xbot-mission/` | RPi web service: Axum UI over TLS with a local CA, UART transport, mission deadman, ToF grid reassembly, 50 Hz motion trace recorder, tuning snapshot, JSONL mission journal, read-only BQ34Z100-G1 gauge and history, LiDAR USB task, in-process navigation pump, authenticated remote observation/setpoint feed for a command post, lazy CSI camera, capture-only audio and noise log, SWD diagnostics |
 | `xbot-node` | `app/xbot-node/` | Early RPi setpoint-mapping prototype, kept host-tested |
 | `xbot-lidar` | `app/xbot-lidar/` | I/O-free STL-27L frame parser and revolution builder; no dependencies, `forbid(unsafe_code)` |
 | `xbot-nav-core` | `app/xbot-nav-core/` | I/O-free odometry, scan matching, occupancy map, localisation, planning and following; no dependencies, `forbid(unsafe_code)` |
-| `xbot-map` | `app/xbot-map/` | Offline mapping pass and goal check: a recorded run in, a checksummed map out |
+| `xbot-map` | `app/xbot-map/` | Offline mapping pass and goal check: a recorded run in, a checksummed map out; wheel replay includes pose-graph loop closure |
+| `xbot-remote` | `app/xbot-remote/` | Versioned observation-feed and setpoint wire protocol shared by the robot and a command post |
+| `xbot-command` | `app/xbot-command/` | Command post: local-CA HTTPS client, remote map/navigate sessions, `map`/`navigate` CLI; never arms the robot |
 | `xbot-metrics` | `app/xbot-metrics/` | Offline 50 Hz motion feature report, candidate set, diagnostic findings and entity catalog; never edits robot.toml, firmware or a recording |
 | `xbot-record` | `app/xbot-record/` | Versioned JSONL scan/odometry/health recording; no device access |
 
@@ -111,8 +113,11 @@ reference never moves under a live plan. Scans, odometry and goals never grant
 authority: a stale scan, refused match or missing map holds zero wheel speeds;
 a browser tick stall keeps the goal engaged with fresh follower setpoints at
 full speed until ticks resume. The Pico still arbitrates every frame and lets the radio
-stick win. The driver and navigation cores are I/O-free, so the same code can
-later run on a command post while the robot only executes.
+stick win. The driver and navigation cores are I/O-free, so the same code runs
+on the robot or on a command post (`xbot-command`) while the robot only executes
+gated setpoints and keeps balancing without the host. Wheel replay closes loops
+in an SE(2) pose graph before saving so larger maps stay consistent; a lost
+command post expires remote motion to zero on the robot.
 
 `core/` owns units, filters, controllers, protocol codecs, the state machine,
 the config schema, the forward ToF gate and the display-only motion policy.

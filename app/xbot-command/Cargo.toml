@@ -1,0 +1,19 @@
+[package]
+name = "xbot-command"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Command-post mapping and navigation client for the XBOT mission service"
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-pemfile = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+xbot-map = { path = "../xbot-map" }
+xbot-nav-core = { path = "../xbot-nav-core" }
+xbot-record = { path = "../xbot-record" }
+xbot-remote = { path = "../xbot-remote" }

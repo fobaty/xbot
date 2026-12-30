@@ -143,6 +143,16 @@ fn run() -> Result<(), String> {
             stats.matched_scans, stats.rejected_matches
         );
     }
+    if stats.loop_closures > 0 {
+        println!(
+            "loop closure: {} closures across {} keyframes, {} pose-graph iterations, max correction {:.3} m / {:.1} deg",
+            stats.loop_closures,
+            stats.keyframes,
+            stats.graph_iterations,
+            stats.graph_correction_m,
+            stats.graph_correction_rad.to_degrees()
+        );
+    }
     if stats.outside > 0 {
         println!(
             "{} beams ended outside the grid; widen --origin/--cells if the map is cut off",

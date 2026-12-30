@@ -18,9 +18,9 @@ use std::collections::VecDeque;
 
 use xbot_nav_core::{
     attitude_at_before, pose_between, project_scan_timed, scan_period_s, yaw_rate_between,
-    Attitude, AttitudePoint, GeometryError, GridSpec, HandheldTracker, KeyframeError, MapConfig,
-    MapError, MapTracker, OccupancyMap, Odometry, OdometrySample, Pose, ProjectedScan,
-    WheelGeometry,
+    Attitude, AttitudePoint, GeometryError, GridSpec, HandheldTracker, KeyframeError,
+    LoopClosureConfig, LoopClosureEngine, LoopClosureError, MapConfig, MapError, MapTracker,
+    OccupancyMap, Odometry, OdometrySample, OptimizeConfig, Pose, ProjectedScan, WheelGeometry,
 };
 use xbot_record::{OdomInfo, Record, ScanAttitudeSample, ScanInfo};
 
@@ -102,6 +102,19 @@ pub struct ReplayStats {
     pub height_max_m: Option<f64>,
     /// Pose after the last integrated sample.
     pub pose: Pose,
+    /// Keyframe nodes added to the pose graph (wheel modes only).
+    pub keyframes: u64,
+    /// Trusted loop-closure edges added between visited keyframes.
+    pub loop_closures: u64,
+    /// Pose-graph optimisation iterations applied at finish, zero when no loop
+    /// edge required optimisation.
+    pub graph_iterations: u32,
+    /// Whether the last optimisation converged.
+    pub graph_converged: bool,
+    /// Largest translation correction applied by pose-graph optimisation.
+    pub graph_correction_m: f64,
+    /// Largest heading correction applied by pose-graph optimisation, radians.
+    pub graph_correction_rad: f64,
 }
 
 /// Why a run cannot be replayed.
@@ -121,6 +134,8 @@ pub enum ReplayError {
     Bins { expected: usize, found: usize },
     /// The grid or the map configuration is unusable.
     Map(MapError),
+    /// Loop-closure detection or pose-graph optimisation failed.
+    Loop(LoopClosureError),
 }
 
 impl core::fmt::Display for ReplayError {
@@ -138,6 +153,7 @@ impl core::fmt::Display for ReplayError {
                 "scan has {found} bins but the run declares {expected}"
             ),
             ReplayError::Map(error) => write!(formatter, "occupancy map: {error}"),
+            ReplayError::Loop(error) => write!(formatter, "loop closure: {error}"),
         }
     }
 }
@@ -161,7 +177,21 @@ pub struct Replay {
     samples: Vec<OdometrySample>,
     pending: VecDeque<PendingScan>,
     last_scan_stamp_ms: Option<u64>,
+    loop_engine: Option<LoopClosureEngine>,
+    stored_scans: Vec<StoredScan>,
     stats: ReplayStats,
+}
+
+/// One integrated scan kept for map reconstruction after a loop closes.
+#[derive(Clone, Debug)]
+struct StoredScan {
+    /// Keyframe node whose pose corrects this scan, when a keyframe exists.
+    keyframe: Option<usize>,
+    /// Scan pose relative to that keyframe's recorded pose.
+    relative: Pose,
+    /// Uncorrected pose, used for scans that predate the first keyframe.
+    original_pose: Pose,
+    projected: ProjectedScan,
 }
 
 /// A revolution waiting for the odometry sample that brackets its timestamp.
@@ -201,6 +231,14 @@ impl Replay {
         let tracker = matches!(config.mode, ReplayMode::Handheld | ReplayMode::WheelMatched)
             .then(|| HandheldTracker::new(config.start, scan.bins, config.grid.resolution_m()));
         let map_tracker = (config.mode == ReplayMode::Wheel).then(MapTracker::new);
+        let loop_engine = if matches!(config.mode, ReplayMode::Wheel | ReplayMode::WheelMatched) {
+            Some(
+                LoopClosureEngine::new(config.start, LoopClosureConfig::default())
+                    .map_err(ReplayError::Loop)?,
+            )
+        } else {
+            None
+        };
         Ok(Self {
             mode: config.mode,
             odometry,
@@ -216,6 +254,8 @@ impl Replay {
             samples: Vec::new(),
             pending: VecDeque::new(),
             last_scan_stamp_ms: None,
+            loop_engine,
+            stored_scans: Vec::new(),
             stats: ReplayStats {
                 scans: 0,
                 skipped_scans: 0,
@@ -232,6 +272,12 @@ impl Replay {
                 height_min_m: None,
                 height_max_m: None,
                 pose: config.start,
+                keyframes: 0,
+                loop_closures: 0,
+                graph_iterations: 0,
+                graph_converged: false,
+                graph_correction_m: 0.0,
+                graph_correction_rad: 0.0,
             },
         })
     }
@@ -368,6 +414,7 @@ impl Replay {
                 self.stats.rejected_matches = tracker.rejected_matches();
                 self.pose = pose;
                 self.integrate(pose, &projected)?;
+                self.record_loop_scan(pose, projected)?;
                 self.stats.pose = pose;
             }
             ReplayMode::WheelMatched => {
@@ -384,10 +431,50 @@ impl Replay {
                 };
                 self.pose = pose;
                 self.integrate(pose, &projected)?;
+                self.record_loop_scan(pose, projected)?;
                 self.stats.pose = pose;
             }
             ReplayMode::Handheld | ReplayMode::Stationary => unreachable!("wheel scan mode"),
         }
+        Ok(())
+    }
+
+    /// Keeps the scan for pose-graph reconstruction and advances the loop
+    /// detector when the tracked pose has moved far enough for a keyframe.
+    fn record_loop_scan(
+        &mut self,
+        pose: Pose,
+        projected: ProjectedScan,
+    ) -> Result<(), ReplayError> {
+        let Some(engine) = self.loop_engine.as_mut() else {
+            return Ok(());
+        };
+        let mut added: Option<(usize, Pose)> = None;
+        if engine.should_add_keyframe(&pose) {
+            if let Some(keyframe) = engine
+                .add_keyframe(&projected.points, pose)
+                .map_err(ReplayError::Loop)?
+            {
+                if keyframe.closure.is_some() {
+                    self.stats.loop_closures += 1;
+                }
+                added = Some((keyframe.node, pose));
+            }
+        }
+        let (keyframe, relative) = if let Some((node, keyframe_pose)) = added {
+            (Some(node), keyframe_pose.relative_to(pose))
+        } else if let Some(node) = engine.last_node() {
+            let keyframe_pose = engine.last_keyframe_pose().unwrap_or(pose);
+            (Some(node), keyframe_pose.relative_to(pose))
+        } else {
+            (None, Pose::ZERO)
+        };
+        self.stored_scans.push(StoredScan {
+            keyframe,
+            relative,
+            original_pose: pose,
+            projected,
+        });
         Ok(())
     }
 
@@ -582,6 +669,49 @@ impl Replay {
         });
     }
 
+    /// Redraws the map from every stored scan at its globally corrected pose
+    /// and refreshes the integration counters.
+    fn rebuild_optimized_map(
+        &mut self,
+        engine: &LoopClosureEngine,
+        report: &xbot_nav_core::OptimizationReport,
+    ) -> Result<(), ReplayError> {
+        let spec = self.map.spec();
+        let map_config = self.map.config();
+        let mut map = OccupancyMap::new(spec, map_config).map_err(ReplayError::Map)?;
+        self.stats.scans = 0;
+        self.stats.rays = 0;
+        self.stats.free_updates = 0;
+        self.stats.occupied_updates = 0;
+        self.stats.outside = 0;
+        let mut last_pose = self.stats.pose;
+        for stored in &self.stored_scans {
+            let pose = match stored.keyframe {
+                Some(node) => engine
+                    .pose(node)
+                    .unwrap_or(stored.original_pose)
+                    .compose(stored.relative),
+                None => stored.original_pose,
+            };
+            let integrated = map
+                .integrate_with_heights(pose, &stored.projected.points, &stored.projected.heights_m)
+                .map_err(ReplayError::Map)?;
+            self.stats.scans += 1;
+            self.stats.rays += integrated.rays as u64;
+            self.stats.free_updates += integrated.free_updates as u64;
+            self.stats.occupied_updates += integrated.occupied_updates as u64;
+            self.stats.outside += integrated.outside as u64;
+            last_pose = pose;
+        }
+        self.map = map;
+        self.stats.pose = last_pose;
+        self.stats.graph_iterations = report.iterations;
+        self.stats.graph_converged = report.converged;
+        self.stats.graph_correction_m = report.max_correction_m;
+        self.stats.graph_correction_rad = report.max_correction_rad;
+        Ok(())
+    }
+
     /// Ends the replay and yields the map with its counters.
     ///
     /// Scans still waiting for a following wheel sample are placed at the last
@@ -596,6 +726,15 @@ impl Replay {
                 .map(|sample| sample.pose)
                 .unwrap_or(self.pose);
             self.resolve_wheel_scan(&scan, pose)?;
+        }
+        if let Some(mut engine) = self.loop_engine.take() {
+            self.stats.keyframes = engine.keyframe_count() as u64;
+            if engine.loop_edges() > 0 {
+                let report = engine
+                    .optimize(&OptimizeConfig::default())
+                    .map_err(ReplayError::Loop)?;
+                self.rebuild_optimized_map(&engine, &report)?;
+            }
         }
         let heights = self.map.height_stats();
         self.stats.height_cells = heights.cells;
@@ -1155,6 +1294,76 @@ mod tests {
         assert_eq!(
             map.state(Point::new(3.0, 0.0)),
             Some(xbot_nav_core::CellState::Occupied)
+        );
+    }
+
+    #[test]
+    fn wheel_replay_closes_a_twenty_metre_loop_and_rebuilds_the_map() {
+        let room =
+            xbot_nav_core::synthetic::Room::new(Point::new(-4.0, -4.0), Point::new(4.0, 4.0))
+                .expect("room");
+        let radius = 20.0 / TAU;
+        let steps = 40usize;
+        let true_step = TAU / steps as f64;
+        let gyro_dps = (true_step * 1.02 / 0.1).to_degrees() as f32;
+        let start = Pose {
+            x_m: radius,
+            y_m: 0.0,
+            yaw_rad: core::f64::consts::FRAC_PI_2,
+        };
+        let grid = GridSpec::new(Point::new(-4.5, -4.5), 0.05, 180, 180).expect("grid");
+        let config = ReplayConfig {
+            grid,
+            map: MapConfig::default(),
+            start,
+            mode: ReplayMode::Wheel,
+        };
+        let mut replay = Replay::new(scan_info(), odom_info(), config).expect("replay");
+        replay
+            .push(&Record::odom(0, 0, 0, gyro_dps))
+            .expect("baseline");
+        let per_tick = WheelGeometry::new(0.0825, 0.4, 1024)
+            .expect("geometry")
+            .meters_per_tick();
+        let step_ticks = (0.5 / per_tick).round() as i32;
+        let scan_at = |angle: f64, stamp_ms: u64| -> Record {
+            let pose = Pose {
+                x_m: radius * angle.cos(),
+                y_m: radius * angle.sin(),
+                yaw_rad: angle + core::f64::consts::FRAC_PI_2,
+            };
+            let origin = Point::new(pose.x_m, pose.y_m);
+            let ranges: Vec<u16> = (0..BINS)
+                .map(|beam| {
+                    let theta = pose.yaw_rad + beam as f64 * TAU / BINS as f64;
+                    (room.range(origin, theta) * 1000.0).round() as u16
+                })
+                .collect();
+            Record::scan(stamp_ms, 0, 1, BINS as u32, ranges, vec![0; BINS])
+        };
+        replay.push(&scan_at(0.0, 0)).expect("start scan");
+        let mut ticks = 0i32;
+        for step in 1..=steps {
+            ticks += step_ticks;
+            replay
+                .push(&Record::odom(step as u64 * 100, ticks, ticks, gyro_dps))
+                .expect("odom");
+            replay
+                .push(&scan_at(step as f64 * true_step, step as u64 * 100))
+                .expect("scan");
+        }
+        let (_map, stats) = replay.finish().expect("finish");
+        assert_eq!(stats.scans, steps as u64 + 1);
+        assert!(
+            stats.loop_closures > 0,
+            "no loop closure detected: {stats:?}"
+        );
+        assert!(stats.graph_iterations > 0, "{stats:?}");
+        assert!(stats.graph_correction_m > 0.01, "{stats:?}");
+        assert!(
+            stats.pose.distance_to(&start) < 0.2,
+            "corrected pose {:?} start {start:?}",
+            stats.pose
         );
     }
 

@@ -337,9 +337,10 @@ command post without knowing a serial port.
 
 The map is the saved reference, not a live one. Mapping and navigation are
 separate passes: integrate revolutions while driving slowly, save the map, and
-navigate against that file. A live map drifts without loop closure, and a
-navigator planning on it would have two moving references and no way to say
-which is wrong.
+navigate against that file. Wheel mapping closes revisited loops in the pose
+graph before saving (section 9), so the saved map is consistent; a navigator
+planning on a live map would have two moving references and no way to say which
+is wrong.
 
 A tick replans only when the current path is missing, belongs to a different
 goal, or was planned from a pose the robot has left by more than
@@ -748,7 +749,69 @@ what the robot would accept. The map is written before the check runs, so a
 refusal costs a diagnosis, not the mapping pass. The check starts where the
 recording stopped, which is where the robot will start.
 
-## 9. Recording format
+## 9. Loop closure and pose graph
+
+Larger maps need the trajectory to be consistent when it returns to a visited
+place. `xbot-nav-core` owns an I/O-free SE(2) pose graph (`pose_graph.rs`) and
+the keyframe loop detector (`loop_closure.rs`):
+
+- Node 0 is the fixed anchor. The first keyframe is node 1 tied to that anchor;
+  later keyframes add sequential edges to the previous keyframe. A walk that
+  never produces keyframes leaves the graph unused.
+- A new keyframe becomes a loop candidate when an older node is at least
+  `min_gap_nodes` (6) away and within `max_distance_m` (1.5 m) and
+  `max_heading_rad` (45°) of the prediction. The candidate's robot-frame points
+  are scan-matched against the older keyframe's distance field from the
+  odometry prediction.
+- A match is trusted only when it converges with RMS ≤ 0.08 m, at least 60
+  inliers, at least 40% inlier fraction, and a correction within 1.0 m and 25°
+  of the prediction. One loop edge at most is added per keyframe, with a higher
+  information weight than the sequential edges.
+- `optimize()` runs dense Levenberg–Marquardt on the graph and reports
+  iterations, convergence, cost, and the largest translation and heading
+  corrections. Repeat optimisation or adding keyframes after optimisation is
+  refused because the per-keyframe fields are stale.
+
+`xbot-map` integrates loop closure into `ReplayMode::Wheel` and
+`ReplayMode::WheelMatched`: every integrated wheel scan is retained so the map
+can be rebuilt from corrected keyframe poses. On finish, if a loop edge was
+accepted, the graph is optimised and a fresh `OccupancyMap` is rebuilt from the
+corrected keyframe poses; without a loop edge the existing incremental map is
+kept unchanged, so single-room maps behave as before. The replay report and
+`xbot-map` output include keyframe count, loop-closure count, graph iterations
+and convergence, and the largest correction. The acceptance test closes a 20 m
+loop within 0.2 m.
+
+## 10. Command post
+
+`xbot-command` runs mapping and navigation on a PC or second Pi over the
+robot's HTTPS service; the robot keeps balance, the arm lease, STOP, sleep and
+the Pico ToF gate. Both sides share the protocol crate `xbot-remote`
+(`PROTOCOL_VERSION = 1`):
+
+- `GET /api/remote/observation?after_scan_ms=&after_odom_ms=` returns a
+  versioned camelCase `ObservationFeed`: robot monotonic `nowMs`, odometry
+  `session`, `calibrated`, recording metadata, the newest scan after the cursor
+  and odometry samples after the cursor. It is read-only and authenticated with
+  the ordinary session cookie.
+- `POST /api/remote/setpoint` accepts `{leftMps, rightMps}`. The robot refuses
+  it unless `mission.toml [navigation] remote = true`, the page holds an ARM
+  lease, and the robot is not asleep, STOP-latched or locally navigating. A
+  non-zero manual browser tick is refused with `RemoteActive` while remote owns
+  the wheels; a browser zero tick still refreshes the arm lease without
+  touching remote axes. Remote setpoints expire after `command_timeout_ms` and
+  zero the wheels, while the Pico keeps balancing without the host.
+
+`xbot-command map` polls the feed, runs `xbot-map`'s replay session locally and
+writes a map file; `xbot-command navigate` loads a saved map, runs the same
+`xbot-nav-core` planner/follower/supervisor loop against the feed, and posts
+wheel speeds. Its navigation constants are generated from `robot.toml` at build
+time. It writes zero setpoints on observation or apply failures and on exit,
+and never arms the robot. Enabling `[navigation] remote = true` disables the
+robot's in-process navigator so only the command post owns planning; the
+command post speaks the same TLS service with the robot's local CA certificate.
+
+## 11. Recording format
 
 A run is one JSONL file: one record per line, appended, never rewritten. The
 codec is `xbot-record`; the mission service is its only writer.
@@ -791,7 +854,7 @@ binary layout, and it buys grep-able files, a crash-safe tail and no dependency
 on a container library. Packing the arrays into base64 halves the volume; it is
 a deliberate later change, not a tuning knob.
 
-## 10. Status
+## 12. Status
 
 - `xbot-nav-core`: odometry, distance field, scan matching, keyframes, the
   occupancy map, map localisation, the planner, the pure-pursuit follower, the

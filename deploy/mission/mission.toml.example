@@ -149,7 +149,13 @@ max_duration_s = 600
 # from the Navigation card. `map` is only the startup default: a map selected
 # on the page is remembered in /var/lib/xbot/ui-settings.json and wins on the
 # next start while the file still exists.
+# remote = true hands mapping/navigation to a command post over Wi-Fi: the
+# robot serves the authenticated observation feed and accepts gated wheel-speed
+# setpoints from xbot-command, and its in-process navigator stays off. Remote
+# motion still needs the browser ARM heartbeat and expires to zero when the
+# command post stops posting; the robot keeps balancing without the host.
 enabled = false
+remote = false
 map = "/var/lib/xbot/maps/room.map"
 
 [mapping]

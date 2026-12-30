@@ -281,8 +281,8 @@ stops autonomous motion without any special code on the robot.
 Sensor facts, wire format, mounting and angle convention: [`lidar.md`](lidar.md).
 The I/O-free driver core is `app/xbot-lidar`; the live transport is a task inside
 `xbot-mission`; the navigation engine is an I/O-free `xbot-nav-core`, and the
-mission service pumps it in-process. N6 decides how the same maths runs on a
-command post; there is no separate navigation binary today.
+mission service pumps it in-process. N6 adds `xbot-command`, which runs the
+same maths on a command post over the robot's authenticated HTTPS service.
 Recordings are JSONL through `xbot-record`. Pose convention, odometry model,
 calibration steps and the record schema are in [`navigation.md`](navigation.md).
 
@@ -292,8 +292,8 @@ calibration steps and the record schema are in [`navigation.md`](navigation.md).
 | N2 | Odometry from wheel ticks and gyro yaw, calibration values in `robot.toml`, one monotonic clock for scan, pose and recording | partial | Drift is measured on a known path; scan and odometry stamps agree within 20 ms; a recorded run replays through the same parser |
 | N3 | Scan matching on a distance field, keyframes and pose output | implemented, CPU measurement pending | Synthetic room: pose within ±2 cm and ±1°; CPU measured on the Zero 2 W |
 | N4 | Occupancy map, localization, path planning, pure-pursuit control and supervisor | partial: algorithms, service wiring and mapping tool complete; room run pending | A room map is saved/loaded and the robot reaches three waypoints; stick takeover and link loss produce zero |
-| N5 | Loop closure and pose-graph optimisation | planned | A 20 m loop closes within 0.2 m; one-room maps work without it |
-| N6 | Command post: the same navigation binary on a PC or second Pi, robot only executes | planned | Mapping and planning run over Wi-Fi; the robot still balances without the host |
+| N5 | Loop closure and pose-graph optimisation | implemented | A 20 m loop closes within 0.2 m; one-room maps work without it |
+| N6 | Command post: the same navigation binary on a PC or second Pi, robot only executes | code complete, robot run pending | Mapping and planning run over Wi-Fi; the robot still balances without the host |
 | N7 | Field runs, map reuse and the compute decision | planned | An apartment map is reused on a later run; G7 picks a larger Pi only if measured CPU or RAM demand it |
 
 N1's software side is now closed without the sensor. The retry loop takes the
@@ -348,10 +348,34 @@ disagree with its meta line. A `--goal` on the same command replays the map the
 robot would load and asks the same planner about a waypoint, so a refused goal
 is visible before the wheels move. What remains is the room run on the robot.
 
+N5 is code-complete: `xbot-nav-core` owns an I/O-free SE(2) pose graph with a
+dense Levenberg–Marquardt solver and anchor node 0, plus a loop detector that
+gates keyframe candidates by node gap, distance and heading, matches the new
+keyframe points against an older keyframe's distance field and accepts a loop
+edge only inside the convergence, RMS, inlier and correction trust gates.
+`xbot-map`'s wheel replay modes retain integrated scans, add keyframes, optimise
+when a loop edge exists and rebuild the occupancy map from corrected poses;
+without a loop edge the existing map is kept. The replay test closes a 20 m loop
+and asserts final pose and rebuilt-map consistency within 0.2 m. The mapping
+snapshot, saved-map metadata and `xbot-map` output now report keyframes, loop
+closures and graph corrections.
+
+N6 is code-complete with tests on both sides: `xbot-remote` defines the
+versioned observation feed and setpoint request; `xbot-mission` serves
+authenticated `GET /api/remote/observation` and `POST /api/remote/setpoint`,
+refuses remote setpoints unless `[navigation] remote = true` and the arm lease,
+sleep, STOP and local navigation gates allow them, keeps manual non-zero ticks
+off while remote owns the wheels, and expires silent remote motion to zero
+without releasing the Pico arm heartbeat. `xbot-command` adds the local-CA TLS
+client, feed timeline, remote map and navigation sessions, and the `map` and
+`navigate` CLI modes; it posts zero on failures/exit, derives navigation
+constants from `robot.toml` at build time and never arms the robot. What remains
+is the Wi-Fi command-post run on the robot.
+
 Order matters: N4 gives "drives around one room" without loop closure, N5 makes
 larger maps consistent, N6 moves the heavy part off the robot. The first three
 steps are identical whether SLAM later runs on the robot or on the command post,
-so work starts there and the host choice stays open.
+so the same maths is reused on both hosts.
 
 The Zero 2 W has 512 MB RAM and no PCIe. A full ROS 2 Nav2/SLAM stack is not a
 safe assumption; the Rust stack is sized to fit, and G7 chooses a larger Pi or

@@ -100,6 +100,17 @@ impl OdomStatus {
         self.odometry.as_ref().map_or(Pose::ZERO, Odometry::pose)
     }
 
+    /// Recent samples newer than `after_ms`, oldest first. A command post
+    /// polling the observation feed uses this to build the same pose timeline
+    /// the live service uses for scan deskew.
+    pub fn samples_after(&self, after_ms: Option<u64>) -> Vec<OdometrySample> {
+        self.samples
+            .iter()
+            .filter(|sample| after_ms.is_none_or(|after| sample.stamp_ms > after))
+            .copied()
+            .collect()
+    }
+
     pub fn info(&self) -> OdometryInfo {
         let pose = self.pose();
         OdometryInfo {

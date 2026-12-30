@@ -160,6 +160,9 @@ pub struct SavedMap {
     pub outside: u64,
     pub matched_scans: u64,
     pub rejected_matches: u64,
+    pub keyframes: u64,
+    pub loop_closures: u64,
+    pub graph_correction_m: f64,
     pub height_cells: usize,
     pub height_layers: usize,
     pub height_min_m: Option<f64>,
@@ -928,6 +931,9 @@ fn save_mapping_file(
         outside: stats.outside,
         matched_scans: stats.matched_scans,
         rejected_matches: stats.rejected_matches,
+        keyframes: stats.keyframes,
+        loop_closures: stats.loop_closures,
+        graph_correction_m: stats.graph_correction_m,
         height_cells: stats.height_cells,
         height_layers: stats.height_layers,
         height_min_m: stats.height_min_m,
@@ -1114,14 +1120,16 @@ async fn stop_mapping_session(
     match &result {
         Ok(saved) => {
             log::info!(
-                "mapping session saved {}: {} scans ({} skipped), {} occupied / {} free cells, {} matched / {} rejected matches",
+                "mapping session saved {}: {} scans ({} skipped), {} occupied / {} free cells, {} matched / {} rejected matches, {} keyframes / {} loop closures",
                 saved.path,
                 saved.scans,
                 saved.skipped_scans,
                 saved.occupied_cells,
                 saved.free_cells,
                 saved.matched_scans,
-                saved.rejected_matches
+                saved.rejected_matches,
+                saved.keyframes,
+                saved.loop_closures
             );
             let attempts = saved.matched_scans + saved.rejected_matches;
             if attempts >= TRACK_SAVE_MIN_ATTEMPTS

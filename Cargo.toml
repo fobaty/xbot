@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "app/xbot-command",
     "app/xbot-console",
     "app/xbot-lidar",
     "app/xbot-map",
@@ -9,6 +10,7 @@ members = [
     "app/xbot-nav-core",
     "app/xbot-node",
     "app/xbot-record",
+    "app/xbot-remote",
     "app/xbot-sim",
     "firmware/pico2w/core",
 ]

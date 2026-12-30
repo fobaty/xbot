@@ -379,6 +379,8 @@ impl MotionRecordingConfig {
 pub struct NavigationConfig {
     #[serde(default)]
     pub enabled: bool,
+    #[serde(default)]
+    pub remote: bool,
     #[serde(default = "default_navigation_map")]
     pub map: String,
 }
@@ -391,6 +393,7 @@ impl Default for NavigationConfig {
     fn default() -> Self {
         Self {
             enabled: false,
+            remote: false,
             map: default_navigation_map(),
         }
     }

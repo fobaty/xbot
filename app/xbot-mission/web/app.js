@@ -2928,7 +2928,9 @@ function renderMapping(mapping) {
     const trackingText =
       mapping.mode === "wheel"
         ? `, scan matching ${mapping.savedMatchedScans ?? 0} matched / ` +
-          `${mapping.savedRejectedMatches ?? 0} rejected`
+          `${mapping.savedRejectedMatches ?? 0} rejected` +
+          `, ${mapping.savedKeyframes ?? 0} keyframes / ` +
+          `${mapping.savedLoopClosures ?? 0} loop closures`
         : "";
     const savedRange =
       mapping.savedHeightMinM == null || mapping.savedHeightMaxM == null

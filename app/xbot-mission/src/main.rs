@@ -211,7 +211,7 @@ fn main() -> ExitCode {
         };
         let journal = tokio::spawn(state::run_journal(state.clone(), shutdown.clone()));
         log::info!("mission service {} starting", env!("CARGO_PKG_VERSION"));
-        let navigation = if config.navigation.enabled {
+        let navigation = if config.navigation.enabled && !config.navigation.remote {
             log::info!("navigation enabled against {}", navigation_map);
             match state.take_nav_commands().await {
                 Some(commands) => Some(tokio::spawn(nav::run(
@@ -225,6 +225,11 @@ fn main() -> ExitCode {
                     None
                 }
             }
+        } else if config.navigation.remote {
+            log::info!(
+                "remote command-post mode enabled: local navigator off, authenticated wheel proposals accepted"
+            );
+            None
         } else {
             log::info!("navigation disabled in [navigation]");
             None

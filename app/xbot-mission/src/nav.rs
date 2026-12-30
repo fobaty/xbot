@@ -747,6 +747,7 @@ mod tests {
             },
             navigation: NavigationConfig {
                 enabled: true,
+                remote: false,
                 map: initial.display().to_string(),
             },
             mapping: crate::config::MappingConfig {

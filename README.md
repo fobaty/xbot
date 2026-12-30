@@ -16,7 +16,7 @@ tools, current status and the full bring-up sequence.
 
 ## Demo
 
-[![XBOT balancing demo](https://img.youtube.com/vi/sQ77PeifLxo/maxresdefault.jpg)](https://youtu.be/sQ77PeifLxo)
+[![XBOT balancing demo](https://img.youtube.com/vi/aWsx9H0b8OE/maxresdefault.jpg)](https://youtu.be/aWsx9H0b8OE?si=LsEjhkYpsnoy29Fc)
 
 Click the thumbnail to watch the robot in action on YouTube.
 
@@ -215,14 +215,16 @@ xbot/
 │       ├── fw/             # Embassy tasks
 │       └── README.md       # firmware split and build-order policy
 ├── app/
+│   ├── xbot-command/       # Command post: map or navigate over the robot's HTTPS feed
 │   ├── xbot-console/       # Desktop bench console: telemetry, logs, setpoints
 │   ├── xbot-lidar/         # STL-27L frame parser and revolution builder
-│   ├── xbot-map/           # Offline mapping pass: recorded run in, map out
+│   ├── xbot-map/           # Offline mapping pass: recorded run in, map out (loop closure)
 │   ├── xbot-metrics/       # Offline 50 Hz features, findings, catalog and post-run comparison
 │   ├── xbot-mission/       # RPi web UI, UART transport, deadman, gauge, camera, audio, LiDAR, nav
-│   ├── xbot-nav-core/      # Pose, odometry, mapping, planning, following, no I/O
+│   ├── xbot-nav-core/      # Pose, odometry, mapping, planning, following, pose graph, no I/O
 │   ├── xbot-node/          # First RPi setpoint-mapping prototype
 │   ├── xbot-record/        # Versioned JSONL scans, odometry and health
+│   ├── xbot-remote/        # Shared observation-feed and setpoint protocol
 │   ├── xbot-sim/           # Balance-gain design from a measured plant
 │   └── README.md
 ├── deploy/

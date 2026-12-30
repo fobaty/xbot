@@ -30,6 +30,7 @@ xbot-map = { path = "../xbot-map" }
 xbot-metrics = { path = "../xbot-metrics" }
 xbot-nav-core = { path = "../xbot-nav-core" }
 xbot-record = { path = "../xbot-record" }
+xbot-remote = { path = "../xbot-remote" }
 zune-jpeg = "0.5"
 
 [dev-dependencies]
