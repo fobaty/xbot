@@ -372,14 +372,20 @@ candidate set is evidence for offline comparison, never a firmware change.
 
 ### 8.2 Offline optimiser and simulator
 
-`xbot-sim` is extended beyond the inverted-pendulum gain design into a
-longitudinal plant with friction, slope, motor delay, speed estimation
-quantisation and bounded slip, calibrated from recorded runs. Replay of a
-recorded command and pitch trace must reproduce the measured speed within a
-stated tolerance before the model is trusted.
+`xbot-sim --replay RUN.jsonl` is the first offline longitudinal check. It
+predicts forward wheel speed from each recorded throttle and pitch trace using
+an explicit first-order motor time constant, actuator transport delay, rolling
+friction, linear drag, signed slope bias, pitch coupling, bounded traction
+acceleration and speed measurement quantization. The recording's
+`driveSpeedLimitRpm` converts throttle to commanded rpm. Every model parameter
+and the allowed RMS speed error are supplied on the command line, and the
+replay reports `trusted` only when the RMS error stays inside the tolerance.
 
-The simulator filters candidate profiles: it checks stability margins,
-saturation, tilt and speed envelopes and sensitivity to modelling error. It is
+The replay is evidence only: it never edits a recording, `robot.toml`,
+firmware or a control path, and a trusted trace is necessary but not sufficient
+for robot trust. Calibrating the model parameters from recorded runs and
+filtering candidate profiles with stability margins, saturation, tilt and speed
+envelopes and sensitivity to modelling error remain planned. That filtering is
 not proof of safety; only the physical acceptance run is.
 
 ### 8.3 Bounded online adaptation
@@ -477,6 +483,11 @@ or a recording.
   no confidence threshold, never switches a profile, and is advisory only:
   the Pico keeps balance, arming, hard limits and the ToF gate, and the
   operator must confirm any change.
+- `xbot-advisor evaluate RUN_DIR --model MODEL.json` classifies a separately
+  labeled directory and reports example and correct counts, accuracy, confusion
+  cells and per-run results. It applies no pass/fail threshold; generalization
+  is checked by evaluating a directory that was not used for training, where
+  any expected condition absent from the model counts as a mismatch.
 
 No labeled surface runs exist yet, so no trained model is checked in and P8
 remains partial. A model may be considered validated only after labeled runs
@@ -534,7 +545,9 @@ Phase IDs match the P-tasks in [`plan.md`](plan.md) section P:
 - **P5 — LiDAR speed envelope and docking.** Leg/approach speed profiles and
   the dock detection/interlock contract.
 - **P6 — Analysis pipeline and simulator extension.** Offline reports,
-  calibrated longitudinal model and candidate filtering.
+  longitudinal model calibration and candidate filtering. Explicit-parameter
+  replay is implemented (§8.2); calibration from recordings and candidate
+  filtering remain.
 - **P7 — Bounded online adaptation.** Narrow zero-command compensation with
   reporting and rollback. Bounded slow compensation is implemented (§4.4);
   telemetry bound reporting and rollback remain.
@@ -570,12 +583,14 @@ and the mission service decodes it, exposes the latest frame and freshness in
 `/api/state`, and records runtime-toggled bounded JSONL runs from the web UI.
 `xbot-metrics` reads those runs and emits the feature report and candidate set
 from §8.1. `xbot-advisor` provides the offline label sidecar, deterministic
-model training and advisory profile proposal from §8.6; no labeled surface
-data or trained model is committed. The bounded zero-command equilibrium hold
+model training, hold-out evaluation and advisory profile proposal from §8.6;
+no labeled surface data or trained model is committed. `xbot-sim --replay`
+provides the offline longitudinal speed replay from §8.2; parameter calibration
+and candidate profile filtering remain. The bounded zero-command equilibrium hold
 subset of §4.4 and the
 mission-side manual drive ramp of §4.5 are also implemented. No explicit
-`HOLD` mode, firmware-side ramp limiter, soft ToF braking, profile schema or
-longitudinal simulator extension exists yet; implementation continues with P2
-and P3 in `plan.md` after the open decisions above are closed. Missing
+`HOLD` mode, firmware-side ramp limiter, soft ToF braking or profile schema
+exists yet; implementation continues with P2 and P3 in `plan.md` after the open
+decisions above are closed. Missing
 geometry and the disabled forward ToF stay visible as extractor notes rather
 than being inferred.

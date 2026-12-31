@@ -516,9 +516,10 @@ cargo run -p xbot-metrics --release -- motion-1.jsonl --format json --out candid
 Offline condition classifier and advisory profile proposal for recorded motion
 runs, described in [`docs/motion.md`](../docs/motion.md) §8.6. It writes one
 `<stem>.label.json` sidecar per labeled run, trains a deterministic softmax
-model over ten `xbot-metrics` run features, and predicts a condition plus a
-proposal restricted to the compiled profile set (currently only
-`smooth_floor` proposes `speed_cascade`). It never edits `robot.toml`,
+model over ten `xbot-metrics` run features, evaluates it on a separately
+labeled hold-out directory, and predicts a condition plus a proposal
+restricted to the compiled profile set (currently only `smooth_floor`
+proposes `speed_cascade`). It never edits `robot.toml`,
 firmware or a recording, has no arming or control path, and applies no
 confidence threshold; its output is advisory and requires operator
 confirmation. No labeled surface runs or trained model are committed, so a
@@ -530,13 +531,17 @@ cargo run -p xbot-advisor -- label runs/motion-2.jsonl --condition carpet
 cargo run -p xbot-advisor -- train runs --model motion-model.json
 cargo run -p xbot-advisor -- predict runs/motion-3.jsonl --model motion-model.json
 cargo run -p xbot-advisor -- predict runs/motion-3.jsonl --model motion-model.json --format json --out proposal.json
+cargo run -p xbot-advisor -- evaluate holdout --model motion-model.json --format json
 ```
 
 Conditions are `smooth_floor`, `carpet`, `uphill`, `downhill`, `step`, `sand`
 and `grass`. `label` refuses to overwrite an existing sidecar unless `--force`
 is passed, and refuses runs that cannot produce the feature vector.
 `train` requires a label sidecar for every `*.jsonl` in the directory and
-rejects missing, orphaned or mismatched labels.
+rejects missing, orphaned or mismatched labels. `evaluate` classifies every
+labeled run in the hold-out directory and prints counts, accuracy, confusion
+and per-run results without a pass/fail threshold; an expected condition the
+model never saw counts as a mismatch.
 
 ## `xbot-node`
 
@@ -597,6 +602,26 @@ the embedded policy reduces integrated tilt² by roughly 4–30% for 1–5° sta
 The weights belong to that nominal plant and are a simulator demo, not a robot
 controller.
 
+`--replay RUN.jsonl` checks a recorded 50 Hz motion run against an explicit
+longitudinal speed model (`docs/motion.md` §8.2). All model parameters are
+required on the command line: first-order motor time constant, actuator delay,
+friction and drag, signed slope bias, pitch coupling, traction acceleration cap
+and speed quantization, plus `--tolerance-rpm`. The report prints frame counts,
+RMS and maximum speed error and a verdict; `--format json` emits the summary and
+`--out PATH` writes either form to a file. Exit code is 0 only when the RMS
+error is within tolerance. The model owns no robot numbers, never edits a
+recording, `robot.toml` or firmware, and a trusted trace is offline evidence,
+not robot trust.
+
+```sh
+cargo run -p xbot-sim -- --replay runs/motion-1.jsonl --motor-tau-s 0.2 \
+  --actuator-delay-ms 20 --friction-rpm-s2 1.5 --drag-per-s 0.05 \
+  --slope-rpm-s2 0.0 --pitch-gain-rpm-s2-deg 1.0 --traction-rpm-s2 40 \
+  --quantization-rpm 0.1 --tolerance-rpm 2.0 --format json
+```
+
 `xbot-console` and `xbot-lidar` are self-contained; `xbot-mission`,
 `xbot-node`, `xbot-advisor` and `xbot-sim` depend on `xbot-core` for shared
-types and validation. Run all host tests with `cargo test --workspace`.
+types and validation, and `xbot-advisor` and `xbot-sim` also depend on
+`xbot-metrics` to decode recorded runs. Run all host tests with
+`cargo test --workspace`.

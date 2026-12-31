@@ -5,7 +5,9 @@
 //! `usage()`. Parsing is pure so the contract is host-tested.
 
 use std::fmt;
+use std::path::PathBuf;
 
+use crate::replay::LongitudinalModel;
 use crate::simplex::{FaultPattern, SimplexConfig};
 use crate::Tuning;
 
@@ -65,13 +67,27 @@ fn default_simplex_config() -> SimplexConfig {
     }
 }
 
+/// Output format for replay reports.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputFormat {
+    Report,
+    Json,
+}
+
 /// Parsed invocation.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Command {
     Run {
         tuning: Tuning,
         scenario: ScenarioArgs,
         supervisor: Option<SupervisorArgs>,
+    },
+    Replay {
+        path: PathBuf,
+        model: LongitudinalModel,
+        speed_tolerance_rpm: f32,
+        format: OutputFormat,
+        out: Option<PathBuf>,
     },
     Help,
 }
@@ -151,10 +167,34 @@ Example:
 Exit code is 0 only when the simulated loop settles inside the cap; in Simplex
 mode it is 0 only when the loop does not diverge and the late tilt stays inside
 the configured recovery envelope.
+
+Offline longitudinal replay (all model and tolerance flags required):
+  --replay RUN.jsonl            recorded motion JSONL from xbot-mission
+  --motor-tau-s T               first-order speed response time constant, s
+  --actuator-delay-ms D         throttle transport delay, ms
+  --friction-rpm-s2 F           constant rolling deceleration, rpm/s²
+  --drag-per-s B                linear drag coefficient, 1/s
+  --slope-rpm-s2 A              signed slope acceleration bias, rpm/s²
+  --pitch-gain RPM_S2_DEG P     acceleration per degree of pitch, rpm/s²/deg
+  --traction-rpm-s2 M           magnitude cap on acceleration (bounded slip), rpm/s²
+  --quantization-rpm Q          speed measurement quantization step, rpm
+  --tolerance-rpm E             allowed RMS speed error, rpm
+  --format report|json          human-readable report (default) or JSON summary
+  --out PATH                    write output to PATH instead of stdout
+
+Replay exit code is 0 only when the RMS speed error is within --tolerance-rpm.
+The replay model is offline evidence only; it never edits robot.toml, firmware
+or a recording.
 "
 }
 
 pub fn parse(args: &[String]) -> Result<Command, CliError> {
+    if args.iter().any(|arg| arg == "--help" || arg == "-h") {
+        return Ok(Command::Help);
+    }
+    if args.iter().any(|arg| arg == "--replay") {
+        return parse_replay(args);
+    }
     let mut tuning = PartialTuning::default();
     let mut scenario = ScenarioArgs::default();
     let mut simplex_config = default_simplex_config();
@@ -248,6 +288,115 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
         scenario,
         supervisor,
     })
+}
+
+fn parse_replay(args: &[String]) -> Result<Command, CliError> {
+    let mut path: Option<PathBuf> = None;
+    let mut model = PartialLongitudinal::default();
+    let mut tolerance: Option<f32> = None;
+    let mut format = OutputFormat::Report;
+    let mut out: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        index += 1;
+        let value = args
+            .get(index)
+            .ok_or_else(|| CliError::MissingValue(flag.to_owned()))?;
+        index += 1;
+        match flag {
+            "--replay" => path = Some(PathBuf::from(value)),
+            "--format" => {
+                format = match value.as_str() {
+                    "report" => OutputFormat::Report,
+                    "json" => OutputFormat::Json,
+                    _ => return Err(CliError::InvalidValue(flag.to_owned())),
+                }
+            }
+            "--out" => out = Some(PathBuf::from(value)),
+            "--motor-tau-s" => model.motor_tau_s = Some(replay_number(flag, value)?),
+            "--actuator-delay-ms" => {
+                model.actuator_delay_ms = Some(replay_number(flag, value)?);
+            }
+            "--friction-rpm-s2" => {
+                model.friction_accel_rpm_s2 = Some(replay_number(flag, value)?);
+            }
+            "--drag-per-s" => model.drag_per_s = Some(replay_number(flag, value)?),
+            "--slope-rpm-s2" => {
+                model.slope_accel_rpm_s2 = Some(replay_number(flag, value)?);
+            }
+            "--pitch-gain-rpm-s2-deg" => {
+                model.pitch_accel_per_deg_rpm_s2 = Some(replay_number(flag, value)?);
+            }
+            "--traction-rpm-s2" => {
+                model.traction_accel_rpm_s2 = Some(replay_number(flag, value)?);
+            }
+            "--quantization-rpm" => {
+                model.speed_quantization_rpm = Some(replay_number(flag, value)?);
+            }
+            "--tolerance-rpm" => tolerance = Some(replay_number(flag, value)?),
+            other => return Err(CliError::UnknownFlag(other.to_owned())),
+        }
+    }
+    let path = path.ok_or(CliError::Missing("--replay"))?;
+    let speed_tolerance_rpm = tolerance.ok_or(CliError::Missing("--tolerance-rpm"))?;
+    Ok(Command::Replay {
+        path,
+        model: model.finish()?,
+        speed_tolerance_rpm,
+        format,
+        out,
+    })
+}
+
+fn replay_number(flag: &str, value: &str) -> Result<f32, CliError> {
+    let number = value
+        .parse::<f32>()
+        .map_err(|_| CliError::InvalidValue(flag.to_owned()))?;
+    if number.is_finite() {
+        Ok(number)
+    } else {
+        Err(CliError::InvalidValue(flag.to_owned()))
+    }
+}
+
+#[derive(Default)]
+struct PartialLongitudinal {
+    motor_tau_s: Option<f32>,
+    actuator_delay_ms: Option<f32>,
+    friction_accel_rpm_s2: Option<f32>,
+    drag_per_s: Option<f32>,
+    slope_accel_rpm_s2: Option<f32>,
+    pitch_accel_per_deg_rpm_s2: Option<f32>,
+    traction_accel_rpm_s2: Option<f32>,
+    speed_quantization_rpm: Option<f32>,
+}
+
+impl PartialLongitudinal {
+    fn finish(self) -> Result<LongitudinalModel, CliError> {
+        Ok(LongitudinalModel {
+            motor_tau_s: self.motor_tau_s.ok_or(CliError::Missing("--motor-tau-s"))?,
+            actuator_delay_ms: self
+                .actuator_delay_ms
+                .ok_or(CliError::Missing("--actuator-delay-ms"))?,
+            friction_accel_rpm_s2: self
+                .friction_accel_rpm_s2
+                .ok_or(CliError::Missing("--friction-rpm-s2"))?,
+            drag_per_s: self.drag_per_s.ok_or(CliError::Missing("--drag-per-s"))?,
+            slope_accel_rpm_s2: self
+                .slope_accel_rpm_s2
+                .ok_or(CliError::Missing("--slope-rpm-s2"))?,
+            pitch_accel_per_deg_rpm_s2: self
+                .pitch_accel_per_deg_rpm_s2
+                .ok_or(CliError::Missing("--pitch-gain-rpm-s2-deg"))?,
+            traction_accel_rpm_s2: self
+                .traction_accel_rpm_s2
+                .ok_or(CliError::Missing("--traction-rpm-s2"))?,
+            speed_quantization_rpm: self
+                .speed_quantization_rpm
+                .ok_or(CliError::Missing("--quantization-rpm"))?,
+        })
+    }
 }
 
 #[derive(Default)]
@@ -378,8 +527,63 @@ mod tests {
     }
 
     #[test]
+    fn replay_flags_parse_into_an_offline_model() {
+        let text = "--replay runs/motion-1.jsonl --motor-tau-s 0.2 --actuator-delay-ms 20 \
+            --friction-rpm-s2 1.5 --drag-per-s 0.05 --slope-rpm-s2 -2 \
+            --pitch-gain-rpm-s2-deg 3 --traction-rpm-s2 40 --quantization-rpm 0.25 \
+            --tolerance-rpm 2.0 --format json --out report.json";
+        let Command::Replay {
+            path,
+            model,
+            speed_tolerance_rpm,
+            format,
+            out,
+        } = parse(&argv(text)).unwrap()
+        else {
+            panic!("expected a replay");
+        };
+        assert_eq!(path, PathBuf::from("runs/motion-1.jsonl"));
+        assert_eq!(model.motor_tau_s, 0.2);
+        assert_eq!(model.actuator_delay_ms, 20.0);
+        assert_eq!(model.friction_accel_rpm_s2, 1.5);
+        assert_eq!(model.drag_per_s, 0.05);
+        assert_eq!(model.slope_accel_rpm_s2, -2.0);
+        assert_eq!(model.pitch_accel_per_deg_rpm_s2, 3.0);
+        assert_eq!(model.traction_accel_rpm_s2, 40.0);
+        assert_eq!(model.speed_quantization_rpm, 0.25);
+        assert_eq!(speed_tolerance_rpm, 2.0);
+        assert_eq!(format, OutputFormat::Json);
+        assert_eq!(out, Some(PathBuf::from("report.json")));
+    }
+
+    #[test]
+    fn replay_requires_every_model_parameter_and_tolerance() {
+        let base = "--replay run.jsonl --motor-tau-s 0.2 --actuator-delay-ms 0 \
+            --friction-rpm-s2 0 --drag-per-s 0 --slope-rpm-s2 0 \
+            --pitch-gain-rpm-s2-deg 0 --traction-rpm-s2 10 --quantization-rpm 0.1";
+        assert_eq!(
+            parse(&argv(base)),
+            Err(CliError::Missing("--tolerance-rpm"))
+        );
+        assert_eq!(
+            parse(&argv(&format!("{base} --tolerance-rpm 1 --format xml"))),
+            Err(CliError::InvalidValue("--format".to_owned()))
+        );
+        let missing_tau = base.replace("--motor-tau-s 0.2 ", "");
+        assert_eq!(
+            parse(&argv(&format!("{missing_tau} --tolerance-rpm 1"))),
+            Err(CliError::Missing("--motor-tau-s"))
+        );
+        assert_eq!(
+            parse(&argv(&format!("{base} --tolerance-rpm nan"))),
+            Err(CliError::InvalidValue("--tolerance-rpm".to_owned()))
+        );
+    }
+
+    #[test]
     fn help_wins_over_missing_arguments() {
         assert_eq!(parse(&argv("--help")), Ok(Command::Help));
+        assert_eq!(parse(&argv("--replay run.jsonl --help")), Ok(Command::Help));
     }
 
     #[test]

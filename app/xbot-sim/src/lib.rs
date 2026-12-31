@@ -18,9 +18,12 @@
 //! ```
 //!
 //! This crate owns no robot numbers: every value is passed in, and the printed
-//! block is meant to be pasted into `robot.toml`. The simulation uses the ideal
-//! plant above, so it shows stability, settling and saturation only; it does
-//! not model friction, actuator delay or wheel slip.
+//! block is meant to be pasted into `robot.toml`. The balance simulation uses
+//! the ideal plant above, so it shows stability, settling and saturation only;
+//! it does not model friction, actuator delay or wheel slip. The separate
+//! [`replay`] module adds an offline longitudinal speed model with explicit
+//! friction, slope, pitch, delay, traction and quantization parameters for
+//! checking a recorded trace.
 
 use std::fmt;
 
@@ -29,8 +32,14 @@ use xbot_core::units::{checked, degrees_to_radians, radians_to_degrees};
 use xbot_core::CoreError;
 
 pub mod cli;
+pub mod replay;
 pub mod residual;
 pub mod simplex;
+
+pub use replay::{
+    replay_file, replay_motion_run, LongitudinalModel, ReplayError, ReplayReport, ReplayResult,
+    ReplaySample, REPLAY_SCHEMA_VERSION,
+};
 
 /// Standard gravity, m/s². A physical constant, not a tunable robot number.
 pub const GRAVITY_MPS2: f32 = 9.81;

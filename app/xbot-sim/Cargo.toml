@@ -4,11 +4,14 @@ version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-description = "XBOT balance-gain designer and closed-loop sanity simulation"
+description = "XBOT balance-gain designer, simulator and offline motion replay"
 
 [[bin]]
 name = "xbot-sim"
 path = "src/main.rs"
 
 [dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 xbot-core = { path = "../../firmware/pico2w/core" }
+xbot-metrics = { path = "../xbot-metrics" }

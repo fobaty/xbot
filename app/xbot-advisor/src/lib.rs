@@ -12,6 +12,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod dataset;
+pub mod evaluate;
 pub mod features;
 pub mod labels;
 pub mod model;
@@ -19,6 +20,10 @@ pub mod model;
 pub use dataset::{
     load_dataset, predict_run, propose_profile, LabeledRun, Prediction, ProposedProfile,
     PREDICTION_SCHEMA_VERSION,
+};
+pub use evaluate::{
+    evaluate_dataset, evaluate_directory, ConfusionCell, Evaluation, EvaluationRun,
+    EVALUATION_SCHEMA_VERSION,
 };
 pub use features::{extract_run_features, feature_vector, FEATURE_COUNT, FEATURE_NAMES};
 pub use labels::{
@@ -56,6 +61,8 @@ pub enum AdvisorError {
     InvalidModel(&'static str),
     /// The training set could not produce a usable model.
     Training(&'static str),
+    /// The evaluation input could not produce a classification report.
+    Evaluation(&'static str),
 }
 
 impl fmt::Display for AdvisorError {
@@ -105,6 +112,7 @@ impl fmt::Display for AdvisorError {
                 write!(formatter, "invalid model field '{field}'")
             }
             Self::Training(message) => write!(formatter, "cannot train model: {message}"),
+            Self::Evaluation(message) => write!(formatter, "cannot evaluate: {message}"),
         }
     }
 }

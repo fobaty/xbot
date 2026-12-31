@@ -68,7 +68,8 @@ setpoint, a limit or the arm decision.
 | `xbot-remote` | `app/xbot-remote/` | Versioned observation-feed and setpoint wire protocol shared by the robot and a command post |
 | `xbot-command` | `app/xbot-command/` | Command post: local-CA HTTPS client, remote map/navigate sessions, `map`/`navigate` CLI; never arms the robot |
 | `xbot-metrics` | `app/xbot-metrics/` | Offline 50 Hz motion feature report, candidate set, diagnostic findings and entity catalog; never edits robot.toml, firmware or a recording |
-| `xbot-advisor` | `app/xbot-advisor/` | Offline condition labels, deterministic classifier training and advisory profile proposals from recorded runs; never edits robot.toml, firmware or a recording and has no control path |
+| `xbot-advisor` | `app/xbot-advisor/` | Offline condition labels, deterministic classifier training, hold-out evaluation and advisory profile proposals from recorded runs; never edits robot.toml, firmware or a recording and has no control path |
+| `xbot-sim` | `app/xbot-sim/` | Host simulator for torque-mode balance gains, simulator-only Simplex/residual evidence and offline longitudinal speed replay; owns no robot numbers and has no firmware or hardware path |
 | `xbot-record` | `app/xbot-record/` | Versioned JSONL scan/odometry/health recording; no device access |
 
 `xbot-mission` serves an embedded single-page UI, keeps a session cookie and

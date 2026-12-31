@@ -67,6 +67,19 @@ fn carpet_spec(forward_rpm: f64) -> RunSpec {
     }
 }
 
+fn uphill_spec(forward_rpm: f64) -> RunSpec {
+    RunSpec {
+        pitch_mean_deg: 3.0,
+        pitch_amp_deg: 0.4,
+        pitch_rate_mrad_s: 90.0,
+        throttle: 0.5,
+        speed_left_rpm: forward_rpm,
+        speed_right_rpm: -forward_rpm,
+        current_a: 4.0,
+        hold_active: true,
+    }
+}
+
 fn temp_dir(label: &str) -> PathBuf {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/tmp")
@@ -354,6 +367,119 @@ fn dataset_and_label_errors_name_the_cause() {
         write_label(&dir.join("notes.txt"), Condition::SmoothFloor, "", false),
         Err(AdvisorError::Label { .. })
     ));
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn evaluate_reports_holdout_accuracy_confusion_and_unseen_class() {
+    let dir = temp_dir("evaluate");
+    let train = dir.join("train");
+    let holdout = dir.join("holdout");
+    fs::create_dir_all(&train).unwrap();
+    fs::create_dir_all(&holdout).unwrap();
+
+    let smooth = write_run(&train, "smooth.jsonl", &smooth_spec(30.0));
+    let carpet = write_run(&train, "carpet.jsonl", &carpet_spec(14.0));
+    write_label(&smooth, Condition::SmoothFloor, "", false).unwrap();
+    write_label(&carpet, Condition::Carpet, "", false).unwrap();
+    let model = dir.join("model.json");
+    let trained = run_cli(&[
+        "train".as_ref(),
+        train.as_os_str(),
+        "--model".as_ref(),
+        model.as_os_str(),
+    ]);
+    assert!(trained.status.success(), "{trained:?}");
+
+    let hold_smooth = write_run(&holdout, "smooth-hold.jsonl", &smooth_spec(29.0));
+    let hold_carpet = write_run(&holdout, "carpet-hold.jsonl", &carpet_spec(15.0));
+    let hold_uphill = write_run(&holdout, "uphill-hold.jsonl", &uphill_spec(22.0));
+    write_label(&hold_smooth, Condition::SmoothFloor, "", false).unwrap();
+    write_label(&hold_carpet, Condition::Carpet, "", false).unwrap();
+    write_label(&hold_uphill, Condition::Uphill, "", false).unwrap();
+    let originals: Vec<String> = [&hold_smooth, &hold_carpet, &hold_uphill]
+        .into_iter()
+        .map(|path| fs::read_to_string(path).unwrap())
+        .collect();
+
+    let output = run_cli(&[
+        "evaluate".as_ref(),
+        holdout.as_os_str(),
+        "--model".as_ref(),
+        model.as_os_str(),
+        "--format".as_ref(),
+        "json".as_ref(),
+    ]);
+    assert!(output.status.success(), "{output:?}");
+    let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(value["schemaVersion"], 1);
+    assert_eq!(value["modelConditions"][0], "smooth_floor");
+    assert_eq!(value["modelConditions"][1], "carpet");
+    assert_eq!(value["examples"], 3);
+    assert_eq!(value["correct"], 2);
+    let accuracy = value["accuracy"].as_f64().unwrap();
+    assert!((accuracy - 2.0 / 3.0).abs() < 1e-12);
+    let classes: Vec<&str> = value["classes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|class| class.as_str().unwrap())
+        .collect();
+    assert_eq!(classes, ["smooth_floor", "carpet", "uphill"]);
+    let confusion = value["confusion"].as_array().unwrap();
+    assert_eq!(confusion.len(), 9);
+    let cell_total: usize = confusion
+        .iter()
+        .map(|cell| cell["count"].as_u64().unwrap() as usize)
+        .sum();
+    assert_eq!(cell_total, 3);
+    assert!(confusion
+        .iter()
+        .any(|cell| { cell["expected"] == "uphill" && cell["count"] == 1 }));
+
+    let results = value["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    let smooth_result = results
+        .iter()
+        .find(|result| result["run"] == "smooth-hold.jsonl")
+        .unwrap();
+    assert_eq!(smooth_result["expected"], "smooth_floor");
+    assert_eq!(smooth_result["predicted"], "smooth_floor");
+    assert_eq!(smooth_result["correct"], true);
+    assert_eq!(smooth_result["proposedProfile"]["id"], 1);
+    let uphill_result = results
+        .iter()
+        .find(|result| result["run"] == "uphill-hold.jsonl")
+        .unwrap();
+    assert_eq!(uphill_result["expected"], "uphill");
+    assert_eq!(uphill_result["correct"], false);
+    assert!(matches!(
+        uphill_result["predicted"].as_str(),
+        Some("smooth_floor" | "carpet")
+    ));
+
+    let report = run_cli(&[
+        "evaluate".as_ref(),
+        holdout.as_os_str(),
+        "--model".as_ref(),
+        model.as_os_str(),
+    ]);
+    assert!(report.status.success(), "{report:?}");
+    let text = String::from_utf8(report.stdout).unwrap();
+    assert!(text.contains("examples: 3"));
+    assert!(text.contains("correct: 2"));
+    assert!(text.contains("accuracy: 0.667"));
+    assert!(text.contains("uphill-hold.jsonl"));
+    assert!(text.contains("mismatch"));
+    assert!(text.contains("no pass/fail threshold"));
+
+    for (path, original) in [&hold_smooth, &hold_carpet, &hold_uphill]
+        .into_iter()
+        .zip(&originals)
+    {
+        assert_eq!(&fs::read_to_string(path).unwrap(), original);
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }
