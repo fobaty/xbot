@@ -49,13 +49,14 @@ The current chassis and control path set the constraints:
 2. **Three separate layers.** Hard safety limits (never adapted), selectable
    motion profiles (bounded parameter sets), and slow compensation (small,
    clamped trim/bias adaptation with rollback).
-3. **Perception and the mission computer may only remove motion or select an
-   already validated profile.** They never arm the robot, widen a limit or add
-   authority. The same rule already governs the ToF gate and navigation
-   supervisor.
+3. **Perception and the mission computer may only remove motion, select a
+   validated profile or supply bounded profile values inside compiled
+   envelopes.** They never arm the robot, widen a limit or add authority. The
+   Pico validates and clamps every runtime profile value. The same rule
+   already governs the ToF gate and navigation supervisor.
 4. **Profiles are numbers, not code.** A profile is a named set of values from
-   `robot.toml`, validated at build time and clamped again at runtime. It
-   cannot introduce a new control structure.
+   `robot.toml` or from a bounded runtime proposal, validated and clamped on
+   the Pico at runtime. It cannot introduce a new control structure.
 5. **Every behaviour change has evidence.** A profile or adaptation is accepted
    only with a recording, an acceptance check and a documented rollback.
 6. **Start with parameterised control, not a neural network.** Learned models
@@ -93,6 +94,13 @@ Rules:
 - A profile change while moving is allowed only between profiles that share
   the active speed ceiling or lower it; selecting a higher-ceiling profile
   requires standstill or `IDLE` with operator approval.
+- Runtime numeric profile values from the mission computer (D14) are
+  validated field by field against compiled hard limits and per-parameter
+  safe envelopes. The Pico clamps or rejects invalid values, applies the same
+  transition rules, reports the active parameters in telemetry and the
+  mission journal, and reverts to the compiled default on invalid input,
+  stale authority or reboot. Hard limits and balance gains remain compiled
+  from `robot.toml` and cannot be changed at runtime.
 - The profile in force, its version and any fallback reason appear in
   telemetry and the mission journal.
 
@@ -101,8 +109,9 @@ Rules:
 A profile is selected by one of:
 
 1. the operator (console or web card), explicitly;
-2. the mission/navigation layer for a planned leg, using only compiled
-   profile identifiers;
+2. the mission/navigation layer for a planned leg, using compiled profile
+   identifiers or runtime numeric profile parameters inside the compiled
+   envelopes (D14);
 3. an advisory classifier on the mission computer, which proposes a profile
    for operator confirmation or within a mission plan already approved by the
    operator.
@@ -479,8 +488,10 @@ or a recording.
 - Prediction emits the condition, class probabilities and only a profile
   proposal that already exists in the compiled profile set. The current
   compiled set contains only `speed_cascade`, so a `smooth_floor` prediction
-  proposes profile 1 and every other condition proposes no profile. It applies
-  no confidence threshold, never switches a profile, and is advisory only:
+  proposes profile 1 and every other condition proposes no profile; a future
+  mission runtime-parameter path still requires Pico validation under D14. It
+  applies no confidence threshold, never switches a profile, and is advisory
+  only:
   the Pico keeps balance, arming, hard limits and the ToF gate, and the
   operator must confirm any change.
 - `xbot-advisor evaluate RUN_DIR --model MODEL.json` classifies a separately
@@ -555,27 +566,32 @@ Phase IDs match the P-tasks in [`plan.md`](plan.md) section P:
   behind the same authority boundary. Host-only label/train/predict tooling is
   implemented (§8.6); labeled surface runs and held-out validation remain.
 
-## 12. Open decisions
+## 12. Decisions
 
 These are tracked as D14–D18 in [`plan.md`](plan.md):
 
-- Whether profiles are compiled only from `robot.toml` (recommended first step)
-  or the mission computer may choose from a compiled set at runtime. The
-  recommendation is compiled profiles with runtime selection of identifiers,
-  no runtime numeric edits.
-- Dock station detection and contact design, and how it maps onto the
-  `SHUTDOWN` state.
-- Availability of motor current/temperature telemetry from the STM32; until it
-  exists, load protection uses wheel speed, pitch, voltage and the pack gauge.
-- Ownership and timing of the `HOLD` compensation relative to home trim
-  refinement: for the current subset, the balance task owns the ephemeral
-  zero-command offset, pauses it during a command or capture, folds a
-  significant quiet-confirmed offset into the stored RAM trim, and resets it on
-  `BALANCE` exit or external trim change. Explicit `HOLD`/ramp timing remains
-  open in P2.
-
-D17 (motion telemetry format) is closed: `protocol.md` defines the separate
-50 Hz `MOTION` (`0x11`) frame and `DETAIL` is unchanged.
+- **D14 decided:** mission may change numeric profile parameter values at
+  runtime. The Pico validates and clamps each value against compiled hard
+  limits and per-parameter envelopes, enforces the §3 transition rules,
+  reports active parameters and reverts to the compiled default on invalid
+  input or stale authority. Hard limits and balance gains remain compiled.
+- **D15 open (later):** dock station detection and contact design, and how it
+  maps onto the `SHUTDOWN` state.
+- **D16 decided and verified:** the STM32 reports per-side DC-link current
+  (`currentR`/`currentL`) and calibrated mainboard temperature (`boardTemp`
+  from the internal sensor); there is no separate motor-winding temperature
+  sensor. `DETAIL` exposes both and `MOTION` exposes the currents. Load
+  protection may use these plus wheel speed, pitch, voltage and the pack
+  gauge; STM32 temperature warning/poweroff thresholds remain disabled until
+  calibration is validated.
+- **D17 decided:** motion telemetry uses the separate 50 Hz `MOTION` (`0x11`)
+  frame; `DETAIL` is unchanged.
+- **D18/P2 open:** ownership and timing of the `HOLD` compensation relative to
+  home trim refinement: for the current subset, the balance task owns the
+  ephemeral zero-command offset, pauses it during a command or capture, folds
+  a significant quiet-confirmed offset into the stored RAM trim, and resets it
+  on `BALANCE` exit or external trim change. Explicit `HOLD`/ramp timing
+  remains open in P2.
 
 ## 13. Status
 
@@ -591,7 +607,7 @@ and candidate profile filtering remain. The bounded zero-command equilibrium hol
 subset of §4.4 and the
 mission-side manual drive ramp of §4.5 are also implemented. No explicit
 `HOLD` mode, firmware-side ramp limiter, soft ToF braking or profile schema
-exists yet; implementation continues with P2 and P3 in `plan.md` after the open
-decisions above are closed. Missing
+exists yet; implementation continues with P2 and P3 in `plan.md` after the
+remaining open decisions above are closed. Missing
 geometry and the disabled forward ToF stay visible as extractor notes rather
 than being inferred.

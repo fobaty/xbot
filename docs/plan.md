@@ -418,8 +418,9 @@ does not create a second control path.
 
 Goal: condition-aware motion built from validated, bounded profiles without
 adding a second authority. The Pico keeps ownership of balance, arming and
-limits; profiles select numbers from `robot.toml`; sensors and the mission
-computer may only reduce motion or select an already validated profile.
+limits; profiles select numbers from `robot.toml` or bounded runtime mission
+values that the Pico validates and clamps; sensors and the mission computer
+may only reduce motion or select bounded profiles inside compiled envelopes.
 Design contract, principles, profile model and safety invariants are in
 [`motion.md`](motion.md).
 
@@ -513,9 +514,9 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D11 | Automation authority | No autonomous arming and no direct device access; a future motion step proposes only inside an operator-held lease |
 | D12 | Task authoring | Structured UI form plus editable TOML; never a free-form shell or raw setpoint |
 | D13 | ToF gate while an obstacle is inside the stop distance | Implemented and enabled in `robot.toml`: clamp the forward component to zero, keep steering and allow reverse; release after `clear_mm` holds for `release_hold_ms`; stale or missing sensor opens the gate. Bench sign check remains. Soft braking design is in `motion.md` §5 |
-| D14 | Where motion profiles live and how they are selected | Compiled profiles from `robot.toml`; runtime selects only a compiled identifier, no runtime numeric edits on the Pico |
+| D14 | Where motion profiles live and how they are selected | Decided: mission may select a compiled profile and change numeric profile parameters at runtime. The Pico validates every value against compiled hard limits and per-parameter safe envelopes, applies the §3 transition rules, reports the active parameters and falls back to the compiled default on invalid input or stale authority. Hard limits and balance gains stay compiled from `robot.toml` and cannot be widened at runtime |
 | D15 | Dock detection, contact and shutdown | Planned: lowest validated speed profile, explicit success condition, interaction with docking `SHUTDOWN` recorded in `safety.md`; station hardware still open |
-| D16 | Motor current/temperature telemetry for load protection | Open whether the STM32 reports it; until then use wheel speed, pitch, pack voltage and the BQ34Z100-G1 gauge (gauge remains monitor-only) |
+| D16 | Motor current/temperature telemetry for load protection | Decided and verified in firmware: STM32 mainboard feedback carries per-side DC-link current (`currentR`/`currentL`, A * 100) and calibrated mainboard temperature (`boardTemp`, °C * 10 from the internal sensor; no separate motor-winding sensor exists). Pico `DETAIL` exposes both and `MOTION` exposes the currents; mission decodes `board_temp_c` and `current_r_a`/`current_l_a`. STM32 warning/poweroff thresholds stay disabled (`TEMP_WARNING_ENABLE`/`TEMP_POWEROFF_ENABLE = 0`); load protection may use currents, board temperature, wheel speed, pitch, pack voltage and the gauge |
 | D17 | Motion telemetry format | Decided and implemented: a separate 50 Hz `MOTION` (`0x11`) frame with a strict 53-byte payload, golden vector in `protocol.md`; legacy `DETAIL` is unchanged |
 | D18 | Ownership of `HOLD` compensation vs home trim refinement | Partially closed for the current subset: the balance task owns the ephemeral zero-command offset, pauses it during command/capture, folds a ≥0.20° quiet-confirmed offset neutrally into the stored RAM trim, and resets it on `BALANCE` exit or external trim change; explicit `HOME_CMD` auto capture remains a separate request. Explicit `HOLD`/ramp timing stays open in P2 |
 
