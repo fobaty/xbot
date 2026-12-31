@@ -1,0 +1,17 @@
+[package]
+name = "xbot-advisor"
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Offline condition classifier and profile advisor for labeled motion runs"
+
+[[bin]]
+name = "xbot-advisor"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+xbot-core = { path = "../../firmware/pico2w/core" }
+xbot-metrics = { path = "../xbot-metrics" }

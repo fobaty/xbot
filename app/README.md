@@ -511,6 +511,33 @@ cargo run -p xbot-metrics --release -- motion-1.jsonl
 cargo run -p xbot-metrics --release -- motion-1.jsonl --format json --out candidates.json
 ```
 
+## `xbot-advisor`
+
+Offline condition classifier and advisory profile proposal for recorded motion
+runs, described in [`docs/motion.md`](../docs/motion.md) §8.6. It writes one
+`<stem>.label.json` sidecar per labeled run, trains a deterministic softmax
+model over ten `xbot-metrics` run features, and predicts a condition plus a
+proposal restricted to the compiled profile set (currently only
+`smooth_floor` proposes `speed_cascade`). It never edits `robot.toml`,
+firmware or a recording, has no arming or control path, and applies no
+confidence threshold; its output is advisory and requires operator
+confirmation. No labeled surface runs or trained model are committed, so a
+model built from unlabelled or synthetic data is not robot evidence.
+
+```sh
+cargo run -p xbot-advisor -- label runs/motion-1.jsonl --condition smooth_floor --notes "level hallway"
+cargo run -p xbot-advisor -- label runs/motion-2.jsonl --condition carpet
+cargo run -p xbot-advisor -- train runs --model motion-model.json
+cargo run -p xbot-advisor -- predict runs/motion-3.jsonl --model motion-model.json
+cargo run -p xbot-advisor -- predict runs/motion-3.jsonl --model motion-model.json --format json --out proposal.json
+```
+
+Conditions are `smooth_floor`, `carpet`, `uphill`, `downhill`, `step`, `sand`
+and `grass`. `label` refuses to overwrite an existing sidecar unless `--force`
+is passed, and refuses runs that cannot produce the feature vector.
+`train` requires a label sidecar for every `*.jsonl` in the directory and
+rejects missing, orphaned or mismatched labels.
+
 ## `xbot-node`
 
 Early Raspberry Pi mission-computer prototype. It maps received channel values
@@ -570,6 +597,6 @@ the embedded policy reduces integrated tilt² by roughly 4–30% for 1–5° sta
 The weights belong to that nominal plant and are a simulator demo, not a robot
 controller.
 
-`xbot-console` and `xbot-lidar` are self-contained; `xbot-mission`, `xbot-node`
-and `xbot-sim` depend on `xbot-core` for shared types and validation. Run all
-host tests with `cargo test --workspace`.
+`xbot-console` and `xbot-lidar` are self-contained; `xbot-mission`,
+`xbot-node`, `xbot-advisor` and `xbot-sim` depend on `xbot-core` for shared
+types and validation. Run all host tests with `cargo test --workspace`.

@@ -215,6 +215,7 @@ xbot/
 │       ├── fw/             # Embassy tasks
 │       └── README.md       # firmware split and build-order policy
 ├── app/
+│   ├── xbot-advisor/       # Offline condition labels and advisory profile proposals
 │   ├── xbot-command/       # Command post: map or navigate over the robot's HTTPS feed
 │   ├── xbot-console/       # Desktop bench console: telemetry, logs, setpoints
 │   ├── xbot-lidar/         # STL-27L frame parser and revolution builder

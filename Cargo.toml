@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+    "app/xbot-advisor",
     "app/xbot-command",
     "app/xbot-console",
     "app/xbot-lidar",

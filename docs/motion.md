@@ -445,6 +445,44 @@ safety case or permission to put a learned controller in the balance loop. Any
 future learned controller requires the separate safety review and bench
 evidence described in §8.4 and `safety.md`.
 
+### 8.6 Offline condition advisor
+
+The optional P8 condition classifier exists as the host-only `xbot-advisor`
+crate. It runs offline on recorded `motion-*.jsonl` files, has no firmware,
+mission-service, serial or arming path, and never edits `robot.toml`, firmware
+or a recording.
+
+- One sidecar `<stem>.label.json` (`schemaVersion` 1, `run`, `condition`,
+  `notes`) records the operator's condition label for a run. Conditions are
+  `smooth_floor`, `carpet`, `uphill`, `downhill`, `step`, `sand` and `grass`,
+  matching the profile conditions in §6; the run file is only read. Writing a
+  sidecar checks that the run yields the model feature vector, refuses to
+  overwrite without `--force`, and `dataset` loading rejects missing, orphaned
+  or mismatched sidecars and malformed complete recording lines.
+- The feature vector is fixed and versioned in the model: mean and standard
+  deviation of pitch, RMS pitch rate, RMS speed tracking error, mean slip
+  estimate, mean absolute forward speed, mean wheel imbalance, mean throttle,
+  mean motor current and hold-active fraction, all derived by `xbot-metrics`.
+  Missing or non-finite features refuse the run instead of being imputed.
+- Training is a deterministic full-batch softmax linear classifier with L2
+  regularization on the fixed feature vector; identical labeled runs produce
+  byte-identical model JSON. The model document carries its schema version,
+  feature names, conditions, normalization, weights, biases and training
+  metadata. Loading validates shapes, uniqueness, finite values and metadata
+  consistency.
+- Prediction emits the condition, class probabilities and only a profile
+  proposal that already exists in the compiled profile set. The current
+  compiled set contains only `speed_cascade`, so a `smooth_floor` prediction
+  proposes profile 1 and every other condition proposes no profile. It applies
+  no confidence threshold, never switches a profile, and is advisory only:
+  the Pico keeps balance, arming, hard limits and the ToF gate, and the
+  operator must confirm any change.
+
+No labeled surface runs exist yet, so no trained model is checked in and P8
+remains partial. A model may be considered validated only after labeled runs
+from the §9 fixtures and an independent hold-out evaluation; even then it stays
+an offline advisor behind the §3.1 operator-confirmation boundary.
+
 ## 9. Physical validation track
 
 Each condition has a marked, repeatable route or fixture:
@@ -501,7 +539,8 @@ Phase IDs match the P-tasks in [`plan.md`](plan.md) section P:
   reporting and rollback. Bounded slow compensation is implemented (§4.4);
   telemetry bound reporting and rollback remain.
 - **P8 — Learned advisor (optional).** Condition classifier or offline advisor
-  behind the same authority boundary.
+  behind the same authority boundary. Host-only label/train/predict tooling is
+  implemented (§8.6); labeled surface runs and held-out validation remain.
 
 ## 12. Open decisions
 
@@ -530,7 +569,10 @@ P1 diagnostics are in place: the Pico emits the 50 Hz `MOTION` (`0x11`) frame
 and the mission service decodes it, exposes the latest frame and freshness in
 `/api/state`, and records runtime-toggled bounded JSONL runs from the web UI.
 `xbot-metrics` reads those runs and emits the feature report and candidate set
-from §8.1. The bounded zero-command equilibrium hold subset of §4.4 and the
+from §8.1. `xbot-advisor` provides the offline label sidecar, deterministic
+model training and advisory profile proposal from §8.6; no labeled surface
+data or trained model is committed. The bounded zero-command equilibrium hold
+subset of §4.4 and the
 mission-side manual drive ramp of §4.5 are also implemented. No explicit
 `HOLD` mode, firmware-side ramp limiter, soft ToF braking, profile schema or
 longitudinal simulator extension exists yet; implementation continues with P2
