@@ -516,7 +516,7 @@ Until V2 lands, identify a board by the release tag and image hash, not by
 | D14 | Where motion profiles live and how they are selected | Compiled profiles from `robot.toml`; runtime selects only a compiled identifier, no runtime numeric edits on the Pico |
 | D15 | Dock detection, contact and shutdown | Planned: lowest validated speed profile, explicit success condition, interaction with docking `SHUTDOWN` recorded in `safety.md`; station hardware still open |
 | D16 | Motor current/temperature telemetry for load protection | Open whether the STM32 reports it; until then use wheel speed, pitch, pack voltage and the BQ34Z100-G1 gauge (gauge remains monitor-only) |
-| D17 | Motion telemetry format | Decide between extending `DETAIL` and a separate frame; record in `protocol.md` before implementation |
+| D17 | Motion telemetry format | Decided and implemented: a separate 50 Hz `MOTION` (`0x11`) frame with a strict 53-byte payload, golden vector in `protocol.md`; legacy `DETAIL` is unchanged |
 | D18 | Ownership of `HOLD` compensation vs home trim refinement | Partially closed for the current subset: the balance task owns the ephemeral zero-command offset, pauses it during command/capture, folds a ≥0.20° quiet-confirmed offset neutrally into the stored RAM trim, and resets it on `BALANCE` exit or external trim change; explicit `HOME_CMD` auto capture remains a separate request. Explicit `HOLD`/ramp timing stays open in P2 |
 
 ## Out of scope for now

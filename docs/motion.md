@@ -567,14 +567,15 @@ These are tracked as D14–D18 in [`plan.md`](plan.md):
   `SHUTDOWN` state.
 - Availability of motor current/temperature telemetry from the STM32; until it
   exists, load protection uses wheel speed, pitch, voltage and the pack gauge.
-- Whether a separate motion telemetry frame is added or existing `DETAIL`
-  fields are extended, decided in `protocol.md` before implementation.
 - Ownership and timing of the `HOLD` compensation relative to home trim
   refinement: for the current subset, the balance task owns the ephemeral
   zero-command offset, pauses it during a command or capture, folds a
   significant quiet-confirmed offset into the stored RAM trim, and resets it on
   `BALANCE` exit or external trim change. Explicit `HOLD`/ramp timing remains
   open in P2.
+
+D17 (motion telemetry format) is closed: `protocol.md` defines the separate
+50 Hz `MOTION` (`0x11`) frame and `DETAIL` is unchanged.
 
 ## 13. Status
 
