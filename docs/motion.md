@@ -399,12 +399,28 @@ acceleration and speed measurement quantization. The recording's
 and the allowed RMS speed error are supplied on the command line, and the
 replay reports `trusted` only when the RMS error stays inside the tolerance.
 
-The replay is evidence only: it never edits a recording, `robot.toml`,
-firmware or a control path, and a trusted trace is necessary but not sufficient
-for robot trust. Calibrating the model parameters from recorded runs and
-filtering candidate profiles with stability margins, saturation, tilt and speed
-envelopes and sensitivity to modelling error remain planned. That filtering is
-not proof of safety; only the physical acceptance run is.
+`xbot-sim --calibrate RUN.jsonl --model MODEL.json --bounds BOUNDS.json
+--tolerance-rpm E` runs deterministic bounded coordinate pattern search over
+that recording. The initial model and an inclusive min/max range for every
+parameter are explicit JSON inputs (`--rounds` caps the search); the tool owns
+no defaults or robot numbers and produces the same result for the same inputs.
+The report includes initial and calibrated models, initial and calibrated RMS
+and maximum speed error, evaluation count, rounds, bounds and `trusted`;
+`--model-out PATH` writes the calibrated model JSON. Exit code is 0 only when
+the calibrated RMS stays within tolerance. `xbot-sim --filter
+CANDIDATE_SET.json --limits LIMITS.json` reads an `xbot-metrics` candidate set
+and explicit envelope limits for pitch stability, pitch rate, maximum pitch,
+forward speed, wheel imbalance, tracking error, slip, current and profile
+fallbacks. Every continuous metric is multiplied by the limits file's
+`modelErrorMarginFraction` before comparison, exposing candidates that pass the
+raw envelope only because modelling or measurement error is ignored; each
+candidate is accepted or rejected with reasons.
+
+Replay, calibration and filtering are evidence only: they never edit a
+recording, `robot.toml`, firmware or a control path. A trusted trace, a
+calibrated model or an accepted candidate is necessary but not sufficient for
+robot trust, and no threshold in the filter is proof of safety; only the
+physical acceptance run is.
 
 ### 8.3 Bounded online adaptation
 
@@ -566,8 +582,8 @@ Phase IDs match the P-tasks in [`plan.md`](plan.md) section P:
   the dock detection/interlock contract.
 - **P6 — Analysis pipeline and simulator extension.** Offline reports,
   longitudinal model calibration and candidate filtering. Explicit-parameter
-  replay is implemented (§8.2); calibration from recordings and candidate
-  filtering remain.
+  replay, bounded deterministic calibration and envelope/margin filtering are
+  implemented (§8.2).
 - **P7 — Bounded online adaptation.** Narrow zero-command compensation with
   reporting and rollback. Bounded slow compensation is implemented (§4.4);
   telemetry bound reporting and rollback remain.
@@ -612,8 +628,10 @@ and the mission service decodes it, exposes the latest frame and freshness in
 from §8.1. `xbot-advisor` provides the offline label sidecar, deterministic
 model training, hold-out evaluation and advisory profile proposal from §8.6;
 no labeled surface data or trained model is committed. `xbot-sim --replay`
-provides the offline longitudinal speed replay from §8.2; parameter calibration
-and candidate profile filtering remain. The bounded zero-command equilibrium hold
+provides the offline longitudinal speed replay from §8.2; `--calibrate` runs
+deterministic bounded calibration from an explicit initial model and bounds,
+and `--filter` checks an `xbot-metrics` candidate set against explicit envelope
+limits and a model-error margin. The bounded zero-command equilibrium hold
 subset of §4.4 and the
 mission-side manual drive ramp of §4.5 are also implemented. No explicit
 `HOLD` mode, firmware-side ramp limiter, soft ToF braking or profile schema

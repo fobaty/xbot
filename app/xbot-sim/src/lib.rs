@@ -31,11 +31,21 @@ use xbot_core::control::{BalanceConfig, BalanceController};
 use xbot_core::units::{checked, degrees_to_radians, radians_to_degrees};
 use xbot_core::CoreError;
 
+pub mod calibrate;
 pub mod cli;
+pub mod filter;
 pub mod replay;
 pub mod residual;
 pub mod simplex;
 
+pub use calibrate::{
+    calibrate_file, calibrate_run, read_bounds, read_model, CalibrationBounds, CalibrationError,
+    CalibrationReport, ParameterRange, CALIBRATION_SCHEMA_VERSION,
+};
+pub use filter::{
+    filter_file, read_limits, CandidateMetrics, FilterError, FilterLimits, FilterReport,
+    FilteredCandidate, FILTER_SCHEMA_VERSION,
+};
 pub use replay::{
     replay_file, replay_motion_run, LongitudinalModel, ReplayError, ReplayReport, ReplayResult,
     ReplaySample, REPLAY_SCHEMA_VERSION,

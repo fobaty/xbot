@@ -620,6 +620,17 @@ cargo run -p xbot-sim -- --replay runs/motion-1.jsonl --motor-tau-s 0.2 \
   --quantization-rpm 0.1 --tolerance-rpm 2.0 --format json
 ```
 
+`--calibrate RUN.jsonl --model initial.json --bounds bounds.json
+--tolerance-rpm E` searches the same model deterministically inside the
+explicit per-parameter min/max bounds and prints the initial/calibrated model,
+RMS/max error, evaluations and `trusted`; `--model-out calibrated.json` saves
+the calibrated model. `--filter CANDIDATE_SET.json --limits limits.json` checks
+an `xbot-metrics` candidate set against explicit envelope limits and scales
+continuous metrics by the limits file's model-error margin before accepting or
+rejecting each candidate with reasons. Both commands own no robot numbers,
+except exit 0 only for a trusted model or an all-accepted non-empty candidate
+set, and never edit recordings, `robot.toml` or firmware.
+
 `xbot-console` and `xbot-lidar` are self-contained; `xbot-mission`,
 `xbot-node`, `xbot-advisor` and `xbot-sim` depend on `xbot-core` for shared
 types and validation, and `xbot-advisor` and `xbot-sim` also depend on

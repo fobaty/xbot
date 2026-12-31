@@ -13,15 +13,15 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use xbot_metrics::{read_recording, MotionRun};
 
 /// Schema version of a replay report.
 pub const REPLAY_SCHEMA_VERSION: u32 = 1;
 
 /// Longitudinal plant parameters, all supplied by the caller.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct LongitudinalModel {
     /// First-order motor/speed-loop time constant, seconds.
     pub motor_tau_s: f32,
@@ -159,10 +159,56 @@ pub fn replay_motion_run(
     model: &LongitudinalModel,
     tolerance_rpm: f32,
 ) -> Result<ReplayResult, ReplayError> {
-    model.validate()?;
     if !tolerance_rpm.is_finite() || tolerance_rpm <= 0.0 {
         return Err(ReplayError::Invalid("speed_tolerance_rpm"));
     }
+    let evaluation = evaluate_motion_run(run, model, true)?;
+    let trusted = evaluation.rms_error_rpm.is_finite() && evaluation.rms_error_rpm <= tolerance_rpm;
+    let report = ReplayReport {
+        schema_version: REPLAY_SCHEMA_VERSION,
+        tool: format!("xbot-sim {}", env!("CARGO_PKG_VERSION")),
+        run: run_name.to_owned(),
+        frames_total: evaluation.frames_total,
+        frames_used: evaluation.frames_used,
+        skipped_frames: evaluation.skipped_frames,
+        duration_s: evaluation.duration_s,
+        rms_error_rpm: evaluation.rms_error_rpm,
+        max_abs_error_rpm: evaluation.max_abs_error_rpm,
+        tolerance_rpm,
+        trusted,
+        model: *model,
+        note: "offline replay check only: RMS speed error at or below tolerance is necessary but not sufficient for robot trust; calibration and candidate filtering remain separate and no robot.toml, firmware or recording is edited".to_owned(),
+    };
+    Ok(ReplayResult {
+        report,
+        samples: evaluation.samples,
+    })
+}
+
+/// Computes only the replay RMS error for calibration searches.
+pub(crate) fn replay_rms_error(
+    run: &MotionRun,
+    model: &LongitudinalModel,
+) -> Result<f32, ReplayError> {
+    Ok(evaluate_motion_run(run, model, false)?.rms_error_rpm)
+}
+
+struct ReplayEvaluation {
+    frames_total: usize,
+    frames_used: usize,
+    skipped_frames: usize,
+    duration_s: f32,
+    rms_error_rpm: f32,
+    max_abs_error_rpm: f32,
+    samples: Vec<ReplaySample>,
+}
+
+fn evaluate_motion_run(
+    run: &MotionRun,
+    model: &LongitudinalModel,
+    collect_samples: bool,
+) -> Result<ReplayEvaluation, ReplayError> {
+    model.validate()?;
     let drive_limit = run.meta.drive_speed_limit_rpm;
     if !drive_limit.is_finite() || drive_limit < 0.0 {
         return Err(ReplayError::NonFinite("driveSpeedLimitRpm"));
@@ -176,6 +222,9 @@ pub fn replay_motion_run(
     let mut samples = Vec::new();
     let mut skipped_frames = 0usize;
     let mut frames_total = 0usize;
+    let mut frames_used = 0usize;
+    let mut error_square_sum = 0.0_f64;
+    let mut max_abs_error_rpm = 0.0_f32;
 
     for frame in &run.frames {
         frames_total += 1;
@@ -205,14 +254,17 @@ pub fn replay_motion_run(
                 speed = Some(measured_rpm);
                 history.push(time_s - delay_s, command_rpm);
                 history.push(time_s, command_rpm);
-                samples.push(ReplaySample {
-                    time_s: time_s as f32,
-                    command_rpm,
-                    pitch_deg,
-                    measured_rpm,
-                    predicted_rpm: measured_rpm,
-                    error_rpm: 0.0,
-                });
+                frames_used += 1;
+                if collect_samples {
+                    samples.push(ReplaySample {
+                        time_s: time_s as f32,
+                        command_rpm,
+                        pitch_deg,
+                        measured_rpm,
+                        predicted_rpm: measured_rpm,
+                        error_rpm: 0.0,
+                    });
+                }
                 first_time_s = time_s;
                 previous_time_s = time_s;
                 previous_pitch_deg = pitch_deg;
@@ -228,14 +280,21 @@ pub fn replay_motion_run(
                 if !predicted_rpm.is_finite() {
                     return Err(ReplayError::NonFinite("predictedSpeedRpm"));
                 }
-                samples.push(ReplaySample {
-                    time_s: time_s as f32,
-                    command_rpm,
-                    pitch_deg,
-                    measured_rpm,
-                    predicted_rpm,
-                    error_rpm: predicted_rpm - measured_rpm,
-                });
+                let error_rpm = predicted_rpm - measured_rpm;
+                let error = f64::from(error_rpm);
+                error_square_sum += error * error;
+                max_abs_error_rpm = max_abs_error_rpm.max(error_rpm.abs());
+                frames_used += 1;
+                if collect_samples {
+                    samples.push(ReplaySample {
+                        time_s: time_s as f32,
+                        command_rpm,
+                        pitch_deg,
+                        measured_rpm,
+                        predicted_rpm,
+                        error_rpm,
+                    });
+                }
                 speed = Some(next_speed);
                 previous_time_s = time_s;
                 previous_pitch_deg = pitch_deg;
@@ -244,39 +303,20 @@ pub fn replay_motion_run(
         }
     }
 
-    if samples.len() < 2 {
+    if frames_used < 2 {
         return Err(ReplayError::TooShort);
     }
-    let error_square_sum: f64 = samples
-        .iter()
-        .map(|sample| {
-            let error = f64::from(sample.error_rpm);
-            error * error
-        })
-        .sum();
-    let rms_error_rpm = (error_square_sum / samples.len() as f64).sqrt() as f32;
-    let max_abs_error_rpm = samples
-        .iter()
-        .map(|sample| sample.error_rpm.abs())
-        .fold(0.0_f32, f32::max);
+    let rms_error_rpm = (error_square_sum / frames_used as f64).sqrt() as f32;
     let duration_s = (previous_time_s - first_time_s) as f32;
-    let trusted = rms_error_rpm.is_finite() && rms_error_rpm <= tolerance_rpm;
-    let report = ReplayReport {
-        schema_version: REPLAY_SCHEMA_VERSION,
-        tool: format!("xbot-sim {}", env!("CARGO_PKG_VERSION")),
-        run: run_name.to_owned(),
+    Ok(ReplayEvaluation {
         frames_total,
-        frames_used: samples.len(),
+        frames_used,
         skipped_frames,
         duration_s,
         rms_error_rpm,
         max_abs_error_rpm,
-        tolerance_rpm,
-        trusted,
-        model: *model,
-        note: "offline replay check only: RMS speed error at or below tolerance is necessary but not sufficient for robot trust; calibration and candidate filtering remain separate and no robot.toml, firmware or recording is edited".to_owned(),
-    };
-    Ok(ReplayResult { report, samples })
+        samples,
+    })
 }
 
 /// Loads a motion recording and replays it against the longitudinal model.

@@ -226,7 +226,7 @@ xbot/
 │   ├── xbot-node/          # First RPi setpoint-mapping prototype
 │   ├── xbot-record/        # Versioned JSONL scans, odometry and health
 │   ├── xbot-remote/        # Shared observation-feed and setpoint protocol
-│   ├── xbot-sim/           # Balance-gain design, Simplex and offline speed replay
+│   ├── xbot-sim/           # Balance-gain design, Simplex, replay, calibration and filtering
 │   └── README.md
 ├── deploy/
 │   ├── mission/            # SD provisioning, install and systemd units

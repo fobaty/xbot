@@ -11,7 +11,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use xbot_core::control::BalanceConfig;
+use xbot_sim::calibrate::{calibrate_file, read_bounds, read_model, CalibrationReport};
 use xbot_sim::cli::{self, Command, OutputFormat, SupervisorArgs, SupervisorProposer};
+use xbot_sim::filter::{filter_file, read_limits, FilterReport};
 use xbot_sim::replay::{replay_file, ReplayReport, ReplaySample};
 use xbot_sim::residual::trained_residual_policy;
 use xbot_sim::simplex::{
@@ -40,6 +42,33 @@ fn main() -> ExitCode {
             format,
             out,
         } => run_replay(&path, &model, speed_tolerance_rpm, format, out),
+        Command::Calibrate {
+            path,
+            model_path,
+            bounds_path,
+            speed_tolerance_rpm,
+            rounds,
+            format,
+            out,
+            model_out,
+        } => run_calibrate(
+            &path,
+            &model_path,
+            &bounds_path,
+            CalibrationRunOptions {
+                tolerance_rpm: speed_tolerance_rpm,
+                rounds,
+                format,
+                out,
+                model_out,
+            },
+        ),
+        Command::Filter {
+            candidate_set,
+            limits_path,
+            format,
+            out,
+        } => run_filter(&candidate_set, &limits_path, format, out),
         Command::Run {
             tuning,
             scenario,
@@ -128,6 +157,224 @@ fn run_replay(
     } else {
         ExitCode::FAILURE
     }
+}
+
+struct CalibrationRunOptions {
+    tolerance_rpm: f32,
+    rounds: u32,
+    format: OutputFormat,
+    out: Option<PathBuf>,
+    model_out: Option<PathBuf>,
+}
+
+fn run_calibrate(
+    path: &std::path::Path,
+    model_path: &std::path::Path,
+    bounds_path: &std::path::Path,
+    options: CalibrationRunOptions,
+) -> ExitCode {
+    let initial = match read_model(model_path) {
+        Ok(model) => model,
+        Err(error) => {
+            eprintln!("xbot-sim: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let bounds = match read_bounds(bounds_path) {
+        Ok(bounds) => bounds,
+        Err(error) => {
+            eprintln!("xbot-sim: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = match calibrate_file(
+        path,
+        &initial,
+        &bounds,
+        options.tolerance_rpm,
+        options.rounds,
+    ) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("xbot-sim: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let text = match options.format {
+        OutputFormat::Report => render_calibration_report(&report),
+        OutputFormat::Json => match serde_json::to_string_pretty(&report) {
+            Ok(mut text) => {
+                text.push('\n');
+                text
+            }
+            Err(error) => {
+                eprintln!("xbot-sim: cannot encode calibration report: {error}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    if let Err(error) = write_output(&text, options.out) {
+        eprintln!("xbot-sim: {error}");
+        return ExitCode::from(2);
+    }
+    if let Some(model_path) = options.model_out {
+        let mut json = match serde_json::to_string_pretty(&report.calibrated_model) {
+            Ok(json) => json,
+            Err(error) => {
+                eprintln!("xbot-sim: cannot encode calibrated model: {error}");
+                return ExitCode::from(2);
+            }
+        };
+        json.push('\n');
+        if let Err(error) = fs::write(&model_path, json) {
+            eprintln!("xbot-sim: cannot write {}: {error}", model_path.display());
+            return ExitCode::from(2);
+        }
+    }
+    if report.trusted {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn render_calibration_report(report: &CalibrationReport) -> String {
+    let mut text = String::new();
+    let _ = writeln!(text, "# calibration: {}", report.run);
+    let _ = writeln!(
+        text,
+        "# frames: {} total, {} used, {:.2} s, {} evaluations over {} rounds",
+        report.frames_total,
+        report.frames_used,
+        report.duration_s,
+        report.evaluations,
+        report.rounds
+    );
+    let _ = writeln!(
+        text,
+        "# initial RMS {:.3} rpm, calibrated RMS {:.3} rpm, max error {:.3} rpm, tolerance {:.3} rpm",
+        report.initial_rms_error_rpm,
+        report.calibrated_rms_error_rpm,
+        report.calibrated_max_abs_error_rpm,
+        report.tolerance_rpm
+    );
+    write_model_line(&mut text, "# initial model:", &report.initial_model);
+    write_model_line(&mut text, "# calibrated model:", &report.calibrated_model);
+    if report.trusted {
+        let _ = writeln!(
+            text,
+            "# VERDICT: within tolerance — offline calibration evidence only, not robot trust"
+        );
+    } else {
+        let _ = writeln!(
+            text,
+            "# VERDICT: outside tolerance — model or search bounds need review"
+        );
+    }
+    let _ = writeln!(text, "# note: {}", report.note);
+    text
+}
+
+fn write_model_line(text: &mut String, label: &str, model: &xbot_sim::LongitudinalModel) {
+    let _ = writeln!(
+        text,
+        "{label} tau {:.3} s, delay {:.0} ms, friction {:.2} rpm/s², drag {:.3}/s, slope {:.2} rpm/s², pitch gain {:.3} rpm/s²/deg, traction {:.1} rpm/s², quantization {:.2} rpm",
+        model.motor_tau_s,
+        model.actuator_delay_ms,
+        model.friction_accel_rpm_s2,
+        model.drag_per_s,
+        model.slope_accel_rpm_s2,
+        model.pitch_accel_per_deg_rpm_s2,
+        model.traction_accel_rpm_s2,
+        model.speed_quantization_rpm
+    );
+}
+
+fn run_filter(
+    candidate_set: &std::path::Path,
+    limits_path: &std::path::Path,
+    format: OutputFormat,
+    out: Option<PathBuf>,
+) -> ExitCode {
+    let limits = match read_limits(limits_path) {
+        Ok(limits) => limits,
+        Err(error) => {
+            eprintln!("xbot-sim: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let report = match filter_file(candidate_set, &limits) {
+        Ok(report) => report,
+        Err(error) => {
+            eprintln!("xbot-sim: {error}");
+            return ExitCode::from(2);
+        }
+    };
+    let text = match format {
+        OutputFormat::Report => render_filter_report(&report),
+        OutputFormat::Json => match serde_json::to_string_pretty(&report) {
+            Ok(mut text) => {
+                text.push('\n');
+                text
+            }
+            Err(error) => {
+                eprintln!("xbot-sim: cannot encode filter report: {error}");
+                return ExitCode::from(2);
+            }
+        },
+    };
+    if let Err(error) = write_output(&text, out) {
+        eprintln!("xbot-sim: {error}");
+        return ExitCode::from(2);
+    }
+    if report.accepted_count > 0 && report.rejected_count == 0 {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn render_filter_report(report: &FilterReport) -> String {
+    let mut text = String::new();
+    let _ = writeln!(text, "# candidate filter: {}", report.candidate_set);
+    let _ = writeln!(
+        text,
+        "# accepted {} rejected {} (model-error margin {:.1}%)",
+        report.accepted_count,
+        report.rejected_count,
+        report.limits.model_error_margin_fraction * 100.0
+    );
+    for candidate in &report.candidates {
+        let verdict = if candidate.accepted {
+            "ACCEPT"
+        } else {
+            "REJECT"
+        };
+        let _ = writeln!(
+            text,
+            "# {verdict} profile {} ({}) id {} samples {}",
+            candidate.profile, candidate.role, candidate.profile_id, candidate.samples
+        );
+        for reason in &candidate.reasons {
+            let _ = writeln!(text, "#   - {reason}");
+        }
+        let metrics = &candidate.metrics;
+        let _ = writeln!(
+            text,
+            "#   evidence: pitch std {:?} deg, max pitch {:?} deg, pitch rate RMS {:?} mrad/s, max forward speed {:?} rpm, max imbalance {:?} rpm, tracking RMS {:?} rpm, |slip mean| {:?}, max |current| {:?} A, fallbacks {:?}",
+            metrics.pitch_std_deg,
+            metrics.abs_pitch_deg,
+            metrics.pitch_rate_rms_mrad_s,
+            metrics.abs_forward_speed_rpm,
+            metrics.wheel_imbalance_rpm,
+            metrics.tracking_error_rms_rpm,
+            metrics.abs_slip_mean,
+            metrics.abs_current_a,
+            metrics.fallback_transitions
+        );
+    }
+    let _ = writeln!(text, "# note: {}", report.note);
+    text
 }
 
 fn write_output(text: &str, out: Option<PathBuf>) -> Result<(), String> {

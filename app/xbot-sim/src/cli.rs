@@ -89,6 +89,22 @@ pub enum Command {
         format: OutputFormat,
         out: Option<PathBuf>,
     },
+    Calibrate {
+        path: PathBuf,
+        model_path: PathBuf,
+        bounds_path: PathBuf,
+        speed_tolerance_rpm: f32,
+        rounds: u32,
+        format: OutputFormat,
+        out: Option<PathBuf>,
+        model_out: Option<PathBuf>,
+    },
+    Filter {
+        candidate_set: PathBuf,
+        limits_path: PathBuf,
+        format: OutputFormat,
+        out: Option<PathBuf>,
+    },
     Help,
 }
 
@@ -185,12 +201,42 @@ Offline longitudinal replay (all model and tolerance flags required):
 Replay exit code is 0 only when the RMS speed error is within --tolerance-rpm.
 The replay model is offline evidence only; it never edits robot.toml, firmware
 or a recording.
+
+Offline bounded longitudinal calibration (deterministic coordinate search):
+  --calibrate RUN.jsonl         recorded motion JSONL from xbot-mission
+  --model MODEL.json            initial LongitudinalModel JSON (camelCase fields)
+  --bounds BOUNDS.json          per-parameter {min,max} search ranges (camelCase)
+  --tolerance-rpm E             allowed RMS speed error for the calibrated model
+  --rounds N                    maximum search rounds (default 12, deterministic)
+  --format report|json          human-readable report (default) or JSON summary
+  --out PATH                    write report to PATH instead of stdout
+  --model-out PATH              write the calibrated model JSON to PATH
+
+Calibration exit code is 0 only when the calibrated model stays within
+--tolerance-rpm. The bounds are explicit inputs, not robot numbers; the output
+never edits robot.toml, firmware, a recording or a control path.
+
+Offline candidate-profile envelope filter:
+  --filter CANDIDATE_SET.json     xbot-metrics candidate set JSON
+  --limits LIMITS.json            explicit envelope limits and model-error margin
+  --format report|json            human-readable report (default) or JSON summary
+  --out PATH                      write report to PATH instead of stdout
+
+Filter exit code is 0 only when at least one candidate exists and every
+candidate is accepted. The report is offline evidence only and never edits
+robot.toml, firmware or a recording.
 "
 }
 
 pub fn parse(args: &[String]) -> Result<Command, CliError> {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(Command::Help);
+    }
+    if args.iter().any(|arg| arg == "--calibrate") {
+        return parse_calibrate(args);
+    }
+    if args.iter().any(|arg| arg == "--filter") {
+        return parse_filter(args);
     }
     if args.iter().any(|arg| arg == "--replay") {
         return parse_replay(args);
@@ -347,6 +393,102 @@ fn parse_replay(args: &[String]) -> Result<Command, CliError> {
         format,
         out,
     })
+}
+
+fn parse_calibrate(args: &[String]) -> Result<Command, CliError> {
+    let mut path: Option<PathBuf> = None;
+    let mut model_path: Option<PathBuf> = None;
+    let mut bounds_path: Option<PathBuf> = None;
+    let mut tolerance: Option<f32> = None;
+    let mut rounds = 12_u32;
+    let mut format = OutputFormat::Report;
+    let mut out: Option<PathBuf> = None;
+    let mut model_out: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        index += 1;
+        let value = args
+            .get(index)
+            .ok_or_else(|| CliError::MissingValue(flag.to_owned()))?;
+        index += 1;
+        match flag {
+            "--calibrate" => path = Some(PathBuf::from(value)),
+            "--model" => model_path = Some(PathBuf::from(value)),
+            "--bounds" => bounds_path = Some(PathBuf::from(value)),
+            "--tolerance-rpm" => tolerance = Some(replay_number(flag, value)?),
+            "--rounds" => {
+                let parsed = value
+                    .parse::<u32>()
+                    .map_err(|_| CliError::InvalidValue(flag.to_owned()))?;
+                if parsed == 0 {
+                    return Err(CliError::InvalidValue(flag.to_owned()));
+                }
+                rounds = parsed;
+            }
+            "--format" => {
+                format = parse_format(value)?;
+            }
+            "--out" => out = Some(PathBuf::from(value)),
+            "--model-out" => model_out = Some(PathBuf::from(value)),
+            other => return Err(CliError::UnknownFlag(other.to_owned())),
+        }
+    }
+    let path = path.ok_or(CliError::Missing("--calibrate"))?;
+    let model_path = model_path.ok_or(CliError::Missing("--model"))?;
+    let bounds_path = bounds_path.ok_or(CliError::Missing("--bounds"))?;
+    let speed_tolerance_rpm = tolerance.ok_or(CliError::Missing("--tolerance-rpm"))?;
+    Ok(Command::Calibrate {
+        path,
+        model_path,
+        bounds_path,
+        speed_tolerance_rpm,
+        rounds,
+        format,
+        out,
+        model_out,
+    })
+}
+
+fn parse_filter(args: &[String]) -> Result<Command, CliError> {
+    let mut candidate_set: Option<PathBuf> = None;
+    let mut limits_path: Option<PathBuf> = None;
+    let mut format = OutputFormat::Report;
+    let mut out: Option<PathBuf> = None;
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].as_str();
+        index += 1;
+        let value = args
+            .get(index)
+            .ok_or_else(|| CliError::MissingValue(flag.to_owned()))?;
+        index += 1;
+        match flag {
+            "--filter" => candidate_set = Some(PathBuf::from(value)),
+            "--limits" => limits_path = Some(PathBuf::from(value)),
+            "--format" => {
+                format = parse_format(value)?;
+            }
+            "--out" => out = Some(PathBuf::from(value)),
+            other => return Err(CliError::UnknownFlag(other.to_owned())),
+        }
+    }
+    let candidate_set = candidate_set.ok_or(CliError::Missing("--filter"))?;
+    let limits_path = limits_path.ok_or(CliError::Missing("--limits"))?;
+    Ok(Command::Filter {
+        candidate_set,
+        limits_path,
+        format,
+        out,
+    })
+}
+
+fn parse_format(value: &str) -> Result<OutputFormat, CliError> {
+    match value {
+        "report" => Ok(OutputFormat::Report),
+        "json" => Ok(OutputFormat::Json),
+        _ => Err(CliError::InvalidValue("--format".to_owned())),
+    }
 }
 
 fn replay_number(flag: &str, value: &str) -> Result<f32, CliError> {
@@ -577,6 +719,67 @@ mod tests {
         assert_eq!(
             parse(&argv(&format!("{base} --tolerance-rpm nan"))),
             Err(CliError::InvalidValue("--tolerance-rpm".to_owned()))
+        );
+    }
+
+    #[test]
+    fn calibration_and_filter_flags_parse() {
+        let text = "--calibrate runs/motion-1.jsonl --model initial.json \
+            --bounds bounds.json --tolerance-rpm 2.0 --rounds 8 --format json \
+            --out report.json --model-out calibrated.json";
+        let Command::Calibrate {
+            path,
+            model_path,
+            bounds_path,
+            speed_tolerance_rpm,
+            rounds,
+            format,
+            out,
+            model_out,
+        } = parse(&argv(text)).unwrap()
+        else {
+            panic!("expected calibration");
+        };
+        assert_eq!(path, PathBuf::from("runs/motion-1.jsonl"));
+        assert_eq!(model_path, PathBuf::from("initial.json"));
+        assert_eq!(bounds_path, PathBuf::from("bounds.json"));
+        assert_eq!(speed_tolerance_rpm, 2.0);
+        assert_eq!(rounds, 8);
+        assert_eq!(format, OutputFormat::Json);
+        assert_eq!(out, Some(PathBuf::from("report.json")));
+        assert_eq!(model_out, Some(PathBuf::from("calibrated.json")));
+
+        let text =
+            "--filter candidates.json --limits limits.json --format json --out filtered.json";
+        let Command::Filter {
+            candidate_set,
+            limits_path,
+            format,
+            out,
+        } = parse(&argv(text)).unwrap()
+        else {
+            panic!("expected filter");
+        };
+        assert_eq!(candidate_set, PathBuf::from("candidates.json"));
+        assert_eq!(limits_path, PathBuf::from("limits.json"));
+        assert_eq!(format, OutputFormat::Json);
+        assert_eq!(out, Some(PathBuf::from("filtered.json")));
+
+        assert_eq!(
+            parse(&argv(
+                "--calibrate run.jsonl --bounds bounds.json --tolerance-rpm 1"
+            )),
+            Err(CliError::Missing("--model"))
+        );
+        assert_eq!(
+            parse(&argv(
+                "--calibrate run.jsonl --model m.json --bounds b.json --tolerance-rpm 1 --rounds 0"
+            )),
+            Err(CliError::InvalidValue("--rounds".to_owned()))
+        );
+        assert_eq!(
+            parse(&argv("--filter candidates.json")),
+            Err(CliError::Missing("--limits"))
         );
     }
 
