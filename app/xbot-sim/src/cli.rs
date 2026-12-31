@@ -27,10 +27,29 @@ impl Default for ScenarioArgs {
     }
 }
 
-/// Simplex supervisor knobs and fault pattern for a simulator run.
+/// Which proposer drives a Simplex supervisor run.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SupervisorProposer {
+    /// Built-in adversarial or benign fault pattern.
+    Fault(FaultPattern),
+    /// Embedded tiny-MLP residual policy trained in the ideal simulator.
+    Residual,
+}
+
+impl SupervisorProposer {
+    /// Stable name for reports and command-line help.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Fault(pattern) => pattern.as_str(),
+            Self::Residual => "residual",
+        }
+    }
+}
+
+/// Simplex supervisor knobs and proposer for a simulator run.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SupervisorArgs {
-    pub pattern: FaultPattern,
+    pub proposer: SupervisorProposer,
     pub config: SimplexConfig,
 }
 
@@ -105,7 +124,8 @@ Scenario (defaults shown):
   --seconds 5.0         Run length
 
 Simplex supervisor (optional, defaults shown):
-  --simplex PATTERN     constant, spikes, nan, missing, stale or sign-flip
+  --simplex PROPOSER    constant, spikes, nan, missing, stale, sign-flip or
+                        residual (embedded tiny-MLP demo trained in this sim)
   --trust-region 0.02   Maximum residual torque around the baseline
   --max-residual-rate 4.0
                         Maximum residual change per second
@@ -138,7 +158,7 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
     let mut tuning = PartialTuning::default();
     let mut scenario = ScenarioArgs::default();
     let mut simplex_config = default_simplex_config();
-    let mut simplex_pattern = None;
+    let mut simplex_proposer = None;
     let mut simplex_option_used = false;
     let mut index = 0;
     while index < args.len() {
@@ -152,9 +172,15 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
             .ok_or_else(|| CliError::MissingValue(flag.to_owned()))?;
         index += 1;
         if flag == "--simplex" {
-            let pattern = FaultPattern::parse(value)
-                .ok_or_else(|| CliError::InvalidValue(flag.to_owned()))?;
-            simplex_pattern = Some(pattern);
+            let proposer = if value == "residual" {
+                SupervisorProposer::Residual
+            } else {
+                SupervisorProposer::Fault(
+                    FaultPattern::parse(value)
+                        .ok_or_else(|| CliError::InvalidValue(flag.to_owned()))?,
+                )
+            };
+            simplex_proposer = Some(proposer);
             continue;
         }
         if flag == "--max-proposal-age-steps" {
@@ -210,11 +236,11 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
             other => return Err(CliError::UnknownFlag(other.to_owned())),
         }
     }
-    if simplex_option_used && simplex_pattern.is_none() {
+    if simplex_option_used && simplex_proposer.is_none() {
         return Err(CliError::Missing("--simplex"));
     }
-    let supervisor = simplex_pattern.map(|pattern| SupervisorArgs {
-        pattern,
+    let supervisor = simplex_proposer.map(|proposer| SupervisorArgs {
+        proposer,
         config: simplex_config,
     });
     Ok(Command::Run {
@@ -308,7 +334,10 @@ mod tests {
             panic!("expected a run");
         };
         let supervisor = supervisor.unwrap();
-        assert_eq!(supervisor.pattern, FaultPattern::SignFlip);
+        assert_eq!(
+            supervisor.proposer,
+            SupervisorProposer::Fault(FaultPattern::SignFlip)
+        );
         assert_eq!(supervisor.config.trust_region_torque, 0.03);
         assert_eq!(supervisor.config.max_residual_rate_per_s, 2.5);
         assert_eq!(supervisor.config.recovery_tilt_deg, 10.0);
@@ -316,6 +345,18 @@ mod tests {
         assert_eq!(supervisor.config.release_tilt_deg, 5.0);
         assert_eq!(supervisor.config.release_tilt_rate_deg_s, 70.0);
         assert_eq!(supervisor.config.max_proposal_age_steps, 2);
+    }
+
+    #[test]
+    fn simplex_accepts_the_embedded_residual_proposer() {
+        let text = format!("{FULL} --simplex residual");
+        let Command::Run { supervisor, .. } = parse(&argv(&text)).unwrap() else {
+            panic!("expected a run");
+        };
+        let supervisor = supervisor.unwrap();
+        assert_eq!(supervisor.proposer, SupervisorProposer::Residual);
+        assert_eq!(supervisor.proposer.as_str(), "residual");
+        assert_eq!(supervisor.config, default_simplex_config());
     }
 
     #[test]

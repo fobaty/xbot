@@ -29,6 +29,7 @@ use xbot_core::units::{checked, degrees_to_radians, radians_to_degrees};
 use xbot_core::CoreError;
 
 pub mod cli;
+pub mod residual;
 pub mod simplex;
 
 /// Standard gravity, m/s². A physical constant, not a tunable robot number.

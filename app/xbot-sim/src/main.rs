@@ -7,9 +7,10 @@
 use std::process::ExitCode;
 
 use xbot_core::control::BalanceConfig;
-use xbot_sim::cli::{self, Command, SupervisorArgs};
+use xbot_sim::cli::{self, Command, SupervisorArgs, SupervisorProposer};
+use xbot_sim::residual::trained_residual_policy;
 use xbot_sim::simplex::{
-    simulate_simplex, FaultPattern, FaultProposer, SimplexConfig, SimplexSimulation, SupervisorMode,
+    simulate_simplex, FaultProposer, SimplexConfig, SimplexSimulation, SupervisorMode,
 };
 use xbot_sim::{render_control_block, simulate, Scenario, Tuning};
 
@@ -80,9 +81,17 @@ fn run_simplex(
         eprintln!("xbot-sim: {error}");
         return ExitCode::from(2);
     }
-    let mut proposer =
-        FaultProposer::new(supervisor_args.pattern, supervisor.trust_region_torque, 40);
-    let run = match simulate_simplex(tuning, config, scenario, &supervisor, &mut proposer) {
+    let simulation = match supervisor_args.proposer {
+        SupervisorProposer::Fault(pattern) => {
+            let mut proposer = FaultProposer::new(pattern, supervisor.trust_region_torque, 40);
+            simulate_simplex(tuning, config, scenario, &supervisor, &mut proposer)
+        }
+        SupervisorProposer::Residual => {
+            let mut proposer = trained_residual_policy();
+            simulate_simplex(tuning, config, scenario, &supervisor, &mut proposer)
+        }
+    };
+    let run = match simulation {
         Ok(run) => run,
         Err(error) => {
             eprintln!("xbot-sim: simulation failed: {error}");
@@ -92,7 +101,13 @@ fn run_simplex(
 
     print_plant(tuning);
     print!("{}", render_control_block(&config, tuning.torque_limit));
-    print_simplex_run(&run, scenario, tuning, supervisor_args.pattern, &supervisor);
+    print_simplex_run(
+        &run,
+        scenario,
+        tuning,
+        supervisor_args.proposer.as_str(),
+        &supervisor,
+    );
 
     let bounded = !run.diverged && run.late_peak_deg <= supervisor.recovery_tilt_deg;
     if bounded {
@@ -106,12 +121,12 @@ fn print_simplex_run(
     run: &SimplexSimulation,
     scenario: &Scenario,
     tuning: &Tuning,
-    pattern: FaultPattern,
+    proposer: &str,
     supervisor: &SimplexConfig,
 ) {
     println!(
         "# Simplex: proposer {}, start {:.1}°, {:.0} ms steps, {:.1} s, trust {:.3}",
-        pattern.as_str(),
+        proposer,
         scenario.initial_tilt_deg,
         scenario.dt_s * 1000.0,
         scenario.duration_s,

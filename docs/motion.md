@@ -429,12 +429,21 @@ The contract is:
   tilt, tilt rate and torque.
 
 The built-in fault proposer injects constant bias, spikes, NaN, missing
-frames, stale samples and opposing-sign residuals. Passing the harness means
-only that the supervisor logic behaves as specified on the ideal
-inverted-pendulum plant; it does not model friction, actuator delay, wheel slip
-or speed, and it is not a safety case or permission to put a learned controller
-in the balance loop. Any future learned controller requires the separate
-safety review and bench evidence described in §8.4 and `safety.md`.
+frames, stale samples and opposing-sign residuals. The harness also carries a
+tiny-MLP residual proposer (`--simplex residual`): three normalized inputs
+(tilt / 10°, tilt rate / 100°/s, baseline torque / torque limit), 16 tanh hidden
+units, and a scalar tanh output scaled to at most 0.02 torque. Its weights are
+trained deterministically offline by `residual::train_residual`, imitating a
+bounded linear teacher on rollouts of the ideal plant, and are embedded for the
+nominal example plant. The policy still returns age-zero proposals into the
+same supervisor clamp, rejection and slew path. With the embedded weights the
+simulated integrated tilt² drops by about 30% at 1° and 4% at 5° initial tilt
+versus the baseline. Passing the harness means only that the supervisor logic
+and this demo policy behave as specified on the ideal inverted-pendulum plant;
+it does not model friction, actuator delay, wheel slip or speed, and it is not a
+safety case or permission to put a learned controller in the balance loop. Any
+future learned controller requires the separate safety review and bench
+evidence described in §8.4 and `safety.md`.
 
 ## 9. Physical validation track
 

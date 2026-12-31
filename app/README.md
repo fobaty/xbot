@@ -561,6 +561,15 @@ peak tilt. Built-in fault patterns are `constant`, `spikes`, `nan`, `missing`,
 listed in `--help`. This is host-only simulator evidence; there is no firmware,
 Pi or hardware path.
 
+`--simplex residual` replaces the fault injector with the embedded tiny-MLP
+residual policy (3 normalized inputs, 16 tanh hidden units, 0.02 torque output
+scale). `residual::train_residual` trains those weights deterministically
+offline against a bounded linear teacher in the same ideal plant, and the
+supervisor still treats the policy as untrusted. On the nominal example plant
+the embedded policy reduces integrated tilt² by roughly 4–30% for 1–5° starts.
+The weights belong to that nominal plant and are a simulator demo, not a robot
+controller.
+
 `xbot-console` and `xbot-lidar` are self-contained; `xbot-mission`, `xbot-node`
 and `xbot-sim` depend on `xbot-core` for shared types and validation. Run all
 host tests with `cargo test --workspace`.
