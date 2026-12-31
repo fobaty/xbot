@@ -131,22 +131,29 @@ released as a surge when the robot was restrained. The reworked auto-home and
 bounded equilibrium hold below reduce the trim and residual-creep parts; they
 do not turn the P-only loop into an integrator or erase a real slope.
 
-### 4.2 Proposed behaviour
+### 4.2 Decided behaviour (P2/D18)
 
-- Introduce an explicit `HOLD` condition when the arbitrated setpoint stays
-  inside the deadband for a configured settle time. `HOLD` targets zero wheel
-  speed with a bounded lean/speed trim correction, not a permanent integrator.
-- Separate static slope from trim error: compare pitch at zero command with the
-  captured home/tilt state and only adapt when the evidence is consistent over
-  a window; never absorb a real slope into the baseline trim silently.
-- Freeze any zero-command compensation while moving and while a command is
-  present; reset it on disarm, fault, tilt cutoff, watchdog event, or when a
-  capture changes the home trim. Losing command authority while `BALANCE`
-  continues leaves the robot holding with zero setpoint.
+- The Pico owns an explicit `HOLD` condition: it is entered when the arbitrated
+  setpoint stays inside the deadband for a configured settle time. `HOLD`
+  targets zero wheel speed with a bounded lean/speed trim correction, not a
+  permanent integrator. Its thresholds live in `robot.toml`.
+- The zero-command compensation offset is ephemeral and owned by the Pico
+  balance task. It is never folded automatically into the RAM home trim;
+  persistent trim changes happen only through an explicit `HOME_CMD`. A slope
+  is never absorbed silently into the baseline trim.
+- Freeze the compensation while moving and while a command is present; reset
+  it on disarm, fault, tilt cutoff, watchdog event, stale feedback, leaving
+  `BALANCE`, or when a home-trim capture changes the trim. Losing command
+  authority while `BALANCE` continues leaves the robot holding with zero
+  setpoint.
 - Bound the compensation so it cannot hide a wrong sign, a stuck wheel or a
-  mechanical change. A value that reaches its bound is reported, not extended.
-- Rate-limit every setpoint transition (start, stop, reversal, profile switch)
-  with profile ramp limits and the existing command authority.
+  mechanical change. A value that reaches its bound freezes, is reported in
+  telemetry and rolls back to zero on exit or fault rather than extending.
+- The Pico rate-limits every normal setpoint transition (start, stop, reversal,
+  profile switch) after arbitration for all sources (mission, navigation,
+  console, radio). Ramp parameters live in `robot.toml`. Safety stops (`STOP`,
+  `DISARM`, ToF gate, tilt cutoff, stale authority) bypass the ramp and zero
+  immediately.
 
 ### 4.3 Acceptance
 
@@ -194,7 +201,9 @@ can bake a 0.2–0.4° lean into the trim:
   already proven by zero-command speed evidence becomes persistent without a
   new noisy pitch capture. The HOME status reports phase `applied`, mode `auto`.
   A smaller residual stays ephemeral in the hold, and sub-threshold noise never
-  rewrites the trim.
+  rewrites the trim. The D18 decision removes this automatic fold when P2
+  lands; until the firmware change, the behaviour in this paragraph is what
+  the current image does.
 
 Earlier 2026-12-24 50 Hz recordings verified trim application on new floor spots
 and a hold that converged a post-drive stand; the 2026-12-26 standstill schedule
@@ -586,12 +595,13 @@ These are tracked as D14–D18 in [`plan.md`](plan.md):
   calibration is validated.
 - **D17 decided:** motion telemetry uses the separate 50 Hz `MOTION` (`0x11`)
   frame; `DETAIL` is unchanged.
-- **D18/P2 open:** ownership and timing of the `HOLD` compensation relative to
-  home trim refinement: for the current subset, the balance task owns the
-  ephemeral zero-command offset, pauses it during a command or capture, folds
-  a significant quiet-confirmed offset into the stored RAM trim, and resets it
-  on `BALANCE` exit or external trim change. Explicit `HOLD`/ramp timing
-  remains open in P2.
+- **D18/P2 decided:** the Pico balance task owns the explicit `HOLD` condition
+  and the ephemeral bounded offset; no automatic fold into RAM trim, with
+  persistent trim changes only through explicit `HOME_CMD`. The offset
+  freezes on command/capture/stale feedback, resets on `BALANCE` exit, trim
+  change, tilt fault or disarm, and freezes with a telemetry report at bound.
+  Pico enforces the ramp limiter after arbitration for all sources; safety
+  stops bypass it. Implementation is pending in P2.
 
 ## 13. Status
 
@@ -607,7 +617,7 @@ and candidate profile filtering remain. The bounded zero-command equilibrium hol
 subset of §4.4 and the
 mission-side manual drive ramp of §4.5 are also implemented. No explicit
 `HOLD` mode, firmware-side ramp limiter, soft ToF braking or profile schema
-exists yet; implementation continues with P2 and P3 in `plan.md` after the
-remaining open decisions above are closed. Missing
+exists yet; implementation continues with P2 and P3 in `plan.md` (D18 is
+recorded and D15 stays open for later). Missing
 geometry and the disabled forward ToF stay visible as extractor notes rather
 than being inferred.
