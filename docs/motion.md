@@ -406,6 +406,36 @@ Neither may sit in the balance loop, arm the robot, alter hard limits or
 replace the ToF stop gate. Any future learned controller requires a separate
 safety review and the same bench evidence as a hand-written controller.
 
+### 8.5 Simulator-only Simplex supervisor
+
+Before any learned controller is considered, `xbot-sim` provides a
+simulator-only runtime-assurance (Simplex) harness. It is host code, owns no
+robot numbers and has no firmware, Pi, serial or arming path.
+
+The contract is:
+
+- the real `BalanceController` computes the baseline command every step in
+  shadow, even while a proposal is active;
+- an untrusted `Proposer` returns a residual torque and its age, or no value
+  for a missed deadline;
+- the supervisor clamps the residual to `trust_region_torque`, rejects
+  missing, stale, non-finite or out-of-envelope proposals, and returns to the
+  baseline immediately on a rejection decision;
+- a residual slew limit bounds every change so engagement and return are
+  bumpless; a recovery envelope with an inner release envelope provides
+  hysteresis against chatter;
+- the report lists assisted and rejected steps, fallback episodes,
+  trust-region clamps, maximum residual step, fallback return latency, peak
+  tilt, tilt rate and torque.
+
+The built-in fault proposer injects constant bias, spikes, NaN, missing
+frames, stale samples and opposing-sign residuals. Passing the harness means
+only that the supervisor logic behaves as specified on the ideal
+inverted-pendulum plant; it does not model friction, actuator delay, wheel slip
+or speed, and it is not a safety case or permission to put a learned controller
+in the balance loop. Any future learned controller requires the separate
+safety review and bench evidence described in §8.4 and `safety.md`.
+
 ## 9. Physical validation track
 
 Each condition has a marked, repeatable route or fixture:

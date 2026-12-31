@@ -548,6 +548,19 @@ no robot numbers: every value comes from the command line, which keeps
 actuator delay and wheel slip, so a pass here is a precondition for a suspended
 bench run, not a substitute for it.
 
+`--simplex PATTERN` runs the same plant through the simulator-only Simplex
+supervisor described in [`docs/motion.md`](../docs/motion.md) §8.5. The real
+`BalanceController` stays in shadow, while an untrusted proposer adds only a
+trust-region-clamped residual. The supervisor rejects missing, stale,
+non-finite and out-of-envelope proposals, returns to the baseline through a
+residual slew limit, and reports fallback episodes, clamps, return latency and
+peak tilt. Built-in fault patterns are `constant`, `spikes`, `nan`, `missing`,
+`stale` and `sign-flip`; supervisor knobs (`--trust-region`,
+`--max-residual-rate`, `--recovery-tilt-deg`, `--recovery-rate-deg-s`,
+`--release-tilt-deg`, `--release-rate-deg-s`, `--max-proposal-age-steps`) are
+listed in `--help`. This is host-only simulator evidence; there is no firmware,
+Pi or hardware path.
+
 `xbot-console` and `xbot-lidar` are self-contained; `xbot-mission`, `xbot-node`
 and `xbot-sim` depend on `xbot-core` for shared types and validation. Run all
 host tests with `cargo test --workspace`.

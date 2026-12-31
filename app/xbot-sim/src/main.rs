@@ -6,17 +6,25 @@
 
 use std::process::ExitCode;
 
-use xbot_sim::cli::{self, Command};
+use xbot_core::control::BalanceConfig;
+use xbot_sim::cli::{self, Command, SupervisorArgs};
+use xbot_sim::simplex::{
+    simulate_simplex, FaultPattern, FaultProposer, SimplexConfig, SimplexSimulation, SupervisorMode,
+};
 use xbot_sim::{render_control_block, simulate, Scenario, Tuning};
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let (tuning, scenario_args) = match cli::parse(&args) {
+    let (tuning, scenario_args, supervisor_args) = match cli::parse(&args) {
         Ok(Command::Help) => {
             print!("{}", cli::usage());
             return ExitCode::SUCCESS;
         }
-        Ok(Command::Run { tuning, scenario }) => (tuning, scenario),
+        Ok(Command::Run {
+            tuning,
+            scenario,
+            supervisor,
+        }) => (tuning, scenario, supervisor),
         Err(error) => {
             eprintln!("xbot-sim: {error}\n\n{}", cli::usage());
             return ExitCode::from(2);
@@ -37,6 +45,11 @@ fn main() -> ExitCode {
         throttle: 0.0,
         steering: 0.0,
     };
+
+    if let Some(supervisor_args) = supervisor_args {
+        return run_simplex(&tuning, config, &scenario, supervisor_args);
+    }
+
     let run = match simulate(&tuning, config, &scenario) {
         Ok(run) => run,
         Err(error) => {
@@ -53,6 +66,123 @@ fn main() -> ExitCode {
         ExitCode::SUCCESS
     } else {
         ExitCode::FAILURE
+    }
+}
+
+fn run_simplex(
+    tuning: &Tuning,
+    config: BalanceConfig,
+    scenario: &Scenario,
+    supervisor_args: SupervisorArgs,
+) -> ExitCode {
+    let supervisor = supervisor_args.config;
+    if let Err(error) = supervisor.validate() {
+        eprintln!("xbot-sim: {error}");
+        return ExitCode::from(2);
+    }
+    let mut proposer =
+        FaultProposer::new(supervisor_args.pattern, supervisor.trust_region_torque, 40);
+    let run = match simulate_simplex(tuning, config, scenario, &supervisor, &mut proposer) {
+        Ok(run) => run,
+        Err(error) => {
+            eprintln!("xbot-sim: simulation failed: {error}");
+            return ExitCode::from(2);
+        }
+    };
+
+    print_plant(tuning);
+    print!("{}", render_control_block(&config, tuning.torque_limit));
+    print_simplex_run(&run, scenario, tuning, supervisor_args.pattern, &supervisor);
+
+    let bounded = !run.diverged && run.late_peak_deg <= supervisor.recovery_tilt_deg;
+    if bounded {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    }
+}
+
+fn print_simplex_run(
+    run: &SimplexSimulation,
+    scenario: &Scenario,
+    tuning: &Tuning,
+    pattern: FaultPattern,
+    supervisor: &SimplexConfig,
+) {
+    println!(
+        "# Simplex: proposer {}, start {:.1}°, {:.0} ms steps, {:.1} s, trust {:.3}",
+        pattern.as_str(),
+        scenario.initial_tilt_deg,
+        scenario.dt_s * 1000.0,
+        scenario.duration_s,
+        supervisor.trust_region_torque
+    );
+    println!(
+        "# recovery envelope: {:.1}° / {:.0}°/s, release: {:.1}° / {:.0}°/s, max age {} step(s)",
+        supervisor.recovery_tilt_deg,
+        supervisor.recovery_tilt_rate_deg_s,
+        supervisor.release_tilt_deg,
+        supervisor.release_tilt_rate_deg_s,
+        supervisor.max_proposal_age_steps
+    );
+    println!("#     t(s)     tilt(°)  baseline   residual   applied  mode      rejection");
+    let stride = (run.samples.len() / 12).max(1);
+    for sample in run.samples.iter().step_by(stride) {
+        let mode = match sample.mode {
+            SupervisorMode::Baseline => "baseline",
+            SupervisorMode::Assisted => "assisted",
+        };
+        let rejection = sample
+            .rejection
+            .map(|reason| reason.as_str())
+            .unwrap_or("-");
+        println!(
+            "#   {:5.2}   {:+9.3}   {:+8.3}   {:+8.3}  {:+8.3}  {mode:<9} {rejection}",
+            sample.time_s,
+            sample.tilt_deg,
+            sample.baseline_torque,
+            sample.residual_torque,
+            sample.applied_torque
+        );
+    }
+    let share = if run.samples.is_empty() {
+        0.0
+    } else {
+        run.assisted_steps as f32 * 100.0 / run.samples.len() as f32
+    };
+    println!(
+        "# peak {:.3}°, late peak {:.3}°, peak rate {:.1}°/s, peak torque {:.3} of {:.2} cap",
+        run.peak_deg,
+        run.late_peak_deg,
+        run.peak_tilt_rate_deg_s,
+        run.peak_torque,
+        tuning.torque_limit
+    );
+    println!(
+        "# assisted {:.0}% of steps, rejected {} of {} steps, fallback episodes {}, clamped {}, max residual {:.3}, max residual step {:.4}, max return {} step(s), saturated {}",
+        share,
+        run.rejected_steps,
+        run.samples.len(),
+        run.fallback_episodes,
+        run.clamped_steps,
+        run.max_residual_torque,
+        run.max_residual_step,
+        run.max_fallback_return_steps,
+        run.saturated_steps
+    );
+    if run.diverged {
+        println!("# VERDICT: diverged — supervisor did not keep the loop inside the plant limit");
+    } else if run.settled {
+        println!(
+            "# VERDICT: settles inside the envelope; simulator evidence only, not safety proof"
+        );
+    } else if run.late_peak_deg <= supervisor.recovery_tilt_deg {
+        println!(
+            "# VERDICT: bounded inside the recovery envelope; steady offset or oscillation, not \
+             a safety proof"
+        );
+    } else {
+        println!("# VERDICT: late tilt leaves the recovery envelope — not accepted");
     }
 }
 

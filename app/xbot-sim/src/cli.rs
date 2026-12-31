@@ -6,6 +6,7 @@
 
 use std::fmt;
 
+use crate::simplex::{FaultPattern, SimplexConfig};
 use crate::Tuning;
 
 /// Simulation knobs that have no effect on the printed `[control]` block.
@@ -26,12 +27,32 @@ impl Default for ScenarioArgs {
     }
 }
 
+/// Simplex supervisor knobs and fault pattern for a simulator run.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SupervisorArgs {
+    pub pattern: FaultPattern,
+    pub config: SimplexConfig,
+}
+
+fn default_simplex_config() -> SimplexConfig {
+    SimplexConfig {
+        trust_region_torque: 0.02,
+        max_residual_rate_per_s: 4.0,
+        recovery_tilt_deg: 8.0,
+        recovery_tilt_rate_deg_s: 120.0,
+        release_tilt_deg: 4.0,
+        release_tilt_rate_deg_s: 60.0,
+        max_proposal_age_steps: 0,
+    }
+}
+
 /// Parsed invocation.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Command {
     Run {
         tuning: Tuning,
         scenario: ScenarioArgs,
+        supervisor: Option<SupervisorArgs>,
     },
     Help,
 }
@@ -83,17 +104,42 @@ Scenario (defaults shown):
   --dt-ms 5.0           Simulation step
   --seconds 5.0         Run length
 
+Simplex supervisor (optional, defaults shown):
+  --simplex PATTERN     constant, spikes, nan, missing, stale or sign-flip
+  --trust-region 0.02   Maximum residual torque around the baseline
+  --max-residual-rate 4.0
+                        Maximum residual change per second
+  --recovery-tilt-deg 8.0
+                        Tilt envelope that refuses a proposal
+  --recovery-rate-deg-s 120.0
+                        Tilt-rate envelope that refuses a proposal
+  --release-tilt-deg 4.0
+                        Inner tilt bound required to re-engage
+  --release-rate-deg-s 60.0
+                        Inner tilt-rate bound required to re-engage
+  --max-proposal-age-steps 0
+                        Oldest accepted proposal age in control steps
+
 Example:
   xbot-sim --accel 40 --height 0.20 --omega 7 --zeta 0.7 --torque-limit 0.20 \\
     --drive-tilt-deg 6 --steering-gain 0.3 --integral-limit 0.1
 
-Exit code is 0 only when the simulated loop settles inside the cap.
+  xbot-sim --accel 40 --height 0.20 --omega 7 --zeta 0.7 --torque-limit 0.20 \\
+    --drive-tilt-deg 6 --steering-gain 0.3 --integral-limit 0.1 \\
+    --simplex sign-flip
+
+Exit code is 0 only when the simulated loop settles inside the cap; in Simplex
+mode it is 0 only when the loop does not diverge and the late tilt stays inside
+the configured recovery envelope.
 "
 }
 
 pub fn parse(args: &[String]) -> Result<Command, CliError> {
     let mut tuning = PartialTuning::default();
     let mut scenario = ScenarioArgs::default();
+    let mut simplex_config = default_simplex_config();
+    let mut simplex_pattern = None;
+    let mut simplex_option_used = false;
     let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
@@ -105,6 +151,20 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
             .get(index)
             .ok_or_else(|| CliError::MissingValue(flag.to_owned()))?;
         index += 1;
+        if flag == "--simplex" {
+            let pattern = FaultPattern::parse(value)
+                .ok_or_else(|| CliError::InvalidValue(flag.to_owned()))?;
+            simplex_pattern = Some(pattern);
+            continue;
+        }
+        if flag == "--max-proposal-age-steps" {
+            let steps = value
+                .parse::<u32>()
+                .map_err(|_| CliError::InvalidValue(flag.to_owned()))?;
+            simplex_config.max_proposal_age_steps = steps;
+            simplex_option_used = true;
+            continue;
+        }
         let number = value
             .parse::<f32>()
             .map_err(|_| CliError::InvalidValue(flag.to_owned()))?;
@@ -123,12 +183,44 @@ pub fn parse(args: &[String]) -> Result<Command, CliError> {
             "--tilt-deg" => scenario.initial_tilt_deg = number,
             "--dt-ms" => scenario.dt_ms = number,
             "--seconds" => scenario.duration_s = number,
+            "--trust-region" => {
+                simplex_config.trust_region_torque = number;
+                simplex_option_used = true;
+            }
+            "--max-residual-rate" => {
+                simplex_config.max_residual_rate_per_s = number;
+                simplex_option_used = true;
+            }
+            "--recovery-tilt-deg" => {
+                simplex_config.recovery_tilt_deg = number;
+                simplex_option_used = true;
+            }
+            "--recovery-rate-deg-s" => {
+                simplex_config.recovery_tilt_rate_deg_s = number;
+                simplex_option_used = true;
+            }
+            "--release-tilt-deg" => {
+                simplex_config.release_tilt_deg = number;
+                simplex_option_used = true;
+            }
+            "--release-rate-deg-s" => {
+                simplex_config.release_tilt_rate_deg_s = number;
+                simplex_option_used = true;
+            }
             other => return Err(CliError::UnknownFlag(other.to_owned())),
         }
     }
+    if simplex_option_used && simplex_pattern.is_none() {
+        return Err(CliError::Missing("--simplex"));
+    }
+    let supervisor = simplex_pattern.map(|pattern| SupervisorArgs {
+        pattern,
+        config: simplex_config,
+    });
     Ok(Command::Run {
         tuning: tuning.finish()?,
         scenario,
+        supervisor,
     })
 }
 
@@ -180,12 +272,18 @@ mod tests {
 
     #[test]
     fn full_invocation_parses() {
-        let Command::Run { tuning, scenario } = parse(&argv(FULL)).unwrap() else {
+        let Command::Run {
+            tuning,
+            scenario,
+            supervisor,
+        } = parse(&argv(FULL)).unwrap()
+        else {
             panic!("expected a run");
         };
         assert_eq!(tuning.accel_per_torque, 40.0);
         assert_eq!(tuning.com_height_m, 0.2);
         assert_eq!(scenario, ScenarioArgs::default());
+        assert_eq!(supervisor, None);
     }
 
     #[test]
@@ -197,6 +295,45 @@ mod tests {
         assert_eq!(scenario.initial_tilt_deg, 1.5);
         assert_eq!(scenario.dt_ms, 2.0);
         assert_eq!(scenario.duration_s, 8.0);
+    }
+
+    #[test]
+    fn simplex_knobs_override_defaults() {
+        let text = format!(
+            "{FULL} --simplex sign-flip --trust-region 0.03 --max-residual-rate 2.5 \
+             --recovery-tilt-deg 10 --recovery-rate-deg-s 150 --release-tilt-deg 5 \
+             --release-rate-deg-s 70 --max-proposal-age-steps 2"
+        );
+        let Command::Run { supervisor, .. } = parse(&argv(&text)).unwrap() else {
+            panic!("expected a run");
+        };
+        let supervisor = supervisor.unwrap();
+        assert_eq!(supervisor.pattern, FaultPattern::SignFlip);
+        assert_eq!(supervisor.config.trust_region_torque, 0.03);
+        assert_eq!(supervisor.config.max_residual_rate_per_s, 2.5);
+        assert_eq!(supervisor.config.recovery_tilt_deg, 10.0);
+        assert_eq!(supervisor.config.recovery_tilt_rate_deg_s, 150.0);
+        assert_eq!(supervisor.config.release_tilt_deg, 5.0);
+        assert_eq!(supervisor.config.release_tilt_rate_deg_s, 70.0);
+        assert_eq!(supervisor.config.max_proposal_age_steps, 2);
+    }
+
+    #[test]
+    fn simplex_knobs_require_a_pattern_and_valid_values() {
+        let text = format!("{FULL} --trust-region 0.03");
+        assert_eq!(parse(&argv(&text)), Err(CliError::Missing("--simplex")));
+        let bad_pattern = format!("{FULL} --simplex bogus");
+        assert_eq!(
+            parse(&argv(&bad_pattern)),
+            Err(CliError::InvalidValue("--simplex".to_owned()))
+        );
+        let bad_age = format!("{FULL} --simplex missing --max-proposal-age-steps -1");
+        assert_eq!(
+            parse(&argv(&bad_age)),
+            Err(CliError::InvalidValue(
+                "--max-proposal-age-steps".to_owned()
+            ))
+        );
     }
 
     #[test]

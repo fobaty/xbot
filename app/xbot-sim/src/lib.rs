@@ -29,9 +29,13 @@ use xbot_core::units::{checked, degrees_to_radians, radians_to_degrees};
 use xbot_core::CoreError;
 
 pub mod cli;
+pub mod simplex;
 
 /// Standard gravity, m/s². A physical constant, not a tunable robot number.
 pub const GRAVITY_MPS2: f32 = 9.81;
+
+/// Tilt beyond which the ideal simulator declares the loop diverged, degrees.
+pub const DIVERGENCE_LIMIT_DEG: f32 = 45.0;
 
 /// What the bench measured and what the operator wants from the loop.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -209,7 +213,7 @@ pub fn simulate(
             tilt_deg,
             torque,
         });
-        if tilt_deg.abs() > 45.0 {
+        if tilt_deg.abs() > DIVERGENCE_LIMIT_DEG {
             diverged = true;
             break;
         }
