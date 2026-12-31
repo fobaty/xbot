@@ -26,7 +26,7 @@ disconnect within reach for bench work.
 | `standstill_speed_blend_throttle` | `0.6` (smoothstep back to full drive gain, added 2026-12-26) |
 | `speed_limit` | `0.5` |
 | `arm_tilt_limit_deg` | `10.0` |
-| `pitch_trim_deg` | `0.81` (coarse manual baseline; the equilibrium hold folds a significant quiet-confirmed drift into the RAM trim during an armed session) |
+| `pitch_trim_deg` | `0.81` (coarse manual baseline; persistent RAM trim changes only through an explicit `HOME_CMD` capture or restore in the current tree; the ephemeral HOLD offset is never folded in) |
 | ToF movement gate | enabled (`[tof] enabled = true`, `stop_mm = 400`, `clear_mm = 600`, masked rows 6-7) |
 
 The six gains, the 60 rpm speed limit, the 10° arm window and the coarse home
@@ -52,7 +52,12 @@ repeated 2 s recaptures were phase-biased and pulled the robot, and the
 replacement image removes that automatic recapture. The 2 s explicit auto
 capture still exists for a `HOME_CMD` mode 1 request with the 10 rpm mean-speed
 gate. The earlier low-correction 3.0° guard described in the older capture
-history below no longer applies.
+history below no longer applies. The current tree on `main` goes further than
+the flashed `57be8217…` image: it removes that quiet-confirmed hold fold and
+implements explicit `HOLD`, the post-arbitration ramp limiter and P7
+`HOLD_STATUS` telemetry (`motion.md` §4.4). That tree is unit-tested only and
+has not been flashed or powered-verified; until it is flashed, the old image
+still performs the fold behavior described in the history below.
 The mission service live on the robot is version `0.1.79` (confirmed by
 `/api/state` after the 2026-12-27 deploy to `pi@xbot.local`, binary sha256
 `dff5dc5315b4c18bc11f2515cfe81a17a473dc138f82edfdfe5f4d698ad1f5a8`) with
@@ -74,9 +79,9 @@ approved yet.
 
 | State | Owner and storage | Survives | Notes |
 |---|---|---|---|
-| Gains, limits, `arm_tilt_limit_deg = 10.0`, `[tof] enabled = true`, baseline `pitch_trim_deg = 0.81` | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; the current flashed 2026-12-27 image (`57be8217…`) bakes `arm_tilt_limit_deg = 10.0`, the enabled forward ToF gate and the quiet-confirmed hold-fold auto-home refinement. |
-| Per-session home trim | Pico RAM only. An equilibrium-hold offset of at least 0.20° is folded neutrally into the trim after a quiet window (mean speed inside the 0.5 rpm deadband); an explicit `HOME_CMD` capture still replaces it | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline; the hold learns a correction from zero-command wheel speed and folds only a significant quiet-confirmed drift back into the RAM trim, so raw-pitch capture noise cannot walk the trim (verified captures on older builds: `−0.75°`, `−0.20°`, `+0.29°`). This adapts to floor slope and stance, which a fixed trim cannot. |
-| Zero-command equilibrium hold offset | Pico RAM only, owned by `EquilibriumHold` in the balance task; 1.5 s speed window, 0.5 rpm deadband, `0.02°/rpm-s`, at most `0.4°`/window, bounded `±3°` | Does not persist; reset when `BALANCE` ends, a capture changes the home trim, or the offset is folded into trim | Paused (offset held) during commands/captures/stale feedback; folded into trim at ≥0.20° after a quiet window; reported in MOTION offset 42 and `/api/state` telemetry. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean; the 2026-12-27 follow-up is flashed and unit-tested, with powered verification pending. |
+| Gains, limits, `arm_tilt_limit_deg = 10.0`, `[tof] enabled = true`, baseline `pitch_trim_deg = 0.81`, HOLD/ramp thresholds | `robot.toml`, compiled into the Pico image at build time | Pico reset, power loss, SWD flash, Pi reboot | Rebuild and flash the image from the committed tree; the current flashed 2026-12-27 image (`57be8217…`) bakes `arm_tilt_limit_deg = 10.0`, the enabled forward ToF gate and the old quiet-confirmed hold-fold auto-home refinement. The unflashed current tree removes the fold and adds explicit `HOLD`, `SetpointRamp` and `HOLD_STATUS`; reflash is required to pick those up. |
+| Per-session home trim | Pico RAM only; changed only by an explicit `HOME_CMD` capture or baseline restore in the current tree | Does not persist across Pico reset/power loss by design; survives disarm/rearm in RAM | After a reboot the effective trim is the `0.81` baseline. In the current tree the ephemeral HOLD offset is never folded into the trim; persistent trim changes happen only through explicit `HOME_CMD` (verified captures on older builds: `−0.75°`, `−0.20°`, `+0.29°`). The flashed `57be8217…` image still auto-folds until reflashed. |
+| Zero-command HOLD offset | Pico RAM only, owned by `HoldController` in the balance task; explicit HOLD after centered applied setpoint settle, 1.5 s speed window, 0.5 rpm deadband, `0.02°/rpm-s`, at most `0.4°`/window, bounded by `hold_limit_deg = 3.0°` | Does not persist; freezes on command/capture/stale feedback; resets with rollback count when `BALANCE` ends, trim changes, tilt fault or disarm; bound is sticky until reset | Offset is never folded into trim; reported with flags, offset, limit and cumulative rollback count in `HOLD_STATUS` (`0x12`), `/api/state` `holdStatus`, recorded motion JSONL and `xbot-metrics`; also mirrored in MOTION offset 42. Code and unit tests exist in the current tree; the flashed `57be8217…` image still uses the older `EquilibriumHold` fold behavior. Powered checks on 2026-12-24 converged a post-drive stand to `+1.0 rpm` mean; the new HOLD/ramp behavior still needs a wheels-lifted check and powered 50 Hz recording. |
 | BNO055 calibration profile | Last 4 KiB Pico flash sector `0x103FF000..0x10400000`, CRC-8; `memory.x` caps the image at 4092 KiB | Pico reset, power loss, SWD/ELF image flash, Pi reboot | Current live state reports `profileSaved = true`. The SWD writer erases only sectors covered by the image, so a reflash does not touch the profile. A whole-chip erase or a mechanical change needs recalibration. |
 | Mission service | `/usr/local/bin/xbot-mission` (source and deployed `0.1.79`), `/etc/xbot/mission.toml`, systemd unit `xbot-mission.service` (`enabled`, `Restart=always`) | Pi reboot, power loss, reflash of the Pico | `server.version = 0.1.79`, `driveSpeedLimitRpm = 60.0`, `commandTimeoutMs = 250`, `tofGateEnabled = true` and `degradedSpeedFraction = 0.25` were confirmed from `/api/state` after the 2026-12-27 deploy to `pi@xbot.local` (binary sha256 `dff5dc53…`, service active, link open, `IDLE`). |
 | Dashboard/ToF overlay settings | `/var/lib/xbot/ui-settings.json` (systemd `StateDirectory=xbot`) | Pi reboot, power loss, mission deploy | Current file: `enabled=true`, `floorFilter=false`, `flip180=false`, `x=0`, `y=21.5`, `scaleX=scaleY=100`. |
@@ -84,8 +89,8 @@ approved yet.
 
 A Pico reset or power loss clears any runtime `TUNE` override and restores the
 compiled values from `robot.toml`; the BNO055 profile restores from flash; the
-compiled `0.81°` baseline returns and the next ARM captures the actual
-equilibrium again. The mission Pi keeps its service configuration and
+compiled `0.81°` baseline returns and the ephemeral HOLD offset starts from zero
+on the next arm. The mission Pi keeps its service configuration and
 `/var/lib/xbot` state across a reboot; only `/tmp` is wiped (recording tools in
 the checklist below must be copied again).
 
@@ -898,3 +903,39 @@ active, `server.version = 0.1.79`, link open, `IDLE`, no authority); the
 uncommitted mapping/live-tracking work is included in this deployment. The
 follow-up is **not yet powered-verified**; a balance run still requires
 operator approval and wheels-lifted/bench precautions.
+
+
+### Explicit HOLD, Pico ramp limiter and HOLD_STATUS telemetry (2026-12-30, code only)
+
+The unflashed current tree implements P2/D18 and P7 in code without changing
+balance gains, `robot.toml` hard limits or arming authority:
+
+- `HoldController` replaces `EquilibriumHold`: explicit `HOLD` enters after the
+  applied post-ramp setpoint stays inside `hold_command_deadband` for
+  `hold_settle_ms` in `BALANCE` after arm settle, with no capture and fresh IMU
+  and mainboard feedback. Adaptation uses the existing 1.5 s window, 0.5 rpm
+  deadband, `0.02°/rpm-s` gain, `0.4°` per-window step and `3.0°` bound.
+  Commands/captures/stale feedback freeze the offset; leaving `BALANCE`, trim
+  changes, tilt fault or disarm reset it and increment the cumulative rollback
+  counter when it was non-zero; the bound is sticky and reported until reset.
+  The offset is never folded into RAM trim. Persistent trim changes happen only
+  through explicit `HOME_CMD`.
+- `SetpointRamp` runs after arbitration for mission/navigation, console and
+  radio using `[control] setpoint_ramp_throttle_per_s = 2.4` and
+  `setpoint_ramp_steer_per_s = 4.0`. Missing/stale authority, `STOP`/`DISARM`,
+  tilt cutoff and leaving `BALANCE` reset the ramp and zero immediately; the
+  forward ToF gate snaps the forward throttle axis while steering stays ramped
+  and reverse stays available.
+- `HOLD_STATUS` (`0x12`, 10 bytes) is emitted at 50 Hz beside `MOTION` with
+  active/frozen/at-bound flags, state, offset, configured limit and rollback
+  count; strict validation rejects contradictory flags and out-of-limit or
+  outside-`BALANCE` values. `xbot-mission` decodes it, exposes `holdStatus` in
+  `/api/state`, shows it in the motion recording card and writes an optional
+  `holdStatus` snapshot on each motion JSONL frame. `xbot-metrics` validates
+  and reports status/frozen/at-bound samples, limit and maximum rollback count.
+- Unit tests cover the HOLD state machine, bound/rollback/freeze behavior,
+  ramp transitions and payload golden/rejection vectors. Host workspace gates,
+  firmware tests/clippy and the `thumbv8m.main-none-eabihf` build are run for
+  this change; no flash, deploy or powered run was done. A wheels-lifted check
+  and powered 50 Hz before/after recording with the jitter statement remain
+  required before this behavior is treated as bench-verified.

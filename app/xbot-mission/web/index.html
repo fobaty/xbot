@@ -580,9 +580,10 @@
           Compiled from <code>robot.toml</code> into the Pico image and this
           service. Gains, limits, the pitch baseline and the BNO055 profile
           (reserved last flash sector) survive reset, power loss and SWD
-          reflash. The RAM home trim and runtime TUNE are RAM only: a
-          significant quiet-confirmed equilibrium-hold drift is folded into the
-          trim while balancing, and TUNE returns to the compiled gains. Pi settings and the ToF overlay live under
+          reflash. The RAM home trim and runtime TUNE are RAM only: the home
+          trim changes only through an explicit HOME_CMD capture or restore, the
+          HOLD compensation offset is ephemeral and never folded into it, and
+          TUNE returns to the compiled gains. Pi settings and the ToF overlay live under
           <code>/var/lib/xbot</code>. Build the Pico image and this service from
           the same <code>robot.toml</code> so both sides stay in sync.
         </p>
@@ -601,6 +602,7 @@
           <div class="mb-row"><span>dropped</span><b id="motion-rec-dropped">0</b></div>
           <div class="mb-row"><span>duration limit</span><b id="motion-rec-duration">--</b></div>
           <div class="mb-row"><span>motion frame</span><b id="motion-rec-frame">--</b></div>
+          <div class="mb-row"><span>HOLD status</span><b id="motion-rec-hold">--</b></div>
           <div class="mb-row"><span>robot.toml hash</span><b id="motion-rec-hash">--</b></div>
           <div class="mb-row"><span>IMU mount</span><b id="motion-rec-mount">--</b></div>
         </div>

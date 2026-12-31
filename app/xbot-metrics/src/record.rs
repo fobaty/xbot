@@ -65,6 +65,22 @@ pub struct LidarRef {
     pub front_clearance_mm: Option<u16>,
 }
 
+/// Latest decoded P7 `HOLD_STATUS` snapshot paired with a motion frame.
+/// `state` is the wire state tag; `ageMs` is the host age of that frame.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldStatusRecord {
+    pub age_ms: u64,
+    pub stale: bool,
+    pub active: bool,
+    pub frozen: bool,
+    pub at_bound: bool,
+    pub state: u8,
+    pub offset_deg: f64,
+    pub limit_deg: f64,
+    pub rollback_count: u32,
+}
+
 /// Decoded 50 Hz MOTION fields with the same names as the wire snapshot.
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -103,6 +119,8 @@ pub struct MotionFrame {
     pub pos_r: i32,
     pub pos_l: i32,
     pub status_code: u8,
+    #[serde(default)]
+    pub hold_status: Option<HoldStatusRecord>,
 }
 
 /// One recorded 50 Hz frame plus its wall-clock and LiDAR reference.
@@ -424,6 +442,34 @@ fn validate_motion(motion: &MotionFrame, lidar: Option<&LidarRef>) -> Result<(),
             return Err("LiDAR coverage outside 0..=1".to_owned());
         }
     }
+    if let Some(hold) = &motion.hold_status {
+        validate_hold_status(hold)?;
+    }
+    Ok(())
+}
+
+fn validate_hold_status(hold: &HoldStatusRecord) -> Result<(), String> {
+    if hold.state > 7 {
+        return Err(format!("unknown hold status state {}", hold.state));
+    }
+    if !hold.offset_deg.is_finite() || !hold.limit_deg.is_finite() {
+        return Err("non-finite hold offset or limit".to_owned());
+    }
+    if hold.limit_deg <= 0.0 {
+        return Err("hold limit must be positive".to_owned());
+    }
+    if hold.offset_deg.abs() > hold.limit_deg + 1e-4 {
+        return Err("hold offset outside the configured limit".to_owned());
+    }
+    if hold.at_bound && !hold.frozen {
+        return Err("hold at_bound requires frozen".to_owned());
+    }
+    if hold.active && hold.frozen && !hold.at_bound {
+        return Err("active and frozen hold requires at_bound".to_owned());
+    }
+    if hold.state != 3 && (hold.active || hold.frozen || hold.at_bound || hold.offset_deg != 0.0) {
+        return Err("hold status flags outside BALANCE".to_owned());
+    }
     Ok(())
 }
 
@@ -443,7 +489,7 @@ mod tests {
     }
 
     fn motion_json() -> String {
-        r#"{"kind":"motion","v":1,"uptimeMs":1000,"unixMs":1700000001000,"imuPresent":true,"imuFresh":true,"feedbackPresent":true,"feedbackFresh":true,"tofFresh":false,"tofBlocked":false,"holdActive":true,"state":3,"authority":4,"profile":1,"pitchDeg":1.25,"rollDeg":-0.5,"pitchRateMradS":120,"rollRateMradS":-34,"yawRateMradS":0,"speedRRpm":12,"speedLRpm":-7,"currentRA":-2.5,"currentLA":4.0,"batteryV":42.0,"tofDistanceMm":null,"throttle":1.0,"steer":-0.25,"referenceTiltDeg":2.5,"angleIntegral":125,"common":-250,"differential":100,"wheelLeft":-150,"wheelRight":-350,"holdOffsetDeg":-0.75,"posR":-123456,"posL":654321,"statusCode":3,"lidar":{"stampMs":42,"ageMs":5,"stale":false,"points":500,"coverage":0.75,"frontClearanceMm":1200}}"#.to_owned()
+        r#"{"kind":"motion","v":1,"uptimeMs":1000,"unixMs":1700000001000,"imuPresent":true,"imuFresh":true,"feedbackPresent":true,"feedbackFresh":true,"tofFresh":false,"tofBlocked":false,"holdActive":true,"state":3,"authority":4,"profile":1,"pitchDeg":1.25,"rollDeg":-0.5,"pitchRateMradS":120,"rollRateMradS":-34,"yawRateMradS":0,"speedRRpm":12,"speedLRpm":-7,"currentRA":-2.5,"currentLA":4.0,"batteryV":42.0,"tofDistanceMm":null,"throttle":1.0,"steer":-0.25,"referenceTiltDeg":2.5,"angleIntegral":125,"common":-250,"differential":100,"wheelLeft":-150,"wheelRight":-350,"holdOffsetDeg":-0.75,"posR":-123456,"posL":654321,"statusCode":3,"holdStatus":{"ageMs":12,"stale":false,"active":true,"frozen":true,"atBound":true,"state":3,"offsetDeg":-3.0,"limitDeg":3.0,"rollbackCount":2},"lidar":{"stampMs":42,"ageMs":5,"stale":false,"points":500,"coverage":0.75,"frontClearanceMm":1200}}"#.to_owned()
     }
 
     fn event_json() -> String {
@@ -463,6 +509,11 @@ mod tests {
         assert_eq!(frame.motion.pitch_deg, 1.25);
         assert_eq!(frame.motion.tof_distance_mm, None);
         assert_eq!(frame.motion.hold_offset_deg, -0.75);
+        let hold = frame.motion.hold_status.as_ref().expect("P7 hold status");
+        assert!(hold.active && hold.frozen && hold.at_bound);
+        assert_eq!(hold.offset_deg, -3.0);
+        assert_eq!(hold.limit_deg, 3.0);
+        assert_eq!(hold.rollback_count, 2);
         assert_eq!(frame.lidar.as_ref().unwrap().front_clearance_mm, Some(1200));
         assert_eq!(run.events[0].text, "armed");
     }
@@ -524,6 +575,33 @@ mod tests {
             error.message.contains("contradictory") || error.message.contains("IMU"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn malformed_hold_status_is_rejected() {
+        let cases = [
+            (
+                "\"frozen\":true,\"atBound\":true",
+                "\"frozen\":false,\"atBound\":true",
+            ),
+            (
+                "\"active\":true,\"frozen\":true",
+                "\"active\":true,\"frozen\":false",
+            ),
+            ("\"limitDeg\":3.0", "\"limitDeg\":0.0"),
+            ("\"offsetDeg\":-3.0", "\"offsetDeg\":-4.0"),
+            (
+                "\"atBound\":true,\"state\":3",
+                "\"atBound\":true,\"state\":2",
+            ),
+        ];
+        for (from, to) in cases {
+            let motion = motion_json().replace(from, to);
+            assert_ne!(motion, motion_json(), "case did not change: {from}");
+            let text = format!("{}\n{}\n", meta_json(), motion);
+            let error = read_recording(text.as_bytes()).expect_err(from);
+            assert!(error.message.contains("hold"), "{error}");
+        }
     }
 
     #[test]

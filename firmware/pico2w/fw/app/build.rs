@@ -294,6 +294,34 @@ fn main() {
     output.push_str(&format!(
         "pub const ARM_TILT_LIMIT_DEG: f32 = {arm_tilt_limit}f32;\n"
     ));
+    for (key, group) in [
+        ("HOLD_COMMAND_DEADBAND", "hold_command_deadband"),
+        ("HOLD_SPEED_DEADBAND_RPM", "hold_speed_deadband_rpm"),
+        ("HOLD_GAIN_DEG_PER_RPM_S", "hold_gain_deg_per_rpm_s"),
+        ("HOLD_MAX_STEP_DEG", "hold_max_step_deg"),
+        ("HOLD_LIMIT_DEG", "hold_limit_deg"),
+        (
+            "SETPOINT_RAMP_THROTTLE_PER_S",
+            "setpoint_ramp_throttle_per_s",
+        ),
+        ("SETPOINT_RAMP_STEER_PER_S", "setpoint_ramp_steer_per_s"),
+    ] {
+        output.push_str(&format!(
+            "pub const {key}: f32 = {}f32;\n",
+            number("control", group)
+        ));
+    }
+    for (key, group) in [
+        ("HOLD_SETTLE_MS", "hold_settle_ms"),
+        ("HOLD_WINDOW_MS", "hold_window_ms"),
+        ("HOLD_MIN_SAMPLES", "hold_min_samples"),
+    ] {
+        let value: u32 = integer("control", group)
+            .parse()
+            .unwrap_or_else(|_| panic!("robot.toml: [control] {group} is not u32"));
+        assert!(value > 0, "robot.toml: [control] {group} must be positive");
+        output.push_str(&format!("pub const {key}: u32 = {value}u32;\n"));
+    }
     // The equilibrium pitch is optional: an absent key means "never measured",
     // which keeps arming refused instead of silently assuming a level sensor.
     match sections
@@ -394,9 +422,7 @@ fn main() {
         }
         let standstill_scale: f32 = number("control", "standstill_speed_scale")
             .parse()
-            .unwrap_or_else(|_| {
-                panic!("robot.toml: [control] standstill_speed_scale is not f32")
-            });
+            .unwrap_or_else(|_| panic!("robot.toml: [control] standstill_speed_scale is not f32"));
         assert!(
             (0.0..=1.0).contains(&standstill_scale),
             "robot.toml: [control] standstill_speed_scale must be in 0..=1"

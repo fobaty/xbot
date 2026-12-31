@@ -253,6 +253,99 @@ pub struct SpeedBalanceConfig {
     pub standstill_speed_blend_throttle: f32,
 }
 
+/// Post-arbitration linear setpoint rate limiter.
+///
+/// The Pico applies this after command arbitration to every source so normal
+/// starts, stops, reversals and profile switches never step the controller
+/// input. Safety stops bypass it by resetting or snapping the affected axis.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SetpointRamp {
+    throttle: f32,
+    steer: f32,
+    throttle_per_s: f32,
+    steer_per_s: f32,
+}
+
+impl SetpointRamp {
+    pub fn new(throttle_per_s: f32, steer_per_s: f32) -> Result<Self, CoreError> {
+        let throttle_per_s = checked(throttle_per_s)?;
+        let steer_per_s = checked(steer_per_s)?;
+        if throttle_per_s <= 0.0 || steer_per_s <= 0.0 {
+            return Err(CoreError::OutOfRange);
+        }
+        Ok(Self {
+            throttle: 0.0,
+            steer: 0.0,
+            throttle_per_s,
+            steer_per_s,
+        })
+    }
+
+    /// Zero-rate ramp used only as a fail-safe when configuration validation
+    /// failed elsewhere; it holds both axes at zero instead of moving.
+    pub const fn stopped() -> Self {
+        Self {
+            throttle: 0.0,
+            steer: 0.0,
+            throttle_per_s: 0.0,
+            steer_per_s: 0.0,
+        }
+    }
+
+    pub const fn throttle(&self) -> f32 {
+        self.throttle
+    }
+
+    pub const fn steer(&self) -> f32 {
+        self.steer
+    }
+
+    pub fn reset(&mut self) {
+        self.throttle = 0.0;
+        self.steer = 0.0;
+    }
+
+    /// Bypasses the throttle ramp for a protective stop on that axis while
+    /// leaving the steering rate limit intact.
+    pub fn snap_throttle(&mut self, throttle: f32) -> Result<(), CoreError> {
+        self.throttle = setpoint_axis(throttle)?;
+        Ok(())
+    }
+
+    /// Advances both axes toward validated targets and returns the applied
+    /// pair. `step_s` is the controller update interval in seconds.
+    pub fn update(
+        &mut self,
+        target_throttle: f32,
+        target_steer: f32,
+        step_s: f32,
+    ) -> Result<(f32, f32), CoreError> {
+        let target_throttle = setpoint_axis(target_throttle)?;
+        let target_steer = setpoint_axis(target_steer)?;
+        let step_s = checked(step_s)?;
+        if step_s <= 0.0 {
+            return Err(CoreError::OutOfRange);
+        }
+        let throttle_delta = checked(self.throttle_per_s * step_s)?;
+        let steer_delta = checked(self.steer_per_s * step_s)?;
+        self.throttle = slew_axis(self.throttle, target_throttle, throttle_delta)?;
+        self.steer = slew_axis(self.steer, target_steer, steer_delta)?;
+        Ok((self.throttle, self.steer))
+    }
+}
+
+fn slew_axis(current: f32, target: f32, max_delta: f32) -> Result<f32, CoreError> {
+    let difference = checked(target - current)?;
+    let next = if difference > max_delta {
+        checked(current + max_delta)?
+    } else if difference < -max_delta {
+        checked(current - max_delta)?
+    } else {
+        target
+    };
+    clamp(next, -1.0, 1.0)
+}
+
 /// Controller profile identifiers carried in `MOTION`.
 pub const PROFILE_INACTIVE: u8 = 0;
 /// Compiled speed PID cascade from `robot.toml` / bench `TUNE`.
@@ -529,6 +622,45 @@ mod tests {
 
     fn speed_controller() -> SpeedBalanceController {
         SpeedBalanceController::new(speed_config()).unwrap()
+    }
+
+    #[test]
+    fn setpoint_ramp_limits_normal_transitions_and_reversals() {
+        let mut ramp = SetpointRamp::new(2.0, 4.0).unwrap();
+        // A 10 ms step can move throttle by 0.02 and steer by 0.04 at most.
+        assert_eq!(ramp.update(1.0, 1.0, 0.01).unwrap(), (0.02, 0.04));
+        assert_eq!(ramp.update(1.0, 1.0, 0.01).unwrap(), (0.04, 0.08));
+
+        // Reversal slews through zero instead of jumping sign.
+        let mut ramp = SetpointRamp::new(2.0, 4.0).unwrap();
+        for _ in 0..60 {
+            ramp.update(1.0, 0.0, 0.01).unwrap();
+        }
+        assert_eq!(ramp.throttle(), 1.0);
+        assert!((ramp.update(-1.0, 0.0, 0.01).unwrap().0 - 0.98).abs() < 1e-5);
+
+        // Reset drops both axes to zero immediately for safety stops.
+        ramp.reset();
+        assert_eq!((ramp.throttle(), ramp.steer()), (0.0, 0.0));
+    }
+
+    #[test]
+    fn setpoint_ramp_snap_axis_and_validation() {
+        let mut ramp = SetpointRamp::new(2.0, 4.0).unwrap();
+        ramp.update(0.5, 0.5, 0.2).unwrap();
+        ramp.snap_throttle(0.0).unwrap();
+        assert_eq!(ramp.throttle(), 0.0);
+        assert_eq!(ramp.steer(), 0.5);
+        assert_eq!(
+            ramp.update(f32::NAN, 0.0, 0.01),
+            Err(CoreError::NonFiniteValue)
+        );
+        assert_eq!(ramp.update(0.0, 0.0, 0.0), Err(CoreError::OutOfRange));
+        assert_eq!(SetpointRamp::new(0.0, 1.0), Err(CoreError::OutOfRange));
+        assert_eq!(
+            SetpointRamp::new(1.0, f32::INFINITY),
+            Err(CoreError::NonFiniteValue)
+        );
     }
 
     #[test]

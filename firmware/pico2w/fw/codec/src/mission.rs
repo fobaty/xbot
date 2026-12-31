@@ -64,6 +64,16 @@ pub const MOTION_TOF_BLOCKED: u8 = 0x20;
 /// MOTION flag bit 6: zero-command equilibrium hold is active.
 pub const MOTION_HOLD_ACTIVE: u8 = 0x40;
 
+/// HOLD_STATUS: flags, state, bounded offset, configured limit and cumulative
+/// rollback count. Kept separate from the frozen 53-byte MOTION layout.
+pub const HOLD_STATUS_PAYLOAD_LEN: usize = 10;
+/// HOLD_STATUS flag bit 0: the explicit HOLD condition is active.
+pub const HOLD_STATUS_ACTIVE: u8 = 0x01;
+/// HOLD_STATUS flag bit 1: compensation is frozen (command/capture/stale or bound).
+pub const HOLD_STATUS_FROZEN: u8 = 0x02;
+/// HOLD_STATUS flag bit 2: the offset reached its configured bound.
+pub const HOLD_STATUS_AT_BOUND: u8 = 0x04;
+
 /// `last_fault` sentinel: no fault has been recorded since boot.
 pub const DETAIL_NO_FAULT: u8 = 0xFF;
 /// RADIO flag bit 0: a link statistics sample is present in this frame.
@@ -803,6 +813,68 @@ pub fn encode_motion_payload(
         output[48..52].copy_from_slice(&snapshot.pos_l.to_le_bytes());
         output[52] = snapshot.status_code;
     }
+    Ok(())
+}
+
+/// Values encoded into a HOLD_STATUS payload.
+#[derive(Clone, Copy, Debug)]
+pub struct HoldStatusSnapshot {
+    pub state: u8,
+    pub active: bool,
+    pub frozen: bool,
+    pub at_bound: bool,
+    pub offset_deg: f32,
+    pub limit_deg: f32,
+    pub rollback_count: u32,
+}
+
+/// HOLD_STATUS payload per `docs/protocol.md`. Contradictory flags, an
+/// out-of-range offset/limit and active flags outside `BALANCE` are rejected.
+pub fn encode_hold_status_payload(
+    snapshot: &HoldStatusSnapshot,
+    output: &mut [u8; HOLD_STATUS_PAYLOAD_LEN],
+) -> Result<(), CoreError> {
+    if State::from_tag(snapshot.state).is_none()
+        || snapshot.at_bound && !snapshot.frozen
+        || snapshot.active && snapshot.frozen && !snapshot.at_bound
+    {
+        return Err(CoreError::OutOfRange);
+    }
+    let any_hold = snapshot.active || snapshot.frozen || snapshot.at_bound;
+    if snapshot.state != State::Balance.tag() && (any_hold || snapshot.offset_deg != 0.0) {
+        return Err(CoreError::OutOfRange);
+    }
+    let offset = checked(snapshot.offset_deg)?;
+    let limit = checked(snapshot.limit_deg)?;
+    if limit <= 0.0 {
+        return Err(CoreError::OutOfRange);
+    }
+    if offset.abs() > limit + 1e-4 {
+        return Err(CoreError::OutOfRange);
+    }
+    let limit_scaled = limit * 100.0;
+    if limit_scaled > f32::from(u16::MAX) {
+        return Err(CoreError::OutOfRange);
+    }
+    let offset_centi = to_centidegrees(offset)?;
+    output.fill(0);
+    output[0] = (if snapshot.active {
+        HOLD_STATUS_ACTIVE
+    } else {
+        0
+    }) | (if snapshot.frozen {
+        HOLD_STATUS_FROZEN
+    } else {
+        0
+    }) | (if snapshot.at_bound {
+        HOLD_STATUS_AT_BOUND
+    } else {
+        0
+    });
+    output[1] = snapshot.state;
+    output[2..4].copy_from_slice(&offset_centi.to_le_bytes());
+    output[4..6].copy_from_slice(&(limit_scaled as u16).to_le_bytes());
+    output[6..10].copy_from_slice(&snapshot.rollback_count.to_le_bytes());
     Ok(())
 }
 
@@ -1829,6 +1901,106 @@ mod tests {
                 encode_motion_payload(&snapshot, &mut output),
                 Err(expected),
                 "invalid motion snapshot must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn hold_status_payload_matches_the_documented_layout() {
+        let snapshot = HoldStatusSnapshot {
+            state: State::Balance.tag(),
+            active: true,
+            frozen: true,
+            at_bound: true,
+            offset_deg: -3.0,
+            limit_deg: 3.0,
+            rollback_count: 2,
+        };
+        let mut output = [0u8; HOLD_STATUS_PAYLOAD_LEN];
+        encode_hold_status_payload(&snapshot, &mut output).unwrap();
+        assert_eq!(
+            output,
+            [0x07, 0x03, 0xD4, 0xFE, 0x2C, 0x01, 0x02, 0x00, 0x00, 0x00]
+        );
+
+        let idle = HoldStatusSnapshot {
+            state: State::Idle.tag(),
+            active: false,
+            frozen: false,
+            at_bound: false,
+            offset_deg: 0.0,
+            limit_deg: 3.0,
+            rollback_count: 5,
+        };
+        encode_hold_status_payload(&idle, &mut output).unwrap();
+        assert_eq!(output[0], 0);
+        assert_eq!(output[1], State::Idle.tag());
+        assert_eq!(output[6..10], 5u32.to_le_bytes());
+    }
+
+    #[test]
+    fn hold_status_rejects_contradictions_and_bad_ranges() {
+        let base = HoldStatusSnapshot {
+            state: State::Balance.tag(),
+            active: true,
+            frozen: false,
+            at_bound: false,
+            offset_deg: 0.5,
+            limit_deg: 3.0,
+            rollback_count: 0,
+        };
+        let mut output = [0u8; HOLD_STATUS_PAYLOAD_LEN];
+        let cases = [
+            (
+                HoldStatusSnapshot {
+                    state: State::Idle.tag(),
+                    active: true,
+                    ..base
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                HoldStatusSnapshot {
+                    at_bound: true,
+                    frozen: false,
+                    ..base
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                HoldStatusSnapshot {
+                    frozen: true,
+                    ..base
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                HoldStatusSnapshot {
+                    offset_deg: 3.5,
+                    ..base
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                HoldStatusSnapshot {
+                    limit_deg: 0.0,
+                    offset_deg: 0.0,
+                    ..base
+                },
+                CoreError::OutOfRange,
+            ),
+            (
+                HoldStatusSnapshot {
+                    offset_deg: f32::NAN,
+                    ..base
+                },
+                CoreError::NonFiniteValue,
+            ),
+        ];
+        for (snapshot, expected) in cases {
+            assert_eq!(
+                encode_hold_status_payload(&snapshot, &mut output),
+                Err(expected)
             );
         }
     }

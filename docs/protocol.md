@@ -222,6 +222,7 @@ Message types:
 | `0x0F` | BENCH_MOTOR_CMD | open-loop bench motor request (5 bytes): op `0` off / `1` apply, throttle and steer `i16` little-endian -1000..1000; off requires the remaining bytes to be zero |
 | `0x10` | BENCH_TUNE_CMD | bench balance-gain override (25 bytes): op `0` off / `1` apply, then six `f32` little-endian gains `tilt_kp`, `tilt_ki`, `tilt_kd`, `speed_kp`, `speed_ki`, `speed_kd` in finitely bounded `0..=1`; off requires the remaining bytes to be zero |
 | `0x11` | MOTION | 50 Hz motion diagnostics: state, authority, active profile, IMU, mainboard feedback, ToF gate, applied setpoint, controller terms, hold offset and wheel/encoder state (53 bytes) |
+| `0x12` | HOLD_STATUS | 50 Hz explicit HOLD state, flags, bounded offset, configured limit and cumulative rollback count (10 bytes) |
 
 SETPOINT flags:
 
@@ -366,27 +367,28 @@ every fresh attitude over a continuous 2 s window, so standstill sway cancels
 instead of sampling only moments when the wheel correction crosses zero. The
 window is rejected if it contains fewer than 100 samples, its pitch standard
 deviation exceeds 4.0°, or its mean wheel speed magnitude exceeds 10 rpm. A
-stick deflection during the window aborts it. Routine auto-home refinement does
-not request another raw-pitch capture after ARM or commanded motion; it folds
-the equilibrium hold offset into the RAM trim as described below, and a fold is
-reported in HOME as phase `applied`, mode `auto`. Heartbeat and repeated ARM
-frames never request or extend a capture.
+stick deflection during the window aborts it. Heartbeat and repeated ARM
+frames never request or extend a capture, and routine auto-home refinement does
+not start a raw-pitch capture after ARM or commanded motion. Persistent trim
+changes happen only through `HOME_CMD`; the HOLD offset described below is
+always ephemeral and is never folded into the RAM trim.
 
-In `BALANCE` after settling, with centred sticks, no active capture and fresh
-mainboard feedback, the firmware runs a zero-command equilibrium hold. It
-averages measured wheel speed over a 1.5 s window and moves an ephemeral trim
-offset toward zero mean speed: the mean magnitude must exceed 0.5 rpm, each
-window applies at most 0.4° with a 0.02°/rpm-s gain, and the offset is bounded to
-±3° relative to the current home trim. A command, capture or stale feedback pauses
-the window while keeping the current offset; leaving `BALANCE` or changing the
-home trim resets the offset. When the accumulated offset reaches 0.20° and a
-completed window confirms mean speed inside the 0.5 rpm deadband, the offset is
-folded into the RAM home trim and the hold offset is cleared. The effective trim
-and controller angle are unchanged by the fold; the learned correction simply
-becomes the stored trim. The active offset is reported in MOTION offset 42. This
-keeps the P-only speed loop from settling at a zero-throttle creep without
-reintroducing a speed integral, and rewrites the trim only for a significant,
-speed-confirmed drift instead of noisy raw-pitch recaptures.
+In `BALANCE` after the arm settle, the Pico owns an explicit `HOLD` condition.
+It is entered when the applied, rate-limited throttle and steer stay inside
+`[control] hold_command_deadband` for `hold_settle_ms`, with no active capture
+and fresh IMU and mainboard feedback. While active it averages measured forward
+wheel speed over `hold_window_ms`; a window closes after `hold_min_samples`,
+and a mean magnitude above `hold_speed_deadband_rpm` moves an ephemeral offset
+by `-hold_gain_deg_per_rpm_s * mean * window_s`, clamped to `hold_max_step_deg`
+per window and bounded by `hold_limit_deg`. The offset is subtracted from
+home-relative pitch in the balance controller only; the gains and `speed_ki`
+stay unchanged. A command, capture or stale feedback freezes adaptation while
+keeping the current offset. Leaving `BALANCE`, changing the home trim, a tilt
+fault or disarm resets the offset to zero; resetting a non-zero offset increments
+the cumulative rollback counter. Reaching the bound freezes the offset, reports
+it, and keeps it until that reset rather than extending it. Current state,
+flags, offset, limit and rollback count are reported in `HOLD_STATUS` below;
+the active offset is also mirrored in MOTION offset 42.
 
 HOME_BASE payload:
 
@@ -546,7 +548,7 @@ sensor are encoded zero:
 
 | Offset | Size | Field |
 |---|---|---|
-| 0 | 1 | flags: bit 0 IMU sample present, bit 1 mainboard feedback present, bit 2 IMU fresh, bit 3 feedback fresh, bit 4 ToF fresh, bit 5 ToF blocked, bit 6 zero-command hold active, bit 7 reserved and must be zero. IMU and feedback freshness use `[time] command_timeout_ms`; ToF freshness uses `[tof] stale_ms`. Fresh implies present, and blocked implies fresh |
+| 0 | 1 | flags: bit 0 IMU sample present, bit 1 mainboard feedback present, bit 2 IMU fresh, bit 3 feedback fresh, bit 4 ToF fresh, bit 5 ToF blocked, bit 6 explicit HOLD active, bit 7 reserved and must be zero. IMU and feedback freshness use `[time] command_timeout_ms`; ToF freshness uses `[tof] stale_ms`. Fresh implies present, and blocked implies fresh |
 | 1 | 1 | state: the TELEMETRY state code (`0..7`) |
 | 2 | 1 | authority bits, same layout as TELEMETRY (`0x01` console, `0x02` radio, `0x04` mission) |
 | 3 | 1 | controller/profile id: `0` inactive, `1` compiled speed PID cascade; other values are reserved |
@@ -569,7 +571,7 @@ sensor are encoded zero:
 | 36 | 2 | differential output, `i16`, milli-command |
 | 38 | 2 | applied left wheel command, `i16`, milli-command |
 | 40 | 2 | applied right wheel command, `i16`, milli-command |
-| 42 | 2 | equilibrium hold offset, `i16`, degrees * 100 |
+| 42 | 2 | ephemeral HOLD offset, `i16`, degrees * 100 |
 | 44 | 4 | right wheel position, `i32`, encoder counts |
 | 48 | 4 | left wheel position, `i32`, encoder counts |
 | 52 | 1 | mainboard status code, raw; zero while feedback is stale |
@@ -594,7 +596,30 @@ E8 03 06 FF  FA 00 7D 00 06 FF 64 00  6A FF A2 FE  B5 FF  C0 1D FE FF  F1 FB 09 
 03
 ```
 
-A host that does not know type `0x05` through `0x11` ignores it, so the frames
+HOLD_STATUS payload (`0x12`), offsets relative to the payload start. It repeats
+at the 50 Hz telemetry cadence beside `MOTION`, so HOLD bounds, freezes and
+rollbacks line up with the motion trace without changing the 53-byte MOTION
+payload:
+
+| Offset | Size | Field |
+|---|---|---|
+| 0 | 1 | flags: bit 0 active (a HOLD is engaged), bit 1 frozen (adaptation paused or at bound), bit 2 at bound; bits 3..7 reserved and must be zero. `at_bound` requires `frozen`; `active` with `frozen` is valid only together with `at_bound` |
+| 1 | 1 | state: the TELEMETRY state code (`0..7`); active/frozen/at_bound flags and a non-zero offset are invalid outside `BALANCE` (3) |
+| 2 | 2 | ephemeral HOLD offset, `i16`, degrees * 100, magnitude at most the limit |
+| 4 | 2 | configured `[control] hold_limit_deg`, `u16`, centidegrees; must be non-zero |
+| 6 | 4 | cumulative rollback counter, `u32` little-endian; increments when a reset discards a non-zero offset |
+
+Validation is strict: unknown flag bits, `at_bound` without `frozen`, `active`
+with `frozen` without `at_bound`, an unknown state, zero limit, an offset
+outside the limit, or active/frozen/at_bound/non-zero offset outside `BALANCE`
+are rejected. Golden vector: active, frozen and at bound, state `BALANCE` (3),
+offset -3.00°, limit 3.00°, rollback count 2:
+
+```
+07 03  D4 FE  2C 01  02 00 00 00
+```
+
+A host that does not know type `0x05` through `0x12` ignores it, so the frames
 are additive to the existing version 2 mission link.
 
 Losing authority is not a stop. When the last authority (console heartbeat,
@@ -786,11 +811,20 @@ is not cancelled by an idle transmitter while the console holds authority.
 Every balance session starts with both wheel commands held at zero for
 `[control] arm_settle_ms`: the mainboard enables its bridges only while both
 commanded speeds are below 50 units, so moving straight from `IDLE` to a live
-command would leave the motors disabled. The zero-command equilibrium hold then
-corrects residual standstill creep and folds a significant, quiet-confirmed
-offset into the RAM trim (see `HOME_CMD` above); auto-home does not run a raw
-pitch capture automatically. Leaving `BALANCE` clears the controller state so a
-later session cannot inherit accumulated integral.
+command would leave the motors disabled. After settling, the explicit `HOLD`
+condition corrects residual standstill creep with an ephemeral bounded offset
+(see `HOME_CMD` above); it is never folded into the RAM trim and auto-home does
+not run a raw pitch capture automatically. Leaving `BALANCE` clears the
+controller state and rolls any non-zero HOLD offset back to zero, so a later
+session cannot inherit accumulated integral or compensation.
+
+Post-arbitration ramp: every setpoint that reaches the balance controller from
+mission/navigation, console or radio passes through a linear slew limiter at
+`[control] setpoint_ramp_throttle_per_s` and `setpoint_ramp_steer_per_s`.
+Missing or stale authority, `STOP`/`DISARM`, tilt cutoff and leaving `BALANCE`
+bypass the ramp and zero immediately; the forward ToF gate snaps only the
+forward throttle component to its clamped value while steering stays ramped,
+and reverse remains allowed.
 
 `MOTOR` is a bench-only open-loop test, not arming: it is refused unless the
 firmware is `IDLE`, operator consent is on, an IMU sample newer than

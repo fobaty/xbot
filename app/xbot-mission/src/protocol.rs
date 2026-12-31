@@ -88,6 +88,13 @@ pub const PROFILE_SPEED_CASCADE: u8 = 1;
 pub const PROFILE_MAX: u8 = PROFILE_SPEED_CASCADE;
 /// Wire sentinel for "no masked ToF zone has a valid distance".
 pub const MOTION_TOF_NONE: u16 = u16::MAX;
+/// HOLD_STATUS payload length per `docs/protocol.md`.
+pub const HOLD_STATUS_PAYLOAD_LEN: usize = 10;
+pub const HOLD_STATUS_ACTIVE: u8 = 0x01;
+pub const HOLD_STATUS_FROZEN: u8 = 0x02;
+pub const HOLD_STATUS_AT_BOUND: u8 = 0x04;
+pub const HOLD_STATUS_FLAGS_MAX: u8 =
+    HOLD_STATUS_ACTIVE | HOLD_STATUS_FROZEN | HOLD_STATUS_AT_BOUND;
 
 /// Decoded TELEMETRY payload.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -222,6 +229,26 @@ impl Motion {
 
     pub fn profile_name(&self) -> &'static str {
         profile_name(self.profile)
+    }
+}
+
+/// Decoded HOLD_STATUS payload: explicit HOLD flags, bounded offset, configured
+/// limit and cumulative rollback count. Kept separate from MOTION.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldStatus {
+    pub active: bool,
+    pub frozen: bool,
+    pub at_bound: bool,
+    pub state: u8,
+    pub offset_deg: f32,
+    pub limit_deg: f32,
+    pub rollback_count: u32,
+}
+
+impl HoldStatus {
+    pub fn state_name(&self) -> &'static str {
+        state_name(self.state)
     }
 }
 
@@ -1252,6 +1279,50 @@ pub fn decode_motion(payload: &[u8]) -> Result<Motion, CoreError> {
     })
 }
 
+/// Decodes a HOLD_STATUS payload strictly: unknown flags, contradictory
+/// active/frozen/at-bound combinations, active flags outside `BALANCE` and an
+/// offset larger than the configured limit are rejected.
+pub fn decode_hold_status(payload: &[u8]) -> Result<HoldStatus, CoreError> {
+    if payload.len() != HOLD_STATUS_PAYLOAD_LEN {
+        return Err(CoreError::InvalidLength);
+    }
+    let flags = payload[0];
+    if flags & !HOLD_STATUS_FLAGS_MAX != 0 {
+        return Err(CoreError::OutOfRange);
+    }
+    let active = flags & HOLD_STATUS_ACTIVE != 0;
+    let frozen = flags & HOLD_STATUS_FROZEN != 0;
+    let at_bound = flags & HOLD_STATUS_AT_BOUND != 0;
+    if (at_bound && !frozen) || (active && frozen && !at_bound) {
+        return Err(CoreError::OutOfRange);
+    }
+    let state = payload[1];
+    if State::from_tag(state).is_none() {
+        return Err(CoreError::OutOfRange);
+    }
+    let offset_deg = f32::from(i16::from_le_bytes([payload[2], payload[3]])) / 100.0;
+    let limit_raw = u16::from_le_bytes([payload[4], payload[5]]);
+    if limit_raw == 0 {
+        return Err(CoreError::OutOfRange);
+    }
+    let limit_deg = f32::from(limit_raw) / 100.0;
+    if offset_deg.abs() > limit_deg + 1e-4 {
+        return Err(CoreError::OutOfRange);
+    }
+    if state != State::Balance.tag() && (active || frozen || at_bound || offset_deg != 0.0) {
+        return Err(CoreError::OutOfRange);
+    }
+    Ok(HoldStatus {
+        active,
+        frozen,
+        at_bound,
+        state,
+        offset_deg,
+        limit_deg,
+        rollback_count: u32::from_le_bytes([payload[6], payload[7], payload[8], payload[9]]),
+    })
+}
+
 /// Encodes a SETPOINT frame. `arm` sets the level-triggered arm heartbeat flag;
 /// `disarm` is the explicit stop edge and must never be combined with `arm`.
 pub fn encode_setpoint(
@@ -1533,6 +1604,53 @@ mod tests {
         payload[52] = 0;
         payload[14] = 1;
         assert_eq!(decode_motion(&payload), Err(CoreError::OutOfRange));
+    }
+
+    fn hold_status_golden() -> [u8; HOLD_STATUS_PAYLOAD_LEN] {
+        [0x07, 0x03, 0xD4, 0xFE, 0x2C, 0x01, 0x02, 0x00, 0x00, 0x00]
+    }
+
+    #[test]
+    fn hold_status_decodes_the_documented_golden_vector() {
+        let status = decode_hold_status(&hold_status_golden()).unwrap();
+        assert!(status.active && status.frozen && status.at_bound);
+        assert_eq!(status.state_name(), "BALANCE");
+        assert_eq!(status.offset_deg, -3.0);
+        assert_eq!(status.limit_deg, 3.0);
+        assert_eq!(status.rollback_count, 2);
+    }
+
+    #[test]
+    fn hold_status_rejects_malformed_payloads() {
+        assert_eq!(
+            decode_hold_status(&hold_status_golden()[..HOLD_STATUS_PAYLOAD_LEN - 1]),
+            Err(CoreError::InvalidLength)
+        );
+        let mut payload = hold_status_golden();
+        payload[0] |= 0x80;
+        assert_eq!(decode_hold_status(&payload), Err(CoreError::OutOfRange));
+
+        // Bound requires frozen, and active+frozen is only valid at the bound.
+        let mut payload = hold_status_golden();
+        payload[0] = HOLD_STATUS_AT_BOUND;
+        assert_eq!(decode_hold_status(&payload), Err(CoreError::OutOfRange));
+        let mut payload = hold_status_golden();
+        payload[0] = HOLD_STATUS_ACTIVE | HOLD_STATUS_FROZEN;
+        assert_eq!(decode_hold_status(&payload), Err(CoreError::OutOfRange));
+
+        // Unknown state, zero limit, offset beyond limit and flags outside BALANCE.
+        let mut payload = hold_status_golden();
+        payload[1] = 8;
+        assert_eq!(decode_hold_status(&payload), Err(CoreError::OutOfRange));
+        let mut payload = hold_status_golden();
+        payload[4..6].fill(0);
+        assert_eq!(decode_hold_status(&payload), Err(CoreError::OutOfRange));
+        let mut payload = hold_status_golden();
+        payload[2..4].copy_from_slice(&(-301i16).to_le_bytes());
+        assert_eq!(decode_hold_status(&payload), Err(CoreError::OutOfRange));
+        let mut payload = hold_status_golden();
+        payload[1] = State::Idle.tag();
+        assert_eq!(decode_hold_status(&payload), Err(CoreError::OutOfRange));
     }
 
     #[test]

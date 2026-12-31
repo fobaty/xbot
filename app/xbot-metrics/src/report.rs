@@ -156,6 +156,24 @@ pub fn render_report(meta: &Meta, features: &RunFeatures) -> String {
         "deg",
         3,
     );
+    writeln!(
+        out,
+        "  HOLD_STATUS frames={} stale={} active={} frozen={} at_bound={} rollback_max={} limit={}",
+        features.hold.status_samples,
+        features.hold.status_stale_samples,
+        features.hold.status_active_samples,
+        features.hold.status_frozen_samples,
+        features.hold.status_at_bound_samples,
+        features
+            .hold
+            .rollback_count_max
+            .map_or_else(|| "--".to_owned(), |value| value.to_string()),
+        features
+            .hold
+            .limit_deg
+            .map_or_else(|| "--".to_owned(), |value| format!("{value:.2} deg")),
+    )
+    .unwrap();
 
     writeln!(out).unwrap();
     writeln!(out, "Pitch and attitude").unwrap();
@@ -530,6 +548,7 @@ mod tests {
             pos_r: -123456,
             pos_l: 654321,
             status_code: 3,
+            hold_status: None,
         }
     }
 

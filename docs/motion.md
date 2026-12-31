@@ -128,8 +128,8 @@ capturing a stance or floor slope, residual friction and stiction asymmetry,
 the P-only speed loop having no steady-state action at zero, and the slow
 standstill sway. Adding `speed_ki` back is not the fix: it already wound up and
 released as a surge when the robot was restrained. The reworked auto-home and
-bounded equilibrium hold below reduce the trim and residual-creep parts; they
-do not turn the P-only loop into an integrator or erase a real slope.
+bounded HOLD compensation below reduces the residual-creep part; it does not
+turn the P-only loop into an integrator or erase a real slope.
 
 ### 4.2 Decided behaviour (P2/D18)
 
@@ -141,19 +141,21 @@ do not turn the P-only loop into an integrator or erase a real slope.
   balance task. It is never folded automatically into the RAM home trim;
   persistent trim changes happen only through an explicit `HOME_CMD`. A slope
   is never absorbed silently into the baseline trim.
-- Freeze the compensation while moving and while a command is present; reset
-  it on disarm, fault, tilt cutoff, watchdog event, stale feedback, leaving
-  `BALANCE`, or when a home-trim capture changes the trim. Losing command
-  authority while `BALANCE` continues leaves the robot holding with zero
-  setpoint.
+- Freeze the compensation while a command or capture is present and while
+  feedback is stale, keeping the current offset; reset it to zero on leaving
+  `BALANCE`, trim change, tilt fault, disarm or fault. Losing command authority
+  while `BALANCE` continues drops the setpoint to zero and leaves the robot
+  balancing and holding. Resetting a non-zero offset increments a cumulative
+  rollback counter reported in telemetry.
 - Bound the compensation so it cannot hide a wrong sign, a stuck wheel or a
   mechanical change. A value that reaches its bound freezes, is reported in
   telemetry and rolls back to zero on exit or fault rather than extending.
 - The Pico rate-limits every normal setpoint transition (start, stop, reversal,
   profile switch) after arbitration for all sources (mission, navigation,
   console, radio). Ramp parameters live in `robot.toml`. Safety stops (`STOP`,
-  `DISARM`, ToF gate, tilt cutoff, stale authority) bypass the ramp and zero
-  immediately.
+  `DISARM`, tilt cutoff, stale authority, leaving `BALANCE`) bypass the ramp
+  and zero immediately; the forward ToF gate snaps the forward throttle
+  component to zero while steering stays ramped and reverse remains allowed.
 
 ### 4.3 Acceptance
 
@@ -167,43 +169,57 @@ do not turn the P-only loop into an integrator or erase a real slope.
   the control-path change carries the jitter statement required by
   `architecture.md`.
 
-### 4.4 Implemented subset (2026-12-24, updated 2026-12-27)
+### 4.4 Implemented: explicit HOLD, ramp limiter and P7 telemetry (2026-12-30)
 
-Commit `0cdf19d` adds the equilibrium-hold refinement and explicit home capture;
-the 2026-12-27 follow-up removes routine raw-pitch recaptures because averaging
-a 2 s standstill window while the chassis sways at ~1 Hz is phase-biased and
-can bake a 0.2–0.4° lean into the trim:
+The Pico balance task implements the D18/P2 behaviour in code; powered bench
+validation is still required. The earlier automatic hold-fold refinement is
+removed, and persistent trim changes happen only through an explicit `HOME_CMD`
+capture or baseline restore.
 
 - **Explicit home capture.** Manual (`HOME_CMD` mode 0) records the chassis
-  attitude while disarmed in `IDLE`, as before. Auto (`HOME_CMD` mode 1) is an
-  explicit request while balancing: it averages every fresh raw pitch sample
-  over a continuous 2 s window, rejected with fewer than 100 samples, pitch
-  standard deviation above 4.0°, or mean wheel speed magnitude above 10 rpm; a
-  stick deflection aborts a running capture. The firmware no longer requests a
-  raw-pitch auto capture at ARM, after motion, or after a hold offset.
-- **Equilibrium hold.** In `BALANCE` after settling, with centred arbitrated
-  sticks (both axes within 0.05), no active capture and fresh mainboard
-  feedback, `EquilibriumHold` accumulates measured forward wheel speed over a
-  1.5 s window. When a window closes with at least 40 updates and a mean
-  magnitude above 0.5 rpm, an ephemeral trim offset moves by
-  `-0.02°/rpm-s * mean * window_s`, clamped to 0.4° per window and bounded to
-  ±3° relative to the current home trim. The offset is subtracted from
-  home-relative pitch in the balance controller only; the gains and `speed_ki`
-  stay unchanged (zero). A command, capture or stale feedback pauses the window
-  but keeps the current offset; leaving `BALANCE` or changing the home trim
-  resets it. Reaching the bound logs a Pico warning once until the offset moves
-  away; the active offset is reported in MOTION offset 42.
-- **Significant-drift fold.** When the accumulated hold offset reaches 0.20°
-  and the latest completed window confirms mean speed inside the 0.5 rpm
-  deadband, the offset is folded directly into the RAM home trim and the hold
-  offset is cleared. The fold is neutral: `trim_new = trim_old + offset` and
-  the controller angle `pitch - trim - offset` is unchanged, so the correction
-  already proven by zero-command speed evidence becomes persistent without a
-  new noisy pitch capture. The HOME status reports phase `applied`, mode `auto`.
-  A smaller residual stays ephemeral in the hold, and sub-threshold noise never
-  rewrites the trim. The D18 decision removes this automatic fold when P2
-  lands; until the firmware change, the behaviour in this paragraph is what
-  the current image does.
+  attitude while disarmed in `IDLE`. Auto (`HOME_CMD` mode 1) is an explicit
+  request while balancing: it averages every fresh raw pitch sample over a
+  continuous 2 s window, rejected with fewer than 100 samples, pitch standard
+  deviation above 4.0°, or mean wheel speed magnitude above 10 rpm; a stick
+  deflection aborts a running capture. The firmware never starts a raw-pitch
+  capture at ARM, after motion or from a hold offset.
+- **Explicit HOLD.** After the arm settle, when the applied post-ramp throttle
+  and steer stay inside `[control] hold_command_deadband` for `hold_settle_ms`
+  with no active capture and fresh IMU and mainboard feedback, `HoldController`
+  enters HOLD. It averages measured forward wheel speed over `hold_window_ms`;
+  a window closes after at least `hold_min_samples`. A mean magnitude above
+  `hold_speed_deadband_rpm` moves the ephemeral offset by
+  `-hold_gain_deg_per_rpm_s * mean * window_s`, clamped to `hold_max_step_deg`
+  per window and bounded by `hold_limit_deg`. The offset is subtracted from
+  home-relative pitch in the balance controller only; gains and `speed_ki`
+  stay unchanged (zero).
+- **Freeze, reset and rollback.** A command leaving the deadband, a capture or
+  stale IMU/mainboard feedback freezes the offset and window. Leaving
+  `BALANCE`, changing the home trim, a tilt fault or disarm resets the offset
+  to zero; resetting a non-zero offset increments the cumulative rollback
+  counter. Reaching the bound makes the bound sticky, freezes adaptation and
+  reports it until reset; the offset is never folded into the RAM trim. A
+  warning is logged when the bound is reached and offset changes of at least
+  0.1° log once.
+- **Post-arbitration ramp.** Every selected setpoint from mission/navigation,
+  console or radio passes through a linear slew limiter (`SetpointRamp`) using
+  `[control] setpoint_ramp_throttle_per_s` and `setpoint_ramp_steer_per_s`.
+  Missing or stale authority resets the ramp and zeroes both axes immediately;
+  `STOP`/`DISARM`, tilt cutoff and leaving `BALANCE` do likewise. A ToF forward
+  stop snaps the throttle axis while steering remains ramped and reverse stays
+  available. Separate host-side `[drive]` shaping in §4.5 still smooths manual
+  web sticks before they reach the canvas.
+- **P7 telemetry.** The Pico emits `HOLD_STATUS` (`0x12`) at 50 Hz beside
+  `MOTION` with active/frozen/at-bound flags, state, offset, configured limit
+  and cumulative rollback count (`protocol.md`). `xbot-mission` decodes it
+  strictly, exposes `holdStatus` with freshness in `/api/state`, shows the HOLD
+  status in the motion recording card and records an optional `holdStatus`
+  object on each motion JSONL frame. `xbot-metrics` validates it and reports
+  status/frozen/at-bound sample counts, maximum rollback count and configured
+  limit alongside the MOTION offset. Unit tests cover the HOLD state machine,
+  freeze/reset/rollback and bound behaviour, ramp transitions and safety resets,
+  wire golden/rejection vectors, host decoding and metrics validation; a
+  wheels-lifted check and powered 50 Hz recording remain required.
 
 Earlier 2026-12-24 50 Hz recordings verified trim application on new floor spots
 and a hold that converged a post-drive stand; the 2026-12-26 standstill schedule
@@ -212,10 +228,7 @@ pull came from phase-biased recaptures at 0.8 s/2 s and a 2 rpm hold deadband
 that accepted a 1–2 rpm creep (`docs/tuning-log.md` has the data). Directional
 floor slope still produces a forward/reverse P-droop mismatch during commanded
 drive (`speed ≈ target - 10 rpm/deg * tilt`); trim calibration is applied
-throughout the drive and is not the cause, and gains were not changed. This
-follow-up is flashed and unit-tested but not yet powered-verified.
-Explicit `HOLD` mode, ramps, profiles, slope detection and bound
-reporting/rollback remain unimplemented (P2/P7).
+throughout the drive and is not the cause, and gains were not changed.
 
 ### 4.5 Implemented subset: mission-side manual drive ramp (2026-12-26)
 
@@ -229,7 +242,8 @@ firmware `setpoint_slew_per_s` response) so small turn corrections reach the
 target promptly and release stops the turn without a long exponential tail.
 While a mapping session is active both axes use the capped `[mapping]` profile.
 The Pico balance loop, gains, speed/tilt guards, authority windows and
-navigation/console paths are unchanged.
+navigation/console paths are unchanged by this host-side shaping; the Pico now
+also applies its own post-arbitration ramp limiter to every source (§4.4).
 
 STOP, DISARM, sleep, startup lease expiry, telemetry or link loss, a stale
 setpoint and navigation takeover reset both axes to zero immediately. ARM,
@@ -375,7 +389,8 @@ ignored while a malformed complete line is an error.
 
 `xbot-metrics` is the offline extractor for these runs. It derives per-run
 features: frame timing, sensor freshness, authority/profile transitions with
-fallbacks, hold activity and offset, pitch/reference tracking error and rates,
+fallbacks, hold activity and offset plus P7 HOLD_STATUS flags, stale samples,
+configured limit and maximum rollback count, pitch/reference tracking error and rates,
 commanded versus measured wheel speed, estimated longitudinal slip, ToF gate
 blocked episodes, LiDAR clearance, pack voltage/current and event counts. The
 measured forward wheel speed follows the mainboard's mirrored wheel signs,
@@ -572,8 +587,9 @@ Phase IDs match the P-tasks in [`plan.md`](plan.md) section P:
 - **P1 — Diagnostics and profile contract.** Telemetry fields, profile schema,
   analysis of the existing captures and the design record in this file.
 - **P2 — Hold and smooth ramps.** Zero-command hold with bounded compensation
-  and rate-limited setpoint transitions. The bounded zero-command equilibrium
-  hold is implemented (§4.4); the explicit `HOLD` condition and ramps remain.
+  and rate-limited setpoint transitions. Explicit `HOLD`, the Pico
+  post-arbitration ramp limiter and removal of the automatic trim fold are
+  implemented in code and unit-tested (§4.4); powered bench evidence remains.
 - **P3 — ToF soft braking.** Sensor mask verification, two-stage slowdown/stop
   and acceptance runs.
 - **P4 — Surface profiles.** `dock`, `carpet`, slope, `step`, then
@@ -585,8 +601,9 @@ Phase IDs match the P-tasks in [`plan.md`](plan.md) section P:
   replay, bounded deterministic calibration and envelope/margin filtering are
   implemented (§8.2).
 - **P7 — Bounded online adaptation.** Narrow zero-command compensation with
-  reporting and rollback. Bounded slow compensation is implemented (§4.4);
-  telemetry bound reporting and rollback remain.
+  reporting and rollback. Bounded compensation, freeze/reset/rollback,
+  `HOLD_STATUS` bound telemetry, host decoding/recording and metrics features
+  are implemented and unit-tested (§4.4); powered bench evidence remains.
 - **P8 — Learned advisor (optional).** Condition classifier or offline advisor
   behind the same authority boundary. Host-only label/train/predict tooling is
   implemented (§8.6); labeled surface runs and held-out validation remain.
@@ -611,13 +628,14 @@ These are tracked as D14–D18 in [`plan.md`](plan.md):
   calibration is validated.
 - **D17 decided:** motion telemetry uses the separate 50 Hz `MOTION` (`0x11`)
   frame; `DETAIL` is unchanged.
-- **D18/P2 decided:** the Pico balance task owns the explicit `HOLD` condition
-  and the ephemeral bounded offset; no automatic fold into RAM trim, with
-  persistent trim changes only through explicit `HOME_CMD`. The offset
-  freezes on command/capture/stale feedback, resets on `BALANCE` exit, trim
-  change, tilt fault or disarm, and freezes with a telemetry report at bound.
-  Pico enforces the ramp limiter after arbitration for all sources; safety
-  stops bypass it. Implementation is pending in P2.
+- **D18/P2 implemented in code:** the Pico balance task owns the explicit
+  `HOLD` condition and the ephemeral bounded offset; no automatic fold into RAM
+  trim, with persistent trim changes only through explicit `HOME_CMD`. The
+  offset freezes on command/capture/stale feedback, resets on `BALANCE` exit,
+  trim change, tilt fault or disarm, and freezes with a telemetry report at
+  bound. Pico enforces the ramp limiter after arbitration for all sources;
+  safety stops bypass it. `HOLD_STATUS` (`0x12`) reports flags, offset, limit
+  and rollback count; powered bench evidence is still required.
 
 ## 13. Status
 
@@ -631,11 +649,11 @@ no labeled surface data or trained model is committed. `xbot-sim --replay`
 provides the offline longitudinal speed replay from §8.2; `--calibrate` runs
 deterministic bounded calibration from an explicit initial model and bounds,
 and `--filter` checks an `xbot-metrics` candidate set against explicit envelope
-limits and a model-error margin. The bounded zero-command equilibrium hold
-subset of §4.4 and the
-mission-side manual drive ramp of §4.5 are also implemented. No explicit
-`HOLD` mode, firmware-side ramp limiter, soft ToF braking or profile schema
-exists yet; implementation continues with P2 and P3 in `plan.md` (D18 is
-recorded and D15 stays open for later). Missing
-geometry and the disabled forward ToF stay visible as extractor notes rather
-than being inferred.
+limits and a model-error margin. The explicit `HOLD` condition, Pico
+post-arbitration ramp limiter, P7 `HOLD_STATUS` bound/rollback telemetry and
+removal of the automatic trim fold of §4.4, plus the mission-side manual drive
+ramp of §4.5, are implemented in code with unit tests; powered bench evidence
+for the new firmware remains outstanding. Soft ToF braking and the surface
+profile schema do not exist yet; implementation continues with P3 in
+`plan.md` (D15 stays open for later). Missing geometry and the disabled forward
+ToF stay visible as extractor notes rather than being inferred.

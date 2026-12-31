@@ -838,6 +838,7 @@ mod tests {
             pos_r: 0,
             pos_l: 0,
             status_code: 0,
+            hold_status: None,
         };
         motion(&mut m);
         Frame {

@@ -35,12 +35,15 @@ and drives `LPn` low; wake drives it high and re-runs the full microcode upload
 before frames resume. The BNO055 22-byte calibration profile lives in the
 reserved last 4 KiB flash sector and survives resets and SWD reflashes.
 Explicit home capture averages a 2 s still window with spread and mean-speed
-guards; routine auto-home refinement uses the bounded zero-command hold offset
-(1.5 s speed window, 0.5 rpm deadband, 0.02°/rpm-s gain, at most 0.4°/window,
-±3° bound, reset when `BALANCE` ends or trim changes). Once a quiet window
-confirms a significant drift of at least 0.20°, the offset is folded neutrally
-into the RAM home trim instead of repeating a noisy raw-pitch capture; the
-active offset is reported in MOTION offset 42. Bench `MOTOR` and `TUNE` commands are available over USB and
+guards. The balance task owns an explicit zero-command `HOLD` condition with a
+bounded ephemeral offset (`HoldController`, robot.toml thresholds: centered
+command settle, speed window, deadband, gain, step and limit). The offset is
+never folded into the RAM home trim; it freezes on command/capture/stale
+feedback, resets on `BALANCE` exit, trim change, tilt fault or disarm, freezes
+at its bound and reports flags, offset, limit and cumulative rollback count in
+the 50 Hz `HOLD_STATUS` (`0x12`) frame; the active offset is also mirrored in
+MOTION offset 42. A post-arbitration `SetpointRamp` limits normal setpoint
+transitions for every authority, with safety stops bypassing it. Bench `MOTOR` and `TUNE` commands are available over USB and
 through the authenticated mission link. The radio is bound, and its channel
 map, arm interlock, failsafe, reverse drive and CRSF handset telemetry are
 verified on the assembled link; range/EMC and radio fault clearing remain open.
@@ -105,7 +108,8 @@ recovery and rollback, is in [`docs/flashing.md`](../../docs/flashing.md#5-flash
 Open the USB CDC-ACM console with `xbot-console`: `PING` replies `PONG`,
 `STATUS` reports a state, and `TELEM ALL` shows populated sections. `ARM` stays
 refused until `OPERATOR ON`, the gains block, a home pitch (compiled or captured
-in RAM; the equilibrium hold can refine it) and a live heartbeat are present.
+in RAM; the HOLD offset is ephemeral and never changes it) and a live heartbeat
+are present.
 Commands and replies are owned by
 [`docs/protocol.md`](../../docs/protocol.md#usb-console-text-protocol).
 

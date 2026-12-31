@@ -9,8 +9,8 @@ use embassy_time::{Duration, Instant, Timer};
 use xbot_core::config::RobotConfig;
 use xbot_core::protocol::{
     decode_mission_block, encode_mission, MissionHeader, CRSF_CHANNEL_COUNT, MISSION_FLAG_ARM,
-    MISSION_FLAG_DISARM, TYPE_BENCH_MOTOR_CMD, TYPE_BENCH_TUNE_CMD, TYPE_DETAIL, TYPE_HOME,
-    TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_IMU_CALIBRATION, TYPE_MOTION, TYPE_RADIO,
+    MISSION_FLAG_DISARM, TYPE_BENCH_MOTOR_CMD, TYPE_BENCH_TUNE_CMD, TYPE_DETAIL, TYPE_HOLD_STATUS,
+    TYPE_HOME, TYPE_HOME_BASE, TYPE_HOME_CMD, TYPE_IMU_CALIBRATION, TYPE_MOTION, TYPE_RADIO,
     TYPE_RADIO_CHANNELS, TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TELEMETRY, TYPE_TOF_GRID,
 };
 use xbot_core::state::FaultCode;
@@ -18,16 +18,16 @@ use xbot_core::tof::{Zone, MAX_RANGE_MM, ZONES_8X8};
 use xbot_core::units::radians_to_degrees;
 use xbot_fw_codec::mission::{
     decode_bench_motor_command, decode_bench_tune_command, decode_home_command,
-    decode_setpoint_payload, decode_sleep_command, encode_detail_payload, encode_home_base_payload,
-    encode_home_payload, encode_imu_calibration_payload, encode_motion_payload,
-    encode_radio_channels_payload, encode_radio_payload, encode_sleep_payload,
-    encode_telemetry_payload, encode_tof_grid_payload, BenchMotorCommand, BenchTuneCommand,
-    DetailSnapshot, HomeBaseSnapshot, HomeCommand, HomeSnapshot, ImuCalibrationSnapshot,
-    MotionSnapshot, RadioChannelsSnapshot, RadioSnapshot, TelemetrySnapshot, TofSnapshot,
-    DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN,
-    IMU_CALIBRATION_PAYLOAD_LEN, MOTION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN,
-    RADIO_PAYLOAD_LEN, SLEEP_PAYLOAD_LEN, TELEMETRY_PAYLOAD_LEN, TOF_GRID_CHUNKS,
-    TOF_GRID_PAYLOAD_LEN,
+    decode_setpoint_payload, decode_sleep_command, encode_detail_payload,
+    encode_hold_status_payload, encode_home_base_payload, encode_home_payload,
+    encode_imu_calibration_payload, encode_motion_payload, encode_radio_channels_payload,
+    encode_radio_payload, encode_sleep_payload, encode_telemetry_payload, encode_tof_grid_payload,
+    BenchMotorCommand, BenchTuneCommand, DetailSnapshot, HoldStatusSnapshot, HomeBaseSnapshot,
+    HomeCommand, HomeSnapshot, ImuCalibrationSnapshot, MotionSnapshot, RadioChannelsSnapshot,
+    RadioSnapshot, TelemetrySnapshot, TofSnapshot, DETAIL_NO_FAULT, DETAIL_PAYLOAD_LEN,
+    HOLD_STATUS_PAYLOAD_LEN, HOME_BASE_PAYLOAD_LEN, HOME_PAYLOAD_LEN, IMU_CALIBRATION_PAYLOAD_LEN,
+    MOTION_PAYLOAD_LEN, RADIO_CHANNELS_PAYLOAD_LEN, RADIO_PAYLOAD_LEN, SLEEP_PAYLOAD_LEN,
+    TELEMETRY_PAYLOAD_LEN, TOF_GRID_CHUNKS, TOF_GRID_PAYLOAD_LEN,
 };
 
 use crate::shared::{request_tof_standby, HomeRequest, MissionArm, RUNTIME, TELEMETRY_TX};
@@ -239,6 +239,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
     let mut sequence = 0u16;
     let mut detail_sequence = 0u16;
     let mut motion_sequence = 0u16;
+    let mut hold_status_sequence = 0u16;
     let mut radio_sequence = 0u16;
     let mut radio_channels_sequence = 0u16;
     let mut home_sequence = 0u16;
@@ -259,6 +260,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             snapshot,
             detail,
             motion,
+            hold_status,
             radio,
             radio_channels,
             home,
@@ -374,6 +376,15 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                     0
                 },
             };
+            let hold_status = HoldStatusSnapshot {
+                state: runtime.state.tag(),
+                active: runtime.hold_active,
+                frozen: runtime.hold_frozen,
+                at_bound: runtime.hold_at_bound,
+                offset_deg: runtime.hold_offset_deg,
+                limit_deg: config.control.hold.limit_deg,
+                rollback_count: runtime.hold_rollback_count,
+            };
             let radio = RadioSnapshot {
                 present: runtime.radio_link.is_some(),
                 rssi_dbm: runtime.radio_link.map_or(0, |link| link.rssi_dbm),
@@ -457,6 +468,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 snapshot,
                 detail,
                 motion,
+                hold_status,
                 radio,
                 radio_channels,
                 home,
@@ -500,6 +512,24 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
             sleep_sequence = sleep_sequence.wrapping_add(1);
         }
 
+        // HOLD_STATUS shares the 50 Hz motion cadence so bounds, freezes and
+        // rollbacks line up with the MOTION trace without changing its layout.
+        let mut hold_status_payload = [0u8; HOLD_STATUS_PAYLOAD_LEN];
+        if encode_hold_status_payload(&hold_status, &mut hold_status_payload).is_ok() {
+            let header = MissionHeader {
+                version: xbot_core::protocol::MISSION_VERSION,
+                kind: TYPE_HOLD_STATUS,
+                flags: 0,
+                seq: hold_status_sequence,
+                timestamp_us: Instant::now().as_micros() as u32,
+            };
+            let mut encoded = [0u8; ENCODED_CAPACITY];
+            if let Ok(length) = encode_mission(&header, &hold_status_payload, &mut encoded) {
+                let _ = TELEMETRY_TX.try_send((encoded, length));
+                hold_status_sequence = hold_status_sequence.wrapping_add(1);
+            }
+        }
+
         // Motion diagnostics repeat at the 50 Hz telemetry rate so the host can
         // record a time-aligned trace of the balance loop, held offset and
         // applied setpoint without changing control behavior.
@@ -513,8 +543,7 @@ pub async fn telemetry_task(config: RobotConfig) -> ! {
                 timestamp_us: Instant::now().as_micros() as u32,
             };
             let mut motion_encoded = [0u8; ENCODED_CAPACITY];
-            if let Ok(length) =
-                encode_mission(&motion_header, &motion_payload, &mut motion_encoded)
+            if let Ok(length) = encode_mission(&motion_header, &motion_payload, &mut motion_encoded)
             {
                 let _ = TELEMETRY_TX.try_send((motion_encoded, length));
                 motion_sequence = motion_sequence.wrapping_add(1);

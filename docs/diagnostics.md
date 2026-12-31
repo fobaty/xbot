@@ -18,8 +18,9 @@ change setpoints or command the robot.
 
 The reaction field is a contract ceiling, not an active controller: offline
 and live monitors only observe. Existing bounded firmware mechanisms
-(zero-command hold, auto-home) remain the only runtime adaptations, and the
-Pico keeps ownership of faults, arming and balance.
+(explicit zero-command HOLD with ephemeral bounded compensation, post-arbitration
+setpoint ramp and explicit `HOME_CMD` trim capture) remain the only runtime
+adaptations, and the Pico keeps ownership of faults, arming and balance.
 
 ## Catalog
 
@@ -65,8 +66,11 @@ IDs. A curated override that names a removed entity fails the same tests.
 
 `robot.toml` stays the only owner of tunable numbers and host tools never edit
 it. `adaptable` marks parameters that existing bounded runtime mechanisms may
-adjust in RAM. The current set is `param.control.pitch_trim_deg`, owned by
-auto-home and the zero-command hold.
+adjust in RAM. The current set is `param.control.pitch_trim_deg`, owned only
+by an explicit `HOME_CMD` capture; the HOLD compensation offset is ephemeral
+and never modifies the trim. `HOLD_STATUS` (`0x12`) carries its flags, offset,
+configured limit and cumulative rollback count; the metrics report and catalog
+expose the bound/rollback fields alongside `MOTION`.
 
 ## Findings
 

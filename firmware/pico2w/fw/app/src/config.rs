@@ -7,8 +7,8 @@
 //! literal. `robot.toml` remains the single source of truth.
 
 use xbot_core::config::{
-    ControlConfig, IndicatorConfig, LimitConfig, LinkConfig, RobotConfig, TimingConfig, TofConfig,
-    VoltageConfig,
+    ControlConfig, HoldConfig, IndicatorConfig, LimitConfig, LinkConfig, RampConfig, RobotConfig,
+    TimingConfig, TofConfig, VoltageConfig,
 };
 use xbot_core::error::CoreError;
 use xbot_core::tof::GateConfig;
@@ -50,6 +50,20 @@ pub fn robot_config() -> Result<RobotConfig, CoreError> {
             pitch_trim_deg: PITCH_TRIM_DEG,
             arm_still_rate_deg_s: ARM_STILL_RATE_DEG_S,
             arm_tilt_limit_deg: ARM_TILT_LIMIT_DEG,
+            hold: HoldConfig {
+                command_deadband: HOLD_COMMAND_DEADBAND,
+                settle_ms: HOLD_SETTLE_MS,
+                window_ms: HOLD_WINDOW_MS,
+                min_samples: HOLD_MIN_SAMPLES,
+                speed_deadband_rpm: HOLD_SPEED_DEADBAND_RPM,
+                gain_deg_per_rpm_s: HOLD_GAIN_DEG_PER_RPM_S,
+                max_step_deg: HOLD_MAX_STEP_DEG,
+                limit_deg: HOLD_LIMIT_DEG,
+            },
+            ramp: RampConfig {
+                throttle_per_s: SETPOINT_RAMP_THROTTLE_PER_S,
+                steer_per_s: SETPOINT_RAMP_STEER_PER_S,
+            },
         },
         links: LinkConfig {
             radio_baud: RADIO_BAUD,

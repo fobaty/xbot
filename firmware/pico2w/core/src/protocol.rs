@@ -43,6 +43,9 @@ pub const TYPE_BENCH_TUNE_CMD: u8 = 0x10;
 /// 50 Hz motion diagnostics: state, IMU, feedback, ToF gate, applied setpoint,
 /// controller terms and hold offset.
 pub const TYPE_MOTION: u8 = 0x11;
+/// 50 Hz HOLD condition state: active/frozen/at-bound flags, bounded offset,
+/// configured limit and cumulative rollback count.
+pub const TYPE_HOLD_STATUS: u8 = 0x12;
 
 /// SETPOINT flag: the mission computer requests or refreshes its arm heartbeat.
 /// Clearing it releases the mission authority on the next accepted frame.

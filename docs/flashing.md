@@ -289,7 +289,8 @@ profile is preserved across an SWD reflash. A whole-chip erase clears it and
 requires recalibration. After the reset, `/api/state` should still show
 `imuCalibration.profileSaved = true`, `home.baselineTrimDeg = 0.81` and
 `bench.tune = null`; a RAM home trim is lost with the reset and the next armed
-session can refine a significant drift through the equilibrium hold.
+session starts with a zero ephemeral HOLD offset (persistent trim changes only
+through an explicit `HOME_CMD`).
 
 The `verify_image` line of the log is the verification; this path produces no
 read-back file. For a frozen release the ELF hash in

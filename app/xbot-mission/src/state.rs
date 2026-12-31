@@ -41,13 +41,14 @@ use crate::control::{
 };
 use crate::diagnostics::{Diagnostics, DiagnosticsInfo, RuntimeCounters};
 use crate::gauge;
-use crate::motion_record::{LidarRef, MotionLog, MotionRunInfo, MotionStartError};
+use crate::motion_record::{HoldStatusRef, LidarRef, MotionLog, MotionRunInfo, MotionStartError};
 use crate::network;
 use crate::odometry::{OdomStatus, OdometryInfo};
 use crate::protocol::{
-    BenchGains, BenchMotorCommand, BenchTuneCommand, Detail, HomeBaseStatus, HomeMode, HomeStatus,
-    ImuCalibration, Motion, RadioChannels, RadioLink, Telemetry, TofFrame, TofGridChunk,
-    TofGridReassembler, TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION, AUTHORITY_RADIO,
+    BenchGains, BenchMotorCommand, BenchTuneCommand, Detail, HoldStatus, HomeBaseStatus, HomeMode,
+    HomeStatus, ImuCalibration, Motion, RadioChannels, RadioLink, Telemetry, TofFrame,
+    TofGridChunk, TofGridReassembler, TofZone, AUTHORITY_CONSOLE, AUTHORITY_MISSION,
+    AUTHORITY_RADIO,
 };
 use crate::record::{telemetry_decimation, Recorder, SampleFields};
 use crate::runlog::{odom_info, scan_info, RunInfo, RunLog};
@@ -755,6 +756,8 @@ struct Inner {
     attitude_samples: VecDeque<AttitudeSample>,
     motion: Option<Motion>,
     motion_at: Option<Instant>,
+    hold_status: Option<HoldStatus>,
+    hold_status_at: Option<Instant>,
     radio: Option<RadioLink>,
     radio_at: Option<Instant>,
     radio_channels: Option<(RadioChannels, Instant)>,
@@ -846,6 +849,8 @@ impl Inner {
             attitude_samples: VecDeque::new(),
             motion: None,
             motion_at: None,
+            hold_status: None,
+            hold_status_at: None,
             radio: None,
             radio_at: None,
             radio_channels: None,
@@ -2430,8 +2435,28 @@ impl Inner {
         self.motion_at = Some(now);
         let uptime_ms = self.uptime_ms(now);
         let lidar = self.lidar_ref(now);
+        let hold_status = self.hold_status_ref(now);
         self.diagnostics.observe_motion(uptime_ms, now, motion);
-        self.motion_log.record_motion(uptime_ms, motion, lidar);
+        self.motion_log
+            .record_motion(uptime_ms, motion, lidar, hold_status);
+    }
+
+    fn update_hold_status(&mut self, now: Instant, hold: HoldStatus) {
+        self.hold_status = Some(hold);
+        self.hold_status_at = Some(now);
+    }
+
+    fn hold_status_ref(&self, now: Instant) -> Option<HoldStatusRef> {
+        let hold = self.hold_status?;
+        let age_ms = self
+            .hold_status_at
+            .map(|at| now.saturating_duration_since(at).as_millis() as u64)
+            .unwrap_or(u64::MAX);
+        Some(HoldStatusRef {
+            age_ms,
+            stale: age_ms > COMMAND_TIMEOUT_MS.round() as u64,
+            hold,
+        })
     }
 
     fn lidar_ref(&self, now: Instant) -> Option<LidarRef> {
@@ -2653,6 +2678,18 @@ impl Inner {
                 motion,
             }
         });
+        let hold_status = self.hold_status.map(|hold| {
+            let age_ms = self
+                .hold_status_at
+                .map(|at| now.saturating_duration_since(at).as_millis() as u64)
+                .unwrap_or(u64::MAX);
+            HoldStatusInfo {
+                age_ms,
+                stale: age_ms > COMMAND_TIMEOUT_MS.round() as u64,
+                state_name: hold.state_name(),
+                hold,
+            }
+        });
         let home_base = self.home_base;
         let home = self.home.map(|home| HomeInfo {
             phase: home.phase,
@@ -2692,6 +2729,7 @@ impl Inner {
             telemetry,
             detail: self.detail,
             motion,
+            hold_status,
             radio,
             radio_channels,
             imu_calibration,
@@ -3927,6 +3965,10 @@ impl MissionState {
         self.inner.write().await.update_motion(now, motion);
     }
 
+    pub async fn update_hold_status(&self, now: Instant, hold: HoldStatus) {
+        self.inner.write().await.update_hold_status(now, hold);
+    }
+
     pub fn motion_recording(&self) -> MotionRunInfo {
         self.motion_log.info()
     }
@@ -4269,6 +4311,19 @@ pub struct MotionInfo {
     pub motion: Motion,
 }
 
+/// Latest 50 Hz Pico `HOLD_STATUS` frame plus host freshness. Nested in the
+/// snapshot as `holdStatus`, separate from `motion` so the P7 fields stay on
+/// their own validated wire frame.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldStatusInfo {
+    pub age_ms: u64,
+    pub stale: bool,
+    pub state_name: &'static str,
+    #[serde(flatten)]
+    pub hold: HoldStatus,
+}
+
 /// Closest valid return inside the +/-30 degree forward sector.
 fn front_clearance_mm(scan: &Scan) -> Option<u16> {
     let bins = scan.bins();
@@ -4312,6 +4367,7 @@ pub struct Snapshot {
     pub motion_auto_activate: bool,
     pub diagnostics: DiagnosticsInfo,
     pub motion: Option<MotionInfo>,
+    pub hold_status: Option<HoldStatusInfo>,
     pub home: Option<HomeInfo>,
     /// Sleep mode: the page's intent and the Pico's confirmed state.
     pub sleep: SleepInfo,
@@ -6149,12 +6205,22 @@ mod tests {
                 Vec::new(),
             )
             .await;
+        let hold = crate::protocol::decode_hold_status(&[
+            0x07, 0x03, 0xD4, 0xFE, 0x2C, 0x01, 0x02, 0x00, 0x00, 0x00,
+        ])
+        .unwrap();
+        state.update_hold_status(now, hold).await;
         state.update_motion(now, motion_frame()).await;
         let snapshot = state.snapshot(now).await;
         let motion = snapshot.motion.expect("motion snapshot");
         assert_eq!(motion.motion.pitch_deg, 1.25);
         assert_eq!(motion.state_name, "BALANCE");
         assert!(!motion.stale);
+        let hold = snapshot.hold_status.expect("hold status snapshot");
+        assert!(hold.hold.active && hold.hold.frozen && hold.hold.at_bound);
+        assert_eq!(hold.hold.rollback_count, 2);
+        assert_eq!(hold.state_name, "BALANCE");
+        assert!(!hold.stale);
         assert!(snapshot.motion_recording.active);
         assert!(state.stop_motion_recording().await);
         let info = state.motion_recording();
@@ -6173,6 +6239,9 @@ mod tests {
         assert_eq!(motion["pitchDeg"], 1.25);
         assert_eq!(motion["lidar"]["frontClearanceMm"], 500);
         assert_eq!(motion["lidar"]["stampMs"], 42);
+        assert_eq!(motion["holdStatus"]["atBound"], true);
+        assert_eq!(motion["holdStatus"]["rollbackCount"], 2);
+        assert_eq!(motion["holdStatus"]["limitDeg"], 3.0);
         let _ = std::fs::remove_dir_all(&directory);
     }
 

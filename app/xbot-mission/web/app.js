@@ -452,6 +452,7 @@ const ui = {
   motionRecDropped: el("motion-rec-dropped"),
   motionRecDuration: el("motion-rec-duration"),
   motionRecFrame: el("motion-rec-frame"),
+  motionRecHold: el("motion-rec-hold"),
   motionRecHash: el("motion-rec-hash"),
   motionRecMount: el("motion-rec-mount"),
   motionRecToggle: el("motion-rec-toggle"),
@@ -1785,7 +1786,7 @@ function render() {
   renderNavigation(snapshot.navigation);
   renderMapping(snapshot.mapping);
   renderRecording(snapshot.recording);
-  renderMotionRecording(snapshot.motionRecording, snapshot.motion);
+  renderMotionRecording(snapshot.motionRecording, snapshot.motion, snapshot.holdStatus);
   renderMotionAutoActivate(snapshot.motionAutoActivate);
   renderDiagnostics(snapshot.diagnostics);
   renderAlert();
@@ -4988,7 +4989,7 @@ function renderRecording(recording) {
     (recording.lastError ? ` · ${recording.lastError}` : "");
 }
 
-function renderMotionRecording(recording, motion) {
+function renderMotionRecording(recording, motion, hold) {
   renderMotionAnalysis(recording && recording.analysis);
   if (!recording) {
     ui.motionRecState.textContent = "--";
@@ -5000,6 +5001,7 @@ function renderMotionRecording(recording, motion) {
       ui.motionRecSize,
       ui.motionRecDuration,
       ui.motionRecFrame,
+      ui.motionRecHold,
       ui.motionRecHash,
       ui.motionRecMount,
     ]) {
@@ -5056,6 +5058,25 @@ function renderMotionRecording(recording, motion) {
     ui.motionRecFrame.textContent = "--";
     ui.motionRecFrame.className = "";
     ui.motionRecFrame.title = "";
+  }
+  if (hold) {
+    const age = Math.round((hold.ageMs || 0) + snapshotDrift());
+    const flags = [
+      hold.active ? "active" : "inactive",
+      hold.frozen ? "frozen" : "adaptive",
+      hold.atBound ? "at bound" : null,
+    ].filter(Boolean).join(" · ");
+    ui.motionRecHold.textContent =
+      `${hold.stateName} · ${flags} · ` +
+      `${Number(hold.offsetDeg || 0).toFixed(2)} / ${Number(hold.limitDeg || 0).toFixed(2)}° · ` +
+      `rollbacks ${hold.rollbackCount || 0} · ${age} ms${hold.stale ? " stale" : ""}`;
+    ui.motionRecHold.className = hold.atBound || hold.stale ? "warn-text" : "";
+    ui.motionRecHold.title =
+      `P7 HOLD_STATUS frame age ${age} ms; compensation is ephemeral and never folds into the home trim.`;
+  } else {
+    ui.motionRecHold.textContent = "--";
+    ui.motionRecHold.className = "";
+    ui.motionRecHold.title = "";
   }
   ui.motionRecHash.textContent = recording.robotTomlHash || "--";
   ui.motionRecHash.title = recording.robotTomlHash || "";
@@ -5250,7 +5271,7 @@ async function toggleMotionRecording() {
     );
     if (snapshot) {
       snapshot.motionRecording = data;
-      renderMotionRecording(data, snapshot.motion);
+      renderMotionRecording(data, snapshot.motion, snapshot.holdStatus);
     }
   } catch (error) {
     if (error.message === "unauthorized") return;
@@ -5259,7 +5280,9 @@ async function toggleMotionRecording() {
     ui.motionRecStatus.textContent = "error";
   } finally {
     motionRecordingBusy = false;
-    if (snapshot) renderMotionRecording(snapshot.motionRecording, snapshot.motion);
+    if (snapshot) {
+      renderMotionRecording(snapshot.motionRecording, snapshot.motion, snapshot.holdStatus);
+    }
   }
 }
 

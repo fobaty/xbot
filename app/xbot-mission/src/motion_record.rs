@@ -17,7 +17,7 @@ use tokio::sync::{mpsc, Notify};
 use xbot_metrics::{BatchSummary, DiffReport, Finding};
 
 use crate::config::MotionRecordingConfig;
-use crate::protocol::{profile_name, BenchGains, Motion, PROFILE_SPEED_CASCADE};
+use crate::protocol::{profile_name, BenchGains, HoldStatus, Motion, PROFILE_SPEED_CASCADE};
 use crate::state::{
     compiled_gains, DRIVE_SPEED_LIMIT_RPM, IMU_MOUNT, LIDAR_BINS, LIDAR_MAX_RANGE_MM,
     LIDAR_MIN_RANGE_MM, ROBOT_TOML_HASH, TOF_CLEAR_MM, TOF_ENABLED, TOF_STOP_MM, TOF_ZONE_MASK,
@@ -57,6 +57,17 @@ pub struct LidarRef {
     pub front_clearance_mm: Option<u16>,
 }
 
+/// Latest decoded `HOLD_STATUS` frame paired with one 50 Hz MOTION frame.
+/// `stale` uses the same command timeout as `snapshot.motion`.
+#[derive(Clone, Copy, Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HoldStatusRef {
+    pub age_ms: u64,
+    pub stale: bool,
+    #[serde(flatten)]
+    pub hold: HoldStatus,
+}
+
 /// One line of a motion recording.
 #[derive(Clone, Debug, Serialize)]
 #[serde(
@@ -92,6 +103,8 @@ pub enum MotionRecord {
         #[serde(flatten)]
         motion: Motion,
         lidar: Option<LidarRef>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        hold_status: Option<HoldStatusRef>,
     },
     Event {
         v: u32,
@@ -388,13 +401,20 @@ impl MotionLog {
         }
     }
 
-    pub fn record_motion(&self, uptime_ms: u64, motion: Motion, lidar: Option<LidarRef>) {
+    pub fn record_motion(
+        &self,
+        uptime_ms: u64,
+        motion: Motion,
+        lidar: Option<LidarRef>,
+        hold_status: Option<HoldStatusRef>,
+    ) {
         self.send(|| MotionRecord::Motion {
             v: MOTION_RECORD_VERSION,
             uptime_ms,
             unix_ms: unix_ms(),
             motion,
             lidar,
+            hold_status,
         });
     }
 
@@ -741,7 +761,7 @@ mod tests {
         assert_eq!(log.start().await, Err(MotionStartError::Busy));
 
         log.record_event(5, "info", "armed");
-        log.record_motion(10, motion(), None);
+        log.record_motion(10, motion(), None, None);
         assert!(log.stop().await);
         assert!(!log.info().active);
         let info = log.info();
@@ -791,7 +811,7 @@ mod tests {
             max_duration_s: 0,
         });
         log.start().await.unwrap();
-        log.record_motion(10, motion(), None);
+        log.record_motion(10, motion(), None, None);
         // The writer stops itself on the first frame after the meta line.
         for _ in 0..100 {
             if !log.info().active {
@@ -852,7 +872,7 @@ mod tests {
         let log = MotionLog::new(config(directory.clone()));
 
         log.start().await.unwrap();
-        log.record_motion(10, motion(), None);
+        log.record_motion(10, motion(), None, None);
         assert!(log.stop().await);
         let first_path = log.info().path.expect("first path");
         let first = wait_for_analysis(&log, &first_path).await;
@@ -862,7 +882,7 @@ mod tests {
         assert!(first.analysis.diff.is_none(), "first run has no baseline");
 
         log.start().await.unwrap();
-        log.record_motion(10, motion(), None);
+        log.record_motion(10, motion(), None, None);
         assert!(log.stop().await);
         let second_path = log.info().path.expect("second path");
         assert_ne!(first_path, second_path);

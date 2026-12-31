@@ -23,7 +23,7 @@ use xbot_core::control::{
 use xbot_core::protocol::sequence_is_newer;
 use xbot_core::state::{transition, Event, Fault, FaultCode, FaultLog, State};
 use xbot_core::tof::{ObstacleGate, Zone, ZONES_8X8};
-use xbot_core::units::{checked, home_relative_pitch, radians_to_degrees, setpoint_axis};
+use xbot_core::units::{home_relative_pitch, radians_to_degrees, setpoint_axis};
 use xbot_fw_codec::arbitration::{select_source, SetpointSource};
 use xbot_fw_codec::console::LedOverride;
 use xbot_fw_codec::imu::{Calibration, ImuSample, OperationMode};
@@ -333,9 +333,13 @@ pub struct RuntimeState {
     pub controller_profile: u8,
     /// Behavior-neutral controller diagnostics, refreshed on successful update.
     pub controller_diagnostics: SpeedBalanceDiagnostics,
-    /// Zero-command equilibrium hold state for MOTION.
+    /// Explicit zero-command HOLD telemetry mirrored for MOTION and
+    /// HOLD_STATUS. The rollback counter persists across armed sessions.
     pub hold_active: bool,
+    pub hold_frozen: bool,
+    pub hold_at_bound: bool,
     pub hold_offset_deg: f32,
+    pub hold_rollback_count: u32,
     /// Last wheel command sent to the mainboard, in raw milli-command units.
     pub applied_left_command: i16,
     pub applied_right_command: i16,
@@ -421,7 +425,10 @@ impl RuntimeState {
             controller_profile: PROFILE_INACTIVE,
             controller_diagnostics: SpeedBalanceDiagnostics::ZERO,
             hold_active: false,
+            hold_frozen: false,
+            hold_at_bound: false,
             hold_offset_deg: 0.0,
+            hold_rollback_count: 0,
             applied_left_command: 0,
             applied_right_command: 0,
         }
@@ -435,6 +442,8 @@ impl RuntimeState {
         self.controller_profile = PROFILE_INACTIVE;
         self.controller_diagnostics = SpeedBalanceDiagnostics::default();
         self.hold_active = false;
+        self.hold_frozen = false;
+        self.hold_at_bound = false;
         self.hold_offset_deg = 0.0;
         self.applied_left_command = 0;
         self.applied_right_command = 0;
@@ -561,30 +570,6 @@ impl RuntimeState {
         if trim.is_some_and(|value| value.is_finite()) {
             self.home_trim_deg = trim;
         }
-    }
-
-    /// Folds a confirmed equilibrium-hold offset into the effective home trim.
-    ///
-    /// The offset is already subtracted from the controller angle, so moving
-    /// it into the stored trim and clearing the hold leaves the effective trim
-    /// unchanged. The learned correction then survives the rest of the armed
-    /// session and is reported as an auto-home refinement. Refuses an
-    /// out-of-range result without touching either value.
-    pub fn fold_home_trim(&mut self, offset_deg: f32, tilt_limit_deg: f32) -> Option<f32> {
-        let trim = self.home_trim_deg?;
-        let offset = checked(offset_deg).ok()?;
-        let limit = checked(tilt_limit_deg).ok()?;
-        if limit <= 0.0 {
-            return None;
-        }
-        let folded = checked(trim + offset).ok()?;
-        if folded.abs() >= limit {
-            return None;
-        }
-        self.home_trim_deg = Some(folded);
-        self.home.record_hold_fold();
-        crate::xinfo!("home trim refined from equilibrium hold: {} deg", folded);
-        Some(folded)
     }
 
     /// Stores the latest BNO055 calibration status for the arm gate, console

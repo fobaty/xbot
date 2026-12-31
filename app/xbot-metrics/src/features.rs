@@ -89,9 +89,19 @@ pub struct ProfileFeatures {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HoldFeatures {
+    /// MOTION bit 6 samples; kept for recordings predating `HOLD_STATUS`.
     pub active_samples: u64,
     pub active_fraction: Option<f64>,
     pub offset_deg: Option<Stats>,
+    /// Frames carrying a validated P7 `HOLD_STATUS` snapshot.
+    pub status_samples: u64,
+    pub status_stale_samples: u64,
+    pub status_active_samples: u64,
+    pub status_frozen_samples: u64,
+    pub status_at_bound_samples: u64,
+    /// Highest rollback counter observed in the run, if P7 frames exist.
+    pub rollback_count_max: Option<u32>,
+    pub limit_deg: Option<f64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize)]
@@ -212,6 +222,13 @@ pub fn analyze(run: &MotionRun) -> RunFeatures {
     let mut samples_by_profile: BTreeMap<String, u64> = BTreeMap::new();
     let mut status_codes: BTreeMap<String, u64> = BTreeMap::new();
     let mut hold_samples = 0u64;
+    let mut hold_status_samples = 0u64;
+    let mut hold_status_stale_samples = 0u64;
+    let mut hold_status_active_samples = 0u64;
+    let mut hold_status_frozen_samples = 0u64;
+    let mut hold_status_at_bound_samples = 0u64;
+    let mut hold_rollback_count_max: Option<u32> = None;
+    let mut hold_limit_deg: Option<f64> = None;
     let mut prev_profile: Option<u8> = None;
     let mut transitions = 0u64;
     let mut fallback_transitions = 0u64;
@@ -358,6 +375,27 @@ pub fn analyze(run: &MotionRun) -> RunFeatures {
             hold_samples += 1;
             hold_offsets.push(motion.hold_offset_deg);
         }
+        if let Some(hold) = &motion.hold_status {
+            hold_status_samples += 1;
+            if hold.stale {
+                hold_status_stale_samples += 1;
+            }
+            if hold.active {
+                hold_status_active_samples += 1;
+            }
+            if hold.frozen {
+                hold_status_frozen_samples += 1;
+            }
+            if hold.at_bound {
+                hold_status_at_bound_samples += 1;
+            }
+            hold_rollback_count_max = Some(
+                hold_rollback_count_max.map_or(hold.rollback_count, |current| {
+                    current.max(hold.rollback_count)
+                }),
+            );
+            hold_limit_deg = Some(hold.limit_deg);
+        }
 
         throttle_values.push(motion.throttle);
         steer_values.push(motion.steer);
@@ -425,6 +463,13 @@ pub fn analyze(run: &MotionRun) -> RunFeatures {
             active_samples: hold_samples,
             active_fraction: fraction(hold_samples, samples),
             offset_deg: stats(&hold_offsets),
+            status_samples: hold_status_samples,
+            status_stale_samples: hold_status_stale_samples,
+            status_active_samples: hold_status_active_samples,
+            status_frozen_samples: hold_status_frozen_samples,
+            status_at_bound_samples: hold_status_at_bound_samples,
+            rollback_count_max: hold_rollback_count_max,
+            limit_deg: hold_limit_deg,
         },
         pitch: PitchFeatures {
             pitch_deg: stats(&pitch_values),
@@ -601,7 +646,9 @@ fn correlation(xs: &[f64], ys: &[f64]) -> Option<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::record::{Event, Frame, Gains, Geometry, LidarRef, Meta, MotionFrame};
+    use crate::record::{
+        Event, Frame, Gains, Geometry, HoldStatusRecord, LidarRef, Meta, MotionFrame,
+    };
 
     fn meta() -> Meta {
         Meta {
@@ -672,6 +719,7 @@ mod tests {
             pos_r: 0,
             pos_l: 0,
             status_code: 0,
+            hold_status: None,
         }
     }
 
@@ -692,6 +740,17 @@ mod tests {
         first.pitch_deg = 1.0;
         first.hold_active = true;
         first.hold_offset_deg = -0.25;
+        first.hold_status = Some(HoldStatusRecord {
+            age_ms: 12,
+            stale: false,
+            active: true,
+            frozen: true,
+            at_bound: true,
+            state: 3,
+            offset_deg: -3.0,
+            limit_deg: 3.0,
+            rollback_count: 2,
+        });
 
         let mut second = frame();
         second.speed_r_rpm = -30.0;
@@ -768,6 +827,13 @@ mod tests {
         );
         assert_eq!(features.hold.active_samples, 1);
         assert_eq!(features.hold.offset_deg.as_ref().unwrap().mean, -0.25);
+        assert_eq!(features.hold.status_samples, 1);
+        assert_eq!(features.hold.status_stale_samples, 0);
+        assert_eq!(features.hold.status_active_samples, 1);
+        assert_eq!(features.hold.status_frozen_samples, 1);
+        assert_eq!(features.hold.status_at_bound_samples, 1);
+        assert_eq!(features.hold.rollback_count_max, Some(2));
+        assert_eq!(features.hold.limit_deg, Some(3.0));
         let pitch = features.pitch.pitch_deg.as_ref().unwrap();
         assert_eq!(pitch.count, 3);
         assert!((pitch.mean - (1.0 + 2.0 + 1.0) / 3.0).abs() < 1e-9);

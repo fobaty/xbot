@@ -13,13 +13,14 @@ use tokio::time::MissedTickBehavior;
 use tokio_serial::{DataBits, FlowControl, Parity, SerialPortBuilderExt, StopBits};
 use xbot_core::error::CoreError;
 use xbot_core::protocol::{
-    decode_mission, TYPE_DETAIL, TYPE_HOME, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION, TYPE_MOTION,
-    TYPE_RADIO, TYPE_RADIO_CHANNELS, TYPE_SLEEP, TYPE_TELEMETRY, TYPE_TOF, TYPE_TOF_GRID,
+    decode_mission, TYPE_DETAIL, TYPE_HOLD_STATUS, TYPE_HOME, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION,
+    TYPE_MOTION, TYPE_RADIO, TYPE_RADIO_CHANNELS, TYPE_SLEEP, TYPE_TELEMETRY, TYPE_TOF,
+    TYPE_TOF_GRID,
 };
 
 use crate::protocol::{
-    decode_detail, decode_home, decode_home_base, decode_imu_calibration, decode_motion,
-    decode_radio, decode_radio_channels, decode_sleep, decode_telemetry, decode_tof,
+    decode_detail, decode_hold_status, decode_home, decode_home_base, decode_imu_calibration,
+    decode_motion, decode_radio, decode_radio_channels, decode_sleep, decode_telemetry, decode_tof,
     decode_tof_grid_chunk, encode_bench_motor_command, encode_bench_tune_command,
     encode_home_command, encode_setpoint, encode_sleep_command,
 };
@@ -274,6 +275,27 @@ async fn process_frame(frame: &[u8], state: &MissionState) {
                 state.crc_error().await;
             }
         },
+        Ok(decoded) if decoded.header.kind == TYPE_HOLD_STATUS => {
+            match decode_hold_status(decoded.payload) {
+                Ok(status) => {
+                    let now = Instant::now();
+                    state.frame_received(now).await;
+                    state.update_hold_status(now, status).await;
+                }
+                Err(error) => {
+                    if error == CoreError::InvalidLength {
+                        state
+                            .link_error(
+                                Instant::now(),
+                                "HOLD_STATUS frame rejected: reflash the Pico with this build"
+                                    .to_owned(),
+                            )
+                            .await;
+                    }
+                    state.crc_error().await;
+                }
+            }
+        }
         Ok(decoded) if decoded.header.kind == TYPE_SLEEP => match decode_sleep(decoded.payload) {
             Ok(sleeping) => {
                 let now = Instant::now();
@@ -449,8 +471,9 @@ mod tests {
     };
     use xbot_core::protocol::TYPE_HOME_CMD;
     use xbot_core::protocol::{
-        encode_mission, MissionHeader, MISSION_VERSION, TYPE_HOME_BASE, TYPE_IMU_CALIBRATION,
-        TYPE_MOTION, TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD, TYPE_TOF_GRID,
+        encode_mission, MissionHeader, MISSION_VERSION, TYPE_HOLD_STATUS, TYPE_HOME_BASE,
+        TYPE_IMU_CALIBRATION, TYPE_MOTION, TYPE_SETPOINT, TYPE_SLEEP, TYPE_SLEEP_CMD,
+        TYPE_TOF_GRID,
     };
 
     fn detail_payload() -> [u8; DETAIL_PAYLOAD_LEN] {
@@ -917,6 +940,53 @@ mod tests {
         assert!(snapshot.motion.is_none());
         assert_eq!(snapshot.link.crc_errors, 1);
         assert!(snapshot.link.last_error.is_none());
+    }
+
+    fn hold_status_payload() -> [u8; crate::protocol::HOLD_STATUS_PAYLOAD_LEN] {
+        [0x07, 0x03, 0xD4, 0xFE, 0x2C, 0x01, 0x02, 0x00, 0x00, 0x00]
+    }
+
+    #[tokio::test]
+    async fn a_hold_status_frame_reaches_the_snapshot() {
+        let state = state();
+        process_frame(&block(TYPE_HOLD_STATUS, &hold_status_payload()), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        let hold = snapshot.hold_status.expect("hold status");
+        assert!(hold.hold.active && hold.hold.frozen && hold.hold.at_bound);
+        assert_eq!(hold.hold.offset_deg, -3.0);
+        assert_eq!(hold.hold.limit_deg, 3.0);
+        assert_eq!(hold.hold.rollback_count, 2);
+        assert_eq!(hold.state_name, "BALANCE");
+        assert!(!hold.stale);
+        assert_eq!(snapshot.link.frames, 1);
+        assert!(snapshot.motion.is_none());
+        assert!(snapshot.telemetry.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_bad_hold_status_frame_is_rejected_strictly() {
+        let state = state();
+        let mut payload = hold_status_payload();
+        payload[0] = crate::protocol::HOLD_STATUS_AT_BOUND;
+        process_frame(&block(TYPE_HOLD_STATUS, &payload), &state).await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert!(snapshot.hold_status.is_none());
+        assert_eq!(snapshot.link.crc_errors, 1);
+        assert!(snapshot.link.last_error.is_none());
+
+        process_frame(
+            &block(
+                TYPE_HOLD_STATUS,
+                &payload[..crate::protocol::HOLD_STATUS_PAYLOAD_LEN - 1],
+            ),
+            &state,
+        )
+        .await;
+        let snapshot = state.snapshot(Instant::now()).await;
+        assert_eq!(snapshot.link.crc_errors, 2);
+        let text = snapshot.link.last_error.unwrap_or_default();
+        assert!(text.contains("HOLD_STATUS frame rejected"), "{text}");
+        assert!(text.contains("reflash the Pico"), "{text}");
     }
 
     #[tokio::test]

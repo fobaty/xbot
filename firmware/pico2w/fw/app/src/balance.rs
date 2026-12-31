@@ -5,13 +5,10 @@
 //! while the measured gains in `robot.toml` are absent.
 
 use embassy_time::{Duration, Ticker};
-use xbot_core::calibration::{
-    EquilibriumHold, HomeMode, HomeReject, HOLD_TRIM_LIMIT_DEG, HOME_AUTO_FOLD_MIN_DEG,
-    HOME_AUTO_ZERO_COMMAND,
-};
+use xbot_core::calibration::{HoldController, HoldInput, HomeMode, HomeReject};
 use xbot_core::config::RobotConfig;
 use xbot_core::control::{
-    SpeedBalanceController, TiltSample, PROFILE_INACTIVE, PROFILE_SPEED_CASCADE,
+    SetpointRamp, SpeedBalanceController, TiltSample, PROFILE_INACTIVE, PROFILE_SPEED_CASCADE,
 };
 use xbot_core::error::CoreError;
 use xbot_core::state::{Event, State};
@@ -29,10 +26,15 @@ pub async fn balance_task(config: RobotConfig) -> ! {
     let mut controller = BALANCE_CONFIG.and_then(|gains| SpeedBalanceController::new(gains).ok());
     // Set on entry to BALANCE, cleared on exit; drives the zero-command settle.
     let mut session_started_ms: Option<u32> = None;
-    // Ephemeral zero-command equilibrium trim offset. Once it grows enough to
-    // be worth keeping, a quiet hold window folds it into the RAM home trim so
-    // the effective trim is unchanged; it is reset when the session ends.
-    let mut hold = EquilibriumHold::new();
+    // Explicit zero-command HOLD condition with a bounded ephemeral offset.
+    // The offset is never folded into the RAM home trim and is rolled back to
+    // zero on session exit, fault, trim change or disarm.
+    let mut hold = HoldController::new(config.control.hold);
+    let mut ramp = SetpointRamp::new(
+        config.control.ramp.throttle_per_s,
+        config.control.ramp.steer_per_s,
+    )
+    .unwrap_or(SetpointRamp::stopped());
     let mut hold_logged_deg: f32 = 0.0;
     let mut hold_bound_warned = false;
     // Last command actually sent. The IMU reports at `imu_period_ms` while this
@@ -88,6 +90,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                     hold.reset();
                     hold_logged_deg = 0.0;
                     hold_bound_warned = false;
+                    ramp.reset();
                     last_update_ms = None;
                     // Rebuild from the active gains so a bench `TUNE` takes
                     // effect and every session starts from a clean state.
@@ -151,13 +154,36 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                         // angle period.
                         let step_s = (elapsed_ms / 1000.0).clamp(0.001, 0.2);
                         last_update_ms = Some(now);
-                        let (throttle, steering) =
-                            runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
+                        let selected = runtime.select_setpoint(&config);
+                        let (raw_throttle, raw_steer) = selected.unwrap_or((0.0, 0.0));
                         // The forward assist filters every authority equally:
                         // radio, console and mission all pass through here. It
                         // can only remove forward motion, never add any.
-                        let (throttle, steering) =
-                            runtime.gate_setpoint(&config, throttle, steering);
+                        let (gated_throttle, gated_steer) =
+                            runtime.gate_setpoint(&config, raw_throttle, raw_steer);
+                        // Safety stops bypass the ramp and zero immediately:
+                        // stale/missing authority drops both axes, and a ToF
+                        // forward stop snaps the throttle axis while steering
+                        // stays ramped and reverse remains allowed.
+                        let (throttle, steering) = if selected.is_none() {
+                            ramp.reset();
+                            (0.0, 0.0)
+                        } else {
+                            if runtime.tof_blocked
+                                && config.tof.enabled
+                                && gated_throttle < raw_throttle
+                                && ramp.snap_throttle(gated_throttle).is_err()
+                            {
+                                ramp.reset();
+                            }
+                            match ramp.update(gated_throttle, gated_steer, step_s) {
+                                Ok(pair) => pair,
+                                Err(_) => {
+                                    ramp.reset();
+                                    (0.0, 0.0)
+                                }
+                            }
+                        };
                         let measured_speed_rpm = runtime
                             .last_feedback
                             .map(|frame| frame.forward_speed_rpm())
@@ -204,6 +230,7 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 hold.reset();
                 hold_logged_deg = 0.0;
                 hold_bound_warned = false;
+                ramp.reset();
                 if let Some(active) = controller.as_mut() {
                     active.reset();
                 }
@@ -222,8 +249,9 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 .is_some_and(|started| now.wrapping_sub(started) < config.control.arm_settle_ms);
             let (command_throttle, command_steer) =
                 runtime.select_setpoint(&config).unwrap_or((0.0, 0.0));
-            let zero_command = command_throttle.abs() <= HOME_AUTO_ZERO_COMMAND
-                && command_steer.abs() <= HOME_AUTO_ZERO_COMMAND;
+            let command_deadband = config.control.hold.command_deadband;
+            let zero_command = command_throttle.abs() <= command_deadband
+                && command_steer.abs() <= command_deadband;
             if runtime.home.is_capturing() && runtime.home.mode() == HomeMode::Auto && !zero_command
             {
                 runtime.home.abort(HomeReject::Unstable);
@@ -236,53 +264,47 @@ pub async fn balance_task(config: RobotConfig) -> ! {
                 hold_logged_deg = 0.0;
                 hold_bound_warned = false;
             }
-            // Zero-command equilibrium hold: average wheel speed over a still
-            // window and nudge an ephemeral trim offset until the P-only speed
-            // loop settles at zero speed. Any command, capture or stale
-            // feedback pauses the window; leaving BALANCE resets the offset.
-            let feedback_fresh =
-                runtime.mainboard_age_ms() <= config.timing.command_timeout_ms as u32;
-            let hold_active = runtime.state == State::Balance
-                && !settling_now
-                && zero_command
-                && !runtime.home.is_capturing()
-                && feedback_fresh;
-            if !hold_active {
-                hold.pause();
-            } else if let Some(frame) = runtime.last_feedback {
-                if let Some(offset) = hold.update(now, frame.forward_speed_rpm()) {
-                    if offset.abs() < HOLD_TRIM_LIMIT_DEG - 0.1 {
-                        hold_bound_warned = false;
-                    }
-                    if offset.abs() >= HOLD_TRIM_LIMIT_DEG - 1e-4 && !hold_bound_warned {
-                        hold_bound_warned = true;
-                        crate::xwarn!("equilibrium hold trim at limit: {} deg", offset);
-                    } else if (offset - hold_logged_deg).abs() >= 0.1 {
-                        hold_logged_deg = offset;
-                        crate::xinfo!("equilibrium hold trim: {} deg", offset);
-                    }
-                }
-                // Only fold a meaningful drift that a full quiet window has
-                // confirmed. Moving the offset into trim keeps the effective
-                // trim and controller target unchanged while making the learned
-                // correction persistent for the rest of the armed session.
-                if let Some(offset) = hold.fold_ready(HOME_AUTO_FOLD_MIN_DEG) {
-                    if runtime
-                        .fold_home_trim(offset, config.limits.tilt_limit_deg)
-                        .is_some()
-                    {
-                        hold.reset();
-                        hold_logged_deg = 0.0;
-                        hold_bound_warned = false;
-                    } else {
-                        // Retry only after another complete window instead of
-                        // re-attempting on every balance tick.
-                        hold.pause();
-                    }
-                }
+            // Explicit HOLD uses the applied, rate-limited setpoint. Leaving
+            // BALANCE or a stale sensor freezes or rolls back inside the state
+            // machine; trim changes reset the offset because the pitch
+            // reference moved underneath it.
+            let feedback_fresh = runtime.mainboard_age_ms()
+                <= config.timing.command_timeout_ms as u32
+                && runtime.imu_age_ms() <= config.timing.command_timeout_ms as u32;
+            let in_balance = runtime.state == State::Balance;
+            let centred = runtime.applied_throttle.abs() <= command_deadband
+                && runtime.applied_steer.abs() <= command_deadband;
+            let telemetry = hold.step(
+                now,
+                HoldInput {
+                    in_balance,
+                    command_centred: in_balance && !settling_now && centred,
+                    capture_active: runtime.home.is_capturing(),
+                    feedback_fresh,
+                    speed_rpm: runtime.last_feedback.map(|frame| frame.forward_speed_rpm()),
+                },
+            );
+            if telemetry.at_bound && !hold_bound_warned {
+                hold_bound_warned = true;
+                crate::xwarn!("HOLD offset at limit: {} deg", telemetry.offset_deg);
+            } else if (telemetry.offset_deg - hold_logged_deg).abs() >= 0.1 {
+                hold_logged_deg = telemetry.offset_deg;
+                crate::xinfo!("HOLD offset: {} deg", telemetry.offset_deg);
             }
-            runtime.hold_active = hold_active;
-            runtime.hold_offset_deg = hold.offset_deg();
+            if telemetry.offset_deg == 0.0 && hold_logged_deg != 0.0 {
+                hold_logged_deg = 0.0;
+            }
+            if !telemetry.at_bound {
+                hold_bound_warned = false;
+            }
+            if runtime.state != State::Balance {
+                ramp.reset();
+            }
+            runtime.hold_active = telemetry.active;
+            runtime.hold_frozen = telemetry.frozen;
+            runtime.hold_at_bound = telemetry.at_bound;
+            runtime.hold_offset_deg = telemetry.offset_deg;
+            runtime.hold_rollback_count = telemetry.rollback_count;
             runtime.applied_left_command = command.steer;
             runtime.applied_right_command = command.speed;
         }

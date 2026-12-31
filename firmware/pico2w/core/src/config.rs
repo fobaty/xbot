@@ -62,6 +62,34 @@ pub struct LimitConfig {
     pub regen_soc_limit_percent: f32,
 }
 
+/// Explicit zero-command HOLD thresholds from `robot.toml`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoldConfig {
+    /// Normalised throttle/steer magnitude that counts as a centred command.
+    pub command_deadband: f32,
+    /// Continuous centred time before the HOLD condition is entered, in ms.
+    pub settle_ms: u32,
+    /// Averaging window for measured wheel speed, in ms.
+    pub window_ms: u32,
+    /// Fresh wheel-speed samples needed to close a window.
+    pub min_samples: u32,
+    /// Mean wheel speed magnitude treated as quiet, in rpm.
+    pub speed_deadband_rpm: f32,
+    /// Gain from mean wheel speed to offset, degrees per rpm-second.
+    pub gain_deg_per_rpm_s: f32,
+    /// Maximum offset change from one hold window, in degrees.
+    pub max_step_deg: f32,
+    /// Bound on the ephemeral hold offset, in degrees.
+    pub limit_deg: f32,
+}
+
+/// Post-arbitration setpoint slew limits from `robot.toml`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RampConfig {
+    pub throttle_per_s: f32,
+    pub steer_per_s: f32,
+}
+
 /// Balance authority and drive mapping from `robot.toml`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct ControlConfig {
@@ -83,6 +111,10 @@ pub struct ControlConfig {
     pub arm_still_rate_deg_s: f32,
     /// Home-relative pitch above which arming is refused, in degrees.
     pub arm_tilt_limit_deg: f32,
+    /// Explicit zero-command HOLD thresholds.
+    pub hold: HoldConfig,
+    /// Post-arbitration setpoint ramp limits.
+    pub ramp: RampConfig,
 }
 
 /// Link rates from `robot.toml`.
@@ -236,6 +268,23 @@ impl RobotConfig {
                 return Err(CoreError::InvalidConfiguration);
             }
         }
+        let hold = &self.control.hold;
+        nonnegative(hold.command_deadband)?;
+        if hold.command_deadband >= 1.0 || hold.settle_ms == 0 || hold.window_ms == 0 {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        if hold.min_samples == 0 {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        nonnegative(hold.speed_deadband_rpm)?;
+        positive(hold.gain_deg_per_rpm_s)?;
+        positive(hold.max_step_deg)?;
+        positive(hold.limit_deg)?;
+        if hold.limit_deg >= limits.tilt_limit_deg || hold.max_step_deg > hold.limit_deg {
+            return Err(CoreError::InvalidConfiguration);
+        }
+        positive(self.control.ramp.throttle_per_s)?;
+        positive(self.control.ramp.steer_per_s)?;
 
         if self.links.radio_baud == 0 || self.links.mission_baud == 0 || self.links.imu_i2c_hz == 0
         {
@@ -287,6 +336,20 @@ mod tests {
                 pitch_trim_deg: Some(0.0),
                 arm_still_rate_deg_s: 15.0,
                 arm_tilt_limit_deg: 3.0,
+                hold: HoldConfig {
+                    command_deadband: 0.05,
+                    settle_ms: 500,
+                    window_ms: 1500,
+                    min_samples: 40,
+                    speed_deadband_rpm: 0.5,
+                    gain_deg_per_rpm_s: 0.02,
+                    max_step_deg: 0.4,
+                    limit_deg: 3.0,
+                },
+                ramp: RampConfig {
+                    throttle_per_s: 2.4,
+                    steer_per_s: 4.0,
+                },
             },
             links: LinkConfig {
                 radio_baud: 420_000,
@@ -398,6 +461,44 @@ mod tests {
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
         // A trim at or past the tilt limit is a mounting fault, not an offset.
         config.control.pitch_trim_deg = Some(30.0);
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn hold_thresholds_are_bounded() {
+        let mut config = valid_config();
+        config.control.hold.command_deadband = 1.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.control.hold.settle_ms = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.control.hold.window_ms = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.control.hold.min_samples = 0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.control.hold.speed_deadband_rpm = -0.1;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.control.hold.gain_deg_per_rpm_s = f32::NAN;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.control.hold.max_step_deg = 4.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.control.hold.limit_deg = config.limits.tilt_limit_deg;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+    }
+
+    #[test]
+    fn ramp_rates_must_be_positive() {
+        let mut config = valid_config();
+        config.control.ramp.throttle_per_s = 0.0;
+        assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
+        let mut config = valid_config();
+        config.control.ramp.steer_per_s = f32::INFINITY;
         assert_eq!(config.validate(), Err(CoreError::InvalidConfiguration));
     }
 

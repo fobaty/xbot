@@ -342,12 +342,14 @@ capture (`HOME_CMD` mode 1) runs in `BALANCE` and averages a continuous 2 s
 still window; a window with fewer than 100 samples, a pitch standard deviation
 above 4.0°, or a mean wheel speed magnitude above 10 rpm is rejected, leaving
 the last trim in place, and a stick deflection aborts it. Routine refinement
-does not recapture raw pitch: a bounded zero-command hold offset (1.5 s speed
-window, 0.5 rpm deadband, 0.02°/rpm-s gain, at most 0.4°/window, ±3° bound)
-removes residual standstill creep, pauses on commands/captures, and resets when
-`BALANCE` ends or the home trim changes. Once the offset reaches 0.20° and a
-quiet window confirms mean speed inside the deadband, it is folded neutrally
-into the RAM home trim and cleared.
+does not recapture raw pitch: the explicit zero-command `HOLD` condition
+removes residual standstill creep with an ephemeral bounded offset (1.5 s speed
+window, 0.5 rpm deadband, 0.02°/rpm-s gain, at most 0.4°/window, 3° limit),
+freezes on commands/captures/stale feedback, rolls back and counts rollback
+when `BALANCE` ends, the trim changes, a tilt fault occurs or disarm happens,
+and freezes/reports at its bound in `HOLD_STATUS`. The offset is never folded
+into the RAM home trim; persistent trim changes happen only through an explicit
+`HOME_CMD` capture or baseline restore.
 
 The module's chip frame is a quarter turn away from the chassis frame, so the
 chip reports chassis pitch as Euler roll. The BNO055 also reports Euler roll

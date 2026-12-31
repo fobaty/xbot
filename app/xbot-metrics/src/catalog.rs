@@ -915,18 +915,18 @@ fn actions() -> Vec<CatalogEntry> {
         ),
         (
             "action.zero_command_hold",
-            "bounded zero-command equilibrium hold during BALANCE",
-            "BALANCE with centred throttle",
-            "bounded hold offset while the command stays centred",
-            "MOTION hold_active, hold_offset_deg, pitch",
+            "explicit bounded zero-command HOLD during BALANCE",
+            "BALANCE with applied centred throttle for hold_settle_ms and fresh feedback",
+            "ephemeral offset frozen or rolled back at its configured bound",
+            "HOLD_STATUS flags, offset, limit and rollback count; MOTION pitch",
             Reaction::BoundedAdaptation,
         ),
         (
             "action.auto_home",
-            "capture and refine a centred equilibrium pitch trim in RAM during ARM",
-            "settled zero-command hold in an armed session or after motion stops",
-            "bounded trim refinements at standstill and on a 0.10° hold offset",
-            "MOTION hold offset and pitch telemetry; console log",
+            "explicit HOME_CMD capture of equilibrium pitch trim in RAM",
+            "manual capture in IDLE or auto capture in BALANCE via HOME_CMD",
+            "RAM trim replaced by a quiet-window capture; HOLD never folds into it",
+            "HOME capture telemetry and console log",
             Reaction::BoundedAdaptation,
         ),
         (
@@ -1009,7 +1009,7 @@ fn monitors() -> Vec<CatalogEntry> {
         (
             "monitor.balance_hold",
             "chassis lean or pitch RMS during zero-command balance",
-            "MOTION pitch, pitch rate, throttle and hold flags",
+            "MOTION pitch, pitch rate, throttle and hold flags; HOLD_STATUS",
             Reaction::BoundedAdaptation,
         ),
         (

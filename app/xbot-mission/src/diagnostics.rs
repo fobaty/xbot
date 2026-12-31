@@ -2093,6 +2093,7 @@ mod tests {
                 pos_r: m.pos_r,
                 pos_l: m.pos_l,
                 status_code: m.status_code,
+                hold_status: None,
             },
             lidar: None,
         }

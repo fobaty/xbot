@@ -15,10 +15,11 @@
 //! caller decides whether the robot is still in a state where that is safe.
 //!
 //! Routine equilibrium refinement does not repeat that raw-pitch capture.
-//! [`EquilibriumHold`] learns a residual trim correction from zero-command wheel
-//! speed and offers it for a neutral fold into the stored trim once the drift
-//! is significant and a quiet window confirms it.
+//! [`HoldController`] owns the explicit zero-command HOLD condition and its
+//! bounded ephemeral offset. The offset is never folded into the calibrated
+//! home trim; persistent trim changes happen only through `HOME_CMD`.
 
+use crate::config::HoldConfig;
 use crate::units::{checked, clamp};
 
 /// Averaging window for a manual capture, about a hundred samples at the IMU
@@ -28,8 +29,6 @@ pub const HOME_AVERAGE_MS: u32 = 1_000;
 /// sway cycles at the chassis rate let the mean settle without holding the
 /// operator for the full timeout.
 pub const HOME_AUTO_WINDOW_MS: u32 = 2_000;
-/// Normalised throttle or steer below which the sticks count as centred.
-pub const HOME_AUTO_ZERO_COMMAND: f32 = 0.05;
 /// Upper bound for either mode, so a forgotten request cannot stay pending.
 pub const HOME_TIMEOUT_MS: u32 = 10_000;
 /// Samples needed to close a manual capture before the mean is trusted.
@@ -37,14 +36,6 @@ pub const HOME_MIN_SAMPLES: u32 = 10;
 /// Samples needed in an auto window, about half of the 100 Hz IMU rate over
 /// two seconds so a few dropped frames do not reject an otherwise full window.
 pub const HOME_AUTO_MIN_SAMPLES: u32 = 100;
-/// Hold-offset magnitude that is folded into the RAM home trim.
-///
-/// Folding is neutral to the controller: the effective trim is unchanged, so
-/// the offset already proven by zero-command speed evidence simply becomes the
-/// stored trim instead of a fresh noisy pitch capture. The threshold keeps
-/// sub-noise corrections ephemeral and only rewrites the trim when the
-/// equilibrium has drifted noticeably.
-pub const HOME_AUTO_FOLD_MIN_DEG: f32 = 0.20;
 /// Maximum pitch spread over an auto window, in degrees.
 ///
 /// The assembled chassis sways by roughly +-2 deg at zero throttle, so the
@@ -55,31 +46,6 @@ pub const HOME_AUTO_MAX_STDDEV_DEG: f32 = 4.0;
 /// A small slow drift is still a valid standstill to correct; driving and
 /// coasting after a release are not.
 pub const HOME_AUTO_MAX_MEAN_SPEED_RPM: f32 = 10.0;
-
-/// Continuous zero-command time before the equilibrium hold adapts.
-///
-/// The standstill speed loop runs at 40 % gain, so a residual trim error turns
-/// into a larger creep than at the old full gain. A shorter window keeps the
-/// hold responsive enough to cancel that creep before auto-home can capture
-/// the standstill, while still spanning more than one sway cycle.
-pub const HOLD_WINDOW_MS: u32 = 1_500;
-/// Fresh wheel-speed samples needed to close a hold window.
-pub const HOLD_MIN_SAMPLES: u32 = 40;
-/// Mean wheel speed below which the hold leaves its trim offset alone, rpm.
-///
-/// The 1.5 s window averages standstill sway to a fraction of an rpm; a lower
-/// deadband keeps a small trim bias from settling into a visible slow pull.
-pub const HOLD_SPEED_DEADBAND_RPM: f32 = 0.5;
-/// Gain from mean zero-command speed to effective trim, degrees per rpm-second.
-///
-/// Keeps the per-window loop gain below one with the 40 % standstill speed
-/// loop; it corrects the residual P-only speed-loop offset without chasing the
-/// standstill sway or winding up like the speed integral.
-pub const HOLD_GAIN_DEG_PER_RPM_S: f32 = 0.02;
-/// Maximum trim change from one hold window, in degrees.
-pub const HOLD_MAX_STEP_DEG: f32 = 0.4;
-/// Bound on the ephemeral hold trim offset from the home trim, in degrees.
-pub const HOLD_TRIM_LIMIT_DEG: f32 = 3.0;
 
 /// Requested capture mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -296,19 +262,6 @@ impl HomeCalibration {
         self.average_since_ms = None;
     }
 
-    /// Records a RAM trim refined from the equilibrium hold instead of a new
-    /// pitch capture. A running capture is left untouched.
-    pub fn record_hold_fold(&mut self) {
-        if self.is_capturing() {
-            return;
-        }
-        self.mode = HomeMode::Auto;
-        self.phase = HomePhase::Applied;
-        self.reject = HomeReject::None;
-        self.progress = 100;
-        self.average_since_ms = None;
-    }
-
     /// Starts a capture. `sample` is the attitude at the moment of the request.
     pub fn start(
         &mut self,
@@ -460,36 +413,96 @@ impl Default for HomeCalibration {
     }
 }
 
-/// Ephemeral zero-command trim adaptation.
+/// Explicit zero-command HOLD state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HoldState {
+    /// No HOLD condition is engaged; the offset is zero unless the controller
+    /// has not yet been reset after a session exit.
+    Inactive,
+    /// Commands are centred and the configured settle time is running.
+    Settling,
+    /// The settle time elapsed and the bounded compensation can adapt.
+    Active,
+    /// A command, capture or stale feedback paused adaptation while the
+    /// current offset is retained.
+    Frozen,
+}
+
+/// Inputs for one balance-loop hold evaluation.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoldInput {
+    pub in_balance: bool,
+    pub command_centred: bool,
+    pub capture_active: bool,
+    pub feedback_fresh: bool,
+    /// Latest forward wheel speed, rpm. `None` when no fresh feedback exists.
+    pub speed_rpm: Option<f32>,
+}
+
+/// Behavior-neutral snapshot published in `HOLD_STATUS` and MOTION.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoldTelemetry {
+    pub state: HoldState,
+    pub active: bool,
+    pub frozen: bool,
+    pub at_bound: bool,
+    pub offset_deg: f32,
+    pub limit_deg: f32,
+    pub rollback_count: u32,
+}
+
+/// Ephemeral bounded zero-command compensation owned by the balance task.
 ///
-/// While balancing with centred sticks the outer speed loop is proportional, so
-/// a small home-trim error turns into a steady creep. This averages wheel speed
-/// over a full standstill window and moves a bounded trim offset toward the
-/// angle that gives zero mean speed. The offset is separate from the calibrated
-/// home trim, is frozen whenever a command or capture is active, and the caller
-/// resets it when the armed session ends.
+/// The explicit HOLD condition enters after the arbitrated/rate-limited
+/// setpoint stays inside the deadband for the configured settle time. While
+/// active it averages forward wheel speed over a full window and moves a
+/// bounded offset toward zero speed. Commands, captures or stale feedback
+/// freeze the offset; leaving `BALANCE` or any fault/trim change during the
+/// session rolls a non-zero offset back to zero and increments the counter.
 #[derive(Clone, Copy, Debug)]
-pub struct EquilibriumHold {
+pub struct HoldController {
+    config: HoldConfig,
+    state: HoldState,
     offset_deg: f32,
+    settle_since_ms: Option<u32>,
     window_since_ms: Option<u32>,
     sum_speed_rpm: f32,
     samples: u32,
     last_window_mean_rpm: Option<f32>,
+    at_bound: bool,
+    rollback_count: u32,
 }
 
-impl EquilibriumHold {
-    pub const fn new() -> Self {
+impl HoldController {
+    pub const fn new(config: HoldConfig) -> Self {
         Self {
+            config,
+            state: HoldState::Inactive,
             offset_deg: 0.0,
+            settle_since_ms: None,
             window_since_ms: None,
             sum_speed_rpm: 0.0,
             samples: 0,
             last_window_mean_rpm: None,
+            at_bound: false,
+            rollback_count: 0,
         }
+    }
+
+    pub const fn state(&self) -> HoldState {
+        self.state
     }
 
     pub const fn offset_deg(&self) -> f32 {
         self.offset_deg
+    }
+
+    pub const fn at_bound(&self) -> bool {
+        self.at_bound
+    }
+
+    pub const fn rollback_count(&self) -> u32 {
+        self.rollback_count
     }
 
     /// Mean forward speed from the most recently completed window, if any.
@@ -497,36 +510,36 @@ impl EquilibriumHold {
         self.last_window_mean_rpm
     }
 
-    /// True when the last completed window was inside the hold deadband.
-    pub fn last_window_quiet(&self) -> bool {
-        self.last_window_mean_rpm
-            .is_some_and(|mean| mean.is_finite() && mean.abs() <= HOLD_SPEED_DEADBAND_RPM)
+    pub const fn active(&self) -> bool {
+        matches!(self.state, HoldState::Active)
     }
 
-    /// Offset that is ready to fold into the home trim.
-    ///
-    /// The hold must have accumulated at least `min_deg` and completed a quiet
-    /// window, so the fold only commits a correction already confirmed by zero
-    /// mean wheel speed. Folding leaves the effective trim unchanged.
-    pub fn fold_ready(&self, min_deg: f32) -> Option<f32> {
-        if self.offset_deg.is_finite()
-            && self.offset_deg.abs() >= min_deg
-            && self.last_window_quiet()
-        {
-            Some(self.offset_deg)
-        } else {
-            None
+    pub const fn frozen(&self) -> bool {
+        matches!(self.state, HoldState::Frozen) || self.at_bound
+    }
+
+    pub fn telemetry(&self) -> HoldTelemetry {
+        HoldTelemetry {
+            state: self.state,
+            active: self.active(),
+            frozen: self.frozen(),
+            at_bound: self.at_bound,
+            offset_deg: self.offset_deg,
+            limit_deg: self.config.limit_deg,
+            rollback_count: self.rollback_count,
         }
     }
 
-    /// Drops the learned offset and any partial window.
+    /// Rolls a held or settling offset back to zero. A non-zero offset bumps
+    /// the cumulative rollback counter so telemetry can report forced resets.
     pub fn reset(&mut self) {
+        if self.offset_deg != 0.0 {
+            self.rollback_count = self.rollback_count.saturating_add(1);
+        }
         self.offset_deg = 0.0;
-        self.pause();
-    }
-
-    /// Clears a partial window while holding the current offset.
-    pub fn pause(&mut self) {
+        self.at_bound = false;
+        self.state = HoldState::Inactive;
+        self.settle_since_ms = None;
         self.clear_window();
         self.last_window_mean_rpm = None;
     }
@@ -537,15 +550,63 @@ impl EquilibriumHold {
         self.samples = 0;
     }
 
-    /// Adds one fresh wheel-speed sample and returns the new offset when a
-    /// complete window adjusted it.
-    pub fn update(&mut self, now_ms: u32, speed_rpm: f32) -> Option<f32> {
-        let speed = match checked(speed_rpm) {
-            Ok(speed) => speed,
-            Err(_) => {
+    fn pause(&mut self) {
+        self.clear_window();
+        self.settle_since_ms = None;
+        self.state = HoldState::Frozen;
+    }
+
+    /// Advances the explicit HOLD state machine by one balance step.
+    pub fn step(&mut self, now_ms: u32, input: HoldInput) -> HoldTelemetry {
+        if !input.in_balance {
+            self.reset();
+            return self.telemetry();
+        }
+        let fresh_speed = input
+            .feedback_fresh
+            .then_some(input.speed_rpm)
+            .flatten()
+            .filter(|speed| checked(*speed).is_ok());
+        let eligible = input.command_centred
+            && !input.capture_active
+            && input.feedback_fresh
+            && fresh_speed.is_some();
+        if !eligible {
+            if self.state == HoldState::Active || self.state == HoldState::Settling {
                 self.pause();
-                return None;
+            } else {
+                self.clear_window();
+                self.settle_since_ms = None;
             }
+            return self.telemetry();
+        }
+
+        match self.state {
+            HoldState::Inactive | HoldState::Frozen => {
+                self.state = HoldState::Settling;
+                self.settle_since_ms = Some(now_ms);
+                self.clear_window();
+                return self.telemetry();
+            }
+            HoldState::Settling => {
+                let since = self.settle_since_ms.unwrap_or(now_ms);
+                if now_ms.wrapping_sub(since) < self.config.settle_ms {
+                    return self.telemetry();
+                }
+                self.state = HoldState::Active;
+                self.settle_since_ms = None;
+                self.clear_window();
+            }
+            HoldState::Active => {}
+        }
+
+        if self.at_bound {
+            self.clear_window();
+            return self.telemetry();
+        }
+        let Some(speed_rpm) = fresh_speed else {
+            self.clear_window();
+            return self.telemetry();
         };
         let since = match self.window_since_ms {
             Some(since) => since,
@@ -554,44 +615,46 @@ impl EquilibriumHold {
                 now_ms
             }
         };
-        self.sum_speed_rpm += speed;
+        self.sum_speed_rpm += speed_rpm;
         self.samples += 1;
         let elapsed = now_ms.wrapping_sub(since);
-        if elapsed < HOLD_WINDOW_MS {
-            return None;
+        if elapsed < self.config.window_ms {
+            return self.telemetry();
         }
         let samples = self.samples;
         let mean = self.sum_speed_rpm / samples as f32;
         self.clear_window();
-        let quiet = samples >= HOLD_MIN_SAMPLES
+        let quiet = samples >= self.config.min_samples
             && mean.is_finite()
-            && mean.abs() <= HOLD_SPEED_DEADBAND_RPM;
-        if samples >= HOLD_MIN_SAMPLES && mean.is_finite() {
+            && mean.abs() <= self.config.speed_deadband_rpm;
+        if samples >= self.config.min_samples && mean.is_finite() {
             self.last_window_mean_rpm = Some(mean);
         }
-        if quiet || samples < HOLD_MIN_SAMPLES || !mean.is_finite() {
-            return None;
+        if quiet || samples < self.config.min_samples || !mean.is_finite() {
+            return self.telemetry();
         }
-        let delta = clamp(
-            -HOLD_GAIN_DEG_PER_RPM_S * mean * (elapsed as f32 / 1000.0),
-            -HOLD_MAX_STEP_DEG,
-            HOLD_MAX_STEP_DEG,
+        let Some(delta) = clamp(
+            -self.config.gain_deg_per_rpm_s * mean * (elapsed as f32 / 1000.0),
+            -self.config.max_step_deg,
+            self.config.max_step_deg,
         )
-        .ok()?;
-        let previous = self.offset_deg;
-        let next = clamp(previous + delta, -HOLD_TRIM_LIMIT_DEG, HOLD_TRIM_LIMIT_DEG).ok()?;
+        .ok() else {
+            return self.telemetry();
+        };
+        let limit = self.config.limit_deg;
+        let next = match clamp(self.offset_deg + delta, -limit, limit) {
+            Ok(next) => next,
+            Err(_) => return self.telemetry(),
+        };
         self.offset_deg = next;
-        if (next - previous).abs() > 0.0 {
-            Some(next)
-        } else {
-            None
+        if next.abs() >= limit {
+            // A bound is sticky: stop adapting and report it until an exit or
+            // fault rolls the offset back to zero.
+            self.offset_deg = if next > 0.0 { limit } else { -limit };
+            self.at_bound = true;
+            self.clear_window();
         }
-    }
-}
-
-impl Default for EquilibriumHold {
-    fn default() -> Self {
-        Self::new()
+        self.telemetry()
     }
 }
 
@@ -784,178 +847,226 @@ mod tests {
         }
     }
 
-    const HOLD_STEP_MS: u32 = 10;
-    const HOLD_WINDOW_STEPS: u32 = HOLD_WINDOW_MS / HOLD_STEP_MS;
+    fn hold_config() -> HoldConfig {
+        HoldConfig {
+            command_deadband: 0.05,
+            settle_ms: 500,
+            window_ms: 1500,
+            min_samples: 40,
+            speed_deadband_rpm: 0.5,
+            gain_deg_per_rpm_s: 0.02,
+            max_step_deg: 0.4,
+            limit_deg: 3.0,
+        }
+    }
 
-    fn close_hold_window(
-        hold: &mut EquilibriumHold,
-        now_ms: &mut u32,
+    fn step_hold(
+        hold: &mut HoldController,
+        now: &mut u32,
+        centred: bool,
+        feedback_fresh: bool,
         speed_rpm: f32,
-    ) -> Option<f32> {
-        let mut adjusted = None;
-        for _ in 0..=HOLD_WINDOW_STEPS {
-            *now_ms += HOLD_STEP_MS;
-            adjusted = hold.update(*now_ms, speed_rpm);
+    ) -> HoldTelemetry {
+        *now += 10;
+        hold.step(
+            *now,
+            HoldInput {
+                in_balance: true,
+                command_centred: centred,
+                capture_active: false,
+                feedback_fresh,
+                speed_rpm: Some(speed_rpm),
+            },
+        )
+    }
+
+    fn enter_hold(hold: &mut HoldController, now: &mut u32) {
+        let mut telemetry = hold.telemetry();
+        while !telemetry.active {
+            telemetry = step_hold(hold, now, true, true, 0.0);
         }
-        adjusted
+    }
+
+    fn close_window(hold: &mut HoldController, now: &mut u32, speed_rpm: f32) -> HoldTelemetry {
+        let mut telemetry = hold.telemetry();
+        let start_samples = hold.samples;
+        let start_window = hold.window_since_ms;
+        while hold.window_since_ms == start_window && hold.samples >= start_samples {
+            telemetry = step_hold(hold, now, true, true, speed_rpm);
+            if telemetry.at_bound {
+                break;
+            }
+            if hold.window_since_ms.is_none() {
+                break;
+            }
+        }
+        telemetry
     }
 
     #[test]
-    fn hold_moves_the_trim_toward_zero_speed() {
-        let mut hold = EquilibriumHold::new();
+    fn hold_enters_after_the_settle_time_and_not_before() {
+        let mut hold = HoldController::new(hold_config());
         let mut now = 0;
-        let adjusted = close_hold_window(&mut hold, &mut now, 6.0).unwrap();
-        let expected = -HOLD_GAIN_DEG_PER_RPM_S * 6.0 * (HOLD_WINDOW_MS as f32 / 1000.0);
-        assert!((adjusted - expected).abs() < 1e-5, "{adjusted}");
-        assert!((hold.offset_deg() - expected).abs() < 1e-5);
-        assert!(!hold.last_window_quiet());
-
-        let mut fast = EquilibriumHold::new();
-        let mut now = 0;
-        let adjusted = close_hold_window(&mut fast, &mut now, 20.0).unwrap();
-        // Positive forward speed lowers the effective trim so the speed loop
-        // leans back; the offset is capped to one step per window.
-        assert_eq!(adjusted, -HOLD_MAX_STEP_DEG);
-        assert!((fast.offset_deg() + HOLD_MAX_STEP_DEG).abs() < 1e-6);
-
-        let mut reverse = EquilibriumHold::new();
-        let mut now = 0;
-        close_hold_window(&mut reverse, &mut now, -6.0);
-        assert!((reverse.offset_deg() - expected.abs()).abs() < 1e-5);
+        let mut telemetry = step_hold(&mut hold, &mut now, true, true, 0.0);
+        assert_eq!(telemetry.state, HoldState::Settling);
+        assert!(!telemetry.active);
+        while now < 500 {
+            telemetry = step_hold(&mut hold, &mut now, true, true, 0.0);
+            assert!(!telemetry.active, "entered early at {now} ms");
+        }
+        telemetry = step_hold(&mut hold, &mut now, true, true, 0.0);
+        assert_eq!(telemetry.state, HoldState::Active);
+        assert!(telemetry.active);
+        assert!(!telemetry.frozen);
+        assert!(!telemetry.at_bound);
     }
 
     #[test]
-    fn hold_ignores_incomplete_windows_and_zero_mean_sway() {
-        let mut hold = EquilibriumHold::new();
-        for step in 1..HOLD_WINDOW_STEPS {
-            assert_eq!(hold.update(step * HOLD_STEP_MS, 25.0), None);
-        }
-        assert_eq!(hold.offset_deg(), 0.0);
-        assert_eq!(hold.last_window_mean_rpm(), None);
-        hold.pause();
+    fn hold_moves_the_offset_toward_zero_speed_and_respects_step() {
+        let mut hold = HoldController::new(hold_config());
+        let mut now = 0;
+        enter_hold(&mut hold, &mut now);
+        let telemetry = close_window(&mut hold, &mut now, 6.0);
+        let expected = -0.02 * (6.0 * 150.0 / 151.0) * 1.5;
+        assert!(
+            (telemetry.offset_deg - expected).abs() < 1e-4,
+            "{telemetry:?}"
+        );
+        assert!(!telemetry.at_bound);
 
-        // Zero-mean standstill sway and a tiny creep inside the deadband stay
-        // quiet and do not rewrite the offset or request a trim fold.
-        let mut hold = EquilibriumHold::new();
-        let mut adjusted = None;
-        for step in 1..=HOLD_WINDOW_STEPS + 1 {
+        let mut fast = HoldController::new(hold_config());
+        let mut now = 0;
+        enter_hold(&mut fast, &mut now);
+        let telemetry = close_window(&mut fast, &mut now, 20.0);
+        assert!((telemetry.offset_deg + 0.4).abs() < 1e-4);
+        assert!(!telemetry.at_bound);
+    }
+
+    #[test]
+    fn hold_ignores_zero_mean_sway_and_quiet_windows() {
+        let mut hold = HoldController::new(hold_config());
+        let mut now = 0;
+        enter_hold(&mut hold, &mut now);
+        for step in 1..=151 {
             let speed = if step % 2 == 0 { 1.5 } else { -1.5 };
-            adjusted = hold.update(step * HOLD_STEP_MS, speed);
+            step_hold(&mut hold, &mut now, true, true, speed);
         }
-        assert_eq!(adjusted, None);
         assert_eq!(hold.offset_deg(), 0.0);
-        assert!(hold.last_window_mean_rpm().unwrap().abs() < 0.05);
-        assert!(hold.last_window_quiet());
-        assert_eq!(hold.fold_ready(HOME_AUTO_FOLD_MIN_DEG), None);
+        assert!(hold
+            .last_window_mean_rpm()
+            .is_some_and(|mean| mean.abs() < 0.1));
 
-        let mut now = (HOLD_WINDOW_STEPS + 1) * HOLD_STEP_MS;
-        assert_eq!(close_hold_window(&mut hold, &mut now, 0.4), None);
-        assert_eq!(hold.offset_deg(), 0.0);
-        assert!(hold.last_window_quiet());
-
-        close_hold_window(&mut hold, &mut now, 1.5);
-        assert!(hold.offset_deg().abs() < HOME_AUTO_FOLD_MIN_DEG);
-        assert!(!hold.last_window_quiet());
-
-        hold.pause();
-        assert_eq!(hold.last_window_mean_rpm(), None);
-        assert!(!hold.last_window_quiet());
+        let telemetry = close_window(&mut hold, &mut now, 0.4);
+        assert_eq!(telemetry.offset_deg, 0.0);
+        assert!(!telemetry.at_bound);
     }
 
     #[test]
-    fn hold_corrects_slow_creep_above_the_deadband() {
-        let mut hold = EquilibriumHold::new();
+    fn command_or_stale_feedback_freezes_and_preserves_offset() {
+        let mut hold = HoldController::new(hold_config());
         let mut now = 0;
-        let adjusted = close_hold_window(&mut hold, &mut now, 1.0).unwrap();
-        let expected = -HOLD_GAIN_DEG_PER_RPM_S * 1.0 * (HOLD_WINDOW_MS as f32 / 1000.0);
-        assert!((adjusted - expected).abs() < 1e-5, "{adjusted} {expected}");
-        assert!(!hold.last_window_quiet());
+        enter_hold(&mut hold, &mut now);
+        let moved = close_window(&mut hold, &mut now, 6.0).offset_deg;
+        assert!(moved < 0.0);
+
+        let command = step_hold(&mut hold, &mut now, false, true, 6.0);
+        assert_eq!(command.state, HoldState::Frozen);
+        assert!(!command.active);
+        assert!(command.frozen);
+        assert_eq!(command.offset_deg, moved);
+
+        let stale = step_hold(&mut hold, &mut now, true, false, 6.0);
+        assert_eq!(stale.state, HoldState::Frozen);
+        assert!(stale.frozen);
+        assert_eq!(stale.offset_deg, moved);
+
+        let mut telemetry = step_hold(&mut hold, &mut now, true, true, 0.0);
+        assert_eq!(telemetry.state, HoldState::Settling);
+        while !telemetry.active {
+            telemetry = step_hold(&mut hold, &mut now, true, true, 0.0);
+        }
+        assert_eq!(hold.offset_deg(), moved);
     }
 
     #[test]
-    fn hold_fold_needs_threshold_and_a_quiet_confirmation() {
-        let mut hold = EquilibriumHold::new();
+    fn leaving_balance_rolls_back_to_zero_and_counts_rollbacks() {
+        let mut hold = HoldController::new(hold_config());
         let mut now = 0;
-        let mut offset = 0.0;
-        for _ in 0..7 {
-            if let Some(adjusted) = close_hold_window(&mut hold, &mut now, 1.0) {
-                offset = adjusted;
-            }
-        }
-        assert!(offset <= -HOME_AUTO_FOLD_MIN_DEG);
-        assert!(!hold.last_window_quiet());
-        assert_eq!(hold.fold_ready(HOME_AUTO_FOLD_MIN_DEG), None);
+        enter_hold(&mut hold, &mut now);
+        close_window(&mut hold, &mut now, 6.0);
+        assert!(hold.offset_deg() < 0.0);
+        let before = hold.rollback_count();
+        hold.step(
+            now + 10,
+            HoldInput {
+                in_balance: false,
+                command_centred: true,
+                capture_active: false,
+                feedback_fresh: true,
+                speed_rpm: Some(0.0),
+            },
+        );
+        assert_eq!(hold.state(), HoldState::Inactive);
+        assert_eq!(hold.offset_deg(), 0.0);
+        assert_eq!(hold.rollback_count(), before + 1);
 
-        assert_eq!(close_hold_window(&mut hold, &mut now, 0.0), None);
-        assert!(hold.last_window_quiet());
-        assert_eq!(hold.fold_ready(HOME_AUTO_FOLD_MIN_DEG), Some(offset));
-
-        // Folding is neutral: trim + offset before equals the folded trim with
-        // an empty offset afterward.
-        let trim = 0.81;
-        let effective_before = trim + hold.offset_deg();
-        let folded = trim + hold.fold_ready(HOME_AUTO_FOLD_MIN_DEG).unwrap();
+        // Resetting an already-zero hold is not a rollback event.
         hold.reset();
-        let effective_after = folded + hold.offset_deg();
-        assert!((effective_before - effective_after).abs() < 1e-5);
-        assert_eq!(hold.fold_ready(HOME_AUTO_FOLD_MIN_DEG), None);
+        assert_eq!(hold.rollback_count(), before + 1);
     }
 
     #[test]
-    fn hold_fold_ignores_sub_threshold_noise() {
-        let mut hold = EquilibriumHold::new();
+    fn bound_freezes_at_the_limit_without_extending_until_reset() {
+        let mut hold = HoldController::new(hold_config());
         let mut now = 0;
-        let adjusted = close_hold_window(&mut hold, &mut now, 1.0).unwrap();
-        assert!(adjusted.abs() < HOME_AUTO_FOLD_MIN_DEG);
-        assert_eq!(close_hold_window(&mut hold, &mut now, 0.0), None);
-        assert!(hold.last_window_quiet());
-        assert_eq!(hold.fold_ready(HOME_AUTO_FOLD_MIN_DEG), None);
-    }
+        enter_hold(&mut hold, &mut now);
+        let mut telemetry = hold.telemetry();
+        for _ in 0..20 {
+            if telemetry.at_bound {
+                break;
+            }
+            telemetry = close_window(&mut hold, &mut now, 20.0);
+        }
+        assert!(telemetry.at_bound);
+        assert!(telemetry.active);
+        assert!(telemetry.frozen);
+        assert!((telemetry.offset_deg + 3.0).abs() < 1e-5);
 
-    #[test]
-    fn hold_does_not_fold_zero_mean_sway_into_trim() {
-        let mut hold = EquilibriumHold::new();
-        let mut now = 0;
+        // Further active windows cannot move or extend the bound.
         for _ in 0..10 {
-            for step in 0..=HOLD_WINDOW_STEPS {
-                now += HOLD_STEP_MS;
-                let speed = if step % 2 == 0 { 4.0 } else { -4.0 };
-                assert_eq!(hold.update(now, speed), None);
-            }
+            telemetry = close_window(&mut hold, &mut now, 20.0);
+            assert_eq!(telemetry.offset_deg, -3.0);
         }
-        assert_eq!(hold.offset_deg(), 0.0);
-        assert_eq!(hold.fold_ready(HOME_AUTO_FOLD_MIN_DEG), None);
-    }
+        // Command pauses the condition but keeps the bound sticky.
+        let frozen = step_hold(&mut hold, &mut now, false, true, 0.0);
+        assert_eq!(frozen.state, HoldState::Frozen);
+        assert!(frozen.frozen);
+        assert!(frozen.at_bound);
+        assert_eq!(frozen.offset_deg, -3.0);
 
-    #[test]
-    fn record_hold_fold_updates_status_but_not_a_running_capture() {
-        let mut calibration = HomeCalibration::new();
-        calibration.record_hold_fold();
-        assert_eq!(calibration.phase(), HomePhase::Applied);
-        assert_eq!(calibration.mode(), HomeMode::Auto);
-        assert_eq!(calibration.progress(), 100);
-        assert_eq!(calibration.reject(), HomeReject::None);
-
-        let mut running = HomeCalibration::new();
-        running
-            .start(HomeMode::Manual, 0, steady(0.0), 12.0)
-            .unwrap();
-        running.record_hold_fold();
-        assert!(running.is_capturing());
-        assert_eq!(running.mode(), HomeMode::Manual);
-    }
-
-    #[test]
-    fn hold_clamps_at_the_limit_and_resets_to_zero() {
-        let mut hold = EquilibriumHold::new();
-        for step in 1..=10_000 {
-            hold.update(step * HOLD_STEP_MS, 20.0);
-        }
-        assert!((hold.offset_deg() + HOLD_TRIM_LIMIT_DEG).abs() < 1e-6);
-        hold.pause();
-        assert!((hold.offset_deg() + HOLD_TRIM_LIMIT_DEG).abs() < 1e-6);
-        assert_eq!(hold.last_window_mean_rpm(), None);
         hold.reset();
         assert_eq!(hold.offset_deg(), 0.0);
+        assert!(!hold.at_bound());
+        assert_eq!(hold.rollback_count(), 1);
+    }
+
+    #[test]
+    fn capture_freezes_and_reset_clears_the_partial_window() {
+        let mut hold = HoldController::new(hold_config());
+        let mut now = 0;
+        enter_hold(&mut hold, &mut now);
+        let capture = hold.step(
+            now + 10,
+            HoldInput {
+                in_balance: true,
+                command_centred: true,
+                capture_active: true,
+                feedback_fresh: true,
+                speed_rpm: Some(6.0),
+            },
+        );
+        assert!(capture.frozen);
+        assert_eq!(hold.window_since_ms, None);
+        assert_eq!(hold.samples, 0);
     }
 }

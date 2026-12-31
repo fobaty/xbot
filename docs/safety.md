@@ -69,16 +69,22 @@ requested auto capture requires `BALANCE` and averages every fresh attitude
 over a continuous 2 s window; fewer than 100 samples, a pitch standard deviation
 above 4.0°, or a mean wheel speed magnitude above 10 rpm is a rejection, and a
 stick deflection aborts the window. Routine auto-home refinement does not run a
-raw-pitch recapture after ARM or motion. Instead, the bounded zero-command hold
-offset (1.5 s speed window, 0.5 rpm deadband, 0.02°/rpm-s gain, at most 0.4° per
-window, ±3° maximum) trims residual standstill creep while balancing, and when
-it accumulates at least 0.20° and a completed window confirms mean speed inside
-the deadband, the offset is folded neutrally into the RAM home trim and cleared.
-The effective trim does not jump and controller angles are unchanged. A
-command, capture or stale feedback pauses the window while keeping the offset;
-leaving `BALANCE` or changing the home trim resets it. Neither capture mode
-overrides the tilt limit, and an arm, disarm, tilt cutoff, E-stop or watchdog
-event cancels a capture in progress.
+raw-pitch recapture after ARM or motion, and the HOLD offset is never folded
+into the RAM trim; persistent trim changes happen only through an explicit
+`HOME_CMD` capture or baseline restore. Instead, the Pico balance task owns an
+explicit `HOLD` condition with an ephemeral bounded offset. After the arm
+settle, centred applied throttle and steer for `[control] hold_settle_ms` with
+fresh IMU and mainboard feedback enter HOLD; a full `hold_window_ms` with
+`hold_min_samples` and mean speed above `hold_speed_deadband_rpm` moves the
+offset with `hold_gain_deg_per_rpm_s`, clamped to `hold_max_step_deg` per
+window and bounded by `hold_limit_deg` (robot.toml currently 0.5 rpm,
+0.02°/rpm-s, 0.4°, ±3°). A command, capture or stale feedback freezes the
+window and keeps the offset; leaving `BALANCE`, changing the home trim, a tilt
+fault or disarm resets the offset to zero and increments the cumulative
+rollback counter when it was non-zero. Reaching the bound freezes the offset,
+reports it in `HOLD_STATUS` until reset and logs a warning; it never extends or
+rewrites the trim. Neither capture mode overrides the tilt limit, and an arm,
+disarm, tilt cutoff, E-stop or watchdog event cancels a capture in progress.
 
 Gains alone do not make an arm safe. The loop's sign comes from three bench
 checks in `docs/getting-started.md` §9 — the pitch sign, the wheel command
@@ -170,6 +176,22 @@ emergency stop: it zeroes mission setpoints, clears the navigation route and
 latches commands until the next ARM, while `DISARM` leaves `BALANCE` and the
 pack disconnect remains the only emergency path.
 
+## Post-arbitration ramp and HOLD safety boundary
+
+Every setpoint that reaches the balance controller from mission/navigation,
+console or radio passes through the Pico `SetpointRamp` linear slew limiter
+(`[control] setpoint_ramp_throttle_per_s`, `setpoint_ramp_steer_per_s`). The
+limiter only bounds normal transitions (start, stop, reversal, profile change);
+it never widens a hard limit, adds authority or overrides a safety stop.
+Missing or stale authority, `STOP`/`DISARM`, tilt cutoff and leaving `BALANCE`
+reset the ramp and zero the command immediately. The forward ToF gate snaps
+only the forward throttle axis to its clamped value while steering remains
+ramped and reverse stays available. HOLD compensation is added only as a small
+bounded pitch offset inside the balance controller, is frozen under command,
+capture or stale feedback, is rolled back on exit/fault/trim change, and is
+reported with its configured limit and rollback count in `HOLD_STATUS`; it
+cannot arm, change gains, alter limits or write persistent trim.
+
 ## Forward obstacle assist
 
 The forward ToF is an assist, not a safety-rated interlock. While a fresh frame
@@ -177,7 +199,9 @@ shows a masked zone at or below `[tof] stop_mm`, the balance task clamps the
 forward component of the arbitrated setpoint to zero. Steering and reverse stay
 available so the operator can escape, the bridges stay enabled and balancing is
 never disabled. Forward motion returns only after every masked zone stays beyond
-`clear_mm` for `release_hold_ms`.
+`clear_mm` for `release_hold_ms`. A forward block snaps the throttle axis
+through the ramp limiter immediately while steering ramps normally and reverse
+remains allowed.
 
 Sensor loss cannot stop the robot: a missing or stale frame (older than
 `[tof] stale_ms`) opens the gate, because losing the assist must not leave a
@@ -260,8 +284,8 @@ indicator code timings are patterns, not limits, so they stay fixed in
   authority are equivalent paths: both need `[control]` gains, a home pitch
   (compiled or captured) and fresh sensors, and the page also needs the explicit
   ARM click. A captured home is RAM only and is lost on reboot, but the
-  compiled `robot.toml` baseline returns and the equilibrium hold re-learns a
-  significant quiet-confirmed drift during the armed session. Every run
+  compiled `robot.toml` baseline returns and the ephemeral HOLD offset starts
+  from zero each session and rolls back on exit or fault. Every run
   starts with `[control] speed_limit` well below full authority. Each session
   begins with `[control] arm_settle_ms` of zero wheel command, because the
   mainboard enables its bridges only while both commands are below 50 units.

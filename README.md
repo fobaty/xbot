@@ -137,15 +137,16 @@ in [`docs/safety.md`](docs/safety.md). Sleep from the web UI is the night mode:
 the Pico holds the indicator strip dark and refuses every arm request, while the
 Raspberry Pi, the Pico and the mission link stay awake so one click wakes the
 robot again. It does not cut power to the STM32; the mainboard stays powered
-with its bridge drivers disabled. On arming, auto-home records a RAM trim from a
-centred-stick 2 s window after `arm_settle_ms`, retrying after stick
-deflections, and refines the trim again after commanded motion stops or the
-hold offset accumulates 0.10° of residual creep; a bounded zero-command
-equilibrium hold offset removes residual standstill creep between captures
-without changing the captured home or the gains (see
+with its bridge drivers disabled. A persistent home trim comes only from the
+compiled `robot.toml` baseline or an explicit `HOME_CMD` capture; the Pico owns
+an explicit zero-command `HOLD` condition with a bounded ephemeral compensation
+offset that is never folded into the trim, freezes on command/capture/stale
+feedback, rolls back on exit/fault/trim change and reports bounds and rollback
+count in `HOLD_STATUS` (`0x12`). All setpoints from mission, console and radio
+pass through a Pico post-arbitration setpoint ramp; safety stops bypass it (see
 [`docs/motion.md`](docs/motion.md) §4.4 and [`docs/protocol.md`](docs/protocol.md)).
-Auto-home waits for the hold to settle inside its deadband before capturing, so
-slow standstill creep does not reject the trim window.
+The explicit auto capture averages a continuous 2 s still window with spread
+and mean-speed guards.
 
 A forward ToF assist adds a third local input. While a fresh frame shows a masked
 zone at or below `[tof] stop_mm`, the Pico clamps the forward component of the
