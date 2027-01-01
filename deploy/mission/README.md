@@ -699,7 +699,7 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Radio or speech fails to start | Settings card shows the missing-binary, `mpg123` stderr or WAV error; capture and mission control continue |
 | Radio stream stops or network drops | Playback returns to idle with the last decoder error on the card; press Play to retry |
 | Battery gauge absent or disabled | Header and Settings gauge card show `error` with the device/address and I2C reason; balance and mission control unaffected |
-| Battery gauge present | Header and Settings gauge card show voltage, current, average current, SOC, remaining/full capacity, temperature and decoded flags, refreshed every 2 s while the page is visible |
+| Battery gauge present | Header and Settings gauge card show voltage, current, average current, power/direction, SOC, remaining/full capacity, temperature and decoded flags, refreshed every 2 s while the page is visible; the history period shows separate charged and discharged mAh/Wh totals |
 | Settings → Raspberry Pi | Card shows hostname, model, OS, kernel, uptime, load, CPU cores/usage, temperature, memory, swap and root disk, refreshed every 2 s while the page is visible |
 | Settings → Raspberry Pi Shutdown | Refused while armed, balancing, navigating, holding a bench demand or fresh telemetry is not IDLE; confirmed and accepted only when disarmed/IDLE, offline or without fresh telemetry |
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |
@@ -739,7 +739,9 @@ Run with the wheels lifted and the pack disconnect within reach.
 - The BQ34Z100-G1 gauge is a monitor read for the header and Settings card, the
   configured multi-day history (`[gauge] history_days`, default 30 days,
   persisted at `[gauge] history_file`, default
-  `/var/lib/xbot/gauge-history.csv`) and the journal's energy totals; the
+  `/var/lib/xbot/gauge-history.csv`), its separate charged and discharged
+  mAh/Wh totals per selected period (with Pi-off gaps reconciled from remaining
+  capacity) and the journal's energy totals; the
   control loop and the CRSF telemetry still use the Pico/mainboard battery
   path. The 5 mΩ shunt is fitted
   and current is calibrated at 1.002 A, but full-range current/SOC validation

@@ -362,6 +362,7 @@ const ui = {
   gaugeVoltage: el("gauge-voltage"),
   gaugeCurrent: el("gauge-current"),
   gaugeAverageCurrent: el("gauge-average-current"),
+  gaugePower: el("gauge-power"),
   gaugeSoc: el("gauge-soc"),
   gaugeRemaining: el("gauge-remaining"),
   gaugeFullCapacity: el("gauge-full-capacity"),
@@ -380,6 +381,8 @@ const ui = {
   gaugeRangeApply: el("gauge-range-apply"),
   gaugeHistoryStatus: el("gauge-history-status"),
   gaugeHistoryNote: el("gauge-history-note"),
+  gaugeCharged: el("gauge-charged"),
+  gaugeDischarged: el("gauge-discharged"),
   audioState: el("audio-state"),
   audioSummary: el("audio-summary"),
   audioDevice: el("audio-device"),
@@ -8184,6 +8187,11 @@ function renderGauge(data) {
   ui.gaugeVoltage.textContent = `${(readings.voltageMv / 1000).toFixed(2)} V (${readings.voltageMv} mV)`;
   ui.gaugeCurrent.textContent = signed(readings.currentMa);
   ui.gaugeAverageCurrent.textContent = signed(readings.averageCurrentMa);
+  const powerW = (readings.voltageMv / 1000) * (readings.currentMa / 1000);
+  const flow =
+    readings.currentMa > 0 ? "charging" : readings.currentMa < 0 ? "discharging" : "idle";
+  ui.gaugePower.textContent =
+    flow === "idle" ? "idle" : `${flow} · ${formatPower(Math.abs(powerW))}`;
   ui.gaugeSoc.textContent = `${readings.stateOfChargePercent} %`;
   ui.gaugeRemaining.textContent = `${readings.remainingCapacityMah} mAh`;
   ui.gaugeFullCapacity.textContent = `${readings.fullChargeCapacityMah} mAh`;
@@ -8201,6 +8209,7 @@ function clearGaugeReadings() {
     ui.gaugeVoltage,
     ui.gaugeCurrent,
     ui.gaugeAverageCurrent,
+    ui.gaugePower,
     ui.gaugeSoc,
     ui.gaugeRemaining,
     ui.gaugeFullCapacity,
@@ -8431,6 +8440,8 @@ function drawGaugeChart(data) {
   const clock = (ms) => missionClock(ms, span);
 
   if (!points.length) {
+    ui.gaugeCharged.textContent = "--";
+    ui.gaugeDischarged.textContent = "--";
     const emptyNote =
       ui.gaugeRange.value === "all"
         ? "No history yet."
@@ -8506,11 +8517,24 @@ function drawGaugeChart(data) {
   if (gaugeChartFollow) scroll.scrollLeft = scroll.scrollWidth;
   const bucket = Math.max(1, Math.round(Number(data.bucketSeconds) || 0));
   const samples = Number(data.samples) || points.length;
+  ui.gaugeCharged.textContent = `${formatMah(data.chargedMah)} · ${formatWh(data.chargedWh)}`;
+  ui.gaugeDischarged.textContent =
+    `${formatMah(data.dischargedMah)} · ${formatWh(data.dischargedWh)}`;
   ui.gaugeHistoryStatus.textContent = `${samples} sample${samples === 1 ? "" : "s"}`;
   ui.gaugeHistoryStatus.className = "muted small";
+  const gapCount = Number(data.gapCount) || 0;
+  const reconciledGaps = Number(data.reconciledGaps) || 0;
+  let gapNote = "";
+  if (gapCount > 0) {
+    const skipped = Math.max(0, gapCount - reconciledGaps);
+    const parts = [];
+    if (reconciledGaps > 0) parts.push(`${reconciledGaps} reconciled from remaining capacity`);
+    if (skipped > 0) parts.push(`${skipped} skipped`);
+    gapNote = ` · ${gapCount} gap${gapCount === 1 ? "" : "s"} (${parts.join(", ")})`;
+  }
   ui.gaugeHistoryNote.textContent =
     `${points.length} point${points.length === 1 ? "" : "s"} · ${formatDuration(bucket)} each · ` +
-    `${clock(start)}–${clock(end)} · separate voltage and current panels`;
+    `${clock(start)}–${clock(end)} · separate voltage and current panels${gapNote}`;
   ui.gaugeHistoryNote.className = "muted small";
 }
 

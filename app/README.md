@@ -190,8 +190,10 @@ touches the mission link.
   a compact status strip and folds the perception/ToF notes into a collapsed
   details panel. Details are in [`docs/camera.md`](../docs/camera.md).
 - The header pack readout and Settings **Battery gauge** card show BQ34Z100-G1
-  live voltage, current, state of charge, temperature and flags plus the
-  persisted multi-day history; the Settings **Audio (I2S)** card drives
+  live voltage, current, power/direction, state of charge, temperature and
+  flags plus the persisted multi-day history with separate charged and
+  discharged mAh/Wh totals per selected period; the Settings **Audio (I2S)**
+  card drives
   capture-only clips and the noise log through `arecord`. Both are monitor or
   perception only and never enter the control path.
 - The Settings **Raspberry Pi** card polls `GET /api/rpi` every 2 s while the

@@ -106,10 +106,11 @@ address = 0x55
 # 30 days is roughly 15 MiB; lower this on a small SD card or raise it when
 # free space allows.
 history_days = 30
-# Append-only voltage/current history. The sampler writes one CSV row per
-# reading and compacts the file back to the configured window on startup, so a
-# service restart keeps the chart. A read-only path logs once and falls back
-# to memory only.
+# Append-only voltage/current history with remaining capacity and SOC (used to
+# reconcile Pi-off gaps). The sampler writes one CSV row per reading and
+# compacts the file back to the configured window on startup, so a service
+# restart keeps the chart and charge/discharge totals. A read-only path logs
+# once and falls back to memory only.
 history_file = "/var/lib/xbot/gauge-history.csv"
 
 [recording]

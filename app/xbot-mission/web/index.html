@@ -781,6 +781,7 @@
           <div class="mb-row"><span>voltage</span><b id="gauge-voltage">--</b></div>
           <div class="mb-row"><span>current</span><b id="gauge-current">--</b></div>
           <div class="mb-row"><span>avg current</span><b id="gauge-average-current">--</b></div>
+          <div class="mb-row"><span>power</span><b id="gauge-power">--</b></div>
           <div class="mb-row"><span>state of charge</span><b id="gauge-soc">--</b></div>
           <div class="mb-row"><span>remaining</span><b id="gauge-remaining">--</b></div>
           <div class="mb-row"><span>full capacity</span><b id="gauge-full-capacity">--</b></div>
@@ -810,6 +811,10 @@
               <input id="gauge-range-to" type="datetime-local" aria-label="Period end">
               <button id="gauge-range-apply" class="ghost small" type="button">Show</button>
             </div>
+          </div>
+          <div class="gauge-rows gauge-totals">
+            <div class="mb-row"><span>charged in period</span><b id="gauge-charged">--</b></div>
+            <div class="mb-row"><span>discharged in period</span><b id="gauge-discharged">--</b></div>
           </div>
           <div class="gauge-chart">
             <div class="gauge-yaxis" aria-hidden="true">

@@ -36,7 +36,10 @@ const REG_CURRENT: u8 = 0x10;
 const HISTORY_INTERVAL: Duration = Duration::from_secs(5);
 const HISTORY_MIN_SPACING_MS: u64 = 1_000;
 const HISTORY_POINT_MAX: usize = 900;
-const HISTORY_HEADER: &str = "ms,voltage_mv,current_ma";
+const HISTORY_HEADER: &str = "ms,voltage_mv,current_ma,remaining_mah,soc_percent";
+/// Longer intervals are treated as gaps: either reconciled from the gauge's
+/// remaining-capacity delta or skipped, never integrated from one old current.
+const HISTORY_MAX_GAP_MS: u64 = 15_000;
 /// Rewrite the append-only file after this many appends so points outside the
 /// retention window leave the disk as well as the ring. At the 5 s sampler
 /// rate that is one compaction per 12 hours.
@@ -94,17 +97,30 @@ pub struct HistoryPoint {
     pub ms: u64,
     pub voltage_mv: u16,
     pub current_ma: i16,
+    /// Stored in the CSV to reconcile Pi-off gaps; not needed by the chart.
+    #[serde(skip)]
+    pub remaining_capacity_mah: Option<u16>,
+    #[serde(skip)]
+    pub state_of_charge_percent: Option<u8>,
 }
 
 /// Downsampled voltage/current timeline for the Settings chart. `samples` is
 /// the number of stored readings before bucketing, so the page can say how
-/// many points the chart represents.
-#[derive(Clone, Debug, Serialize)]
+/// many points the chart represents. Charge and discharge totals are computed
+/// from the full-resolution samples in the requested period, before bucketing.
+#[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
     pub samples: usize,
     pub bucket_seconds: f32,
     pub points: Vec<HistoryPoint>,
+    pub charged_mah: f64,
+    pub charged_wh: f64,
+    pub discharged_mah: f64,
+    pub discharged_wh: f64,
+    pub measured_seconds: f64,
+    pub gap_count: usize,
+    pub reconciled_gaps: usize,
 }
 
 /// Owns the gauge's background history. Reads remain on-demand; the sampler
@@ -264,6 +280,8 @@ impl Monitor {
             ms,
             voltage_mv: readings.voltage_mv,
             current_ma: readings.current_ma,
+            remaining_capacity_mah: Some(readings.remaining_capacity_mah),
+            state_of_charge_percent: Some(readings.state_of_charge_percent),
         };
         samples.push_back(point.clone());
         self.append_history(&samples, &point);
@@ -278,9 +296,9 @@ impl Monitor {
             return;
         };
         let outcome = (|| -> io::Result<()> {
-            store.file.write_all(
-                format!("{},{},{}\n", point.ms, point.voltage_mv, point.current_ma).as_bytes(),
-            )?;
+            store
+                .file
+                .write_all(format!("{}\n", history_line(point)).as_bytes())?;
             store.appended += 1;
             if store.appended >= HISTORY_COMPACT_AFTER {
                 write_history(&store.path, samples)?;
@@ -339,6 +357,84 @@ pub async fn run(monitor: Arc<Monitor>, shutdown: Arc<Notify>) {
     }
 }
 
+#[derive(Default)]
+struct HistoryTotals {
+    charged_mah: f64,
+    charged_wh: f64,
+    discharged_mah: f64,
+    discharged_wh: f64,
+    measured_seconds: f64,
+    gap_count: usize,
+    reconciled_gaps: usize,
+}
+
+impl HistoryTotals {
+    fn add_pair(&mut self, first: &HistoryPoint, second: &HistoryPoint) {
+        let dt_ms = second.ms.saturating_sub(first.ms);
+        if dt_ms == 0 {
+            return;
+        }
+        let voltage_v = (f64::from(first.voltage_mv) + f64::from(second.voltage_mv)) / 2_000.0;
+        if dt_ms > HISTORY_MAX_GAP_MS {
+            self.gap_count += 1;
+            let (Some(first_remaining), Some(second_remaining)) =
+                (first.remaining_capacity_mah, second.remaining_capacity_mah)
+            else {
+                return;
+            };
+            self.reconciled_gaps += 1;
+            let delta_mah = f64::from(i32::from(second_remaining) - i32::from(first_remaining));
+            if delta_mah > 0.0 {
+                self.charged_mah += delta_mah;
+                self.charged_wh += voltage_v * delta_mah / 1_000.0;
+            } else if delta_mah < 0.0 {
+                let discharged_mah = -delta_mah;
+                self.discharged_mah += discharged_mah;
+                self.discharged_wh += voltage_v * discharged_mah / 1_000.0;
+            }
+            return;
+        }
+        self.measured_seconds += dt_ms as f64 / 1_000.0;
+        let dt_hours = dt_ms as f64 / 3_600_000.0;
+        let (charged_mah, discharged_mah) = split_current_integral(
+            f64::from(first.current_ma),
+            f64::from(second.current_ma),
+            dt_hours,
+        );
+        self.charged_mah += charged_mah;
+        self.charged_wh += voltage_v * charged_mah / 1_000.0;
+        self.discharged_mah += discharged_mah;
+        self.discharged_wh += voltage_v * discharged_mah / 1_000.0;
+    }
+}
+
+/// Integrates a linearly varying current over one interval, keeping positive
+/// (charging) and negative (discharging) charge separate even when the sign
+/// crosses inside the interval.
+fn split_current_integral(first_ma: f64, second_ma: f64, dt_hours: f64) -> (f64, f64) {
+    if first_ma >= 0.0 && second_ma >= 0.0 {
+        (((first_ma + second_ma) / 2.0) * dt_hours, 0.0)
+    } else if first_ma <= 0.0 && second_ma <= 0.0 {
+        (0.0, (-(first_ma + second_ma) / 2.0) * dt_hours)
+    } else if first_ma < 0.0 {
+        let crossing = first_ma / (first_ma - second_ma);
+        (
+            0.5 * second_ma * (1.0 - crossing) * dt_hours,
+            0.5 * -first_ma * crossing * dt_hours,
+        )
+    } else {
+        let crossing = first_ma / (first_ma - second_ma);
+        (
+            0.5 * first_ma * crossing * dt_hours,
+            0.5 * -second_ma * (1.0 - crossing) * dt_hours,
+        )
+    }
+}
+
+fn round6(value: f64) -> f64 {
+    (value * 1_000_000.0).round() / 1_000_000.0
+}
+
 fn history_from(
     samples: &VecDeque<HistoryPoint>,
     from_ms: Option<u64>,
@@ -351,11 +447,11 @@ fn history_from(
         })
         .collect();
     if selected.is_empty() {
-        return History {
-            samples: 0,
-            bucket_seconds: 0.0,
-            points: Vec::new(),
-        };
+        return History::default();
+    }
+    let mut totals = HistoryTotals::default();
+    for pair in selected.windows(2) {
+        totals.add_pair(pair[0], pair[1]);
     }
     let step = selected.len().div_ceil(HISTORY_POINT_MAX).max(1);
     let points: Vec<HistoryPoint> = selected
@@ -375,6 +471,8 @@ fn history_from(
                 ms: chunk[0].ms,
                 voltage_mv: voltage.round().clamp(0.0, u16::MAX as f64) as u16,
                 current_ma: current.round().clamp(i16::MIN as f64, i16::MAX as f64) as i16,
+                remaining_capacity_mah: None,
+                state_of_charge_percent: None,
             }
         })
         .collect();
@@ -385,6 +483,13 @@ fn history_from(
         samples: selected.len(),
         bucket_seconds: span_seconds / points.len() as f32,
         points,
+        charged_mah: round6(totals.charged_mah),
+        charged_wh: round6(totals.charged_wh),
+        discharged_mah: round6(totals.discharged_mah),
+        discharged_wh: round6(totals.discharged_wh),
+        measured_seconds: round6(totals.measured_seconds),
+        gap_count: totals.gap_count,
+        reconciled_gaps: totals.reconciled_gaps,
     }
 }
 
@@ -404,6 +509,8 @@ fn parse_history_line(line: &str) -> Option<HistoryPoint> {
     let ms = fields.next()?.parse::<u64>().ok()?;
     let voltage_mv = fields.next()?.parse::<u16>().ok()?;
     let current_ma = fields.next()?.parse::<i16>().ok()?;
+    let remaining_capacity_mah = fields.next().and_then(|value| value.parse::<u16>().ok());
+    let state_of_charge_percent = fields.next().and_then(|value| value.parse::<u8>().ok());
     if fields.next().is_some() {
         return None;
     }
@@ -411,7 +518,22 @@ fn parse_history_line(line: &str) -> Option<HistoryPoint> {
         ms,
         voltage_mv,
         current_ma,
+        remaining_capacity_mah,
+        state_of_charge_percent,
     })
+}
+
+fn history_line(point: &HistoryPoint) -> String {
+    let remaining = point
+        .remaining_capacity_mah
+        .map_or_else(String::new, |value| value.to_string());
+    let soc = point
+        .state_of_charge_percent
+        .map_or_else(String::new, |value| value.to_string());
+    format!(
+        "{},{},{},{},{}",
+        point.ms, point.voltage_mv, point.current_ma, remaining, soc
+    )
 }
 
 /// Writes the ring to a sibling temporary file and renames it over the live
@@ -423,11 +545,7 @@ fn write_history(path: &Path, samples: &VecDeque<HistoryPoint>) -> io::Result<()
     let mut file = File::create(&temporary)?;
     writeln!(file, "{HISTORY_HEADER}")?;
     for point in samples {
-        writeln!(
-            file,
-            "{},{},{}",
-            point.ms, point.voltage_mv, point.current_ma
-        )?;
+        writeln!(file, "{}", history_line(point))?;
     }
     file.sync_all()?;
     fs::rename(&temporary, path)
@@ -816,6 +934,12 @@ mod tests {
 
         let reading = readings(40_200, -700);
         monitor.record(now, &reading);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text
+            .lines()
+            .last()
+            .unwrap()
+            .ends_with(",40200,-700,2200,50"));
         drop(monitor);
 
         let reopened = Monitor::new(GaugeConfig::default());
@@ -872,6 +996,98 @@ mod tests {
             Some(39_500)
         );
         assert_eq!(monitor.history().samples, 1, "history spacing is unchanged");
+    }
+
+    #[test]
+    fn gauge_history_splits_charge_and_discharge_totals() {
+        let charge = Monitor::new(GaugeConfig::default());
+        charge.record(1_000, &readings(40_000, 1_000));
+        charge.record(11_000, &readings(40_000, 1_000));
+        let history = charge.history();
+        assert!((history.charged_mah - 1_000.0 * 10.0 / 3_600.0).abs() < 1e-5);
+        assert!((history.charged_wh - 40.0 * 10.0 / 3_600.0).abs() < 1e-5);
+        assert_eq!(history.discharged_mah, 0.0);
+        assert_eq!(history.discharged_wh, 0.0);
+        assert!((history.measured_seconds - 10.0).abs() < 1e-6);
+        assert_eq!(history.gap_count, 0);
+
+        let discharge = Monitor::new(GaugeConfig::default());
+        discharge.record(1_000, &readings(40_000, -2_000));
+        discharge.record(11_000, &readings(40_000, -2_000));
+        let history = discharge.history();
+        assert_eq!(history.charged_mah, 0.0);
+        assert_eq!(history.charged_wh, 0.0);
+        assert!((history.discharged_mah - 2_000.0 * 10.0 / 3_600.0).abs() < 1e-5);
+        assert!((history.discharged_wh - 40.0 * 20.0 / 3_600.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn a_sign_crossing_interval_contributes_to_both_directions() {
+        let (charged, discharged) = split_current_integral(1_000.0, -1_000.0, 1.0);
+        assert!((charged - 250.0).abs() < 1e-9);
+        assert!((discharged - 250.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn gauge_history_reconciles_off_time_gaps_from_remaining_capacity() {
+        let monitor = Monitor::new(GaugeConfig::default());
+        let mut first = readings(40_000, -500);
+        first.remaining_capacity_mah = 2_000;
+        first.state_of_charge_percent = 45;
+        let mut second = readings(42_000, 500);
+        second.remaining_capacity_mah = 2_600;
+        second.state_of_charge_percent = 59;
+        let mut third = readings(41_000, -500);
+        third.remaining_capacity_mah = 2_500;
+        third.state_of_charge_percent = 57;
+
+        monitor.record(1_000, &first);
+        monitor.record(3_601_000, &second);
+        monitor.record(7_201_000, &third);
+        let history = monitor.history();
+        assert_eq!(history.gap_count, 2);
+        assert_eq!(history.reconciled_gaps, 2);
+        assert_eq!(history.measured_seconds, 0.0);
+        assert!((history.charged_mah - 600.0).abs() < 1e-6);
+        assert!((history.charged_wh - 41.0 * 600.0 / 1_000.0).abs() < 1e-3);
+        assert!((history.discharged_mah - 100.0).abs() < 1e-6);
+        assert!((history.discharged_wh - 41.5 * 100.0 / 1_000.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn gauge_history_skips_gaps_without_remaining_capacity() {
+        let mut samples = VecDeque::new();
+        samples.push_back(HistoryPoint {
+            ms: 1_000,
+            voltage_mv: 40_000,
+            current_ma: -500,
+            remaining_capacity_mah: None,
+            state_of_charge_percent: None,
+        });
+        samples.push_back(HistoryPoint {
+            ms: 100_000,
+            voltage_mv: 40_000,
+            current_ma: -500,
+            remaining_capacity_mah: None,
+            state_of_charge_percent: None,
+        });
+        let history = history_from(&samples, None, None);
+        assert_eq!(history.gap_count, 1);
+        assert_eq!(history.reconciled_gaps, 0);
+        assert_eq!(history.charged_mah, 0.0);
+        assert_eq!(history.discharged_mah, 0.0);
+    }
+
+    #[test]
+    fn history_lines_keep_legacy_three_column_rows_readable() {
+        let legacy = parse_history_line("1000,40000,-500").unwrap();
+        assert_eq!(legacy.voltage_mv, 40_000);
+        assert_eq!(legacy.remaining_capacity_mah, None);
+        assert_eq!(legacy.state_of_charge_percent, None);
+
+        let current = parse_history_line("1000,40000,-500,2200,50").unwrap();
+        assert_eq!(current.remaining_capacity_mah, Some(2_200));
+        assert_eq!(current.state_of_charge_percent, Some(50));
     }
 
     #[test]
