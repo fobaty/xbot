@@ -458,9 +458,9 @@ the strip at a full 5.0 V with GP6 data direct.
 Detailed configuration and calibration: [`bq34z100.md`](bq34z100.md).
 
 - [x] I²C bus 1 is enabled and the BQ34Z100-G1 answers at `0x55` (`i2cdetect -y 1`).
-- [x] Data Flash is configured for 10s2p (4400 mAh, 158 W·h, Qmax 4400 mAh, `CC Gain = 0.858593` Xemics `80 5b cc c2`, `CC Delta = 1022360.625` Xemics `94 79 99 8a`, `Voltage Divider = 46581`, `Flash Update OK Cell Volt = 2935`) and sealed.
-- [x] External divider 1 MΩ / 22 kΩ is installed and voltage is calibrated after re-soldering the divider resistors: 12.02 V reads 12.020 V and 42.05 V reads 42.134 V at no load (`Voltage Divider = 46581`).
-- [x] Fit the salvaged 5 mΩ `R005` low-side shunt; calibrated at 1.003 A, then re-soldered with the same values and recalibrated at 1.002 A (`Current() = -1001 mA`, zero-load `0 mA`).
+- [x] Data Flash is configured for 10s2p (4400 mAh, 158 W·h, Qmax 4400 mAh, `CC Gain = 0.874299` Xemics `80 5f d2 10`, `CC Delta = 1041062.3125` Xemics `94 7e 2a 65`, `Voltage Divider = 46470`, `Flash Update OK Cell Volt = 2935`) and sealed.
+- [x] External divider 1 MΩ / 22 kΩ is installed and voltage is calibrated on the current gauge: 42.000 V on the bench supply reads 42.000 V at no load (`Voltage Divider = 46470`).
+- [x] Fit the salvaged 5 mΩ `R005` low-side shunt; calibrated at 1.002 A on the current gauge (`Current() = -1003 mA` at 41.91 V).
 - [ ] Verify the BMS charge-path topology and check full-range current calibration and shunt temperature rise at higher load (target ≤20 A).
 - [x] Connect the divider to the pack `P+`/`B+` and read the real pack voltage (`Voltage()` follows the battery, not a bench supply).
 - [ ] Confirm `Voltage()` tracks a multimeter at full charge.
