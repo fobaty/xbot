@@ -201,15 +201,19 @@ it. The mission service resets odometry to zero on restart, so `Navigator`
 trusts a stored anchor only when its session tag matches the live service
 session; a tag from an earlier run, an untagged v2 anchor, a legacy v1 map or a
 map built in a bench mode starts without an anchor and recovers through
-confirmed global relocalization instead of steering from a stale prior.
+confirmed global relocalization or an operator-supplied initial pose instead of
+steering from a stale prior.
 
-When the local match is missing or untrusted and the map has no anchor yet,
+While the map has no anchor, `Navigator::observe_odometry` refuses the local
+match (`MatchError::Unanchored`) and holds with no pose, because the startup
+odometry prior `(0,0,0)` is unverified and a plausible local fit from it could
+teach a wrong anchor that would suppress global recovery forever.
 `MapLocalizer::relocalize` searches the whole map and every heading for a
 replacement, rate-limited by `relocalize_period_ms` (1000 ms by default). The
 sweep runs as one off-thread job on Tokio's blocking pool; at most one sweep is
 in flight, its result is applied only to the navigator/map and scan stamp that
 started it, and a stale result from a replaced map or a superseded anchor is
-discarded. `Navigator::observe_odometry` stays a cheap local match, so the async
+discarded. `Navigator::observe_odometry` stays cheap on the anchored path, so the async
 runtime workers never spend their time in the global sweep. The deterministic
 coarse sweep scores a 48-point subsample on a 0.5 m by 15° grid against the map
 distance field, refines the eight best candidates with the full scan, and
@@ -221,29 +225,35 @@ prior limits the search basin. It is deliberately not passed to the global
 sweep: on a recorded 5 cm map whose local matches measured about 0.10 m p50 and
 0.13 m p90, setting the sweep gate to 0.15 m accepted 13 of 15 sampled wrong
 global poses and accepted small foreign-room scans at 0.05–0.09 m, while local
-tracking at those residuals still drove the follower. A trusted local
-match on an anchorless map records the effective anchor `B = O ∘ M⁻¹`
-(odometry pose `O`, matched map pose `M`), so later ticks start in the
-corrected frame; its source is reported as `none`, `stored`, `learned` or
-`relocalized`. Every later trusted local match also refreshes the effective
-anchor from the same relation, so the map-frame correction is fed into the next
-odometry prior instead of letting wheel scale error and gyro bias accumulate
-until the local basin is lost; the source keeps the provenance of the initial
-lock. Once an anchor exists, global relocalization never replaces it, and no
-sweep is started at all: the sweep result would only be discarded and the robot
-holds instead of turning a transient local miss into persistent weak poses. A map without an anchor may learn one from global relocalization only
-after `relocalize_confirmations` (default 3) consecutive sweeps agree on the
-implied anchor within `relocalize_confirm_distance_m` (0.20 m) and
+tracking at those residuals still drove the follower. An anchorless map may
+learn an anchor from global relocalization only after
+`relocalize_confirmations` (default 3) consecutive sweeps agree on the implied
+anchor within `relocalize_confirm_distance_m` (0.20 m) and
 `relocalize_confirm_turn_rad` (10°); a failed or inconsistent sweep resets the
 streak. A foreign scan still yields no pose instead of a confident wrong one.
+
+An operator can bind the map deterministically instead:
+`Navigator::set_manual_pose` takes the current odometry pose `O` and a supplied
+map pose `M`, records the effective anchor `B = O ∘ M⁻¹`, clears any pending
+goal and in-flight relocalization streak, and reports its source as `manual`.
+The next scan is matched locally from `M`. The source is reported as `none`,
+`stored`, `manual` or `relocalized`. Every trusted local match after an anchor
+exists refreshes the effective anchor from the same relation, so the map-frame
+correction is fed into the next odometry prior instead of letting wheel scale
+error and gyro bias accumulate until the local basin is lost; the source keeps
+the provenance of the initial lock. Once an anchor exists, global relocalization
+never replaces it, and no sweep is started at all: the sweep result would only
+be discarded and the robot holds instead of turning a transient local miss into
+persistent weak poses.
 
 A map cell's reference point is its recorded sub-cell surface centroid when
 present and its centre otherwise, so v5 maps keep surface detail below the cell
 grid while legacy and synthetic maps still quantise to half a cell. On the
 synthetic room at 5 cm the test holds a scan taken 0.8 m and 0.2 rad away from
 the mapping pose within 1 cm and 0.5°. The synthetic suite also covers an
-anchorless map with a far-away prior, a stored anchor conversion, an effective
-anchor learned from a trusted match, and a foreign-scan refusal. A finer map
+anchorless map with a far-away prior, a stored anchor conversion, an anchorless
+map refusing a local match until global relocalization confirms, a manual pose
+binding the anchor, and a foreign-scan refusal. A finer map
 buys accuracy with memory, not with CPU: the field is built once and each match
 costs the same as §3.
 
@@ -416,7 +426,15 @@ so the default 2.5 cm cells keep every LiDAR return) fetched once per map. The c
 auto-fits the known cells and supports Fit, zoom in/out, wheel zoom and drag
 pan; zooming or panning only changes the viewport, never the map data. A click
 without a drag posts the nearest cell centre in the planner's own map frame and
-fills the exact-value goal fields; dragging pans instead. Planned
+fills the exact-value goal fields; Shift-click instead fills the initial-pose
+x/y fields with the clicked map point without adding a waypoint, and dragging
+pans. The initial-pose row next to the goal inputs carries x, y and heading in
+degrees plus **Set pose**, which posts `{x, y, yawDeg}` to `POST /api/nav/pose`
+to bind an anchorless or poorly localised saved map to the current
+calibrated odometry. Pose binding requires a session, finite values, a loaded
+map, calibrated odometry and an idle navigation state; it refuses while a route
+is engaged, discards any in-flight global sweep and leaves the next scan to
+track locally from the supplied pose. Planned
 `pathPoints` are drawn as a polyline with the matched pose/heading, the
 odometry prior ring and the goal cross, and the card shows match RMS,
 inliers/used, convergence and error, the prior pose, the anchor and its source,
@@ -923,8 +941,8 @@ a deliberate later change, not a tuning knob.
   no path and arrival each return zero wheel speeds with their own state, and a
   fresh scan, a good match and a path pass the follower's speeds through. A
   relaxed local `match_rms_m` does not relax global relocalization: the
-  navigation loop test keeps a foreign scan refused with no learned anchor even
-  when local tracking uses the real-map 0.15 m gate.
+  navigation loop test keeps a foreign scan refused with no unconfirmed anchor
+  even when local tracking uses the real-map 0.15 m gate.
 - The navigation loop is tested end to end on the synthetic room: a map built
   from three revolutions, a goal across the room, and a pose prior that is
   deliberately wrong by 4 cm / 3 cm / 3° on every tick. The matcher corrects the
@@ -939,8 +957,9 @@ a deliberate later change, not a tuning knob.
   asymmetric synthetic room recovers after three agreeing global sweeps and
   learns the effective anchor, a stored anchor tracks trusted local corrections
   while keeping its source, a conflicting global sweep does not replace a
-  stored anchor, a
-  trusted local match learns an anchor from an anchorless map, and a scan from
+  stored anchor, an anchorless map refuses a local match and holds with
+  `Unanchored` until global relocalization confirms, a manual pose binds the
+  anchor with source `manual` and the next scan tracks from it, and a scan from
   a foreign room is refused instead of producing a confident wrong pose.
   The native navigation map view keeps one pixel per saved map cell (2.5 cm by
   default) past the preview cap, and the mission task reports a refused

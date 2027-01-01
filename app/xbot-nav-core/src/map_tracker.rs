@@ -213,6 +213,7 @@ impl MapTracker {
                         outcome.reason = Some(match error {
                             MatchError::Config => "invalid matcher configuration",
                             MatchError::Prior => "prior pose is not finite",
+                            MatchError::Unanchored => "map localisation is unanchored",
                             MatchError::TooFewInliers { .. } => {
                                 "too few usable points near mapped walls"
                             }

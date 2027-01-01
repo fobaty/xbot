@@ -28,7 +28,9 @@ use crate::mapper::{
     MappingUpdateError, SavedMap,
 };
 use crate::mapview::{LiveMapView, MapView};
-use crate::nav::{delete_map_file, NavCommand, NavControl, NavDeleteError, NavSelectError};
+use crate::nav::{
+    delete_map_file, NavCommand, NavControl, NavDeleteError, NavPoseError, NavSelectError,
+};
 
 use crate::audio::Audio;
 use crate::camera::Camera;
@@ -3531,6 +3533,21 @@ impl MissionState {
             log::warn!("navigation map choice was not persisted: {error}");
         }
         Ok(())
+    }
+
+    /// Binds the active saved map to the current odometry pose from an
+    /// operator-supplied map pose. Only allowed while navigation is idle, so a
+    /// live route can never drive on a frame that changed under it.
+    pub async fn set_navigation_pose(&self, pose: Pose) -> Result<(), NavPoseError> {
+        if !pose.is_finite() {
+            return Err(NavPoseError::Invalid(
+                "pose must have finite x, y and yaw".to_owned(),
+            ));
+        }
+        if self.inner.read().await.nav.authorized {
+            return Err(NavPoseError::Engaged);
+        }
+        self.nav_control.set_pose(pose).await
     }
 
     pub async fn set_navigation_map(&self, path: String) {

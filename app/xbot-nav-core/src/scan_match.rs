@@ -84,6 +84,9 @@ pub enum MatchError {
     Config,
     /// The prior pose is not finite.
     Prior,
+    /// The map has no odometry anchor yet, so a local match would only confirm
+    /// an unverified prior. Global relocalization or a manual pose supplies it.
+    Unanchored,
     /// Too few finite points, or too few of them landed inside the field.
     TooFewInliers { inliers: usize, usable: usize },
     /// The normal equations were singular; the field constrains no direction.
@@ -95,6 +98,9 @@ impl core::fmt::Display for MatchError {
         match self {
             MatchError::Config => formatter.write_str("scan-match configuration is invalid"),
             MatchError::Prior => formatter.write_str("scan-match prior pose is not finite"),
+            MatchError::Unanchored => formatter.write_str(
+                "map has no odometry anchor; waiting for global relocalization or a manual pose",
+            ),
             MatchError::TooFewInliers { inliers, usable } => {
                 write!(
                     formatter,

@@ -22,8 +22,8 @@ use serde::Serialize;
 use tokio::sync::{mpsc, oneshot, Mutex, Notify};
 use tokio::time::MissedTickBehavior;
 use xbot_nav_core::{
-    FollowConfig, GuardState, NavConfig, Navigator, OccupancyMap, PlanConfig, RelocalizeOutcome,
-    SuperviseConfig,
+    FollowConfig, GuardState, NavConfig, Navigator, OccupancyMap, PlanConfig, Pose,
+    RelocalizeOutcome, SuperviseConfig,
 };
 
 use crate::control::{setpoint_from_wheels, WheelScale};
@@ -175,6 +175,33 @@ impl std::fmt::Display for NavDeleteError {
 
 impl std::error::Error for NavDeleteError {}
 
+/// Why the page could not bind an operator-supplied map pose.
+#[derive(Debug, PartialEq, Eq)]
+pub enum NavPoseError {
+    Disabled,
+    Engaged,
+    NoMap,
+    Uncalibrated,
+    Invalid(String),
+    Unavailable(String),
+}
+
+impl std::fmt::Display for NavPoseError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Disabled => formatter.write_str("navigation is disabled in [navigation]"),
+            Self::Engaged => formatter.write_str("stop navigation before setting the initial pose"),
+            Self::NoMap => formatter.write_str("no navigation map loaded"),
+            Self::Uncalibrated => formatter.write_str(
+                "odometry uncalibrated: measure [geometry] ticks_per_rev and wheelbase_m",
+            ),
+            Self::Invalid(message) | Self::Unavailable(message) => formatter.write_str(message),
+        }
+    }
+}
+
+impl std::error::Error for NavPoseError {}
+
 fn same_map_path(left: &Path, right: &Path) -> bool {
     if left == right {
         return true;
@@ -213,9 +240,13 @@ pub enum NavCommand {
         path: String,
         reply: oneshot::Sender<Result<(), NavSelectError>>,
     },
+    SetPose {
+        pose: Pose,
+        reply: oneshot::Sender<Result<(), NavPoseError>>,
+    },
 }
 
-/// Serialises map selection and wakes the navigation task without owning it.
+/// Serialises map selection and pose binding and wakes the navigation task without owning it.
 pub struct NavControl {
     enabled: bool,
     lifecycle: Mutex<()>,
@@ -274,6 +305,32 @@ impl NavControl {
         reply_rx
             .await
             .map_err(|_| NavSelectError::Unavailable("navigation task stopped".to_owned()))?
+    }
+
+    pub async fn set_pose(&self, pose: Pose) -> Result<(), NavPoseError> {
+        let _guard = self.lifecycle.lock().await;
+        if !self.enabled {
+            return Err(NavPoseError::Disabled);
+        }
+        if !pose.is_finite() {
+            return Err(NavPoseError::Invalid(
+                "pose must have finite x, y and yaw".to_owned(),
+            ));
+        }
+        if !self.online.load(Ordering::Acquire) {
+            return Err(NavPoseError::Unavailable(
+                "navigation task is not running".to_owned(),
+            ));
+        }
+        let sender = self.sender.as_ref().ok_or(NavPoseError::Disabled)?.clone();
+        let (reply, reply_rx) = oneshot::channel();
+        sender
+            .send(NavCommand::SetPose { pose, reply })
+            .await
+            .map_err(|_| NavPoseError::Unavailable("navigation task is not running".to_owned()))?;
+        reply_rx
+            .await
+            .map_err(|_| NavPoseError::Unavailable("navigation task stopped".to_owned()))?
     }
 }
 
@@ -427,6 +484,30 @@ pub async fn run(
                                 let _ = reply.send(Err(NavSelectError::Invalid(message)));
                             }
                         }
+                    }
+                    Some(NavCommand::SetPose { pose, reply }) => {
+                        let result = match navigator.as_mut() {
+                            None => Err(NavPoseError::NoMap),
+                            Some(nav) => match state.localization_prior().await {
+                                None => Err(NavPoseError::Uncalibrated),
+                                Some(odometry) => match nav.set_manual_pose(odometry, pose) {
+                                    Ok(()) => {
+                                        // The manual anchor supersedes any sweep
+                                        // started for the old unanchored map.
+                                        relocalize_job = None;
+                                        last_scan_stamp = None;
+                                        blocked = None;
+                                        log::info!("navigation initial pose set manually");
+                                        Ok(())
+                                    }
+                                    Err(error) => {
+                                        log::warn!("navigation pose rejected: {error}");
+                                        Err(NavPoseError::Invalid(error.to_string()))
+                                    }
+                                },
+                            },
+                        };
+                        let _ = reply.send(result);
                     }
                     None => return,
                 }

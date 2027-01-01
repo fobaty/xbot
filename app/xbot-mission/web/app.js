@@ -179,6 +179,11 @@ const ui = {
   navAdd: el("nav-add"),
   navClear: el("nav-clear"),
   navRoute: el("nav-route"),
+  navPoseX: el("nav-pose-x"),
+  navPoseY: el("nav-pose-y"),
+  navPoseYaw: el("nav-pose-yaw"),
+  navPoseSet: el("nav-pose-set"),
+  navPoseNote: el("nav-pose-note"),
   navGo: el("nav-go"),
   navArm: el("nav-arm"),
   navDisarm: el("nav-disarm"),
@@ -1159,6 +1164,46 @@ async function sendGoal() {
   } catch (error) {
     if (error.message === "unauthorized") return;
     ui.navNote.textContent = error.message;
+  }
+}
+
+function readNavPoseInput() {
+  const x = Number(ui.navPoseX.value);
+  const y = Number(ui.navPoseY.value);
+  const yawDeg = Number(ui.navPoseYaw.value);
+  const blank =
+    ui.navPoseX.value.trim() === "" ||
+    ui.navPoseY.value.trim() === "" ||
+    ui.navPoseYaw.value.trim() === "";
+  if (blank || !Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(yawDeg)) {
+    ui.navPoseNote.textContent = "initial pose must be finite map metres and heading in degrees";
+    ui.navPoseNote.style.color = "var(--bad)";
+    return null;
+  }
+  ui.navPoseNote.style.color = "";
+  return { x, y, yawDeg };
+}
+
+async function sendNavPose() {
+  if (!loggedIn) return;
+  const pose = readNavPoseInput();
+  if (!pose) return;
+  try {
+    setSnapshot(
+      await api("/api/nav/pose", {
+        method: "POST",
+        body: JSON.stringify(pose),
+      }),
+    );
+    ui.navPoseNote.style.color = "";
+    ui.navPoseNote.textContent =
+      `Initial pose bound: ${pose.x.toFixed(2)}, ${pose.y.toFixed(2)} @ ${pose.yawDeg.toFixed(0)}°; ` +
+      "the next scan is matched from this pose.";
+    render();
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    ui.navPoseNote.textContent = `set pose: ${error.message}`;
+    ui.navPoseNote.style.color = "var(--bad)";
   }
 }
 
@@ -2149,6 +2194,15 @@ function renderNavigation(nav) {
       ? "none"
       : `${Math.max(0, snapshot.nowMs - nav.scanStampMs)} ms`;
   updateNavDiagnostics(nav);
+  const poseBlockedReason = !nav.enabled
+    ? "navigation is disabled in [navigation]"
+    : nav.engaged
+      ? "stop navigation before setting the initial pose"
+      : !nav.map
+        ? "no navigation map loaded"
+        : "";
+  ui.navPoseSet.disabled = Boolean(poseBlockedReason);
+  ui.navPoseSet.title = poseBlockedReason || "Bind the saved map to this pose using the current odometry";
 
   if (!nav.enabled) {
     ui.navState.textContent = "OFF";
@@ -2638,7 +2692,7 @@ function updateNavMapNote(nav) {
   const span = navViewport ? ` · view ${navViewport.spanY.toFixed(1)} m tall` : "";
   ui.navMapNote.textContent =
     `${name}: ${navMap.width}×${navMap.height} at ${cellCm} cm/cell${span} · ` +
-    "green path, orange waypoint/prior, blue robot · drag pan, wheel zoom, click to add waypoint";
+    "green path, orange waypoint/prior, blue robot · drag pan, wheel zoom, click waypoint, Shift-click initial pose";
 }
 
 function drawNavMap(nav) {
@@ -2806,6 +2860,14 @@ function navCanvasGoal(event) {
   const column = Math.floor((world.x - navMap.originXM) / pixelMetres);
   const row = Math.floor((world.y - navMap.originYM) / pixelMetres);
   if (column < 0 || column >= navMap.width || row < 0 || row >= navMap.height) return;
+  if (event.shiftKey) {
+    ui.navPoseX.value = world.x.toFixed(2);
+    ui.navPoseY.value = world.y.toFixed(2);
+    ui.navPoseNote.style.color = "";
+    ui.navPoseNote.textContent =
+      `Picked ${world.x.toFixed(2)}, ${world.y.toFixed(2)}; type the robot heading in degrees, then press Set pose.`;
+    return;
+  }
   const x = navMap.originXM + (column + 0.5) * pixelMetres;
   const y = navMap.originYM + (row + 0.5) * pixelMetres;
   ui.navX.value = x.toFixed(2);
@@ -7297,6 +7359,7 @@ function bindEvents() {
   ui.navGo.addEventListener("click", sendGoal);
   ui.navAdd.addEventListener("click", addTypedWaypoint);
   ui.navClear.addEventListener("click", clearPendingRoute);
+  ui.navPoseSet.addEventListener("click", sendNavPose);
   ui.navArm.addEventListener("click", arm);
   ui.navDisarm.addEventListener("click", disarm);
   ui.navStopAll.addEventListener("click", stop);

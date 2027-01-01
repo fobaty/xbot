@@ -26,7 +26,7 @@ use crate::camera::{Camera, CameraError};
 use crate::config::MappingMode;
 use crate::mapper::{MappingStartError, MappingStopError, MappingUpdateError};
 use crate::motion_record::MotionStartError;
-use crate::nav::{self, MapFile, NavDeleteError, NavSelectError};
+use crate::nav::{self, MapFile, NavDeleteError, NavPoseError, NavSelectError};
 use crate::network;
 use crate::protocol::{BenchGains, HomeMode};
 use crate::rpi;
@@ -112,6 +112,7 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/tick", post(tick))
         .route("/api/nav/goal", post(nav_goal))
         .route("/api/nav/stop", post(nav_stop))
+        .route("/api/nav/pose", post(nav_pose))
         .route(
             "/api/nav/map",
             get(nav_map).post(nav_select_map).delete(nav_delete_map),
@@ -672,6 +673,91 @@ mod tests {
         let response = nav_stop(State(state.clone()), session()).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(state.navigation_route().await, None);
+    }
+
+    #[tokio::test]
+    async fn navigation_pose_requires_session_finite_values_and_an_idle_task() {
+        let state = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            navigation: crate::config::NavigationConfig {
+                enabled: true,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let pose = || {
+            Json(NavPoseRequest {
+                x: 1.5,
+                y: -0.5,
+                yaw_deg: 90.0,
+            })
+        };
+        let response = nav_pose(State(state.clone()), HeaderMap::new(), pose()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+
+        for request in [
+            NavPoseRequest {
+                x: f64::NAN,
+                y: 0.0,
+                yaw_deg: 0.0,
+            },
+            NavPoseRequest {
+                x: 0.0,
+                y: f64::INFINITY,
+                yaw_deg: 0.0,
+            },
+            NavPoseRequest {
+                x: 0.0,
+                y: 0.0,
+                yaw_deg: f64::NAN,
+            },
+        ] {
+            let response = nav_pose(State(state.clone()), session(), Json(request)).await;
+            assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+        }
+
+        // Enabled but no navigation task was spawned in this test.
+        let response = nav_pose(State(state.clone()), session(), pose()).await;
+        assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+
+        state
+            .engage_navigation(Instant::now(), xbot_nav_core::Point::new(1.0, 1.0))
+            .await
+            .unwrap();
+        let response = nav_pose(State(state.clone()), session(), pose()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
+
+        let disabled = MissionState::new(ServiceOptions {
+            logging: LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        disabled
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let response = nav_pose(State(disabled), session(), pose()).await;
+        assert_eq!(response.status(), StatusCode::CONFLICT);
     }
 
     #[tokio::test]
@@ -2574,6 +2660,48 @@ async fn nav_stop(State(state): State<Arc<MissionState>>, headers: HeaderMap) ->
     }
     state.disengage_navigation(Instant::now()).await;
     Json(state.snapshot(Instant::now()).await).into_response()
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NavPoseRequest {
+    x: f64,
+    y: f64,
+    yaw_deg: f64,
+}
+
+async fn nav_pose(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<NavPoseRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    let pose = xbot_nav_core::Pose {
+        x_m: request.x,
+        y_m: request.y,
+        yaw_rad: request.yaw_deg.to_radians(),
+    };
+    if !pose.is_finite() {
+        return api_error(
+            StatusCode::BAD_REQUEST,
+            "pose requires finite x, y and yawDeg",
+        );
+    }
+    match state.set_navigation_pose(pose).await {
+        Ok(()) => Json(state.snapshot(Instant::now()).await).into_response(),
+        Err(error @ (NavPoseError::Disabled | NavPoseError::Engaged)) => {
+            api_error(StatusCode::CONFLICT, &error.to_string())
+        }
+        Err(error @ (NavPoseError::NoMap | NavPoseError::Uncalibrated)) => {
+            api_error(StatusCode::CONFLICT, &error.to_string())
+        }
+        Err(NavPoseError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
+        Err(NavPoseError::Unavailable(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
+    }
 }
 
 #[derive(Deserialize)]

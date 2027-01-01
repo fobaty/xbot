@@ -103,8 +103,8 @@ pub enum AnchorSource {
     None,
     /// The anchor stored in a session-tagged map file.
     Stored,
-    /// Derived from a trusted local match of service odometry to the map.
-    Learned,
+    /// Set by the operator from a map pose and the live odometry pose.
+    Manual,
     /// Derived from an accepted global relocalization.
     Relocalized,
 }
@@ -114,7 +114,7 @@ impl AnchorSource {
         match self {
             AnchorSource::None => "none",
             AnchorSource::Stored => "stored",
-            AnchorSource::Learned => "learned",
+            AnchorSource::Manual => "manual",
             AnchorSource::Relocalized => "relocalized",
         }
     }
@@ -135,6 +135,8 @@ pub enum NavError {
     Config,
     /// The goal is not finite.
     Goal,
+    /// A manual pose or the odometry it is bound to is not finite.
+    Pose,
 }
 
 impl From<LocalizeError> for NavError {
@@ -161,6 +163,7 @@ impl core::fmt::Display for NavError {
             NavError::Map => "map has no occupied cells",
             NavError::Config => "navigator configuration is unusable",
             NavError::Goal => "goal must be finite and non-empty",
+            NavError::Pose => "pose must be finite",
         };
         formatter.write_str(text)
     }
@@ -463,17 +466,43 @@ impl Navigator {
         self.remember(result)
     }
 
+    /// Binds the map frame to the live odometry frame from an operator-supplied
+    /// map pose.
+    ///
+    /// This is the deterministic recovery path when a saved map has no anchor
+    /// or global relocalization cannot find a trustworthy match. The next scan
+    /// is matched from the supplied pose, and the anchor keeps source `manual`.
+    pub fn set_manual_pose(&mut self, odometry: Pose, map_pose: Pose) -> Result<(), NavError> {
+        if !odometry.is_finite() || !map_pose.is_finite() {
+            return Err(NavError::Pose);
+        }
+        self.anchor = Some(odometry.compose(map_pose.inverse()));
+        self.anchor_source = AnchorSource::Manual;
+        self.clear_relocalize_pending();
+        self.relocalize_inflight = None;
+        self.last_relocalized = false;
+        self.last_error = None;
+        self.matched = None;
+        self.scan_stamp = None;
+        self.last_prior = Some(map_pose);
+        self.clear_goal();
+        Ok(())
+    }
+
     /// Places one revolution using raw service odometry.
     ///
-    /// The result is expressed in the map frame: a stored or learned anchor
-    /// converts the odometry pose into the map frame first. If the local match
-    /// is missing or untrusted and the map has no anchor, a global
-    /// relocalization job is returned for the caller to run off the async
-    /// worker; [`Navigator::apply_relocalize`] consumes its result once it finishes.
-    /// An existing anchor is authoritative: no global sweep is ever started,
-    /// because the sweep result could not replace the verified odometry frame.
-    /// Only an anchorless map may learn an anchor from relocalization, and only
-    /// after several agreeing sweeps.
+    /// The result is expressed in the map frame: a stored, manual or
+    /// relocalized anchor converts the odometry pose into the map frame first.
+    /// On an anchorless map the odometry prior is unverified, so no local match
+    /// is trusted until global relocalization confirms an anchor: a local match
+    /// from the startup zero pose could otherwise lock onto a plausible wall and
+    /// teach a wrong anchor that then disables global recovery forever. A
+    /// global relocalization job is returned for the caller to run off the async
+    /// worker; [`Navigator::apply_relocalize`] consumes its result once it
+    /// finishes. An existing anchor is authoritative: no global sweep is ever
+    /// started, because the sweep result could not replace the verified
+    /// odometry frame. Only an anchorless map may learn an anchor from
+    /// relocalization, and only after several agreeing sweeps.
     pub fn observe_odometry(
         &mut self,
         stamp_ms: u64,
@@ -481,35 +510,34 @@ impl Navigator {
         odometry: Pose,
     ) -> OdometryObservation {
         let prior = self.odometry_prior(odometry);
+        self.scan_stamp = Some(stamp_ms);
+        self.last_prior = Some(prior);
+        self.last_relocalized = false;
+        if self.anchor.is_none() {
+            self.matched = None;
+            self.last_error = Some(MatchError::Unanchored);
+            let relocalize = self.schedule_relocalize(stamp_ms, points, odometry);
+            return OdometryObservation {
+                matched: None,
+                relocalize,
+            };
+        }
+
         let result = self
             .localizer
             .localize(points, prior, &self.config.match_config);
         let local_trusted = result
             .as_ref()
             .is_ok_and(|matched| self.supervisor.trusts(matched));
-        self.scan_stamp = Some(stamp_ms);
-        self.last_prior = Some(prior);
-        self.last_relocalized = false;
-
         if local_trusted {
-            self.clear_relocalize_pending();
-            // A running sweep was for an older scan; its result is stale now.
-            self.relocalize_inflight = None;
             // A trusted local match is the reference correcting the odometry
             // frame. Tracking the implied anchor feeds that correction into
             // the next prior instead of letting wheel/gyro drift accumulate
-            // until the local basin is lost. A map without an anchor has just
-            // proved the relation and records it as learned; an existing
-            // anchor keeps the provenance of its initial lock.
+            // until the local basin is lost. The provenance of the initial lock
+            // stays, because only the odometry relation is refreshed here.
             if let Ok(matched) = &result {
-                if self.anchor.is_none() {
-                    if odometry.is_finite() {
-                        self.learn_anchor(odometry, matched.pose, AnchorSource::Learned);
-                    }
-                } else {
-                    let source = self.anchor_source;
-                    self.learn_anchor(odometry, matched.pose, source);
-                }
+                let source = self.anchor_source;
+                self.learn_anchor(odometry, matched.pose, source);
             }
             return OdometryObservation {
                 matched: self.remember(result),
@@ -517,48 +545,51 @@ impl Navigator {
             };
         }
 
-        // With an anchor present the global sweep cannot replace it, so
-        // spending a full CPU sweep only to discard the answer is wasted work.
-        let mut relocalize = None;
-        if self.anchor.is_none() {
-            let due = self
-                .relocalize_attempted_at
-                .is_none_or(|at| stamp_ms.saturating_sub(at) >= self.config.relocalize_period_ms);
-            if due && self.relocalize_inflight.is_none() {
-                self.relocalize_attempted_at = Some(stamp_ms);
-                self.relocalize_attempts += 1;
-                self.relocalize_inflight = Some(stamp_ms);
-                // The global sweep keeps its strict RMS gate even when the
-                // local tracking gate is relaxed for a real map: searching
-                // every position and heading on a noisy map finds plausible
-                // wrong aliases that a prior-constrained local match never sees.
-                let config = RelocalizeConfig {
-                    match_config: self.config.match_config,
-                    min_inliers: self.supervisor.config().min_inliers,
-                    ..RelocalizeConfig::default()
-                };
-                relocalize = Some(RelocalizeJob {
-                    localizer: self.localizer.clone(),
-                    config,
-                    points: points.to_vec(),
-                    stamp_ms,
-                    odometry,
-                });
-            }
-        }
         OdometryObservation {
             matched: self.remember(result),
-            relocalize,
+            relocalize: None,
         }
+    }
+
+    fn schedule_relocalize(
+        &mut self,
+        stamp_ms: u64,
+        points: &[Point],
+        odometry: Pose,
+    ) -> Option<RelocalizeJob> {
+        let due = self
+            .relocalize_attempted_at
+            .is_none_or(|at| stamp_ms.saturating_sub(at) >= self.config.relocalize_period_ms);
+        if !due || self.relocalize_inflight.is_some() {
+            return None;
+        }
+        self.relocalize_attempted_at = Some(stamp_ms);
+        self.relocalize_attempts += 1;
+        self.relocalize_inflight = Some(stamp_ms);
+        // The global sweep keeps its strict RMS gate even when the local
+        // tracking gate is relaxed for a real map: searching every position
+        // and heading on a noisy map finds plausible wrong aliases that a
+        // prior-constrained local match never sees.
+        Some(RelocalizeJob {
+            localizer: self.localizer.clone(),
+            config: RelocalizeConfig {
+                match_config: self.config.match_config,
+                min_inliers: self.supervisor.config().min_inliers,
+                ..RelocalizeConfig::default()
+            },
+            points: points.to_vec(),
+            stamp_ms,
+            odometry,
+        })
     }
 
     /// Applies the result of a global relocalization sweep started by
     /// [`Navigator::observe_odometry`].
     ///
     /// A result from an older scan, a replaced map or a navigator that has
-    /// since learned an anchor is discarded. Otherwise an agreeing streak of
-    /// sweeps learns the anchor on an anchorless map; a conflicting sweep on a
-    /// map that still has an anchor is ignored.
+    /// since been given a manual anchor is discarded. Otherwise an agreeing
+    /// streak of sweeps learns the anchor on an anchorless map; a conflicting
+    /// sweep on a map that still has an anchor is ignored.
     pub fn apply_relocalize(&mut self, outcome: RelocalizeOutcome) -> Option<MatchResult> {
         if self.relocalize_inflight != Some(outcome.stamp_ms) {
             return None;
@@ -959,7 +990,7 @@ mod tests {
         );
         assert!(anchor.turn_to(&expected).abs() < 2.0_f64.to_radians());
 
-        // The learned anchor keeps the next tick on the cheap local path.
+        // The confirmed anchor keeps the next tick on the cheap local path.
         let odometry = anchor.compose(robot);
         let observation = navigator.observe_odometry(3_980, &points, odometry);
         assert!(observation.relocalize.is_none());
@@ -1005,6 +1036,87 @@ mod tests {
     }
 
     #[test]
+    fn an_anchorless_map_waits_for_global_relocalization_not_a_local_match() {
+        let mut navigator =
+            Navigator::new(asymmetric_map(), WHEELBASE_M, NavConfig::default()).expect("nav");
+        let robot = Pose {
+            x_m: -1.5,
+            y_m: -1.0,
+            yaw_rad: 0.0,
+        };
+        let points = asymmetric_scan(robot, 3);
+        navigator.set_goal(Point::new(2.0, 1.0)).expect("goal");
+
+        // The odometry prior happens to equal the true map pose, so a local
+        // match would be trusted by the old code. Without an anchor it must not
+        // establish one, and the supervisor must not drive from it.
+        for stamp in [980u64, 1_980] {
+            let observation = navigator.observe_odometry(stamp, &points, robot);
+            assert!(observation.matched.is_none());
+            let job = observation.relocalize.expect("relocalize job");
+            assert_eq!(navigator.anchor_source(), AnchorSource::None);
+            assert_eq!(navigator.match_error(), Some(MatchError::Unanchored));
+            assert_eq!(navigator.step(stamp + 50).state, crate::GuardState::NoPose);
+            assert!(navigator.apply_relocalize(job.run()).is_none());
+        }
+        let observation = navigator.observe_odometry(2_980, &points, robot);
+        assert!(observation.matched.is_none());
+        let job = observation.relocalize.expect("relocalize job");
+        let matched = navigator
+            .apply_relocalize(job.run())
+            .expect("relocalized match");
+        assert!(matched.pose.distance_to(&robot) < 0.02);
+        assert_eq!(navigator.anchor_source(), AnchorSource::Relocalized);
+    }
+
+    #[test]
+    fn a_manual_pose_binds_the_anchor_and_the_next_scan_tracks_it() {
+        let mut navigator =
+            Navigator::new(asymmetric_map(), WHEELBASE_M, NavConfig::default()).expect("nav");
+        let truth = Pose {
+            x_m: -1.5,
+            y_m: -1.0,
+            yaw_rad: 0.0,
+        };
+        let odometry = Pose {
+            x_m: 4.0,
+            y_m: 2.0,
+            yaw_rad: 2.5,
+        };
+        navigator
+            .set_manual_pose(odometry, truth)
+            .expect("manual pose");
+        assert_eq!(navigator.anchor_source(), AnchorSource::Manual);
+        let expected = odometry.compose(truth.inverse());
+        let anchor = navigator.anchor().expect("anchor");
+        assert!(anchor.distance_to(&expected) < 1e-9, "{anchor:?}");
+        assert!(anchor.turn_to(&expected).abs() < 1e-9, "{anchor:?}");
+
+        let points = asymmetric_scan(truth, 3);
+        let observation = navigator.observe_odometry(980, &points, odometry);
+        assert!(observation.relocalize.is_none());
+        let matched = observation.matched.expect("local match");
+        assert!(
+            matched.pose.distance_to(&truth) < 0.02,
+            "{:?}",
+            matched.pose
+        );
+        assert_eq!(navigator.anchor_source(), AnchorSource::Manual);
+        assert_eq!(navigator.match_error(), None);
+
+        assert_eq!(
+            navigator.set_manual_pose(
+                odometry,
+                Pose {
+                    x_m: f64::NAN,
+                    ..truth
+                }
+            ),
+            Err(NavError::Pose)
+        );
+    }
+
+    #[test]
     fn a_stale_relocalize_result_is_discarded() {
         let mut navigator =
             Navigator::new(asymmetric_map(), WHEELBASE_M, NavConfig::default()).expect("nav");
@@ -1026,13 +1138,13 @@ mod tests {
         assert!(observation.relocalize.is_none());
         assert_eq!(navigator.relocalize_attempts(), 1);
 
-        // A trusted local match before the sweep returns learns the anchor and
-        // supersedes the sweep; its late result must not be applied.
-        let observation = navigator.observe_odometry(2_980, &points, robot);
-        assert!(observation.matched.is_some());
-        assert_eq!(navigator.anchor_source(), AnchorSource::Learned);
+        // An operator pose set before the sweep returns supersedes it; its
+        // late result must not replace the manual anchor.
+        navigator
+            .set_manual_pose(robot, robot)
+            .expect("manual pose");
         assert!(navigator.apply_relocalize(job.run()).is_none());
-        assert_eq!(navigator.anchor_source(), AnchorSource::Learned);
+        assert_eq!(navigator.anchor_source(), AnchorSource::Manual);
 
         // A result started against another navigator/map is likewise ignored.
         let mut replacement =

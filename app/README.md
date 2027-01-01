@@ -283,7 +283,11 @@ touches the mission link.
   path length, wheel speeds, holds and the last plan refusal. The card also
   draws the loaded map; a click fills the goal fields with the cell centre under
   the cursor and posts it, so a waypoint can be placed against the walls the
-  planner sees. Posting a goal is
+  planner sees. Shift-click fills the initial-pose x/y fields from the map,
+  heading is typed in degrees, and **Set pose** (`POST /api/nav/pose`) binds the
+  saved map to the current calibrated odometry while navigation is idle; an
+  anchorless map refuses local matches until global relocalization confirms an
+  anchor or the operator sets this pose. Posting a goal is
   not arming: the navigator only writes through the ordinary mission gate while
   the page's `nav` heartbeat keeps the arm session alive. A manual tick is
   refused while navigation owns the wheels, and **NAV STOP**, DISARM, STOP or
