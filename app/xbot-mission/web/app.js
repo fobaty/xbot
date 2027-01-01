@@ -287,15 +287,14 @@ const ui = {
   wifiDiagLinkStatus: el("wifi-diag-link-status"),
   wifiDiagLink: el("wifi-diag-link"),
   wifiDiagInterference: el("wifi-diag-interference"),
-  wifiDiagSpectrumStatus: el("wifi-diag-spectrum-status"),
-  wifiDiagSpectrum: el("wifi-diag-spectrum"),
   wifiDiagTrafficStatus: el("wifi-diag-traffic-status"),
   wifiDiagTraffic: el("wifi-diag-traffic"),
   wifiDiagRadios: el("wifi-diag-radios"),
-  wifiDiagStationsCount: el("wifi-diag-stations-count"),
-  wifiDiagStations: el("wifi-diag-stations"),
-  wifiDiagNearbyCount: el("wifi-diag-nearby-count"),
-  wifiDiagNearby: el("wifi-diag-nearby"),
+  wifiDiagApsCount: el("wifi-diag-aps-count"),
+  wifiDiagMonitorStatus: el("wifi-diag-monitor-status"),
+  wifiDiagMonitor: el("wifi-diag-monitor"),
+  wifiDiagMonitorHint: el("wifi-diag-monitor-hint"),
+  wifiDiagAps: el("wifi-diag-aps"),
   wifiDiagIssues: el("wifi-diag-issues"),
   benchState: el("bench-state"),
   benchSummary: el("bench-summary"),
@@ -568,6 +567,7 @@ let networkTimer = null;
 let wifiDiagTimer = null;
 let wifiDiagInFlight = false;
 let wifiDiagRescanning = false;
+let wifiDiagMonitorScanning = false;
 let rpiTimer = null;
 let rpiInFlight = false;
 let rpiShutdownBusy = false;
@@ -7703,6 +7703,7 @@ function bindEvents() {
   ui.netConnect.addEventListener("click", connectNetwork);
   ui.wifiDiagRefresh.addEventListener("click", refreshWifiDiagnostics);
   ui.wifiDiagRescan.addEventListener("click", rescanWifiDiagnostics);
+  ui.wifiDiagMonitor.addEventListener("click", monitorScanWifiDiagnostics);
   ui.swdRefresh.addEventListener("click", refreshSwd);
   ui.rpiShutdown.addEventListener("click", shutdownRpi);
   ui.benchMotorHold.addEventListener("pointerdown", startBenchMotorHold);
@@ -10763,13 +10764,67 @@ async function rescanWifiDiagnostics() {
   }
 }
 
+async function monitorScanWifiDiagnostics() {
+  if (wifiDiagMonitorScanning) return;
+  wifiDiagMonitorScanning = true;
+  ui.wifiDiagMonitor.disabled = true;
+  ui.wifiDiagMonitorStatus.textContent = "monitor scan running…";
+  try {
+    const data = await api("/api/network/diagnostics/monitor-scan", { method: "POST" });
+    renderWifiDiagnostics(data);
+    ui.wifiDiagError.textContent = data.error || "";
+  } catch (error) {
+    if (error.message !== "unauthorized") ui.wifiDiagError.textContent = error.message;
+    await refreshWifiDiagnostics();
+  } finally {
+    wifiDiagMonitorScanning = false;
+    ui.wifiDiagMonitor.disabled = false;
+  }
+}
+
+function renderWifiMonitorStatus(monitor) {
+  const supported =
+    Boolean(monitor?.available) || Boolean(monitor?.scanning) || wifiDiagMonitorScanning;
+  ui.wifiDiagMonitor.hidden = !supported;
+  ui.wifiDiagMonitorStatus.hidden = !supported;
+  ui.wifiDiagMonitorHint.hidden = !supported;
+  if (!supported) {
+    ui.wifiDiagMonitorStatus.textContent = "";
+    ui.wifiDiagMonitorStatus.title = monitor?.error || "";
+    return;
+  }
+  const scan = monitor?.scan || null;
+  if (monitor?.scanning || wifiDiagMonitorScanning) {
+    ui.wifiDiagMonitorStatus.textContent = `capturing on ${monitor?.interface || "monitor"}…`;
+    ui.wifiDiagMonitorStatus.className = "muted small";
+    return;
+  }
+  const parts = [`monitor ${monitor?.interface}`];
+  if (monitor?.sharedRadio) parts.push("current channel only");
+  if (scan) {
+    const clients = (scan.clients || []).length;
+    const channels = (scan.channels || []).join(",") || "—";
+    parts.push(
+      `${clients} client(s)`,
+      `${scan.frames} frame(s)`,
+      `ch ${channels}`,
+      `${diagLastSeen(scan.ageMs)}`,
+    );
+  } else {
+    parts.push("no scan yet");
+  }
+  if (monitor?.lastScanError) parts.push("last scan failed");
+  ui.wifiDiagMonitorStatus.textContent = parts.join(" · ");
+  ui.wifiDiagMonitorStatus.className = monitor?.lastScanError ? "small warn-text" : "muted small";
+  ui.wifiDiagMonitorStatus.title = monitor?.lastScanError || monitor?.error || "";
+}
+
 function renderWifiDiagnostics(data) {
   const summary = data.interference || null;
   const link = data.uplink || null;
   const radios = data.radios || [];
   const stations = data.stations || [];
   const nearby = data.nearby || [];
-  const spectrum = data.spectrum || [];
   const traffic = data.traffic || [];
   const issues = data.issues || [];
   const quality = summary ? summary.quality : data.available ? "unknown" : "offline";
@@ -10800,11 +10855,12 @@ function renderWifiDiagnostics(data) {
 
   renderWifiLink(data, link, radios);
   renderWifiInterference(summary, radios, data.survey || []);
-  renderWifiSpectrum(spectrum, nearby, summary);
   renderWifiTraffic(traffic);
   renderWifiRadios(radios, data.bluetooth || null);
-  renderWifiStations(stations);
-  renderWifiNearby(nearby);
+  renderWifiMonitorStatus(data.monitor || null);
+  if (ui.wifiDiagMonitor.hidden) ui.wifiDiagMonitor.disabled = false;
+  else ui.wifiDiagMonitor.disabled = wifiDiagMonitorScanning || Boolean(data.monitor?.scanning);
+  renderWifiAccessPoints(nearby, stations, radios, link, data.monitor || null);
   renderWifiIssues(issues);
 }
 
@@ -10967,50 +11023,6 @@ function renderWifiInterference(summary, radios, survey) {
   }
 }
 
-function renderWifiSpectrum(spectrum, nearby, summary) {
-  ui.wifiDiagSpectrum.replaceChildren();
-  ui.wifiDiagSpectrumStatus.textContent = spectrum.length
-    ? `${spectrum.length} channel(s) · ${nearby.length} AP(s)`
-    : nearby.length
-      ? `${nearby.length} AP(s)`
-      : "scan cache empty";
-  if (!spectrum.length) {
-    diagEmpty(ui.wifiDiagSpectrum, "No channel spectrum yet; run Scan or wait for Wi-Fi association.");
-    return;
-  }
-  const fragment = document.createDocumentFragment();
-  for (const entry of spectrum) {
-    const column = document.createElement("div");
-    column.className = "wifi-chan";
-    if (entry.own) column.classList.add("own");
-    if (entry.recommended) column.classList.add("recommended");
-    const label = document.createElement("span");
-    label.className = "wifi-chan-label";
-    label.textContent = String(entry.channel);
-    const bars = document.createElement("div");
-    bars.className = "wifi-chan-bars";
-    bars.title =
-      `ch ${entry.channel} (${entry.frequencyMhz} MHz) · ` +
-      `${entry.aps} AP(s), ${entry.interferers} interferer(s) · ` +
-      `level ${entry.levelPercent}%, interference ${entry.interferencePercent}%` +
-      (entry.strongestDbm != null ? `, strongest ${entry.strongestDbm} dBm` : "") +
-      (entry.busyPercent != null ? `, busy ${Math.round(entry.busyPercent)}%` : "");
-    const level = document.createElement("div");
-    level.className = "wifi-chan-level";
-    level.style.height = `${Math.max(0, Math.min(100, Number(entry.levelPercent) || 0))}%`;
-    const interference = document.createElement("div");
-    interference.className = "wifi-chan-interference";
-    interference.style.height = `${Math.max(0, Math.min(100, Number(entry.interferencePercent) || 0))}%`;
-    bars.append(level, interference);
-    const count = document.createElement("span");
-    count.className = "wifi-chan-count";
-    count.textContent = entry.aps ? String(entry.aps) : "·";
-    column.append(label, bars, count);
-    fragment.append(column);
-  }
-  ui.wifiDiagSpectrum.append(fragment);
-}
-
 function renderWifiTraffic(traffic) {
   ui.wifiDiagTraffic.replaceChildren();
   if (!traffic.length) {
@@ -11095,143 +11107,375 @@ function renderWifiRadios(radios, bluetooth) {
   ui.wifiDiagRadios.append(fragment);
 }
 
-function renderWifiStations(stations) {
-  ui.wifiDiagStations.replaceChildren();
-  const clients = stations.filter((station) => station.role === "client");
-  const hasRates = stations.some(
-    (station) =>
-      station.rxBytesPerSec != null ||
-      station.txBytesPerSec != null ||
-      station.rxPacketsPerSec != null ||
-      station.txPacketsPerSec != null,
-  );
-  ui.wifiDiagStationsCount.textContent = stations.length
-    ? `${stations.length} total${clients.length ? ` · ${clients.length} AP client(s)` : ""} · ${hasRates ? "rate delta since previous poll" : "collecting rate sample…"}`
-    : "none";
-  if (!stations.length) {
-    diagEmpty(ui.wifiDiagStations, "no station dump entries reported");
-    return;
-  }
-  const fragment = document.createDocumentFragment();
-  for (const station of stations) {
-    const row = document.createElement("div");
-    row.className = "wifi-row";
-    const name = document.createElement("b");
+function renderWifiClient(station, uplink, radioMac) {
+  const row = document.createElement("div");
+  row.className = "wifi-client";
+  const name = document.createElement("b");
+  if (uplink) {
+    name.textContent = `this robot (uplink${station.interface ? ` · ${station.interface}` : ""})`;
+  } else {
     name.textContent =
-      `${station.mac} · ${station.role}` +
+      `${station.mac} · client` +
       (station.locallyAdministered ? " · local/random MAC" : "");
-    if (station.hostname || station.ip) {
-      const identity = document.createElement("span");
-      identity.className = "meta";
-      identity.textContent = [station.hostname, station.ip].filter(Boolean).join(" · ");
-      row.append(identity);
-    }
-    const signal = document.createElement("span");
-    signal.className =
-      "meta " +
-      (station.signalDbm == null
-        ? ""
-        : station.signalDbm <= -80
-          ? "bad-text"
-          : station.signalDbm <= -70
-            ? "warn-text"
-            : "good-text");
-    signal.textContent =
-      station.signalDbm == null
-        ? "signal —"
-        : `signal ${station.signalDbm} dBm (${station.signalPercent ?? "—"}%)` +
-          (station.signalAvgDbm != null ? ` · avg ${station.signalAvgDbm} dBm` : "");
-    const rates = document.createElement("span");
-    rates.className = "meta";
-    rates.textContent =
-      `rx ${diagMbps(station.rxBitrateMbps)} · tx ${diagMbps(station.txBitrateMbps)}` +
-      (station.expectedThroughputMbps != null
-        ? ` · est ${diagMbps(station.expectedThroughputMbps)}`
-        : "");
-    const live = document.createElement("span");
-    live.className = "meta";
-    live.textContent =
-      `now ↓ ${diagRate(station.rxBytesPerSec)} (${diagPps(station.rxPacketsPerSec)}) · ` +
-      `↑ ${diagRate(station.txBytesPerSec)} (${diagPps(station.txPacketsPerSec)})` +
-      (station.sampleSeconds != null
-        ? ` over ${diagValue(station.sampleSeconds, " s", 1)}`
-        : "");
-    const counters = document.createElement("span");
-    counters.className = "meta";
-    counters.textContent =
-      `RX ${diagBytes(station.rxBytes)} / TX ${diagBytes(station.txBytes)} · ` +
-      `retries ${diagValue(station.txRetries)} · failed ${diagValue(station.txFailed)}` +
-      ` · inactive ${station.inactiveMs != null ? `${diagValue(station.inactiveMs / 1000, " s", 1)}` : "—"}` +
-      (station.connectedSeconds != null
-        ? ` · connected ${formatDuration(station.connectedSeconds)}`
-        : "");
-    row.prepend(name);
-    row.append(signal, rates, live, counters);
-    fragment.append(row);
   }
-  ui.wifiDiagStations.append(fragment);
+  row.append(name);
+  if (uplink) {
+    if (radioMac) {
+      const mac = document.createElement("span");
+      mac.className = "meta";
+      mac.textContent = radioMac;
+      row.append(mac);
+    }
+  } else if (station.hostname || station.ip) {
+    const identity = document.createElement("span");
+    identity.className = "meta";
+    identity.textContent = [station.hostname, station.ip].filter(Boolean).join(" · ");
+    row.append(identity);
+  }
+  const signal = document.createElement("span");
+  signal.className =
+    "meta " +
+    (station.signalDbm == null
+      ? ""
+      : station.signalDbm <= -80
+        ? "bad-text"
+        : station.signalDbm <= -70
+          ? "warn-text"
+          : "good-text");
+  signal.textContent =
+    station.signalDbm == null
+      ? "signal —"
+      : `signal ${station.signalDbm} dBm (${station.signalPercent ?? "—"}%)` +
+        (station.signalAvgDbm != null ? ` · avg ${station.signalAvgDbm} dBm` : "");
+  const rates = document.createElement("span");
+  rates.className = "meta";
+  rates.textContent =
+    `rx ${diagMbps(station.rxBitrateMbps)} · tx ${diagMbps(station.txBitrateMbps)}` +
+    (station.expectedThroughputMbps != null
+      ? ` · est ${diagMbps(station.expectedThroughputMbps)}`
+      : "");
+  const live = document.createElement("span");
+  live.className = "meta";
+  live.textContent =
+    `now ↓ ${diagRate(station.rxBytesPerSec)} (${diagPps(station.rxPacketsPerSec)}) · ` +
+    `↑ ${diagRate(station.txBytesPerSec)} (${diagPps(station.txPacketsPerSec)})` +
+    (station.sampleSeconds != null
+      ? ` over ${diagValue(station.sampleSeconds, " s", 1)}`
+      : "");
+  const counters = document.createElement("span");
+  counters.className = "meta";
+  counters.textContent =
+    `RX ${diagBytes(station.rxBytes)} / TX ${diagBytes(station.txBytes)} · ` +
+    `retries ${diagValue(station.txRetries)} · failed ${diagValue(station.txFailed)}` +
+    ` · inactive ${station.inactiveMs != null ? `${diagValue(station.inactiveMs / 1000, " s", 1)}` : "—"}` +
+    (station.connectedSeconds != null
+      ? ` · connected ${formatDuration(station.connectedSeconds)}`
+      : "");
+  row.append(signal, rates, live, counters);
+  return row;
 }
 
-function renderWifiNearby(nearby) {
-  ui.wifiDiagNearby.replaceChildren();
-  const overlapping = nearby.filter(
-    (network) => !network.associated && (network.sameChannel || network.adjacentChannel),
-  ).length;
-  ui.wifiDiagNearbyCount.textContent = nearby.length
-    ? `${nearby.length} seen${overlapping ? ` · ${overlapping} on/overlapping own channel` : ""}`
-    : "none";
-  if (!nearby.length) {
+function wifiClientNote(container, text) {
+  const note = document.createElement("p");
+  note.className = "muted small wifi-client-note";
+  note.textContent = text;
+  container.append(note);
+}
+
+function renderMonitorClient(client) {
+  const row = document.createElement("div");
+  row.className = "wifi-client";
+  const name = document.createElement("b");
+  name.textContent =
+    `${client.mac} · monitor client` +
+    (client.locallyAdministered ? " · local/random MAC" : "");
+  const total =
+    (client.dataFrames || 0) + (client.assocRequests || 0) + (client.authFrames || 0);
+  const frames = document.createElement("span");
+  frames.className = "meta";
+  frames.textContent =
+    `frames ${total} (data ${client.dataFrames ?? 0} · assoc ${client.assocRequests ?? 0} · auth ${client.authFrames ?? 0})`;
+  const seen = document.createElement("span");
+  seen.className = "meta";
+  seen.textContent = `ch ${client.channel ?? "—"} · last seen ${diagLastSeen(client.lastSeenMs) || "—"} before scan end`;
+  row.append(name, frames, seen);
+  return row;
+}
+
+function renderWifiAccessPoints(nearby, stations, radios, uplink, monitor) {
+  ui.wifiDiagAps.replaceChildren();
+  const ownRadios = radios.filter((radio) => radio.mode === "access-point");
+  const uplinkBssid = uplink?.bssid ? uplink.bssid.toLowerCase() : "";
+  const aps = nearby.map((network) => {
+    const bssid = (network.bssid || "").toLowerCase();
+    const radio = ownRadios.find(
+      (candidate) => (candidate.mac || "").toLowerCase() === bssid,
+    );
+    return {
+      ...network,
+      bssid,
+      interface: radio ? radio.interface : null,
+      ownAccessPoint: Boolean(radio),
+      uplinkAccessPoint: Boolean(uplinkBssid && bssid === uplinkBssid),
+      clients: [],
+    };
+  });
+  for (const radio of ownRadios) {
+    const mac = (radio.mac || "").toLowerCase();
+    let ap = mac ? aps.find((entry) => entry.bssid === mac) : null;
+    if (!ap) {
+      ap = {
+        bssid: mac,
+        ssid: radio.ssid || "",
+        rssiDbm: null,
+        signalPercent: null,
+        channel: radio.channel,
+        frequencyMhz: radio.frequencyMhz,
+        band: radio.band,
+        widthMhz: radio.widthMhz,
+        centerFrequencyMhz: radio.centerFrequencyMhz,
+        security: "",
+        standard: null,
+        lastSeenMs: null,
+        locallyAdministered: false,
+        associated: true,
+        sameChannel: false,
+        adjacentChannel: false,
+        overlapPercent: null,
+        interface: radio.interface,
+        ownAccessPoint: true,
+        uplinkAccessPoint: false,
+        clients: [],
+      };
+      aps.unshift(ap);
+    } else {
+      ap.ownAccessPoint = true;
+      ap.interface = radio.interface;
+      ap.associated = true;
+    }
+  }
+  if (uplink?.bssid) {
+    let ap = aps.find((entry) => entry.bssid === uplinkBssid);
+    if (!ap) {
+      ap = {
+        bssid: uplinkBssid,
+        ssid: uplink.ssid || "",
+        rssiDbm: uplink.rssiDbm ?? null,
+        signalPercent: uplink.signalPercent ?? null,
+        channel: uplink.channel,
+        frequencyMhz: uplink.frequencyMhz,
+        band: uplink.band,
+        widthMhz: uplink.widthMhz,
+        centerFrequencyMhz: uplink.centerFrequencyMhz,
+        security: "",
+        standard: null,
+        lastSeenMs: null,
+        locallyAdministered: false,
+        associated: true,
+        sameChannel: false,
+        adjacentChannel: false,
+        overlapPercent: null,
+        interface: uplink.interface || null,
+        ownAccessPoint: false,
+        uplinkAccessPoint: true,
+        clients: [],
+      };
+      aps.push(ap);
+    } else {
+      ap.uplinkAccessPoint = true;
+      ap.associated = true;
+    }
+  }
+  for (const station of stations) {
+    if (station.role === "client") {
+      let ap =
+        aps.find(
+          (entry) => entry.ownAccessPoint && entry.interface === station.interface,
+        ) || aps.find((entry) => entry.ownAccessPoint);
+      if (!ap) {
+        ap = {
+          bssid: "",
+          ssid: `access point (${station.interface || "AP"})`,
+          rssiDbm: null,
+          signalPercent: null,
+          channel: null,
+          frequencyMhz: null,
+          band: null,
+          widthMhz: null,
+          centerFrequencyMhz: null,
+          security: "",
+          standard: null,
+          lastSeenMs: null,
+          locallyAdministered: false,
+          associated: true,
+          sameChannel: false,
+          adjacentChannel: false,
+          overlapPercent: null,
+          interface: station.interface || null,
+          ownAccessPoint: true,
+          uplinkAccessPoint: false,
+          clients: [],
+        };
+        aps.unshift(ap);
+      }
+      ap.clients.push({ station, uplink: false });
+    } else {
+      const ap =
+        aps.find((entry) => entry.uplinkAccessPoint) ||
+        aps.find(
+          (entry) =>
+            entry.bssid && entry.bssid === (station.mac || "").toLowerCase(),
+        );
+      if (ap) ap.clients.push({ station, uplink: true });
+    }
+  }
+  for (const client of monitor?.scan?.clients || []) {
+    const bssid = (client.bssid || "").toLowerCase();
+    let ap = bssid ? aps.find((entry) => entry.bssid === bssid) : null;
+    if (!ap) {
+      ap = {
+        bssid,
+        ssid: "",
+        rssiDbm: null,
+        signalPercent: null,
+        channel: client.channel ?? null,
+        frequencyMhz: null,
+        band: null,
+        widthMhz: null,
+        centerFrequencyMhz: null,
+        security: "",
+        standard: null,
+        lastSeenMs: null,
+        locallyAdministered: false,
+        associated: false,
+        sameChannel: false,
+        adjacentChannel: false,
+        overlapPercent: null,
+        interface: null,
+        ownAccessPoint: false,
+        uplinkAccessPoint: false,
+        monitorOnly: true,
+        clients: [],
+      };
+      aps.push(ap);
+    }
+    if (!ap.monitorClients) ap.monitorClients = [];
+    ap.monitorClients.push(client);
+  }
+  aps.sort((left, right) => {
+    const rank = (ap) => (ap.ownAccessPoint ? 0 : ap.uplinkAccessPoint ? 1 : 2);
+    return rank(left) - rank(right);
+  });
+  if (!aps.length) {
+    ui.wifiDiagApsCount.textContent = "none";
     diagEmpty(
-      ui.wifiDiagNearby,
-      "no nearby access points in the cached scan; run Scan to populate it",
+      ui.wifiDiagAps,
+      "no access points in the cached scan; run Scan to populate it",
     );
     return;
   }
+  const stationClients = aps.reduce((total, ap) => total + ap.clients.length, 0);
+  const monitoredClients = aps.reduce(
+    (total, ap) => total + (ap.monitorClients?.length || 0),
+    0,
+  );
+  const hiddenNeighbours = aps.filter(
+    (ap) =>
+      !ap.ownAccessPoint &&
+      !ap.uplinkAccessPoint &&
+      !ap.clients.length &&
+      !(ap.monitorClients?.length),
+  ).length;
+  ui.wifiDiagApsCount.textContent =
+    `${aps.length} AP(s) · ${stationClients + monitoredClients} visible client(s)` +
+    (monitoredClients ? ` (${monitoredClients} monitor)` : "") +
+    (hiddenNeighbours
+      ? ` · clients hidden for ${hiddenNeighbours} neighbour(s)`
+      : "");
   const fragment = document.createDocumentFragment();
-  for (const network of nearby) {
-    const row = document.createElement("div");
-    row.className = "wifi-row";
-    if (network.associated) row.classList.add("own");
-    else if (network.adjacentChannel) row.classList.add("adjacent");
+  for (const ap of aps) {
+    const card = document.createElement("div");
+    card.className = "wifi-ap";
+    if (ap.ownAccessPoint) card.classList.add("own");
+    else if (ap.adjacentChannel) card.classList.add("adjacent");
+    const head = document.createElement("div");
+    head.className = "wifi-ap-head";
     const name = document.createElement("b");
-    name.textContent = network.ssid || "(hidden)";
-    const signal = document.createElement("span");
-    signal.className =
-      "meta " +
-      (network.rssiDbm <= -80 ? "bad-text" : network.rssiDbm <= -70 ? "warn-text" : "");
-    signal.textContent = `${network.rssiDbm} dBm (${network.signalPercent}%)`;
+    name.textContent = ap.ssid || "(hidden)";
+    head.append(name);
+    if (ap.rssiDbm != null) {
+      const signal = document.createElement("span");
+      signal.className =
+        "meta " +
+        (ap.rssiDbm <= -80 ? "bad-text" : ap.rssiDbm <= -70 ? "warn-text" : "");
+      signal.textContent = `${ap.rssiDbm} dBm (${ap.signalPercent ?? "—"}%)`;
+      head.append(signal);
+    } else {
+      const signal = document.createElement("span");
+      signal.className = "meta";
+      signal.textContent = ap.ownAccessPoint ? "own AP" : "signal —";
+      head.append(signal);
+    }
     const channel = document.createElement("span");
     channel.className = "meta";
-    const width =
-      network.widthMhz && network.widthMhz > 20 ? ` · ${network.widthMhz} MHz` : "";
-    const center =
-      network.centerFrequencyMhz != null &&
-      network.frequencyMhz != null &&
-      network.centerFrequencyMhz !== network.frequencyMhz
-        ? ` · center ${diagMhz(network.centerFrequencyMhz)}`
-        : "";
-    channel.textContent =
-      `${diagChannel(network.channel, network.band, null)}${width}${center}` +
-      ` · ${network.security || "open"}` +
-      (network.standard ? ` · ${network.standard}` : "");
+    const channelParts = [diagChannel(ap.channel, ap.band, null)];
+    if (ap.widthMhz && ap.widthMhz > 20) channelParts.push(`${ap.widthMhz} MHz`);
+    if (
+      ap.centerFrequencyMhz != null &&
+      ap.frequencyMhz != null &&
+      ap.centerFrequencyMhz !== ap.frequencyMhz
+    ) {
+      channelParts.push(`center ${diagMhz(ap.centerFrequencyMhz)}`);
+    }
+    if (ap.security) channelParts.push(ap.security);
+    if (ap.standard) channelParts.push(ap.standard);
+    channel.textContent = channelParts.join(" · ");
     const flags = [];
-    if (network.associated) flags.push("own / associated");
-    if (network.sameChannel) flags.push("same channel");
-    else if (network.adjacentChannel) {
-      flags.push(`overlaps ${diagPercent(network.overlapPercent)} of own channel`);
-    } else if (network.channel != null && network.overlapPercent != null) {
+    if (ap.ownAccessPoint) flags.push("own access point");
+    else if (ap.uplinkAccessPoint) flags.push("uplink access point");
+    else if (ap.associated) flags.push("associated");
+    if (ap.sameChannel) flags.push("same channel");
+    else if (ap.adjacentChannel) {
+      flags.push(`overlaps ${diagPercent(ap.overlapPercent)} of own channel`);
+    } else if (ap.channel != null && ap.overlapPercent != null) {
       flags.push("other channel");
     }
-    if (network.locallyAdministered) flags.push("local/random MAC");
-    const seen = diagLastSeen(network.lastSeenMs);
+    if (ap.locallyAdministered) flags.push("local/random MAC");
+    if (ap.monitorOnly) flags.push("monitor scan only");
+    const seen = diagLastSeen(ap.lastSeenMs);
     if (seen) flags.push(`last seen ${seen}`);
     const meta = document.createElement("span");
     meta.className = "meta";
-    meta.textContent = [network.bssid, ...flags].filter(Boolean).join(" · ");
-    row.append(name, signal, channel, meta);
-    fragment.append(row);
+    meta.textContent = [ap.bssid, ...flags].filter(Boolean).join(" · ");
+    head.append(channel, meta);
+    const clients = document.createElement("div");
+    clients.className = "wifi-clients";
+    for (const entry of ap.clients) {
+      const radio = entry.uplink
+        ? radios.find((candidate) => candidate.interface === entry.station.interface)
+        : null;
+      clients.append(
+        renderWifiClient(entry.station, entry.uplink, radio ? radio.mac : null),
+      );
+    }
+    for (const client of ap.monitorClients || []) {
+      clients.append(renderMonitorClient(client));
+    }
+    if (!ap.clients.length && !(ap.monitorClients?.length)) {
+      if (ap.ownAccessPoint) {
+        wifiClientNote(clients, "no clients connected");
+      } else if (ap.uplinkAccessPoint) {
+        wifiClientNote(clients, "uplink peer is not reported by the station dump");
+      } else if (monitor?.scan) {
+        wifiClientNote(clients, "no clients observed in the monitor scan");
+      } else {
+        wifiClientNote(clients, "clients not visible without a monitor scan");
+      }
+    }
+    card.append(head, clients);
+    fragment.append(card);
   }
-  ui.wifiDiagNearby.append(fragment);
+  ui.wifiDiagAps.append(fragment);
 }
 
 function renderWifiIssues(issues) {

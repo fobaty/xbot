@@ -6,6 +6,7 @@
 use std::collections::HashMap;
 use std::net::IpAddr;
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -13,15 +14,13 @@ use serde::Serialize;
 use tokio::process::Command;
 use tokio::time::timeout;
 
+use crate::config::WifiMonitorConfig;
+use crate::wifi_monitor;
+
 const INTERFACES: [&str; 3] = ["eth0", "wlan0", "uap0"];
 const DIAGNOSTIC_INTERFACES: [&str; 3] = ["wlan0", "uap0", "eth0"];
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(3);
 const MIN_RATE_INTERVAL_S: f64 = 0.2;
-const CHANNELS_24_GHZ: [u16; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
-const CHANNELS_5_GHZ: [u16; 25] = [
-    36, 40, 44, 48, 52, 56, 60, 64, 100, 104, 108, 112, 116, 120, 124, 128, 132, 136, 140, 144,
-    149, 153, 157, 161, 165,
-];
 
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -118,11 +117,27 @@ pub struct WifiDiagnostics {
     pub stations: Vec<StationStats>,
     pub survey: Vec<ChannelSurvey>,
     pub nearby: Vec<NearbyNetwork>,
-    pub spectrum: Vec<SpectrumChannel>,
     pub interference: Option<InterferenceSummary>,
     pub traffic: Vec<InterfaceTraffic>,
     pub bluetooth: BluetoothStatus,
+    pub monitor: WifiMonitorStatus,
     pub issues: Vec<WifiIssue>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WifiMonitorStatus {
+    pub available: bool,
+    pub interface: Option<String>,
+    /// The monitor VIF shares a phy with `wlan0`/`uap0`, so capture is
+    /// limited to the current channel and never hops.
+    pub shared_radio: bool,
+    /// Why no monitor interface is available.
+    pub error: Option<String>,
+    pub scanning: bool,
+    /// Error from the most recent monitor capture attempt, cleared on success.
+    pub last_scan_error: Option<String>,
+    pub scan: Option<wifi_monitor::MonitorScanResult>,
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -264,24 +279,6 @@ pub struct NearbyNetwork {
 
 #[derive(Clone, Debug, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct SpectrumChannel {
-    pub channel: u16,
-    pub frequency_mhz: u32,
-    pub band: String,
-    pub own: bool,
-    pub recommended: bool,
-    pub aps: u32,
-    pub interferers: u32,
-    pub strongest_dbm: Option<i16>,
-    /// Effective RF level from all BSSs overlapping this 20 MHz channel.
-    pub level_percent: u8,
-    /// Estimated interference from BSSs other than our own.
-    pub interference_percent: u8,
-    pub busy_percent: Option<f32>,
-}
-
-#[derive(Clone, Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
 pub struct InterferenceSummary {
     pub channel: u16,
     pub frequency_mhz: u32,
@@ -346,16 +343,156 @@ struct StationCounters {
 }
 
 /// Holds the previous interface and station counters so throughput is a delta
-/// between polls instead of a lifetime average.
+/// between polls instead of a lifetime average. The optional monitor capture
+/// keeps only the latest passive scan result in memory.
 #[derive(Default)]
 pub struct Monitor {
     previous: Mutex<HashMap<String, (Instant, TrafficCounters)>>,
     previous_stations: Mutex<HashMap<String, (Instant, StationCounters)>>,
+    monitor_config: WifiMonitorConfig,
+    monitor_scan: Mutex<Option<(wifi_monitor::MonitorScanResult, Instant)>>,
+    monitor_error: Mutex<Option<String>>,
+    monitor_scanning: AtomicBool,
 }
 
 impl Monitor {
-    pub fn new() -> Self {
-        Self::default()
+    pub fn new(monitor_config: WifiMonitorConfig) -> Self {
+        Self {
+            monitor_config,
+            ..Self::default()
+        }
+    }
+
+    pub async fn monitor_scan(&self) -> Result<(), String> {
+        struct Reset<'a>(&'a AtomicBool);
+        impl Drop for Reset<'_> {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        if self.monitor_scanning.swap(true, Ordering::SeqCst) {
+            return Err("a monitor-mode scan is already running".to_owned());
+        }
+        let _reset = Reset(&self.monitor_scanning);
+        match self.run_monitor_scan().await {
+            Ok(result) => {
+                *self
+                    .monitor_scan
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) =
+                    Some((result, Instant::now()));
+                *self
+                    .monitor_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+                Ok(())
+            }
+            Err(error) => {
+                *self
+                    .monitor_error
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(error.clone());
+                Err(error)
+            }
+        }
+    }
+
+    async fn run_monitor_scan(&self) -> Result<wifi_monitor::MonitorScanResult, String> {
+        let listing = iw_output(&["dev"])
+            .await
+            .ok_or_else(|| "iw dev is unavailable".to_owned())?;
+        let selection =
+            wifi_monitor::resolve_monitor_interface(&self.monitor_config, Some(&listing))?;
+        let interface = selection.interface.clone();
+        let monitor_args = ["dev", interface.as_str(), "info"];
+        let (wlan_info, uap_info, monitor_info, wlan_scan, uap_scan) = tokio::join!(
+            iw_output(&["dev", "wlan0", "info"]),
+            iw_output(&["dev", "uap0", "info"]),
+            iw_output(&monitor_args),
+            iw_output(&["dev", "wlan0", "scan", "dump"]),
+            iw_output(&["dev", "uap0", "scan", "dump"]),
+        );
+        let mut active = Vec::new();
+        for text in [
+            wlan_info.as_deref(),
+            uap_info.as_deref(),
+            monitor_info.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let info = parse_iw_info(text);
+            if let Some(frequency) = info.frequency_mhz.filter(|frequency| *frequency > 0) {
+                let channel = info
+                    .channel
+                    .or_else(|| freq_to_channel(frequency))
+                    .unwrap_or(0);
+                if channel > 0 {
+                    active.push(wifi_monitor::ChannelCandidate {
+                        frequency_mhz: frequency,
+                        channel,
+                        rssi_dbm: None,
+                    });
+                }
+            }
+        }
+        let mut nearby = Vec::new();
+        for text in [wlan_scan.as_deref(), uap_scan.as_deref()]
+            .into_iter()
+            .flatten()
+        {
+            for network in parse_scan_dump(text, None) {
+                let channel = network
+                    .channel
+                    .or_else(|| network.frequency_mhz.and_then(freq_to_channel))
+                    .unwrap_or(0);
+                let frequency = network
+                    .frequency_mhz
+                    .or_else(|| channel_to_freq(channel, network.band.as_deref()))
+                    .unwrap_or(0);
+                if channel > 0 && frequency > 0 {
+                    nearby.push(wifi_monitor::ChannelCandidate {
+                        frequency_mhz: frequency,
+                        channel,
+                        rssi_dbm: Some(network.rssi_dbm),
+                    });
+                }
+            }
+        }
+        let duration = Duration::from_secs(self.monitor_config.scan_seconds);
+        wifi_monitor::capture(selection, duration, &active, &nearby).await
+    }
+
+    fn monitor_status(&self, iw_dev: Option<&str>) -> WifiMonitorStatus {
+        let selection = wifi_monitor::resolve_monitor_interface(&self.monitor_config, iw_dev);
+        let (available, interface, shared_radio, error) = match selection {
+            Ok(selection) => (true, Some(selection.interface), selection.same_phy, None),
+            Err(error) => (false, None, false, Some(error)),
+        };
+        let scan = self
+            .monitor_scan
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|(result, completed)| {
+                let mut result = result.clone();
+                result.age_ms = completed.elapsed().as_millis() as u64;
+                result
+            });
+        let last_scan_error = self
+            .monitor_error
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        WifiMonitorStatus {
+            available,
+            interface,
+            shared_radio,
+            error,
+            scanning: self.monitor_scanning.load(Ordering::SeqCst),
+            last_scan_error,
+            scan,
+        }
     }
 
     pub async fn diagnostics(&self) -> WifiDiagnostics {
@@ -374,6 +511,7 @@ impl Monitor {
             traffic,
             uptime_text,
             bluetooth_present,
+            iw_dev,
         ) = tokio::join!(
             iw_output(&["dev", "wlan0", "info"]),
             iw_output(&["dev", "uap0", "info"]),
@@ -389,6 +527,7 @@ impl Monitor {
             collect_traffic(),
             tokio::fs::read_to_string("/proc/uptime"),
             bluetooth_present(),
+            iw_output(&["dev"]),
         );
         let uptime_seconds = uptime_text.ok().and_then(|text| parse_f64_first(&text));
 
@@ -520,11 +659,10 @@ impl Monitor {
             .as_ref()
             .map(|active| active.band.clone())
             .or_else(|| dominant_band(&nearby));
-        let (mut spectrum, recommended) = build_spectrum(
+        let recommended = recommend_channel(
             band.as_deref(),
             active.as_ref(),
             &nearby,
-            &survey,
             &own_bssids,
             scan_available,
         );
@@ -547,11 +685,6 @@ impl Monitor {
             );
             summary
         });
-        if let Some(recommended) = recommended {
-            for entry in &mut spectrum {
-                entry.recommended = entry.channel == recommended;
-            }
-        }
 
         let traffic = apply_traffic_rates(&self.previous, traffic);
         let bluetooth = BluetoothStatus {
@@ -560,7 +693,7 @@ impl Monitor {
                 "no HCI adapter (Bluetooth is disabled for the primary UART or absent)".to_owned()
             }),
         };
-        let issues = build_issues(
+        let mut issues = build_issues(
             uplink.as_ref(),
             &stations,
             &radios,
@@ -570,6 +703,25 @@ impl Monitor {
             scan_available,
             bluetooth.available,
         );
+        let monitor = self.monitor_status(iw_dev.as_deref());
+        if !self.monitor_config.interface.trim().is_empty() && !monitor.available {
+            if let Some(error) = monitor.error.as_deref() {
+                push_issue(
+                    &mut issues,
+                    "wifi_monitor",
+                    "warn",
+                    format!("monitor interface unavailable: {error}"),
+                );
+            }
+        }
+        if let Some(error) = monitor.last_scan_error.as_deref() {
+            push_issue(
+                &mut issues,
+                "wifi_monitor_scan",
+                "warn",
+                format!("last monitor scan failed: {error}"),
+            );
+        }
         let available =
             !radios.is_empty() || !stations.is_empty() || !nearby.is_empty() || !traffic.is_empty();
         let error = if available {
@@ -585,10 +737,10 @@ impl Monitor {
             stations,
             survey,
             nearby,
-            spectrum,
             interference,
             traffic,
             bluetooth,
+            monitor,
             issues,
         }
     }
@@ -2272,132 +2424,67 @@ fn combined_dbm(terms: impl Iterator<Item = (i16, f32)>) -> Option<f64> {
     (power > 0.0).then(|| 10.0 * power.log10())
 }
 
-fn build_spectrum(
+fn recommend_channel(
     band: Option<&str>,
     active: Option<&ActiveChannel>,
     nearby: &[NearbyNetwork],
-    survey: &[ChannelSurvey],
     own_bssids: &[String],
     scan_available: bool,
-) -> (Vec<SpectrumChannel>, Option<u16>) {
+) -> Option<u16> {
+    if !scan_available {
+        return None;
+    }
+    let active = active?;
     let band_str = band.unwrap_or("2.4 GHz");
-    let mut channels: Vec<u16> = match band_str {
-        "5 GHz" => CHANNELS_5_GHZ.to_vec(),
-        "6 GHz" => Vec::new(),
-        _ => CHANNELS_24_GHZ.to_vec(),
-    };
-    if band_str == "6 GHz" {
+    let candidates: Vec<u16> = if band_str == "2.4 GHz" {
+        vec![1, 6, 11]
+    } else if band_str == "5 GHz" {
+        // Non-DFS channels only; recommending a radar channel would not be
+        // actionable on the stock radio without a DFS-capable hostapd.
+        vec![36, 40, 44, 48, 149, 153, 157, 161, 165]
+    } else {
         let mut present: Vec<u16> = nearby
             .iter()
             .filter_map(|network| network.channel)
             .collect();
-        if let Some(active) = active {
-            present.push(active.channel);
-        }
+        present.push(active.channel);
         present.sort_unstable();
         present.dedup();
-        channels = present;
-    }
-    if let Some(active) = active {
-        if !channels.contains(&active.channel) {
-            channels.push(active.channel);
-            channels.sort_unstable();
-        }
-    }
-    let mut spectrum = Vec::with_capacity(channels.len());
-    for channel in channels {
+        present
+    };
+    let mut best: Option<(u16, u8, bool)> = None;
+    for channel in candidates {
         let Some(frequency) = channel_to_freq(channel, Some(band_str)) else {
             continue;
         };
-        let mut all_terms = Vec::new();
         let mut other_terms = Vec::new();
-        let mut aps = 0u32;
-        let mut interferers = 0u32;
-        let mut strongest = None;
         for network in nearby {
+            if is_own_network(network, own_bssids) {
+                continue;
+            }
             let Some(network_freq) = network_center_frequency(network) else {
                 continue;
             };
             let fraction = overlap_fraction(frequency, 20, network_freq, network.width_mhz.max(20));
-            if fraction <= 0.0 {
-                continue;
-            }
-            aps += 1;
-            all_terms.push((network.rssi_dbm, fraction));
-            if !is_own_network(network, own_bssids) {
-                interferers += 1;
+            if fraction > 0.0 {
                 other_terms.push((network.rssi_dbm, fraction));
-                strongest = Some(match strongest {
-                    Some(current) if current >= network.rssi_dbm => current,
-                    _ => network.rssi_dbm,
-                });
             }
         }
-        let level_percent = combined_dbm(all_terms.into_iter())
+        let score = combined_dbm(other_terms.into_iter())
             .map(dbm_to_percent)
             .unwrap_or(0);
-        let interference_percent = combined_dbm(other_terms.into_iter())
-            .map(dbm_to_percent)
-            .unwrap_or(0);
-        let busy_percent = survey
-            .iter()
-            .find(|entry| entry.channel == Some(channel))
-            .and_then(|entry| entry.busy_percent);
-        let own = active.is_some_and(|active| {
-            overlap_fraction(
-                active.center_frequency_mhz,
-                active.width_mhz.max(20),
-                frequency,
-                20,
-            ) > 0.0
-        });
-        spectrum.push(SpectrumChannel {
-            channel,
-            frequency_mhz: frequency,
-            band: band_str.to_owned(),
-            own,
-            recommended: false,
-            aps,
-            interferers,
-            strongest_dbm: strongest,
-            level_percent,
-            interference_percent,
-            busy_percent,
-        });
-    }
-    let recommended = if scan_available && active.is_some() {
-        let active_channel = active.map(|active| active.channel);
-        let candidates: Vec<u16> = if band_str == "2.4 GHz" {
-            vec![1, 6, 11]
-        } else if band_str == "5 GHz" {
-            // Non-DFS channels only; recommending a radar channel would not be
-            // actionable on the stock radio without a DFS-capable hostapd.
-            vec![36, 40, 44, 48, 149, 153, 157, 161, 165]
-        } else {
-            spectrum.iter().map(|entry| entry.channel).collect()
+        let current = active.channel == channel;
+        let better = match best {
+            None => true,
+            Some((_, best_score, best_current)) => {
+                score < best_score || (score == best_score && current && !best_current)
+            }
         };
-        let mut best: Option<(u16, u8, bool)> = None;
-        for channel in candidates {
-            let Some(entry) = spectrum.iter().find(|entry| entry.channel == channel) else {
-                continue;
-            };
-            let score = entry.interference_percent;
-            let current = active_channel == Some(channel);
-            let better = match best {
-                None => true,
-                Some((_, best_score, best_current)) => {
-                    score < best_score || (score == best_score && current && !best_current)
-                }
-            };
-            if better {
-                best = Some((channel, score, current));
-            }
+        if better {
+            best = Some((channel, score, current));
         }
-        best.map(|(channel, _, _)| channel)
-    } else {
-        None
-    };
-    (spectrum, recommended)
+    }
+    best.map(|(channel, _, _)| channel)
 }
 
 fn summarize_interference(
@@ -2752,7 +2839,7 @@ fn build_issues(
             &mut issues,
             "scan_unavailable",
             "info",
-            "nearby scan cache is empty; run Scan to populate the spectrum".to_owned(),
+            "nearby scan cache is empty; run Scan to list nearby networks".to_owned(),
         );
     } else if nearby.is_empty() {
         push_issue(
@@ -3594,7 +3681,7 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
     }
 
     #[test]
-    fn spectrum_weights_overlapping_channels_and_recommends_quiet_channel() {
+    fn channel_recommendation_weights_overlapping_channels() {
         let active = ActiveChannel {
             channel: 6,
             frequency_mhz: 2437,
@@ -3651,17 +3738,10 @@ Station aa:bb:cc:dd:ee:ff (on wlan0)
         assert!(nearby[2].adjacent_channel);
         assert_eq!(nearby[2].overlap_percent, Some(50.0));
 
-        let (spectrum, recommended) =
-            build_spectrum(Some("2.4 GHz"), Some(&active), &nearby, &[], &own, true);
-        let channel6 = spectrum.iter().find(|entry| entry.channel == 6).unwrap();
-        assert!(channel6.own);
-        assert_eq!(channel6.aps, 3);
-        assert_eq!(channel6.interferers, 2);
-        assert!(channel6.level_percent > channel6.interference_percent);
-        assert!(channel6.interference_percent > 0);
-        let channel1 = spectrum.iter().find(|entry| entry.channel == 1).unwrap();
-        assert_eq!(channel1.interference_percent, 0);
+        let recommended = recommend_channel(Some("2.4 GHz"), Some(&active), &nearby, &own, true);
         assert_eq!(recommended, Some(1));
+        let recommended_without_scan = recommend_channel(None, Some(&active), &nearby, &own, false);
+        assert_eq!(recommended_without_scan, None);
 
         let summary = summarize_interference(&active, 20, &nearby, None, &own, true);
         assert_eq!(summary.same_channel_count, 1);

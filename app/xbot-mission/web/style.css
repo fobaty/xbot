@@ -898,19 +898,15 @@ input:focus, select:focus, button:focus-visible {
     grid-template-areas:
       "link link"
       "inter inter"
-      "spectrum spectrum"
       "radios traffic"
-      "stations stations"
-      "nearby nearby"
+      "aps aps"
       "issues issues";
   }
   .wifi-overview { grid-area: link; }
   .wifi-interference { grid-area: inter; }
-  .wifi-spectrum-block { grid-area: spectrum; }
   .wifi-traffic { grid-area: traffic; }
   .wifi-radios { grid-area: radios; }
-  .wifi-stations { grid-area: stations; }
-  .wifi-nearby { grid-area: nearby; }
+  .wifi-aps { grid-area: aps; }
   .wifi-issues { grid-area: issues; }
 }
 .wifi-kv {
@@ -933,46 +929,6 @@ input:focus, select:focus, button:focus-visible {
   line-height: 1.25;
   text-align: left;
 }
-.wifi-spectrum {
-  display: flex;
-  align-items: stretch;
-  gap: 5px;
-  min-height: 136px;
-  overflow-x: auto;
-  padding: 2px 1px 4px;
-}
-.wifi-spectrum > p { flex: 1; margin: 0; font-size: 12px; }
-.wifi-chan {
-  flex: 1 1 32px;
-  max-width: 180px;
-  display: grid;
-  grid-template-rows: auto 96px auto;
-  gap: 3px;
-  justify-items: center;
-  padding: 4px;
-  border: 1px solid transparent;
-  border-radius: 6px;
-  background: var(--panel-2);
-}
-.wifi-chan.own { border-color: rgba(53, 208, 127, 0.7); }
-.wifi-chan.recommended { border-style: dashed; border-color: rgba(63, 182, 255, 0.75); }
-.wifi-chan-label { font-size: 10px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.wifi-chan.own .wifi-chan-label { color: var(--good); }
-.wifi-chan.recommended .wifi-chan-label { color: var(--accent); }
-.wifi-chan-bars {
-  position: relative;
-  width: 100%;
-  height: 96px;
-  border-radius: 3px;
-  background: #0a1016;
-  overflow: hidden;
-}
-.wifi-chan-level,
-.wifi-chan-interference { position: absolute; left: 0; right: 0; bottom: 0; }
-.wifi-chan-level { background: rgba(63, 182, 255, 0.4); }
-.wifi-chan-interference { background: rgba(255, 176, 32, 0.65); }
-.wifi-chan.own .wifi-chan-level { background: rgba(53, 208, 127, 0.45); }
-.wifi-chan-count { font-size: 9px; color: var(--muted); font-variant-numeric: tabular-nums; }
 .wifi-rows {
   display: grid;
   gap: 5px;
@@ -998,20 +954,56 @@ input:focus, select:focus, button:focus-visible {
   min-width: 0;
 }
 .wifi-row b { overflow-wrap: anywhere; }
-.wifi-row .meta {
+.wifi-ap {
+  display: grid;
+  gap: 5px;
+  padding: 6px 7px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--panel-2);
+  font-size: 11px;
+  min-width: 0;
+}
+.wifi-ap.own { border-color: rgba(53, 208, 127, 0.45); }
+.wifi-ap.adjacent { border-color: rgba(255, 176, 32, 0.35); }
+.wifi-ap-head,
+.wifi-client {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 2px 8px;
+  min-width: 0;
+}
+.wifi-ap-head b,
+.wifi-client b { overflow-wrap: anywhere; }
+.wifi-ap .meta,
+.wifi-client .meta {
   color: var(--muted);
   font-family: ui-monospace, monospace;
   font-size: 10px;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
 }
-.wifi-row .meta.good-text { color: var(--good); }
-.wifi-row .meta.warn-text { color: var(--warn); }
-.wifi-row .meta.bad-text { color: var(--bad); }
-.wifi-row.own { border-color: rgba(53, 208, 127, 0.45); }
-.wifi-row.adjacent { border-color: rgba(255, 176, 32, 0.35); }
-.wifi-nearby .wifi-rows { max-height: 420px; overflow: auto; align-content: start; }
-.wifi-stations .wifi-rows { max-height: 280px; overflow: auto; align-content: start; }
+.wifi-ap .meta.good-text,
+.wifi-client .meta.good-text { color: var(--good); }
+.wifi-ap .meta.warn-text,
+.wifi-client .meta.warn-text { color: var(--warn); }
+.wifi-ap .meta.bad-text,
+.wifi-client .meta.bad-text { color: var(--bad); }
+.wifi-clients {
+  display: grid;
+  gap: 4px;
+  padding-left: 9px;
+  border-left: 2px solid var(--line);
+}
+.wifi-client {
+  padding: 3px 0;
+  border-top: 1px dashed var(--line);
+  font-size: 10px;
+}
+.wifi-client:first-child { border-top: 0; }
+.wifi-client-note { margin: 0; }
+.wifi-aps .wifi-rows { max-height: 520px; overflow: auto; align-content: start; }
 .wifi-issues .diag-findings {
   grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
   max-height: 220px;

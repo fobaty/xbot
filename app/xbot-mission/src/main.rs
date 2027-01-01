@@ -27,6 +27,7 @@ mod state;
 mod swd;
 mod tls;
 mod ui_settings;
+mod wifi_monitor;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -123,6 +124,7 @@ fn main() -> ExitCode {
             gauge: config.gauge.clone(),
             recording: config.recording.clone(),
             motion_recording: config.motion_recording.clone(),
+            wifi_monitor: config.wifi_monitor.clone(),
         });
         if config.audio.enabled {
             log::info!(

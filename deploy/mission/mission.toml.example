@@ -182,6 +182,17 @@ resolution_m = 0.025
 # Absolute directory for mapping session JSONL files and saved .map files.
 directory = "/var/lib/xbot/maps"
 
+[wifi_monitor]
+# Passive monitor-mode capture for client discovery on neighbouring access
+# points, triggered by the Monitor scan button. The stock single radio serves
+# the uplink and access point, so an interface must already exist in monitor
+# mode (normally a dedicated USB Wi-Fi adapter). Leave interface empty to
+# auto-detect the first monitor-mode VIF. scan_seconds bounds each capture
+# (1..=30). A monitor VIF sharing the robot radio captures only the current
+# channel and never hops channels.
+interface = ""
+scan_seconds = 8
+
 [logging]
 # JSONL archive of telemetry, service events and the unified 1 Hz journal
 # sample (mode, sensors, fresh gauge reading and integrated energy). The service

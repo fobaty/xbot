@@ -3052,6 +3052,7 @@ pub struct ServiceOptions {
     pub gauge: GaugeConfig,
     pub recording: RecordingConfig,
     pub motion_recording: MotionRecordingConfig,
+    pub wifi_monitor: crate::config::WifiMonitorConfig,
 }
 
 impl ServiceOptions {
@@ -3072,6 +3073,7 @@ impl ServiceOptions {
             gauge: GaugeConfig::default(),
             recording: RecordingConfig::default(),
             motion_recording: MotionRecordingConfig::default(),
+            wifi_monitor: crate::config::WifiMonitorConfig::default(),
         }
     }
 }
@@ -3092,6 +3094,7 @@ impl MissionState {
             gauge,
             recording,
             motion_recording,
+            wifi_monitor,
         } = options;
         // Logging is diagnostic, never a reason to keep the robot offline. A
         // read-only or missing directory downgrades to the in-memory tail only.
@@ -3120,7 +3123,7 @@ impl MissionState {
         };
         let gauge = gauge::Monitor::new(gauge);
         let rpi = Arc::new(crate::rpi::Monitor::new());
-        let network = Arc::new(network::Monitor::new());
+        let network = Arc::new(network::Monitor::new(wifi_monitor));
         let started = Instant::now();
         let started_unix_ms = crate::record::unix_ms();
         let mut inner = Inner::new(

@@ -722,20 +722,6 @@
             <div class="sub-head"><h3>Interference &amp; quality</h3></div>
             <div id="wifi-diag-interference" class="wifi-kv"></div>
           </div>
-          <div class="wifi-block wifi-spectrum-block">
-            <div class="sub-head">
-              <h3>Spectrum by channel</h3>
-              <span id="wifi-diag-spectrum-status" class="muted small">--</span>
-            </div>
-            <div id="wifi-diag-spectrum" class="wifi-spectrum" role="img" aria-label="Signal strength by Wi-Fi channel"></div>
-            <p class="muted small hint">
-              Blue is the combined level of all access points overlapping each
-              20 MHz channel; amber is interference from other networks only.
-              Green outline marks the channel in use, dashed marks the quietest
-              candidate estimate. It is a model from the cached scan, not a
-              calibrated RF sweep.
-            </p>
-          </div>
           <div class="wifi-block wifi-traffic">
             <div class="sub-head">
               <h3>Data transfer</h3>
@@ -747,19 +733,16 @@
             <div class="sub-head"><h3>Radios &amp; Bluetooth</h3></div>
             <div id="wifi-diag-radios" class="wifi-rows"></div>
           </div>
-          <div class="wifi-block wifi-stations">
+          <div class="wifi-block wifi-aps">
             <div class="sub-head">
-              <h3>Stations</h3>
-              <span id="wifi-diag-stations-count" class="muted small">--</span>
+              <h3>Access points &amp; clients</h3>
+              <div class="diag-head">
+                <span id="wifi-diag-aps-count" class="muted small">--</span>
+                <span id="wifi-diag-monitor-status" class="muted small" hidden></span>
+                <button id="wifi-diag-monitor" class="ghost small" type="button" hidden title="Run a passive monitor-mode capture on a monitor interface; clients of neighbouring access points are aggregated by BSSID">Monitor scan</button>
+              </div>
             </div>
-            <div id="wifi-diag-stations" class="wifi-rows"></div>
-          </div>
-          <div class="wifi-block wifi-nearby">
-            <div class="sub-head">
-              <h3>Nearby networks</h3>
-              <span id="wifi-diag-nearby-count" class="muted small">--</span>
-            </div>
-            <div id="wifi-diag-nearby" class="wifi-rows"></div>
+            <div id="wifi-diag-aps" class="wifi-rows"></div>
           </div>
           <div class="wifi-block wifi-issues">
             <div class="sub-head"><h3>Findings</h3></div>
@@ -770,12 +753,17 @@
           Read-only diagnostics collected with <code>iw</code>, Linux interface
           counters and DHCP/neighbour tables. Every access point returned by the
           cached scan is listed with its BSSID, range, channel width, security,
-          PHY generation and last-seen age; station identity and per-poll RX/TX
-          byte and packet rates are available only for stations associated with
-          this robot's own access point or its uplink. Channel busy time comes
-          from the driver survey when exposed. Clients of neighbouring access
-          points, other frequencies and non-Wi-Fi 2.4 GHz energy are not visible
-          to the single internal radio without monitor mode, and Bluetooth is
+          PHY generation and last-seen age. Clients connected to this robot's own
+          access point and the robot's own uplink are shown under their access
+          point with identity and per-poll RX/TX byte and packet rates.
+          <span id="wifi-diag-monitor-hint" hidden><em>Monitor scan</em> runs a
+          bounded passive capture on an existing monitor-mode interface (usually
+          a dedicated USB adapter) and nests observed neighbouring clients
+          under their BSSID with frame counts and last-seen age; a monitor VIF
+          on the robot's own radio can only capture its current channel and
+          never hops. </span>Channel busy time comes from the
+          driver survey when exposed. Other frequencies and non-Wi-Fi 2.4 GHz
+          energy are not visible without a monitor adapter, and Bluetooth is
           unavailable when the image disables it for the Pico UART. Polling
           never arms, changes a setpoint or touches flight controls.
           <em>Scan</em> runs an active radio scan and can briefly interrupt the

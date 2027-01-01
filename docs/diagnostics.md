@@ -196,9 +196,27 @@ polls. It reports radios, link bitrates and counters, station dumps with
 IP/hostname identity and per-poll RX/TX byte and packet rate deltas for clients
 of our own access point and the uplink peer, channel survey busy/noise data,
 nearby BSSs from the merged `wlan0`/`uap0` scan cache (BSSID, channel/width/
-centre, security, PHY generation, last-seen age, local/random MAC flag), a
-per-20-MHz-channel spectrum estimate, interface traffic deltas,
-interference/quality estimates, Bluetooth adapter availability and findings.
+centre, security, PHY generation, last-seen age, local/random MAC flag),
+interface traffic deltas, interference/quality estimates, Bluetooth adapter
+availability, passive monitor scan state and findings. The UI groups clients
+under their access point: clients from this robot's `uap0` access point and the
+uplink station appear under their BSS; observed neighbouring clients from a
+monitor scan appear under their BSSID with data/association/authentication frame
+counts and last-seen age.
+`POST /api/network/diagnostics/monitor-scan` runs one bounded passive capture
+(configured by `[wifi_monitor]` in `mission.toml`: optional `interface`, empty
+for auto-detection, and `scan_seconds` 1..30, default 8) on an existing
+monitor-mode interface and stores only the latest result in memory. Capture
+uses Linux `AF_PACKET` directly, parses the Radiotap header and 802.11
+addresses, and ignores probe requests, multicast and WDS frames. Only unicast
+data frames between an AP and a client plus association/re-authentication and
+authentication requests are counted, and the robot's own interface MACs are
+excluded. A dedicated monitor adapter can hop over channels ranked from the
+active channel and cached scan; a monitor VIF that shares a physical radio with
+`wlan0`/`uap0` captures only the current channel and never retunes the radio, so
+the uplink and access point are not disrupted. When no monitor interface exists
+the diagnostics card reports that state and the capture endpoint returns an
+error instead of creating or disrupting interfaces.
 Station rate deltas keep the previous station dump counters in memory and drop
 entries for stations that disappeared, so a reconnecting client starts a fresh
 sample instead of reporting a counter reset as traffic. Channel busy utilization
@@ -209,10 +227,13 @@ scan and it can briefly interrupt the link. The endpoint is read-only: it never
 arms, disarms, changes setpoints or touches the control path. The visibility
 limits are physical: a standard `iw` scan lists access points (BSSs), not
 clients of other access points, and the single internal radio cannot monitor
-arbitrary 802.11 frames while serving the uplink or AP. Bluetooth is disabled
-by `install.sh` (`dtoverlay=disable-bt`) to keep the primary UART on GPIO14/15.
-Non-Wi-Fi 2.4 GHz energy and Bluetooth devices therefore require additional
-hardware or a different UART/radio configuration and are not enumerated here.
+arbitrary 802.11 frames while serving the uplink or AP. Neighbouring client
+discovery therefore needs an existing monitor-mode interface, normally a
+dedicated USB Wi-Fi adapter; on the stock single-radio robot only frames on the
+current channel can be observed passively. Bluetooth is disabled by `install.sh`
+(`dtoverlay=disable-bt`) to keep the primary UART on GPIO14/15. Non-Wi-Fi
+2.4 GHz energy and Bluetooth devices therefore require additional hardware or a
+different UART/radio configuration and are not enumerated here.
 
 ## Automatic recording and post-run analysis
 

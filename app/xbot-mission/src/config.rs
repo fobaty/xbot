@@ -41,6 +41,8 @@ pub struct Config {
     pub navigation: NavigationConfig,
     #[serde(default)]
     pub mapping: MappingConfig,
+    #[serde(default)]
+    pub wifi_monitor: WifiMonitorConfig,
 }
 
 #[derive(Clone, Debug, Deserialize)]
@@ -592,6 +594,32 @@ impl Default for GaugeConfig {
     }
 }
 
+/// Passive 802.11 capture for client discovery on neighbouring access points.
+/// The stock Pi radio serves the uplink and access point, so a monitor
+/// interface normally comes from a dedicated adapter already in monitor mode.
+#[derive(Clone, Debug, Deserialize)]
+pub struct WifiMonitorConfig {
+    /// Optional interface name; empty auto-detects an existing monitor VIF.
+    #[serde(default)]
+    pub interface: String,
+    /// Operator-triggered passive capture duration per scan, in seconds.
+    #[serde(default = "default_wifi_monitor_scan_seconds")]
+    pub scan_seconds: u64,
+}
+
+fn default_wifi_monitor_scan_seconds() -> u64 {
+    8
+}
+
+impl Default for WifiMonitorConfig {
+    fn default() -> Self {
+        Self {
+            interface: String::new(),
+            scan_seconds: default_wifi_monitor_scan_seconds(),
+        }
+    }
+}
+
 fn default_name() -> String {
     "XBOT".to_owned()
 }
@@ -707,6 +735,23 @@ impl Config {
             if !(1..=4_096).contains(&self.camera.max_total_mb) {
                 return Err("[camera] max_total_mb must be in 1..=4096".to_owned());
             }
+        }
+        if !self.wifi_monitor.interface.is_empty() {
+            let interface = self.wifi_monitor.interface.trim();
+            if interface.is_empty()
+                || interface.len() > 15
+                || interface
+                    .bytes()
+                    .any(|byte| byte.is_ascii_whitespace() || byte == b'/')
+            {
+                return Err(
+                    "[wifi_monitor] interface must be an interface name of at most 15 characters"
+                        .to_owned(),
+                );
+            }
+        }
+        if !(1..=30).contains(&self.wifi_monitor.scan_seconds) {
+            return Err("[wifi_monitor] scan_seconds must be in 1..=30".to_owned());
         }
         if self.ui.name.trim().is_empty() {
             return Err("[ui] name must not be empty".to_owned());
@@ -854,6 +899,38 @@ name = "XBOT bench"
         );
         let error = Config::parse(&spaced).unwrap_err();
         assert!(error.contains("[server] tls_names"), "{error}");
+    }
+
+    #[test]
+    fn monitor_capture_defaults_to_auto_detect_and_eight_seconds() {
+        let config = Config::parse(sample()).unwrap();
+        assert!(config.wifi_monitor.interface.is_empty());
+        assert_eq!(config.wifi_monitor.scan_seconds, 8);
+    }
+
+    #[test]
+    fn monitor_capture_settings_are_validated() {
+        let text = format!(
+            "{}\n[wifi_monitor]\ninterface = \"mon0\"\nscan_seconds = 5\n",
+            sample()
+        );
+        let config = Config::parse(&text).unwrap();
+        assert_eq!(config.wifi_monitor.interface, "mon0");
+        assert_eq!(config.wifi_monitor.scan_seconds, 5);
+
+        for interface in ["mon 0", "0123456789abcdef", "mon/0"] {
+            let text = format!(
+                "{}\n[wifi_monitor]\ninterface = \"{interface}\"\n",
+                sample()
+            );
+            let error = Config::parse(&text).unwrap_err();
+            assert!(error.contains("[wifi_monitor] interface"), "{error}");
+        }
+        for seconds in [0, 31] {
+            let text = format!("{}\n[wifi_monitor]\nscan_seconds = {seconds}\n", sample());
+            let error = Config::parse(&text).unwrap_err();
+            assert!(error.contains("[wifi_monitor] scan_seconds"), "{error}");
+        }
     }
 
     #[test]

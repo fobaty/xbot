@@ -318,6 +318,10 @@ name = "XBOT"
 enabled = true
 device = "/dev/i2c-1"
 address = 0x55
+
+[wifi_monitor]
+interface = ""
+scan_seconds = 8
 EOF
   chmod 0600 "${CONFIG_DIR}/mission.toml"
   log "created ${CONFIG_DIR}/mission.toml with a generated web password"
