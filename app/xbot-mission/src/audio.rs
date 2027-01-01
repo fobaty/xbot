@@ -67,7 +67,8 @@ const PLAYBACK_RADIO_URL_DEFAULT: &str = "https://tavr.tvstitch.com/KissFM_Digit
 const PLAYBACK_RADIO_URL_MAX_CHARS: usize = 2_048;
 const PLAYBACK_PHRASE_MAX_CHARS: usize = 200;
 const PLAYBACK_PHRASE_MAX_COUNT: usize = 32;
-const SPEECH_VOICE: &str = "ru";
+const SPEECH_VOICE_EN: &str = "en";
+const SPEECH_VOICE_UK: &str = "uk";
 const SPEECH_RATE_WPM: u32 = AUDIO_SPEECH_RATE_WPM;
 const SPEECH_GENERATE_TIMEOUT: Duration = Duration::from_secs(10);
 const PLAYBACK_STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -1796,10 +1797,24 @@ fn parse_pcm_wave(bytes: &[u8]) -> Result<PcmWave, String> {
     })
 }
 
+/// Picks the espeak-ng voice from the phrase script: Cyrillic phrases are
+/// spoken with the Ukrainian voice, everything else with English. The list
+/// carries no per-phrase language field, so the text itself is the selector.
+fn speech_voice_for(text: &str) -> &'static str {
+    if text
+        .chars()
+        .any(|character| ('\u{0400}'..='\u{04FF}').contains(&character))
+    {
+        SPEECH_VOICE_UK
+    } else {
+        SPEECH_VOICE_EN
+    }
+}
+
 async fn generate_speech(inner: &Inner, text: &str) -> Result<PcmWave, String> {
     let child = Command::new(&inner.speech_command)
         .arg("-v")
-        .arg(SPEECH_VOICE)
+        .arg(speech_voice_for(text))
         .arg("-s")
         .arg(SPEECH_RATE_WPM.to_string())
         .arg("--stdout")
@@ -4056,6 +4071,57 @@ mod tests {
             Err(AudioError::Unavailable(_))
         ));
         assert!(audio.status().playback.last_error.is_some());
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
+    async fn speech_voice_follows_phrase_script() {
+        assert_eq!(speech_voice_for("Good morning"), SPEECH_VOICE_EN);
+        assert_eq!(speech_voice_for("Доброе утро"), SPEECH_VOICE_UK);
+        assert_eq!(speech_voice_for("Привіт, how are you"), SPEECH_VOICE_UK);
+        assert_eq!(speech_voice_for("12345"), SPEECH_VOICE_EN);
+
+        let root = scratch("speech-voice");
+        let wav = root.join("speech.wav");
+        std::fs::write(&wav, sample_wave()).expect("wave");
+        let args = root.join("espeak.args");
+        let speech = executable_script(
+            &root,
+            "fake-espeak",
+            &format!(
+                "printf '%s\\n' \"$@\" > '{}'; cat '{}'",
+                args.display(),
+                wav.display()
+            ),
+        );
+        let aplay = executable_script(&root, "fake-aplay", "cat >/dev/null");
+        let audio = test_audio_with(root.clone(), speech, "unused-mpg123".to_owned(), aplay);
+
+        let english_id = audio
+            .add_phrase("Good night")
+            .expect("english phrase")
+            .playback
+            .phrases
+            .last()
+            .expect("added phrase")
+            .id
+            .clone();
+        audio
+            .speak_phrase(&english_id)
+            .await
+            .expect("english speak");
+        wait_playback_idle(&audio).await;
+        let captured = std::fs::read_to_string(&args).expect("args");
+        assert_eq!(captured.lines().nth(1), Some(SPEECH_VOICE_EN));
+
+        let ukrainian_id = audio.status().playback.phrases[0].id.clone();
+        audio
+            .speak_phrase(&ukrainian_id)
+            .await
+            .expect("ukrainian speak");
+        wait_playback_idle(&audio).await;
+        let captured = std::fs::read_to_string(&args).expect("args");
+        assert_eq!(captured.lines().nth(1), Some(SPEECH_VOICE_UK));
         let _ = std::fs::remove_dir_all(root);
     }
 }

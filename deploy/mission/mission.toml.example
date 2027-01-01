@@ -40,8 +40,8 @@ device = "/dev/xbot-lidar"
 enabled = true
 device = "plughw:CARD=xbotmic,DEV=0"
 # Playback binaries: alsa-utils supplies aplay, mpg123 decodes online radio,
-# and espeak-ng synthesizes speech (Russian voice ru). Override only when the
-# binaries live outside PATH.
+# and espeak-ng synthesizes speech (Cyrillic phrases use Ukrainian uk, other
+# text uses English en). Override only when the binaries live outside PATH.
 aplay_command = "aplay"
 mpg123_command = "mpg123"
 speech_command = "espeak-ng"

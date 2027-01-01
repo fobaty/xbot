@@ -65,8 +65,9 @@ invalidates the trust installed on every client.
   common ground. See [`docs/wiring.md`](../../docs/wiring.md).
 - `alsa-utils` when `[audio] enabled = true`: the service spawns `arecord` and
   `aplay`, and a missing binary shows as an error on the Settings card.
-- `mpg123` for online radio playback and `espeak-ng` (with the Russian `ru`
-  voice) for speech playback when radio and speech are used; a missing binary
+- `mpg123` for online radio playback and `espeak-ng` (Ukrainian `uk` for
+  Cyrillic phrases, English `en` otherwise) for speech playback when radio and
+  speech are used; a missing binary
   is reported on the Settings card without stopping capture.
 - `device-tree-compiler` (`dtc`) when `[audio] enabled = true`: `install.sh`
   compiles `xbot-audio.dts` into `/boot/firmware/overlays/xbot-audio.dtbo`.
