@@ -1013,6 +1013,11 @@ input:focus, select:focus, button:focus-visible {
 .wifi-card .hint { font-size: 11px; line-height: 1.35; }
 #wifi-diag-error:empty { display: none; }
 
+.gauge-polling-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
 .gauge-rows {
   display: grid;
   grid-template-columns: 1fr;

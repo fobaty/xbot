@@ -77,7 +77,7 @@ impl TofOverlaySettings {
     }
 }
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", default)]
 struct SettingsFile {
     tof_overlay: TofOverlaySettings,
@@ -92,6 +92,22 @@ struct SettingsFile {
     /// when mission authority is released. Persisted so auto-recording works
     /// without an open browser and across devices.
     motion_auto_activate: bool,
+    /// Poll the BQ34Z100-G1 over I2C from the background sampler and the
+    /// Settings/header endpoints. Off pauses polling without dropping history.
+    gauge_polling: bool,
+}
+
+impl Default for SettingsFile {
+    fn default() -> Self {
+        Self {
+            tof_overlay: TofOverlaySettings::default(),
+            mapping_mode: None,
+            mapping_grid_m: None,
+            navigation_map: None,
+            motion_auto_activate: false,
+            gauge_polling: true,
+        }
+    }
 }
 
 fn validate_grid_m(grid_m: f64) -> Result<(), String> {
@@ -195,6 +211,10 @@ impl Store {
         self.snapshot().motion_auto_activate
     }
 
+    pub fn gauge_polling(&self) -> bool {
+        self.snapshot().gauge_polling
+    }
+
     /// True when the settings came from a valid file on disk. The page uses
     /// this to migrate legacy browser-local preferences exactly once.
     pub fn persisted(&self) -> bool {
@@ -266,6 +286,13 @@ impl Store {
     pub async fn set_motion_auto_activate(&self, enabled: bool) -> Result<bool, UiSettingsError> {
         let mut file = self.snapshot();
         file.motion_auto_activate = enabled;
+        self.commit(file).await?;
+        Ok(enabled)
+    }
+
+    pub async fn set_gauge_polling(&self, enabled: bool) -> Result<bool, UiSettingsError> {
+        let mut file = self.snapshot();
+        file.gauge_polling = enabled;
         self.commit(file).await?;
         Ok(enabled)
     }
@@ -401,6 +428,31 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["tofOverlay"]["flip180"], true);
         assert_eq!(saved["tofOverlay"]["scaleX"], 82.0);
+    }
+
+    #[tokio::test]
+    async fn gauge_polling_defaults_on_and_persists_off() {
+        let directory = scratch("gauge-polling");
+        let path = directory.join("ui-settings.json");
+        let store = Store::new();
+        store.open(&path);
+        assert!(store.gauge_polling());
+
+        assert!(!store.set_gauge_polling(false).await.unwrap());
+        assert!(!store.gauge_polling());
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["gaugePolling"], false);
+
+        let reopened = Store::new();
+        reopened.open(&path);
+        assert!(!reopened.gauge_polling());
+
+        let legacy = directory.join("legacy.json");
+        std::fs::write(&legacy, r#"{"tofOverlay":{"scaleX":100.0}}"#).unwrap();
+        let loaded = Store::new();
+        loaded.open(&legacy);
+        assert!(loaded.gauge_polling());
     }
 
     #[tokio::test]

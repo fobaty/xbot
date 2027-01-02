@@ -192,7 +192,10 @@ touches the mission link.
 - The header pack readout and Settings **Battery gauge** card show BQ34Z100-G1
   live voltage, current, power/direction, state of charge, temperature and
   flags plus the persisted multi-day history with separate charged and
-  discharged mAh/Wh totals per selected period; the Settings **Audio (I2S)**
+  discharged mAh/Wh totals per selected period. The card's **Poll BQ34Z100**
+  checkbox pauses and resumes I2C polling and background sampling at runtime,
+  persisted across restarts, while existing history stays viewable; the
+  Settings **Audio (I2S)**
   card drives
   capture-only clips and the noise log through `arecord`. Both are monitor or
   perception only and never enter the control path.

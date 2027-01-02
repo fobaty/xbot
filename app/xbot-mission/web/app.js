@@ -359,6 +359,7 @@ const ui = {
   rpiError: el("rpi-error"),
   gaugeState: el("gauge-state"),
   gaugeSummary: el("gauge-summary"),
+  gaugePolling: el("gauge-polling"),
   gaugeVoltage: el("gauge-voltage"),
   gaugeCurrent: el("gauge-current"),
   gaugeAverageCurrent: el("gauge-average-current"),
@@ -577,6 +578,8 @@ let rpiShutdownBusy = false;
 let rpiShutdownRequested = false;
 let rpiShutdownRefused = false;
 let gaugeTimer = null;
+let gaugePollingBusy = false;
+let gaugePollingConfigured = true;
 let audioTimer = null;
 let cameraTimer = null;
 let logTimer = null;
@@ -7856,6 +7859,7 @@ function bindEvents() {
   ui.mappingToggle.addEventListener("click", toggleMapping);
   ui.motionRecToggle.addEventListener("click", toggleMotionRecording);
   ui.motionRecAutoActivate.addEventListener("change", toggleMotionAutoActivate);
+  ui.gaugePolling.addEventListener("change", toggleGaugePolling);
   ui.noiseToggle.addEventListener("click", toggleNoise);
   ui.noiseLive.addEventListener("click", unpinNoiseLog);
   ui.noiseList.addEventListener("click", handleNoiseLogAction);
@@ -8166,9 +8170,57 @@ function renderStm32PackReadout() {
   setPackReadoutTitle("Pack voltage from the STM32 mainboard feedback (BQ34Z100-G1 unavailable)");
 }
 
+function renderGaugePolling(data) {
+  if (gaugePollingBusy) return;
+  if (typeof data.configured === "boolean") {
+    gaugePollingConfigured = data.configured;
+  }
+  if (typeof data.polling === "boolean") {
+    ui.gaugePolling.checked = data.polling;
+  }
+  ui.gaugePolling.disabled = !loggedIn || !gaugePollingConfigured;
+  ui.gaugePolling.title = gaugePollingConfigured
+    ? "Poll the BQ34Z100-G1 over I2C from the background sampler and this page. Uncheck to stop I2C traffic while keeping stored history; the header falls back to the STM32 pack voltage."
+    : "Battery gauge is disabled in mission.toml [gauge].";
+}
+
+async function toggleGaugePolling() {
+  if (!loggedIn || gaugePollingBusy) return;
+  const enabled = ui.gaugePolling.checked;
+  gaugePollingBusy = true;
+  ui.gaugePolling.disabled = true;
+  try {
+    const data = await api("/api/ui/gauge-polling", {
+      method: "POST",
+      body: JSON.stringify({ enabled }),
+    });
+    ui.gaugePolling.checked = Boolean(data.enabled);
+    gaugePollingConfigured = data.configured !== false;
+  } catch (error) {
+    if (error.message === "unauthorized") return;
+    ui.gaugePolling.checked = !enabled;
+    ui.gaugeError.textContent = error.message;
+    ui.gaugeError.className = "muted small bad-text";
+  } finally {
+    gaugePollingBusy = false;
+    ui.gaugePolling.disabled = !loggedIn || !gaugePollingConfigured;
+    if (loggedIn) refreshGauge();
+  }
+}
+
 function renderGauge(data) {
   const address = `0x${Number(data.address).toString(16).padStart(2, "0")}`;
+  renderGaugePolling(data);
   ui.gaugeSummary.textContent = [data.device, address].filter(Boolean).join(" · ");
+  if (data.polling === false) {
+    setGaugeBadge("off");
+    clearGaugeReadings();
+    stm32PackFallback = true;
+    renderStm32PackReadout();
+    ui.gaugeError.textContent = data.error || "gauge polling disabled";
+    ui.gaugeError.className = "muted small";
+    return;
+  }
   if (!data.available || !data.readings) {
     setGaugeBadge("error");
     clearGaugeReadings();

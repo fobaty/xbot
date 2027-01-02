@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::os::raw::{c_int, c_ulong, c_void};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -73,6 +74,10 @@ pub struct Snapshot {
     pub device: String,
     /// 7-bit I2C address, as shown on the Settings card.
     pub address: u8,
+    /// True while the service is allowed to poll the gauge over I2C.
+    pub polling: bool,
+    /// True when `[gauge] enabled` permits polling at all.
+    pub configured: bool,
     pub readings: Option<Readings>,
 }
 
@@ -128,6 +133,9 @@ pub struct History {
 /// rather than inventing values.
 pub struct Monitor {
     config: GaugeConfig,
+    /// Runtime polling switch persisted by the Settings checkbox. The sampler
+    /// and the on-demand endpoint both consult it before touching I2C.
+    polling: AtomicBool,
     samples: Mutex<VecDeque<HistoryPoint>>,
     /// Newest successful reading and the epoch millisecond it was taken. The
     /// journal sampler reuses it instead of adding I2C traffic on its own.
@@ -145,8 +153,10 @@ struct HistoryStore {
 
 impl Monitor {
     pub fn new(config: GaugeConfig) -> Arc<Self> {
+        let polling = config.enabled;
         Arc::new(Self {
             config,
+            polling: AtomicBool::new(polling),
             samples: Mutex::new(VecDeque::new()),
             latest: Mutex::new(None),
             store: Mutex::new(None),
@@ -241,13 +251,49 @@ impl Monitor {
         self.config.enabled
     }
 
+    /// True when `[gauge] enabled` permits polling regardless of the UI switch.
+    pub fn configured(&self) -> bool {
+        self.config.enabled
+    }
+
+    pub fn polling(&self) -> bool {
+        self.config.enabled && self.polling.load(Ordering::SeqCst)
+    }
+
+    /// Applies the persisted UI polling preference and returns the effective
+    /// state. A deployment with `[gauge] enabled = false` can never be turned on
+    /// from the page.
+    pub fn set_polling(&self, enabled: bool) -> bool {
+        let effective = enabled && self.config.enabled;
+        self.polling.store(effective, Ordering::SeqCst);
+        effective
+    }
+
     fn retention_window_ms(&self) -> u64 {
         retention_window_ms(self.config.history_days)
     }
 
     /// Reads the gauge once and records a history point when the read worked.
     pub async fn snapshot(&self) -> Snapshot {
-        let snapshot = snapshot(&self.config).await;
+        if !self.polling() {
+            let reason = if self.config.enabled {
+                "battery gauge polling is off"
+            } else {
+                "battery gauge disabled in [gauge]"
+            };
+            return Snapshot {
+                available: false,
+                error: Some(reason.to_owned()),
+                device: self.config.device.clone(),
+                address: self.config.address,
+                polling: false,
+                configured: self.config.enabled,
+                readings: None,
+            };
+        }
+        let mut snapshot = snapshot(&self.config).await;
+        snapshot.polling = true;
+        snapshot.configured = self.config.enabled;
         if let Some(readings) = &snapshot.readings {
             self.record(now_millis(), readings);
         }
@@ -660,6 +706,8 @@ pub async fn snapshot(config: &GaugeConfig) -> Snapshot {
             error: Some("battery gauge disabled in [gauge]".to_owned()),
             device,
             address,
+            polling: false,
+            configured: false,
             readings: None,
         };
     }
@@ -671,6 +719,8 @@ pub async fn snapshot(config: &GaugeConfig) -> Snapshot {
             error: None,
             device,
             address,
+            polling: true,
+            configured: true,
             readings: Some(readings),
         },
         Ok(Err(error)) => Snapshot {
@@ -678,6 +728,8 @@ pub async fn snapshot(config: &GaugeConfig) -> Snapshot {
             error: Some(error),
             device,
             address,
+            polling: true,
+            configured: true,
             readings: None,
         },
         Err(error) => Snapshot {
@@ -685,6 +737,8 @@ pub async fn snapshot(config: &GaugeConfig) -> Snapshot {
             error: Some(format!("battery gauge read task failed: {error}")),
             device,
             address,
+            polling: true,
+            configured: true,
             readings: None,
         },
     }
@@ -812,7 +866,46 @@ mod tests {
             snapshot.error.as_deref(),
             Some("battery gauge disabled in [gauge]")
         );
+        assert!(!snapshot.polling);
+        assert!(!snapshot.configured);
         assert!(snapshot.readings.is_none());
+    }
+
+    #[tokio::test]
+    async fn paused_polling_skips_i2c_and_reports_the_reason() {
+        let monitor = Monitor::new(GaugeConfig {
+            device: "/nonexistent/xbot-i2c".to_owned(),
+            ..Default::default()
+        });
+        assert!(monitor.polling());
+        assert!(!monitor.set_polling(false));
+        assert!(!monitor.polling());
+        assert!(monitor.configured());
+
+        let snapshot = monitor.snapshot().await;
+        assert!(!snapshot.available);
+        assert!(!snapshot.polling);
+        assert!(snapshot.configured);
+        assert_eq!(
+            snapshot.error.as_deref(),
+            Some("battery gauge polling is off")
+        );
+        assert!(snapshot.readings.is_none());
+
+        assert!(monitor.set_polling(true));
+        assert!(monitor.polling());
+    }
+
+    #[test]
+    fn a_disabled_deployment_cannot_be_enabled_from_the_page() {
+        let monitor = Monitor::new(GaugeConfig {
+            enabled: false,
+            ..Default::default()
+        });
+        assert!(!monitor.configured());
+        assert!(!monitor.polling());
+        assert!(!monitor.set_polling(true));
+        assert!(!monitor.polling());
     }
 
     fn readings(voltage_mv: u16, current_ma: i16) -> Readings {

@@ -97,7 +97,9 @@ speed_khz = 1000
 [gauge]
 # Read-only BQ34Z100-G1 pack gauge on the Pi I2C1 bus; the Settings page shows
 # voltage, current, state of charge, temperature and flags. Monitor only: no
-# control or safety limit reads it. Disable when no gauge is fitted.
+# control or safety limit reads it. Disable when no gauge is fitted; the
+# Settings card's Poll BQ34Z100 checkbox pauses polling at runtime and persists
+# in [ui] settings_file.
 enabled = true
 device = "/dev/i2c-1"
 address = 0x55

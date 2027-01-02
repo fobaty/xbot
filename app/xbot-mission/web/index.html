@@ -777,6 +777,12 @@
           <span id="gauge-state" class="badge">--</span>
         </div>
         <p id="gauge-summary" class="muted small">Not checked yet.</p>
+        <div class="gauge-polling-row">
+          <label class="tof-toggle" title="Poll the BQ34Z100-G1 over I2C from the background sampler and this page. Uncheck to stop I2C traffic while keeping stored history; the header falls back to the STM32 pack voltage.">
+            <input id="gauge-polling" type="checkbox" checked>
+            <span>Poll BQ34Z100</span>
+          </label>
+        </div>
         <div class="gauge-rows">
           <div class="mb-row"><span>voltage</span><b id="gauge-voltage">--</b></div>
           <div class="mb-row"><span>current</span><b id="gauge-current">--</b></div>
@@ -830,9 +836,11 @@
         </div>
         <p id="gauge-error" class="muted small"></p>
         <p class="muted small hint">
-          Live registers from the BQ34Z100-G1 on the Pi I2C1 bus, refreshed while
-          this page is open. Monitor only: the BMS still protects the pack and
-          the Pico keeps the robot.toml voltage limits. The 5 mΩ shunt is fitted
+          Live registers from the BQ34Z100-G1 on the Pi I2C1 bus, polled every 5 s
+          in the background and refreshed while this page is open. Uncheck Poll
+          BQ34Z100 to stop I2C traffic and new samples while keeping saved
+          history. Monitor only: the BMS still protects the pack and the Pico
+          keeps the robot.toml voltage limits. The 5 mΩ shunt is fitted
           and current is calibrated at 1.002 A; full-range current and
           state-of-charge accuracy are still being verified.
         </p>

@@ -153,6 +153,7 @@ fn main() -> ExitCode {
             "UI display settings persist to {}",
             config.ui.settings_file.display()
         );
+        state.gauge.set_polling(state.ui_settings.gauge_polling());
         let mut mapping_config = config.mapping.clone();
         if let Some(mode) = state.ui_settings.mapping_mode() {
             mapping_config.mode = mode;
@@ -202,7 +203,11 @@ fn main() -> ExitCode {
             None
         };
         let gauge_monitor = if state.gauge.enabled() {
-            log::info!("battery gauge history sampling on every 5 s");
+            if state.gauge.polling() {
+                log::info!("battery gauge history sampling on every 5 s");
+            } else {
+                log::info!("battery gauge polling paused in UI settings");
+            }
             Some(tokio::spawn(gauge::run(
                 state.gauge.clone(),
                 shutdown.clone(),

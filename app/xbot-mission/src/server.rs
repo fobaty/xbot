@@ -99,6 +99,10 @@ pub fn router(state: Arc<MissionState>) -> Router {
             "/api/ui/motion-auto-activate",
             get(motion_auto_activate_get).post(motion_auto_activate_set),
         )
+        .route(
+            "/api/ui/gauge-polling",
+            get(gauge_polling_get).post(gauge_polling_set),
+        )
         .route("/api/arm", post(arm))
         .route("/api/disarm", post(disarm))
         .route("/api/sleep", post(sleep))
@@ -490,6 +494,73 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["motionAutoActivate"], true);
         assert!(state.snapshot(Instant::now()).await.motion_auto_activate);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[tokio::test]
+    async fn gauge_polling_needs_a_session_and_persists() {
+        let state = state();
+        let request = GaugePollingRequest { enabled: false };
+        assert_eq!(
+            gauge_polling_get(State(state.clone()), HeaderMap::new())
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            gauge_polling_set(State(state.clone()), HeaderMap::new(), Json(request))
+                .await
+                .status(),
+            StatusCode::UNAUTHORIZED
+        );
+
+        state
+            .sessions
+            .lock()
+            .await
+            .insert("test-token".to_owned(), Instant::now());
+        let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/tmp")
+            .join(format!(
+                "gauge-polling-api-{}-{}.json",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_nanos())
+            ));
+        let _ = std::fs::remove_file(&path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        state.ui_settings.open(&path);
+
+        let response = gauge_polling_get(State(state.clone()), session()).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["enabled"], true);
+        assert_eq!(json["configured"], true);
+        assert_eq!(json["persisted"], false);
+
+        let response = gauge_polling_set(State(state.clone()), session(), Json(request)).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["enabled"], false);
+        assert_eq!(json["configured"], true);
+        assert_eq!(json["persisted"], true);
+        let saved: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(saved["gaugePolling"], false);
+        assert!(!state.gauge.polling());
+        let snapshot = state.gauge.snapshot().await;
+        assert_eq!(
+            snapshot.error.as_deref(),
+            Some("battery gauge polling is off")
+        );
+        assert!(!snapshot.polling);
         let _ = std::fs::remove_file(&path);
     }
 
@@ -2235,6 +2306,59 @@ async fn motion_auto_activate_set(
             persisted: true,
         })
         .into_response(),
+        Err(UiSettingsError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
+        Err(UiSettingsError::Unavailable(message)) => {
+            api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+struct GaugePollingRequest {
+    enabled: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GaugePollingResponse {
+    enabled: bool,
+    configured: bool,
+    persisted: bool,
+}
+
+async fn gauge_polling_get(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(GaugePollingResponse {
+        enabled: state.gauge.polling(),
+        configured: state.gauge.configured(),
+        persisted: state.ui_settings.persisted(),
+    })
+    .into_response()
+}
+
+async fn gauge_polling_set(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+    Json(request): Json<GaugePollingRequest>,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    if request.enabled && !state.gauge.configured() {
+        return api_error(StatusCode::CONFLICT, "battery gauge is disabled in [gauge]");
+    }
+    match state.ui_settings.set_gauge_polling(request.enabled).await {
+        Ok(polling) => {
+            state.gauge.set_polling(polling);
+            Json(GaugePollingResponse {
+                enabled: state.gauge.polling(),
+                configured: state.gauge.configured(),
+                persisted: true,
+            })
+            .into_response()
+        }
         Err(UiSettingsError::Invalid(message)) => api_error(StatusCode::BAD_REQUEST, &message),
         Err(UiSettingsError::Unavailable(message)) => {
             api_error(StatusCode::SERVICE_UNAVAILABLE, &message)
