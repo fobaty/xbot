@@ -137,6 +137,11 @@ pub fn router(state: Arc<MissionState>) -> Router {
         .route("/api/swd", get(swd_snapshot))
         .route("/api/gauge", get(gauge_snapshot))
         .route("/api/gauge/history", get(gauge_history))
+        .route("/api/devices/scan", post(devices_scan))
+        .route(
+            "/api/devices/gauge-stability",
+            post(devices_gauge_stability),
+        )
         .route("/api/rpi", get(rpi_snapshot))
         .route("/api/rpi/shutdown", post(rpi_shutdown))
         .route("/api/client-link", get(client_link))
@@ -3083,6 +3088,29 @@ async fn gauge_snapshot(State(state): State<Arc<MissionState>>, headers: HeaderM
     Json(state.gauge.snapshot().await).into_response()
 }
 
+/// Read-only Raspberry Pi bus inventory for the Settings page: I2C, 1-Wire,
+/// USB and UART. I2C probes use an SMBus quick address write and never touch a
+/// register or open the control path.
+async fn devices_scan(State(state): State<Arc<MissionState>>, headers: HeaderMap) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.devices.scan().await).into_response()
+}
+
+/// Repeats bounded voltage-register reads against the configured BQ34Z100-G1
+/// and reports success rate, latency and error counts. Diagnostics only: this
+/// never changes gauge polling, setpoints or the Pico link.
+async fn devices_gauge_stability(
+    State(state): State<Arc<MissionState>>,
+    headers: HeaderMap,
+) -> Response {
+    if !authenticated(&state, &headers).await {
+        return api_error(StatusCode::UNAUTHORIZED, "login required");
+    }
+    Json(state.devices.gauge_stability().await).into_response()
+}
+
 /// Read-only Raspberry Pi host telemetry for the Settings page. Missing procfs
 /// or sysfs files are reported per field with `available` false when the core
 /// CPU and memory sources cannot be read.
@@ -3398,6 +3426,62 @@ mod rpi_tests {
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
         let response = network_monitor_scan(State(state), HeaderMap::new()).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn device_diagnostics_need_a_session() {
+        let state = state();
+        let response = devices_scan(State(state.clone()), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        let response = devices_gauge_stability(State(state), HeaderMap::new()).await;
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+    }
+
+    #[tokio::test]
+    async fn device_scan_returns_each_bus_section() {
+        let state = state();
+        let headers = login(&state).await;
+        let response = devices_scan(State(state), headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        for key in ["i2c", "oneWire", "usb", "uart"] {
+            assert!(json[key].is_object(), "missing bus report {key}");
+        }
+        assert!(json["durationMs"].is_number());
+        assert!(json["i2c"]["expected"].is_array());
+    }
+
+    #[tokio::test]
+    async fn disabled_gauge_stability_is_reported_without_i2c_probe() {
+        let state = MissionState::new(ServiceOptions {
+            logging: crate::config::LoggingConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            gauge: crate::config::GaugeConfig {
+                enabled: false,
+                ..Default::default()
+            },
+            ..ServiceOptions::new(
+                "test-password".to_owned(),
+                "test".to_owned(),
+                "/dev/null".to_owned(),
+            )
+        });
+        let headers = login(&state).await;
+        let response = devices_gauge_stability(State(state), headers).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["verdict"], "disabled");
+        assert_eq!(json["enabled"], false);
+        assert_eq!(json["attempts"], 0);
+        assert!(json["error"].is_null());
     }
 
     #[tokio::test]

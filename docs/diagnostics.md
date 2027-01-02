@@ -185,6 +185,20 @@ Live and offline parity is covered by `cargo test -p xbot-mission`: crafted
 frame and event runs must produce the same findings as `xbot-metrics`, and all
 rule and refusal IDs are checked against the catalog.
 
+## Host device and gauge link diagnostics
+
+The Settings **Raspberry Pi devices** card reports the host's I2C, 1-Wire, USB
+and UART inventory without entering the control path. Authenticated
+`POST /api/devices/scan` enumerates sysfs and devfs and compares configured
+endpoints from `mission.toml` (BQ34Z100-G1, LiDAR adapter/port and mission
+link) against what is present. I2C probing uses SMBus quick address writes;
+UART endpoints are only checked for existence, never opened. Authenticated
+`POST /api/devices/gauge-stability` repeats a bounded set of voltage-register
+reads against the configured gauge and reports success rate, latency, grouped
+errors and a `stable`/`unstable`/`no-link`/`disabled` verdict. Both are
+observe-only: they never change polling, setpoints, the Pico link or any
+device register, and concurrent probes are serialised.
+
 ## Wi-Fi channel diagnostics
 
 The full-width Settings page **Wi-Fi channel diagnostics** card and

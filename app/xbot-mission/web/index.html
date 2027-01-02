@@ -1334,6 +1334,41 @@
         </p>
       </section>
 
+      <section class="card settings-card devices-card" data-collapse="devices">
+        <div class="card-head">
+          <h2>Raspberry Pi devices</h2>
+          <span id="devices-state" class="badge">--</span>
+        </div>
+        <p id="devices-summary" class="muted small">Not scanned yet.</p>
+        <div class="home-controls">
+          <button id="devices-scan" class="ghost" type="button">Scan buses</button>
+          <button id="devices-gauge-test" class="ghost" type="button">Test BQ34Z100</button>
+          <span id="devices-status" class="muted small">--</span>
+        </div>
+        <div class="devices-gauge">
+          <div class="sub-head">
+            <h3>BQ34Z100-G1 link</h3>
+            <span id="devices-gauge-badge" class="badge">--</span>
+          </div>
+          <p id="devices-gauge-summary" class="muted small">Not tested yet.</p>
+          <div class="mb-rows">
+            <div class="mb-row"><span>reads</span><b id="devices-gauge-reads">--</b></div>
+            <div class="mb-row"><span>latency min/avg/max</span><b id="devices-gauge-latency">--</b></div>
+            <div class="mb-row"><span>last voltage</span><b id="devices-gauge-voltage">--</b></div>
+            <div class="mb-row"><span>errors</span><b id="devices-gauge-errors">--</b></div>
+          </div>
+        </div>
+        <div id="devices-buses" class="devices-buses"></div>
+        <p id="devices-error" class="muted small bad-text"></p>
+        <p class="muted small hint">
+          Read-only bus inventory: I2C addresses are probed with SMBus quick
+          writes, 1-Wire and USB come from sysfs, and UART ports are checked
+          without opening them. The BQ34Z100 link test repeats voltage-register
+          reads and reports success rate, latency and errors without changing
+          gauge polling or the control path.
+        </p>
+      </section>
+
       <section class="card settings-card swd-card" data-collapse="swd">
         <div class="card-head">
           <h2>Hub SWD (Pico2w)</h2>

@@ -41,6 +41,7 @@ use crate::config::{
 use crate::control::{
     apply_deadband, clamp_axis, forward_speed_mps, setpoint_from_wheels, DriveSmoother, WheelScale,
 };
+use crate::devices;
 use crate::diagnostics::{Diagnostics, DiagnosticsInfo, RuntimeCounters};
 use crate::gauge;
 use crate::motion_record::{HoldStatusRef, LidarRef, MotionLog, MotionRunInfo, MotionStartError};
@@ -3014,6 +3015,8 @@ pub struct MissionState {
     pub swd: SwdConfig,
     /// Read-only BQ34Z100-G1 pack gauge on the Pi I2C bus, with its history.
     pub gauge: Arc<gauge::Monitor>,
+    /// On-demand read-only bus inventory and gauge link stability checks.
+    pub devices: Arc<devices::Monitor>,
     /// Read-only Raspberry Pi host telemetry for the Settings page.
     pub rpi: Arc<crate::rpi::Monitor>,
     /// Read-only Wi-Fi channel diagnostics for the Settings page.
@@ -3102,6 +3105,11 @@ impl MissionState {
             &logging,
             telemetry_decimation(logging.telemetry_hz, ROBOT_TELEMETRY_PERIOD_MS),
         );
+        let devices = Arc::new(devices::Monitor::new(
+            gauge.clone(),
+            device.clone(),
+            lidar.clone(),
+        ));
         let lidar = LidarStatus::new(lidar.device, lidar.enabled);
         let runs = RunLog::start(&recording);
         let diagnostics = Diagnostics::new(&motion_recording.directory);
@@ -3157,6 +3165,7 @@ impl MissionState {
             nav_control,
             swd,
             gauge,
+            devices,
             rpi,
             network,
             audio,

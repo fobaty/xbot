@@ -260,7 +260,10 @@ The pack battery gauge is a TI BQ34Z100-G1 on I2C1 at address `0x55`.
 `/dev/i2c-1`; the Pi's onboard 1.8 kOhm pull-ups are sufficient. The mission
 service reads it for the header and Settings page (`GET /api/gauge`) and keeps
 its configurable multi-day history and journal energy totals; it is still
-outside the Pico telemetry and control path.
+outside the Pico telemetry and control path. The Settings **Raspberry Pi
+devices** card scans I2C1 with SMBus quick probes and can repeat voltage
+register reads via `POST /api/devices/gauge-stability` to check link stability
+without changing polling or writing the gauge.
 
 | RPi header pin | GPIO | Function | Gauge pin | Notes |
 |---|---|---|---|---|
@@ -321,7 +324,9 @@ The 360° LiDAR hangs on the Pi micro-USB **OTG data port**, not the `PWR IN`
 port, through the kit adapter (CP2102 only, USB ID `10c4:ea60`). The adapter
 carries USB↔UART and VBUS only; no Pi GPIO, UART or PWM is used, so the GPIO14/15
 mission link stays untouched. The adapter does not drive the LiDAR PWM pin 2;
-the motor runs from internal speed control at 10 Hz while pin 2 is low.
+the motor runs from internal speed control at 10 Hz while pin 2 is low. The
+Settings **Raspberry Pi devices** scan expects this USB ID (`10c4:ea60`) and
+the `/dev/xbot-lidar` endpoint when `[lidar] enabled = true`.
 
 | Connection | Peer | Note |
 |---|---|---|

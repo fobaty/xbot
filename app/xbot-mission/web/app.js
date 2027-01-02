@@ -357,6 +357,19 @@ const ui = {
   rpiShutdown: el("rpi-shutdown"),
   rpiStatus: el("rpi-status"),
   rpiError: el("rpi-error"),
+  devicesState: el("devices-state"),
+  devicesSummary: el("devices-summary"),
+  devicesScan: el("devices-scan"),
+  devicesGaugeTest: el("devices-gauge-test"),
+  devicesStatus: el("devices-status"),
+  devicesGaugeBadge: el("devices-gauge-badge"),
+  devicesGaugeSummary: el("devices-gauge-summary"),
+  devicesGaugeReads: el("devices-gauge-reads"),
+  devicesGaugeLatency: el("devices-gauge-latency"),
+  devicesGaugeVoltage: el("devices-gauge-voltage"),
+  devicesGaugeErrors: el("devices-gauge-errors"),
+  devicesBuses: el("devices-buses"),
+  devicesError: el("devices-error"),
   gaugeState: el("gauge-state"),
   gaugeSummary: el("gauge-summary"),
   gaugePolling: el("gauge-polling"),
@@ -577,6 +590,8 @@ let rpiInFlight = false;
 let rpiShutdownBusy = false;
 let rpiShutdownRequested = false;
 let rpiShutdownRefused = false;
+let devicesScanInFlight = false;
+let devicesGaugeInFlight = false;
 let gaugeTimer = null;
 let gaugePollingBusy = false;
 let gaugePollingConfigured = true;
@@ -884,6 +899,7 @@ function showView(view) {
     rpiShutdownRequested = false;
     rpiShutdownRefused = false;
     refreshRpi();
+    scanDevices();
     refreshGauge();
     refreshAudio();
     refreshClips();
@@ -7712,6 +7728,8 @@ function bindEvents() {
   ui.wifiDiagMonitor.addEventListener("click", monitorScanWifiDiagnostics);
   ui.swdRefresh.addEventListener("click", refreshSwd);
   ui.rpiShutdown.addEventListener("click", shutdownRpi);
+  ui.devicesScan.addEventListener("click", scanDevices);
+  ui.devicesGaugeTest.addEventListener("click", testGaugeStability);
   ui.benchMotorHold.addEventListener("pointerdown", startBenchMotorHold);
   ui.benchMotorHold.addEventListener("pointerup", () => releaseBenchMotor());
   ui.benchMotorHold.addEventListener("pointercancel", () => releaseBenchMotor());
@@ -10422,6 +10440,356 @@ async function shutdownRpi() {
     rpiShutdownBusy = false;
     ui.rpiShutdown.disabled = false;
   }
+}
+
+// ----------------------------------------------------------------- devices
+
+function updateDevicesButtons() {
+  const busy = devicesScanInFlight || devicesGaugeInFlight;
+  ui.devicesScan.disabled = busy;
+  ui.devicesGaugeTest.disabled = busy;
+}
+
+async function scanDevices() {
+  if (!loggedIn || devicesScanInFlight || devicesGaugeInFlight) return;
+  devicesScanInFlight = true;
+  updateDevicesButtons();
+  ui.devicesStatus.textContent = "scanning buses…";
+  ui.devicesStatus.className = "muted small";
+  ui.devicesError.textContent = "";
+  ui.devicesError.className = "muted small bad-text";
+  try {
+    renderDevices(await api("/api/devices/scan", { method: "POST" }));
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      setDevicesBadge("error");
+      ui.devicesSummary.textContent = "bus scan failed";
+      ui.devicesBuses.replaceChildren();
+      ui.devicesStatus.textContent = "failed";
+      ui.devicesStatus.className = "muted small bad-text";
+      ui.devicesError.textContent = error.message;
+      ui.devicesError.className = "muted small bad-text";
+    }
+  } finally {
+    devicesScanInFlight = false;
+    updateDevicesButtons();
+  }
+}
+
+function devicesItem(labelText, detailText, statusText, statusClass) {
+  const row = document.createElement("div");
+  row.className = "devices-item";
+  const main = document.createElement("div");
+  main.className = "devices-item-main";
+  const label = document.createElement("span");
+  label.className = "devices-item-label";
+  label.textContent = labelText;
+  main.append(label);
+  if (detailText) {
+    const detail = document.createElement("span");
+    detail.className = "devices-item-detail";
+    detail.textContent = detailText;
+    main.append(detail);
+  }
+  row.append(main);
+  if (statusText) {
+    const status = document.createElement("b");
+    status.className = "devices-item-status " + (statusClass || "");
+    status.textContent = statusText;
+    row.append(status);
+  }
+  return row;
+}
+
+function devicesExpectedList(expected) {
+  const list = document.createElement("div");
+  list.className = "devices-items";
+  for (const item of expected || []) {
+    const configured = item.configured !== false;
+    const present = item.present === true;
+    const state = !configured
+      ? ["disabled", "muted"]
+      : present
+        ? ["present", "good-text"]
+        : ["missing", "bad-text"];
+    list.append(
+      devicesItem(
+        `${item.name} · ${item.target}`,
+        item.detail || "",
+        state[0],
+        state[1],
+      ),
+    );
+  }
+  return list;
+}
+
+function devicesNote(text, cls) {
+  const note = document.createElement("p");
+  note.className = "devices-note " + (cls || "muted");
+  note.textContent = text;
+  return note;
+}
+
+function devicesBus(title, report, body) {
+  const section = document.createElement("div");
+  section.className = "devices-bus";
+  const head = document.createElement("div");
+  head.className = "devices-bus-head";
+  const name = document.createElement("b");
+  name.textContent = title;
+  const state = document.createElement("span");
+  state.className =
+    "devices-bus-state " + (report.available ? "good-text" : "bad-text");
+  state.textContent = report.available ? "available" : "unavailable";
+  head.append(name, state);
+  section.append(head);
+  if (report.expected && report.expected.length) {
+    section.append(devicesExpectedList(report.expected));
+  }
+  if (report.error) {
+    section.append(devicesNote(report.error, "bad-text"));
+  }
+  if (body) section.append(body);
+  return section;
+}
+
+function renderDevices(data) {
+  const buses = [data.i2c || {}, data.oneWire || {}, data.usb || {}, data.uart || {}];
+  const expected = buses.flatMap((bus) => bus.expected || []);
+  const configured = expected.filter((item) => item.configured !== false);
+  const missing = configured.filter((item) => item.present !== true);
+  const available = buses.filter((bus) => bus.available === true).length;
+  setDevicesBadge(missing.length ? "warn" : "ok");
+  const presentCount = configured.length - missing.length;
+  const parts = [
+    `${presentCount}/${configured.length} expected present`,
+    `${available}/4 buses available`,
+    `${data.durationMs ?? 0} ms`,
+  ];
+  if (missing.length) {
+    parts.push("missing: " + missing.map((item) => item.name).join(", "));
+  }
+  ui.devicesSummary.textContent = parts.join(" · ");
+  ui.devicesStatus.textContent =
+    data.scannedAtMs != null
+      ? `scanned ${new Date(data.scannedAtMs).toLocaleTimeString()}`
+      : "scanned";
+  ui.devicesStatus.className = "muted small";
+  ui.devicesError.textContent = "";
+  ui.devicesError.className = "muted small bad-text";
+
+  const fragment = document.createDocumentFragment();
+
+  const i2c = data.i2c || {};
+  const i2cBody = document.createDocumentFragment();
+  for (const bus of i2c.buses || []) {
+    const addresses = bus.addresses || [];
+    i2cBody.append(
+      devicesItem(
+        bus.name ? `${bus.device} · ${bus.name}` : bus.device,
+        bus.error || "",
+        `${addresses.length} address${addresses.length === 1 ? "" : "es"}`,
+        bus.error ? "bad-text" : "muted",
+      ),
+    );
+    for (const address of addresses) {
+      const hex = `0x${Number(address.address).toString(16).padStart(2, "0")}`;
+      i2cBody.append(
+        devicesItem(
+          address.name ? `${hex} · ${address.name}` : hex,
+          "",
+          "",
+          "",
+        ),
+      );
+    }
+  }
+  fragment.append(devicesBus("I2C", i2c, i2cBody));
+
+  const oneWire = data.oneWire || {};
+  const oneWireBody = document.createDocumentFragment();
+  for (const master of oneWire.masters || []) {
+    oneWireBody.append(devicesItem(master, "bus master", "", ""));
+  }
+  for (const device of oneWire.devices || []) {
+    oneWireBody.append(
+      devicesItem(device.id, `family ${device.family}`, "", ""),
+    );
+  }
+  if (
+    oneWire.available &&
+    !(oneWire.devices || []).length &&
+    !(oneWire.masters || []).length
+  ) {
+    oneWireBody.append(devicesNote("no 1-Wire devices found", "muted"));
+  } else if (oneWire.available && !(oneWire.devices || []).length) {
+    oneWireBody.append(devicesNote("no 1-Wire slaves on the bus", "muted"));
+  }
+  fragment.append(devicesBus("1-Wire", oneWire, oneWireBody));
+
+  const usb = data.usb || {};
+  const usbBody = document.createDocumentFragment();
+  for (const device of usb.devices || []) {
+    const detail = [
+      `bus ${device.bus}`,
+      device.manufacturer,
+      device.serial ? `serial ${device.serial}` : "",
+      device.speedMbps != null ? `${Number(device.speedMbps).toFixed(0)} Mbps` : "",
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    usbBody.append(
+      devicesItem(
+        `${device.vendorId}:${device.productId} · ${device.name}`,
+        detail,
+        "",
+        "",
+      ),
+    );
+  }
+  if (usb.available && !(usb.devices || []).length) {
+    usbBody.append(devicesNote("no USB devices found", "muted"));
+  }
+  fragment.append(devicesBus("USB", usb, usbBody));
+
+  const uart = data.uart || {};
+  const uartBody = document.createDocumentFragment();
+  for (const port of uart.ports || []) {
+    uartBody.append(
+      devicesItem(
+        port.device,
+        port.driver ? `driver ${port.driver}` : "",
+        "",
+        "",
+      ),
+    );
+  }
+  if (uart.available && !(uart.ports || []).length) {
+    uartBody.append(devicesNote("no serial ports found", "muted"));
+  }
+  fragment.append(devicesBus("UART", uart, uartBody));
+
+  ui.devicesBuses.replaceChildren(fragment);
+}
+
+function setDevicesBadge(state) {
+  ui.devicesState.textContent =
+    state === "ok"
+      ? "ok"
+      : state === "warn"
+        ? "missing"
+        : state === "error"
+          ? "error"
+          : "--";
+  ui.devicesState.className =
+    "badge" +
+    (state === "ok"
+      ? " on"
+      : state === "warn"
+        ? " warn"
+        : state === "error"
+          ? " bad"
+          : "");
+}
+
+async function testGaugeStability() {
+  if (!loggedIn || devicesScanInFlight || devicesGaugeInFlight) return;
+  devicesGaugeInFlight = true;
+  updateDevicesButtons();
+  ui.devicesGaugeBadge.textContent = "testing";
+  ui.devicesGaugeBadge.className = "badge";
+  ui.devicesGaugeSummary.textContent = "Testing BQ34Z100-G1 I2C reads…";
+  ui.devicesGaugeSummary.className = "muted small";
+  try {
+    renderGaugeStability(await api("/api/devices/gauge-stability", { method: "POST" }));
+  } catch (error) {
+    if (error.message !== "unauthorized") {
+      ui.devicesGaugeBadge.textContent = "error";
+      ui.devicesGaugeBadge.className = "badge bad";
+      ui.devicesGaugeSummary.textContent = error.message;
+      ui.devicesGaugeSummary.className = "muted small bad-text";
+      clearGaugeStabilityReadings();
+    }
+  } finally {
+    devicesGaugeInFlight = false;
+    updateDevicesButtons();
+  }
+}
+
+function clearGaugeStabilityReadings() {
+  for (const element of [
+    ui.devicesGaugeReads,
+    ui.devicesGaugeLatency,
+    ui.devicesGaugeVoltage,
+    ui.devicesGaugeErrors,
+  ]) {
+    element.textContent = "--";
+    element.className = "";
+  }
+}
+
+function renderGaugeStability(data) {
+  const verdict = data.verdict || "no-link";
+  const labels = {
+    stable: "stable",
+    unstable: "unstable",
+    "no-link": "no link",
+    disabled: "disabled",
+  };
+  const badgeClass =
+    verdict === "stable"
+      ? " on"
+      : verdict === "unstable"
+        ? " warn"
+        : verdict === "no-link"
+          ? " bad"
+          : "";
+  ui.devicesGaugeBadge.textContent = labels[verdict] || verdict;
+  ui.devicesGaugeBadge.className = "badge" + badgeClass;
+  const address = `0x${Number(data.address || 0).toString(16).padStart(2, "0")}`;
+  ui.devicesGaugeSummary.textContent = [
+    data.device || "--",
+    address,
+    data.summary,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+  ui.devicesGaugeSummary.className =
+    "muted small" +
+    (verdict === "stable"
+      ? ""
+      : verdict === "unstable"
+        ? " warn-text"
+        : verdict === "disabled"
+          ? ""
+          : " bad-text");
+
+  if (data.attempts > 0) {
+    ui.devicesGaugeReads.textContent = `${data.successes}/${data.attempts} OK (${Number(
+      data.successPercent || 0,
+    ).toFixed(1)}%)`;
+  } else {
+    ui.devicesGaugeReads.textContent = data.enabled ? "0 attempts" : "disabled";
+  }
+  if (data.minMs != null && data.avgMs != null && data.maxMs != null) {
+    ui.devicesGaugeLatency.textContent = `${Number(data.minMs).toFixed(2)} / ${Number(
+      data.avgMs,
+    ).toFixed(2)} / ${Number(data.maxMs).toFixed(2)} ms`;
+  } else {
+    ui.devicesGaugeLatency.textContent = "--";
+  }
+  ui.devicesGaugeVoltage.textContent =
+    data.lastVoltageMv != null
+      ? `${(Number(data.lastVoltageMv) / 1000).toFixed(2)} V`
+      : "--";
+  const errors = data.errors || [];
+  ui.devicesGaugeErrors.textContent = errors.length
+    ? errors.map((entry) => `${entry.count}× ${entry.message}`).join("; ")
+    : data.enabled
+      ? "none"
+      : "--";
+  ui.devicesGaugeErrors.className = errors.length ? "bad-text" : "";
 }
 
 // ----------------------------------------------------------------- network

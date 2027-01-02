@@ -771,6 +771,22 @@ const HTTP_CONTRACTS: &[HttpContract] = &[
         observable: "persisted ui-settings.json and console checkbox",
         reaction: Reaction::Observe,
     },
+    HttpContract {
+        method: "post",
+        path: "/api/devices/scan",
+        summary: "read-only Raspberry Pi bus inventory",
+        precondition: Some("authenticated session; active I2C quick probes, UART never opened"),
+        observable: "JSON I2C, 1-Wire, USB and UART reports with expected-device status",
+        reaction: Reaction::Observe,
+    },
+    HttpContract {
+        method: "post",
+        path: "/api/devices/gauge-stability",
+        summary: "read-only BQ34Z100-G1 I2C link stability check",
+        precondition: Some("authenticated session; bounded voltage-register reads only"),
+        observable: "JSON success rate, latency, error counts and stability verdict",
+        reaction: Reaction::Observe,
+    },
 ];
 
 /// Extracts `(method, path)` pairs from the axum router source.

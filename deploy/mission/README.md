@@ -362,6 +362,38 @@ pending. A closed link or missing fresh telemetry is already offline and
 allowed. When allowed, the service runs `systemctl --no-block poweroff` as
 root and reports a `503` if the command fails.
 
+## Device inventory and gauge link test
+
+The Settings **Raspberry Pi devices** card runs a read-only inventory of the
+Pi buses and compares them with the endpoints configured in
+`/etc/xbot/mission.toml`. Opening Settings starts a scan and **Scan buses**
+reruns it via authenticated `POST /api/devices/scan`; one scan must not overlap
+another active probe.
+
+- **I2C** enumerates `/dev/i2c-*` and probes addresses `0x03..=0x77` with the
+  standard SMBus quick-write ioctl used by `i2cdetect`. The configured
+  `[gauge]` device and address (`/dev/i2c-1`, `0x55`) are marked present,
+  missing or disabled.
+- **1-Wire** reads `/sys/bus/w1/devices` and lists the bus master and slave
+  IDs; a missing `w1-gpio` overlay reports the bus unavailable.
+- **USB** reads `/sys/bus/usb/devices`, skips root hubs and lists vendor/product
+  IDs, product, manufacturer, serial and speed. The LiDAR CP2102 adapter
+  (`10c4:ea60`) is expected when `[lidar] enabled = true`.
+- **UART** lists real serial ports from `/sys/class/tty` and checks the
+  mission-link device (`[link] device`, normally `/dev/serial0`) and the LiDAR
+  port (`[lidar] device`, normally `/dev/xbot-lidar`) for existence. It never
+  opens them, so a scan cannot disturb the mission link or LiDAR stream.
+
+**Test BQ34Z100** posts to authenticated `POST /api/devices/gauge-stability`
+and repeats 20 voltage-register reads (`0x08`) at 20 ms spacing on the
+configured gauge. The card reports successful reads, success percentage,
+min/avg/max successful-read latency, last voltage, grouped error messages and a
+verdict: `stable` (all reads succeeded), `unstable` (some succeeded), `no-link`
+(none succeeded or the device could not be opened) or `disabled` (`[gauge]
+enabled = false`). The check itself never changes the gauge polling switch,
+background sampler, history, setpoints or Pico link. It serialises with the
+bus scan so the two diagnostics cannot distort each other.
+
 ## Network behaviour
 
 `wifi_hotspot_manager.sh` reads `/etc/xbot/network.conf` and selects one of
@@ -703,6 +735,8 @@ Run with the wheels lifted and the pack disconnect within reach.
 | Battery gauge present | Header and Settings gauge card show voltage, current, average current, power/direction, SOC, remaining/full capacity, temperature and decoded flags, refreshed every 2 s while the page is visible and polling is enabled; the history period shows separate charged and discharged mAh/Wh totals |
 | Settings → Raspberry Pi | Card shows hostname, model, OS, kernel, uptime, load, CPU cores/usage, temperature, memory, swap and root disk, refreshed every 2 s while the page is visible |
 | Settings → Raspberry Pi Shutdown | Refused while armed, balancing, navigating, holding a bench demand or fresh telemetry is not IDLE; confirmed and accepted only when disarmed/IDLE, offline or without fresh telemetry |
+| Settings → Raspberry Pi devices | Four bus sections list detected devices and configured expected entries; badge is `missing` when a configured gauge, LiDAR adapter/port or mission-link device is absent |
+| Settings → Test BQ34Z100 | `stable` when all 20 voltage reads succeed, `unstable` on partial success, `no-link` when the gauge or bus does not answer, `disabled` when `[gauge] enabled = false`; card shows success rate, latency, last voltage and error counts |
 | Record clip from Settings | WAV plays back in the card, `frames` rises only while `arecord` is alive, and the clip is pruned by the quota |
 | Noise log running | One CSV row per second with the Pi's local time; a loud event adds a clip under `recordings/noise`, pruned separately from the request clips |
 | Service restart while logging | Earlier rows stay in the CSV, but the page loses the session name; start a new log |

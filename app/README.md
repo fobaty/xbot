@@ -208,6 +208,16 @@ touches the mission link.
   bench demand is held or fresh telemetry reports a non-IDLE Pico. A closed
   link or missing fresh telemetry is already offline and does not block
   shutdown.
+- The Settings **Raspberry Pi devices** card scans I2C, 1-Wire, USB and UART
+  through `POST /api/devices/scan` (session-authenticated) and marks the
+  configured BQ34Z100-G1, LiDAR adapter/port and Pico mission link present,
+  missing or disabled. I2C uses SMBus quick probes; 1-Wire and USB come from
+  sysfs; UART ports are listed and expected devices are checked without
+  opening them. **Test BQ34Z100** posts to `/api/devices/gauge-stability`,
+  repeats bounded voltage-register reads and reports success rate, min/avg/max
+  latency, last voltage, errors and a `stable`/`unstable`/`no-link`/`disabled`
+  verdict. Both checks are read-only diagnostics and never change gauge
+  polling, setpoints or the Pico link.
 - Odometry integrates the STM32 wheel positions and gyro Z from DETAIL into a
   pose with the `xbot-nav-core` model. It reports `uncalibrated` until
   `[geometry]` carries the measured `ticks_per_rev` and `wheelbase_m`; a bench
