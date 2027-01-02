@@ -472,7 +472,11 @@ The page adds a Delete button with a confirmation prompt, disables it for the
 active map and while engaged/busy, and refreshes the list after deletion. The
 selection is persisted in `[ui] settings_file` (`/var/lib/xbot/ui-settings.json`)
 and overrides `[navigation] map` on the next service start while that file still
-exists.
+exists. The Navigation card's **3D** button switches the saved-map canvas to the
+same interactive orbit/pan/zoom scene, drawing its occupied cells, stored
+voxels, planned path, waypoints, pending route and pose; a legacy map without
+stored voxels still shows the floor map and route with a note that no 3D
+evidence is present.
 
 Mapping is a separate pass from navigation: the robot only ever loads a saved
 map and the navigation reference never moves under a plan. For the calibrated
@@ -733,7 +737,7 @@ viewport, never the stored grid.
 `MapView` also carries `voxelResolutionM`, `voxelTotal` and the capped sorted
 `voxels` list (`xMm`, `yMm`, `zMm`, `hits`), alongside the height-cell, layer
 and range summary; `MapView` no longer emits the old 2D `heightPixels` overlay.
-The card's **3D** button switches the live canvas to an interactive 3D view of
+The live card's **3D** button switches the live canvas to an interactive 3D view of
 the occupied floor cells as projected tiles plus the repeated 2 cm voxels
 coloured blue (low) to red (high), with the pose, motion cells and arrows in
 the same scene. Drag orbits yaw/pitch, shift-drag (or middle/right drag) pans

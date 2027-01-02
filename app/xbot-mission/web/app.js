@@ -200,6 +200,7 @@ const ui = {
   navPrior: el("nav-prior"),
   navAnchor: el("nav-anchor"),
   navReloc: el("nav-reloc"),
+  nav3dToggle: el("nav-3d-toggle"),
   navFit: el("nav-fit"),
   navZoomOut: el("nav-zoom-out"),
   navZoomIn: el("nav-zoom-in"),
@@ -558,6 +559,9 @@ let navViewport = null;
 let navDrag = null;
 let navBounds = null;
 let navSuppressClickAt = 0;
+let nav3dEnabled = false;
+let nav3dCamera = null;
+let nav3dData = null;
 let mappingConfigBusy = false;
 let mappingConfigError = "";
 let mappingConfigDirty = false;
@@ -2179,6 +2183,15 @@ function updateNavDiagnostics(nav) {
     "Global relocalization result, attempt count and off-thread sweep duration";
 }
 
+function setNav3dTools(enabled) {
+  ui.nav3dToggle.disabled = !enabled;
+  ui.nav3dToggle.classList.toggle("primary", nav3dEnabled);
+  ui.nav3dToggle.title = nav3dEnabled
+    ? "Back to the 2D map"
+    : "Interactive 3D view with height-coloured voxels";
+  ui.navCanvas.classList.toggle("mode-3d", enabled && nav3dEnabled);
+}
+
 function renderNavigation(nav) {
   navEngaged = !!(nav && nav.engaged);
   if (!nav) {
@@ -2189,6 +2202,7 @@ function renderNavigation(nav) {
       field.textContent = "--";
       field.title = "";
     }
+    setNav3dTools(false);
     updateNavMapPicker(null);
     return;
   }
@@ -2232,6 +2246,7 @@ function renderNavigation(nav) {
     ui.navNote.textContent =
       "Disabled in [navigation]; the manual path is unaffected.";
     ui.navMapNote.textContent = "Enable [navigation] in mission.toml to see the map.";
+    setNav3dTools(false);
     updateNavMapPicker(nav);
     return;
   }
@@ -2306,6 +2321,7 @@ function renderNavigation(nav) {
   ui.navNote.textContent = notes.join(" · ");
   updateNavMapPicker(nav);
   ensureNavMap(nav);
+  setNav3dTools(Boolean(navMap));
   drawNavMap(nav);
   updateNavMapNote(nav);
 }
@@ -2511,6 +2527,7 @@ async function ensureNavMap(nav) {
     navMapKey = nav.map;
     resetNavViewport();
     navBounds = navKnownBounds(view);
+    setNav3dTools(true);
     if (snapshot && snapshot.navigation) {
       updateNavMapNote(snapshot.navigation);
       drawNavMap(snapshot.navigation);
@@ -2579,14 +2596,14 @@ function drawMapBitmap(view) {
   return canvas;
 }
 
-function navPixelMetres(view = navMap) {
+function mapPixelMetres(view) {
   return view.resolutionM * view.scale;
 }
 
 // Extent of known cells (free or occupied), or the whole grid when nothing is
-// mapped yet. Unknown grid padding should not shrink the saved map to a speck.
-function navKnownBounds(view = navMap) {
-  const pm = navPixelMetres(view);
+// mapped yet. Unknown grid padding should not shrink a real room to a speck.
+function mapKnownBounds(view) {
+  const pm = mapPixelMetres(view);
   let minColumn = view.width;
   let maxColumn = -1;
   let minRow = view.height;
@@ -2615,6 +2632,14 @@ function navKnownBounds(view = navMap) {
     minY: view.originYM + minRow * pm,
     maxY: view.originYM + (maxRow + 1) * pm,
   };
+}
+
+function navPixelMetres(view = navMap) {
+  return mapPixelMetres(view);
+}
+
+function navKnownBounds(view = navMap) {
+  return mapKnownBounds(view);
 }
 
 const NAV_MIN_SPAN_M = 0.4;
@@ -2654,6 +2679,8 @@ function resetNavViewport() {
   navDrag = null;
   navBounds = null;
   navSuppressClickAt = 0;
+  nav3dCamera = null;
+  nav3dData = null;
   ui.navCanvas.classList.remove("dragging");
 }
 
@@ -2702,7 +2729,12 @@ function zoomNavAt(factor, clientX, clientY) {
 }
 
 function zoomNavCenter(factor) {
-  if (!navMap || !navViewport) return;
+  if (!navMap) return;
+  if (nav3dEnabled) {
+    zoomNav3d(factor);
+    return;
+  }
+  if (!navViewport) return;
   const rect = ui.navCanvas.getBoundingClientRect();
   zoomNavAt(factor, rect.left + rect.width / 2, rect.top + rect.height / 2);
 }
@@ -2711,6 +2743,23 @@ function updateNavMapNote(nav) {
   if (!navMap) return;
   const cellCm = Math.round(navPixelMetres() * 100);
   const name = nav && nav.map ? nav.map.split("/").pop() : "map";
+  if (nav3dEnabled) {
+    const voxelTotal = Number.isFinite(navMap.voxelTotal) ? navMap.voxelTotal : 0;
+    const voxelShown = Array.isArray(navMap.voxels) ? navMap.voxels.length : 0;
+    const voxelResCm = Number.isFinite(navMap.voxelResolutionM)
+      ? Math.round(navMap.voxelResolutionM * 100)
+      : 2;
+    const cap =
+      voxelShown < voxelTotal ? ` (showing the ${voxelShown} strongest)` : "";
+    const evidence =
+      voxelTotal > 0
+        ? `${voxelTotal} repeated voxels at ${voxelResCm} cm${cap} coloured blue (low) to red (high)`
+        : "no repeated 3D voxels stored in this map; the floor map and route are shown";
+    ui.navMapNote.textContent =
+      `${name}: ${navMap.width}×${navMap.height} at ${cellCm} cm/cell · 3D: ${evidence} · ` +
+      "green path, orange waypoint/prior, blue robot · drag orbit, Shift-drag pan, wheel zoom, Fit or double-click resets";
+    return;
+  }
   const span = navViewport ? ` · view ${navViewport.spanY.toFixed(1)} m tall` : "";
   ui.navMapNote.textContent =
     `${name}: ${navMap.width}×${navMap.height} at ${cellCm} cm/cell${span} · ` +
@@ -2723,6 +2772,10 @@ function drawNavMap(nav) {
   const { ctx, width, height } = frame;
   ctx.clearRect(0, 0, width, height);
   if (!navMap || !navBitmap) return;
+  if (nav3dEnabled) {
+    drawNav3d(frame, nav);
+    return;
+  }
   if (!navViewport || !navViewport.manual) fitNavView();
   if (!navViewport) return;
 
@@ -2869,6 +2922,7 @@ function drawNavMap(nav) {
 }
 
 function navCanvasGoal(event) {
+  if (nav3dEnabled) return;
   if (performance.now() - navSuppressClickAt < 400) {
     navSuppressClickAt = 0;
     return;
@@ -3282,41 +3336,11 @@ async function applyMappingConfig() {
 
 // World metres covered by one preview pixel.
 function mappingPixelMetres(view = mappingMap) {
-  return view.resolutionM * view.scale;
+  return mapPixelMetres(view);
 }
 
-// Extent of known cells (free or occupied), or the whole grid when nothing is
-// mapped yet. Unknown grid padding should not shrink a real room to a speck.
 function mappingKnownBounds(view = mappingMap) {
-  const pm = mappingPixelMetres(view);
-  let minColumn = view.width;
-  let maxColumn = -1;
-  let minRow = view.height;
-  let maxRow = -1;
-  for (let row = 0; row < view.height; row += 1) {
-    const base = row * view.width;
-    for (let column = 0; column < view.width; column += 1) {
-      if (view.pixels.charCodeAt(base + column) === 48) continue;
-      if (column < minColumn) minColumn = column;
-      if (column > maxColumn) maxColumn = column;
-      if (row < minRow) minRow = row;
-      if (row > maxRow) maxRow = row;
-    }
-  }
-  if (maxColumn < minColumn || maxRow < minRow) {
-    return {
-      minX: view.originXM,
-      maxX: view.originXM + view.width * pm,
-      minY: view.originYM,
-      maxY: view.originYM + view.height * pm,
-    };
-  }
-  return {
-    minX: view.originXM + minColumn * pm,
-    maxX: view.originXM + (maxColumn + 1) * pm,
-    minY: view.originYM + minRow * pm,
-    maxY: view.originYM + (maxRow + 1) * pm,
-  };
+  return mapKnownBounds(view);
 }
 
 const MAPPING_MIN_SPAN_M = 0.4;
@@ -3397,15 +3421,14 @@ function zoomMappingAt(factor, clientX, clientY) {
   if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
 }
 
-const MAPPING_3D_FOV_DEG = 45;
-const MAPPING_3D_MIN_DISTANCE = 0.5;
-const MAPPING_3D_MAX_DISTANCE = 300;
-const MAPPING_3D_TILE_CAP = 30000;
+const MAP_3D_FOV_DEG = 45;
+const MAP_3D_MIN_DISTANCE = 0.5;
+const MAP_3D_MAX_DISTANCE = 300;
+const MAP_3D_TILE_CAP = 30000;
 
-function mapping3dDataFor(view) {
-  if (mapping3dData && mapping3dData.view === view) return mapping3dData;
-  const pixelMetres = mappingPixelMetres(view);
-  const bounds = mappingKnownBounds(view);
+function buildMap3dData(view) {
+  const pixelMetres = mapPixelMetres(view);
+  const bounds = mapKnownBounds(view);
   const tiles = [];
   if (
     typeof view.pixels === "string" &&
@@ -3423,8 +3446,8 @@ function mapping3dDataFor(view) {
     }
   }
   let drawnTiles = tiles;
-  if (tiles.length > MAPPING_3D_TILE_CAP) {
-    const stride = Math.ceil(tiles.length / MAPPING_3D_TILE_CAP);
+  if (tiles.length > MAP_3D_TILE_CAP) {
+    const stride = Math.ceil(tiles.length / MAP_3D_TILE_CAP);
     drawnTiles = tiles.filter((_, index) => index % stride === 0);
   }
   const motionTiles = [];
@@ -3464,7 +3487,7 @@ function mapping3dDataFor(view) {
     });
     if (z > voxelMaxZ) voxelMaxZ = z;
   }
-  mapping3dData = {
+  return {
     view,
     bounds,
     pixelMetres,
@@ -3475,27 +3498,35 @@ function mapping3dDataFor(view) {
     voxelMaxZ,
     voxelResolutionM,
   };
+}
+
+function mapping3dDataFor(view) {
+  if (mapping3dData && mapping3dData.view === view) return mapping3dData;
+  mapping3dData = buildMap3dData(view);
   return mapping3dData;
 }
 
-function fitMapping3d(aspect, keepAngles = false) {
-  if (!mappingMap) return;
-  const data = mapping3dDataFor(mappingMap);
+function nav3dDataFor(view) {
+  if (nav3dData && nav3dData.view === view) return nav3dData;
+  nav3dData = buildMap3dData(view);
+  return nav3dData;
+}
+
+function fitMap3d(aspect, data, prior, keepAngles = false) {
   const bounds = data.bounds;
   const widthM = Math.max(0.5, bounds.maxX - bounds.minX);
   const heightM = Math.max(0.5, bounds.maxY - bounds.minY);
   const maxZ = Math.max(0.5, data.voxelMaxZ);
   const radius = 0.5 * Math.hypot(widthM, heightM, maxZ) * 1.08;
-  const vfov = (MAPPING_3D_FOV_DEG * Math.PI) / 180;
+  const vfov = (MAP_3D_FOV_DEG * Math.PI) / 180;
   const hfov = 2 * Math.atan(Math.tan(vfov / 2) * Math.max(0.25, aspect || 1));
   const halfFov = Math.min(vfov, hfov) / 2;
   const distance = clamp(
     radius / Math.max(0.1, Math.sin(halfFov)),
-    MAPPING_3D_MIN_DISTANCE,
-    MAPPING_3D_MAX_DISTANCE,
+    MAP_3D_MIN_DISTANCE,
+    MAP_3D_MAX_DISTANCE,
   );
-  const prior = mapping3dCamera;
-  mapping3dCamera = {
+  return {
     targetX: (bounds.minX + bounds.maxX) / 2,
     targetY: (bounds.minY + bounds.maxY) / 2,
     targetZ: clamp(maxZ * 0.35, 0.15, 1.5),
@@ -3506,9 +3537,23 @@ function fitMapping3d(aspect, keepAngles = false) {
   };
 }
 
-function mapping3dProjector(camera, width, height) {
-  const focal =
-    height / 2 / Math.tan((MAPPING_3D_FOV_DEG * Math.PI) / 360);
+function fitMapping3d(aspect, keepAngles = false) {
+  if (!mappingMap) return;
+  mapping3dCamera = fitMap3d(
+    aspect,
+    mapping3dDataFor(mappingMap),
+    mapping3dCamera,
+    keepAngles,
+  );
+}
+
+function fitNav3d(aspect, keepAngles = false) {
+  if (!navMap) return;
+  nav3dCamera = fitMap3d(aspect, nav3dDataFor(navMap), nav3dCamera, keepAngles);
+}
+
+function map3dProjector(camera, width, height) {
+  const focal = height / 2 / Math.tan((MAP_3D_FOV_DEG * Math.PI) / 360);
   const cp = Math.cos(camera.pitch);
   const sp = Math.sin(camera.pitch);
   const cy = Math.cos(camera.yaw);
@@ -3553,12 +3598,28 @@ function zoomMapping3d(factor) {
     ...mapping3dCamera,
     distance: clamp(
       mapping3dCamera.distance * factor,
-      MAPPING_3D_MIN_DISTANCE,
-      MAPPING_3D_MAX_DISTANCE,
+      MAP_3D_MIN_DISTANCE,
+      MAP_3D_MAX_DISTANCE,
     ),
     manual: true,
   };
   if (snapshot && snapshot.mapping) drawMappingMap(snapshot.mapping);
+}
+
+function zoomNav3d(factor) {
+  if (!navMap) return;
+  if (!nav3dCamera) fitNav3d(navCanvasAspect());
+  if (!nav3dCamera) return;
+  nav3dCamera = {
+    ...nav3dCamera,
+    distance: clamp(
+      nav3dCamera.distance * factor,
+      MAP_3D_MIN_DISTANCE,
+      MAP_3D_MAX_DISTANCE,
+    ),
+    manual: true,
+  };
+  redrawNavMap();
 }
 
 function zoomMappingCenter(factor) {
@@ -3667,14 +3728,9 @@ function drawMotionBitmap(view) {
   return canvas;
 }
 
-function drawMapping3d(frame, mapping) {
+function drawMap3dScene(frame, view, data, camera, overlay) {
   const { ctx, width, height } = frame;
-  const data = mapping3dDataFor(mappingMap);
-  if (!mapping3dCamera || !mapping3dCamera.manual) {
-    fitMapping3d(width / height);
-  }
-  if (!mapping3dCamera) return;
-  const { project, focal } = mapping3dProjector(mapping3dCamera, width, height);
+  const { project, focal } = map3dProjector(camera, width, height);
   const { minX, maxX, minY, maxY } = data.bounds;
 
   const floor = [
@@ -3791,7 +3847,7 @@ function drawMapping3d(frame, mapping) {
     }
   }
 
-  for (const arrow of mappingMap.arrows || []) {
+  for (const arrow of (view && view.arrows) || []) {
     const speed = Math.hypot(arrow.vxMps || 0, arrow.vyMps || 0);
     if (!(speed > 1e-3)) continue;
     const length = Math.min(1.5, 0.3 + speed * 0.35);
@@ -3825,29 +3881,177 @@ function drawMapping3d(frame, mapping) {
     ctx.fill();
   }
 
-  if (mapping.xM != null) {
+  if (overlay) overlay({ ctx, project, focal, width, height });
+}
+
+function drawMapping3d(frame, mapping) {
+  const data = mapping3dDataFor(mappingMap);
+  if (!mapping3dCamera || !mapping3dCamera.manual) {
+    fitMapping3d(frame.width / frame.height);
+  }
+  if (!mapping3dCamera) return;
+  drawMap3dScene(frame, mappingMap, data, mapping3dCamera, ({ ctx, project }) => {
+    if (mapping.xM == null) return;
     const base = project(mapping.xM, mapping.yM, 0.05);
-    if (base) {
-      const yaw = ((mapping.yawDeg || 0) * Math.PI) / 180;
-      const tip = project(
-        mapping.xM + Math.cos(yaw) * 0.22,
-        mapping.yM + Math.sin(yaw) * 0.22,
-        0.05,
-      );
-      ctx.fillStyle = "#3fb6ff";
+    if (!base) return;
+    const yaw = ((mapping.yawDeg || 0) * Math.PI) / 180;
+    const tip = project(
+      mapping.xM + Math.cos(yaw) * 0.22,
+      mapping.yM + Math.sin(yaw) * 0.22,
+      0.05,
+    );
+    ctx.fillStyle = "#3fb6ff";
+    ctx.beginPath();
+    ctx.arc(base.x, base.y, 4.5, 0, Math.PI * 2);
+    ctx.fill();
+    if (tip) {
+      ctx.strokeStyle = "#3fb6ff";
+      ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(base.x, base.y, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      if (tip) {
-        ctx.strokeStyle = "#3fb6ff";
-        ctx.lineWidth = 2;
+      ctx.moveTo(base.x, base.y);
+      ctx.lineTo(tip.x, tip.y);
+      ctx.stroke();
+    }
+  });
+}
+
+function drawNav3d(frame, nav) {
+  const data = nav3dDataFor(navMap);
+  if (!nav3dCamera || !nav3dCamera.manual) {
+    fitNav3d(frame.width / frame.height);
+  }
+  if (!nav3dCamera) return;
+  drawMap3dScene(frame, navMap, data, nav3dCamera, ({ ctx, project }) => {
+    const path = nav && Array.isArray(nav.pathPoints) ? nav.pathPoints : [];
+    if (path.length >= 2) {
+      ctx.strokeStyle = "#34d399";
+      ctx.lineWidth = 2;
+      ctx.lineJoin = "round";
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      let started = false;
+      for (const point of path) {
+        const screen = project(point[0], point[1], 0.03);
+        if (!screen) {
+          started = false;
+          continue;
+        }
+        if (started) ctx.lineTo(screen.x, screen.y);
+        else ctx.moveTo(screen.x, screen.y);
+        started = true;
+      }
+      ctx.stroke();
+    }
+
+    if (nav && nav.priorXM != null && nav.priorYM != null) {
+      const screen = project(nav.priorXM, nav.priorYM, 0.04);
+      if (screen) {
+        ctx.strokeStyle = "rgba(255, 176, 32, 0.65)";
+        ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(base.x, base.y);
-        ctx.lineTo(tip.x, tip.y);
+        ctx.arc(screen.x, screen.y, 5, 0, Math.PI * 2);
         ctx.stroke();
       }
     }
-  }
+
+    const activeRoute = nav && Array.isArray(nav.routePoints) ? nav.routePoints : [];
+    const activeIndex = nav && Number.isFinite(nav.waypointIndex) ? nav.waypointIndex : 0;
+    if (activeRoute.length > 1) {
+      activeRoute.forEach((point, index) => {
+        const screen = project(point[0], point[1], 0.05);
+        if (!screen) return;
+        const active = index === activeIndex;
+        const done = index < activeIndex;
+        ctx.strokeStyle = active ? "#ffb020" : done ? "rgba(52, 211, 153, 0.55)" : "rgba(255, 176, 32, 0.65)";
+        ctx.fillStyle = active ? "rgba(255, 176, 32, 0.25)" : "rgba(13, 20, 28, 0.65)";
+        ctx.lineWidth = active ? 2 : 1.25;
+        ctx.beginPath();
+        ctx.arc(screen.x, screen.y, active ? 7 : 5, 0, Math.PI * 2);
+        if (active || !done) ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = active ? "#ffb020" : done ? "rgba(52, 211, 153, 0.8)" : "#c7d2de";
+        ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(String(index + 1), screen.x, screen.y + 0.5);
+      });
+    }
+
+    if (nav && nav.goalXM != null) {
+      const screen = project(nav.goalXM, nav.goalYM, 0.04);
+      if (screen) {
+        ctx.strokeStyle = "#ffb020";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(screen.x - 7, screen.y);
+        ctx.lineTo(screen.x + 7, screen.y);
+        ctx.moveTo(screen.x, screen.y - 7);
+        ctx.lineTo(screen.x, screen.y + 7);
+        ctx.stroke();
+      }
+    }
+
+    if (navPendingRoute.length) {
+      ctx.save();
+      ctx.strokeStyle = "#6ee7f9";
+      ctx.fillStyle = "rgba(110, 231, 249, 0.18)";
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([5, 4]);
+      ctx.beginPath();
+      let started = false;
+      for (const point of navPendingRoute) {
+        const screen = project(point[0], point[1], 0.05);
+        if (!screen) {
+          started = false;
+          continue;
+        }
+        if (started) ctx.lineTo(screen.x, screen.y);
+        else ctx.moveTo(screen.x, screen.y);
+        started = true;
+      }
+      ctx.stroke();
+      ctx.setLineDash([]);
+      ctx.font = "10px ui-monospace, SFMono-Regular, Menlo, monospace";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      navPendingRoute.forEach((point, index) => {
+        const screen = project(point[0], point[1], 0.05);
+        if (!screen) return;
+        ctx.beginPath();
+        ctx.arc(screen.x, screen.y, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = "#6ee7f9";
+        ctx.fillText(String(index + 1), screen.x, screen.y + 0.5);
+        ctx.fillStyle = "rgba(110, 231, 249, 0.18)";
+      });
+      ctx.restore();
+    }
+
+    if (nav && nav.xM != null) {
+      const base = project(nav.xM, nav.yM, 0.05);
+      if (base) {
+        const yaw = ((nav.yawDeg || 0) * Math.PI) / 180;
+        const tip = project(
+          nav.xM + Math.cos(yaw) * 0.22,
+          nav.yM + Math.sin(yaw) * 0.22,
+          0.05,
+        );
+        ctx.fillStyle = "#3fb6ff";
+        ctx.beginPath();
+        ctx.arc(base.x, base.y, 4.5, 0, Math.PI * 2);
+        ctx.fill();
+        if (tip) {
+          ctx.strokeStyle = "#3fb6ff";
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.moveTo(base.x, base.y);
+          ctx.lineTo(tip.x, tip.y);
+          ctx.stroke();
+        }
+      }
+    }
+  });
 }
 
 function drawMappingMap(mapping) {
@@ -7394,8 +7598,21 @@ function bindEvents() {
   ui.navMapRefresh.addEventListener("click", () => refreshNavMapFiles(true));
   ui.navMapLoad.addEventListener("click", switchNavMap);
   ui.navMapDelete.addEventListener("click", deleteNavMap);
+  ui.nav3dToggle.addEventListener("click", () => {
+    if (!navMap) return;
+    nav3dEnabled = !nav3dEnabled;
+    navDrag = null;
+    ui.navCanvas.classList.remove("dragging");
+    setNav3dTools(true);
+    redrawNavMap();
+  });
   ui.navFit.addEventListener("click", () => {
     if (!navMap) return;
+    if (nav3dEnabled) {
+      nav3dCamera = null;
+      redrawNavMap();
+      return;
+    }
     navViewport = null;
     fitNavView();
     redrawNavMap();
@@ -7405,13 +7622,32 @@ function bindEvents() {
   const navCanvas = ui.navCanvas;
   navCanvas.addEventListener("contextmenu", (event) => event.preventDefault());
   navCanvas.addEventListener("pointerdown", (event) => {
-    if (event.pointerType === "mouse" && event.button !== 0) return;
     if (!navMap) return;
+    if (event.pointerType === "mouse" && ![0, 1, 2].includes(event.button)) return;
+    if (nav3dEnabled) {
+      if (!nav3dCamera || !nav3dCamera.manual) fitNav3d(navCanvasAspect());
+      if (!nav3dCamera) return;
+      event.preventDefault();
+      navCanvas.setPointerCapture(event.pointerId);
+      const pan = event.shiftKey || event.button === 1 || event.button === 2;
+      navDrag = {
+        pointer: event.pointerId,
+        mode: pan ? "pan" : "orbit",
+        x: event.clientX,
+        y: event.clientY,
+        camera: { ...nav3dCamera },
+        moved: false,
+      };
+      navCanvas.classList.add("dragging");
+      return;
+    }
+    if (event.pointerType === "mouse" && event.button !== 0) return;
     if (!navViewport) fitNavView();
     if (!navViewport) return;
     navCanvas.setPointerCapture(event.pointerId);
     navDrag = {
       pointer: event.pointerId,
+      mode: "pan2d",
       x: event.clientX,
       y: event.clientY,
       centerX: navViewport.centerX,
@@ -7425,6 +7661,44 @@ function bindEvents() {
     if (!(rect.width > 0) || !(rect.height > 0)) return;
     const dx = event.clientX - navDrag.x;
     const dy = event.clientY - navDrag.y;
+    if (navDrag.mode === "orbit") {
+      event.preventDefault();
+      const cam = navDrag.camera;
+      nav3dCamera = {
+        ...nav3dCamera,
+        yaw: cam.yaw - dx * 0.008,
+        pitch: clamp(cam.pitch + dy * 0.006, 0.12, 1.5),
+        manual: true,
+      };
+      redrawNavMap();
+      return;
+    }
+    if (navDrag.mode === "pan") {
+      if (!nav3dCamera) return;
+      event.preventDefault();
+      const cam = navDrag.camera;
+      const focal =
+        rect.height / 2 / Math.tan((MAP_3D_FOV_DEG * Math.PI) / 360);
+      const worldPerPixel = nav3dCamera.distance / focal;
+      const rightX = -Math.sin(cam.yaw);
+      const rightY = Math.cos(cam.yaw);
+      const groundX = -Math.cos(cam.yaw);
+      const groundY = -Math.sin(cam.yaw);
+      nav3dCamera = {
+        ...nav3dCamera,
+        targetX:
+          cam.targetX -
+          rightX * dx * worldPerPixel +
+          groundX * dy * worldPerPixel,
+        targetY:
+          cam.targetY -
+          rightY * dx * worldPerPixel +
+          groundY * dy * worldPerPixel,
+        manual: true,
+      };
+      redrawNavMap();
+      return;
+    }
     if (!navDrag.moved && Math.hypot(dx, dy) < 4) return;
     if (!navDrag.moved) {
       navDrag.moved = true;
@@ -7452,10 +7726,21 @@ function bindEvents() {
     navDrag = null;
     navCanvas.classList.remove("dragging");
   });
+  navCanvas.addEventListener("dblclick", () => {
+    if (!navMap || !nav3dEnabled) return;
+    nav3dCamera = null;
+    redrawNavMap();
+  });
   navCanvas.addEventListener(
     "wheel",
     (event) => {
-      if (!navMap || !navViewport) return;
+      if (!navMap) return;
+      if (nav3dEnabled) {
+        event.preventDefault();
+        zoomNav3d(Math.exp(event.deltaY * 0.0015));
+        return;
+      }
+      if (!navViewport) return;
       event.preventDefault();
       const factor = Math.exp(event.deltaY * 0.0015);
       zoomNavAt(factor, event.clientX, event.clientY);
@@ -7541,7 +7826,7 @@ function bindEvents() {
       if (!mapping3dCamera) return;
       const cam = mappingDrag.camera;
       const focal =
-        rect.height / 2 / Math.tan((MAPPING_3D_FOV_DEG * Math.PI) / 360);
+        rect.height / 2 / Math.tan((MAP_3D_FOV_DEG * Math.PI) / 360);
       const worldPerPixel = mapping3dCamera.distance / focal;
       const rightX = -Math.sin(cam.yaw);
       const rightY = Math.cos(cam.yaw);

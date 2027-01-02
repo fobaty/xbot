@@ -1362,6 +1362,7 @@ input:focus, select:focus, button:focus-visible {
   cursor: grab;
   touch-action: none;
 }
+.nav-card .nav-map-frame canvas.mode-3d { image-rendering: auto; }
 .nav-card .nav-map-frame canvas.dragging { cursor: grabbing; }
 .nav-map-box p { margin: 0; }
 .nav-card .card-head { flex-wrap: wrap; }

@@ -385,13 +385,14 @@
               <span id="nav-map-select-status" class="muted small">--</span>
             </div>
             <div class="nav-map-controls">
+              <button id="nav-3d-toggle" class="small ghost" type="button" title="Toggle the interactive 3D map view">3D</button>
               <button id="nav-fit" class="small ghost" type="button" title="Fit known map cells">Fit</button>
               <button id="nav-zoom-out" class="small ghost" type="button" aria-label="Zoom out">&minus;</button>
               <button id="nav-zoom-in" class="small ghost" type="button" aria-label="Zoom in">+</button>
-              <span class="muted small">drag to pan · wheel to zoom · click to add waypoint · Shift-click to pick initial pose</span>
+              <span class="muted small">drag to pan · wheel to zoom · click to add waypoint · Shift-click to pick initial pose · 3D: drag to orbit</span>
             </div>
             <div id="nav-map-frame" class="nav-map-frame">
-              <canvas id="nav-canvas" aria-label="Saved map; click to add a waypoint, Shift-click to pick an initial pose, drag to pan, wheel to zoom"></canvas>
+              <canvas id="nav-canvas" aria-label="Saved map; click to add a waypoint, Shift-click to pick initial pose, drag to pan, wheel to zoom; in 3D mode drag to orbit, shift-drag to pan and wheel to zoom"></canvas>
             </div>
             <p id="nav-map-note" class="muted small">No map view yet.</p>
           </div>
